@@ -54,6 +54,8 @@ AudioFlow 采用插件式 `DacDriver` 架构，支持 **6 大原生 USB HID 驱�
 
 > **硬件验证说明 / Hardware Verification Note**：
 > 本项目已在 **EPZ TP35 Pro（`VID 3302 : PID 43E6`, FW `v1.5`, WalkPlay Scheme 16）** 上完成全链路实机读写验证；其余品牌驱动严格依据开源协议规范实现并通过协议编解码与路由单元测试，欢迎持有对应设备的用户反馈实测结果。
+>
+> 📄 查看完整型号表与暂不支持型号说明：[SUPPORTED_DEVICES.md](./SUPPORTED_DEVICES.md)
 
 ---
 
