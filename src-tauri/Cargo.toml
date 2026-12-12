@@ -3,6 +3,7 @@ name = "audioflow"
 version = "0.2.0"
 description = "Multi-brand desktop DAC & headphone amplifier control center"
 authors = ["AudioFlow"]
+license = "GPL-3.0"
 edition = "2021"
 
 [lib]

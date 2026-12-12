@@ -48,8 +48,23 @@ export function HardwarePanel({
   onSave,
 }: HardwarePanelProps) {
   const balanceVal = hw.dacBalance ?? 0;
+  const balanceLimit = caps.balanceMax ?? 30;
   const micVal = hw.micGainDb ?? 0;
-  const activeFilterMeta = FILTERS.find((f) => f.value === hw.dacFilter);
+  const visibleFilters =
+    caps.dacFilters && caps.dacFilters.length > 0
+      ? FILTERS.filter((f) => caps.dacFilters!.includes(f.value))
+      : FILTERS;
+  const activeFilterMeta = visibleFilters.find((f) => f.value === hw.dacFilter);
+  const gainOptions: { value: GainMode; label: string }[] = caps.hasMediumGain
+    ? [
+        { value: 'Low', label: t(lang, 'lowGain') },
+        { value: 'Medium', label: t(lang, 'mediumGain') },
+        { value: 'High', label: t(lang, 'highGain') },
+      ]
+    : [
+        { value: 'Low', label: t(lang, 'lowGain') },
+        { value: 'High', label: t(lang, 'highGain') },
+      ];
 
   const balanceText =
     balanceVal === 0
@@ -102,10 +117,7 @@ export function HardwarePanel({
               ariaLabel={t(lang, 'gainMode')}
               value={hw.gainMode}
               disabled={saving}
-              options={[
-                { value: 'Low', label: t(lang, 'lowGain') },
-                { value: 'High', label: t(lang, 'highGain') },
-              ]}
+              options={gainOptions}
               onChange={onSetGainMode}
             />
           </div>
@@ -144,13 +156,13 @@ export function HardwarePanel({
             <div className="control-row-36">
               <RangeSlider
                 id="af-balance-slider"
-                min={-30}
-                max={30}
+                min={-balanceLimit}
+                max={balanceLimit}
                 step={1}
                 value={balanceVal}
                 disabled={saving}
                 valueText={balanceText}
-                onChange={(v) => onSetBalance(Math.abs(v) <= 1 ? 0 : v)}
+                onChange={(v) => onSetBalance(balanceLimit <= 12 ? v : Math.abs(v) <= 1 ? 0 : v)}
               />
             </div>
           </div>
@@ -200,7 +212,7 @@ export function HardwarePanel({
               value={hw.dacFilter}
               disabled={saving}
               mono
-              options={FILTERS.map((f) => ({ value: f.value, label: f.label }))}
+              options={visibleFilters.map((f) => ({ value: f.value, label: f.label }))}
               onChange={onSetFilter}
             />
           </div>

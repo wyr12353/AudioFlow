@@ -385,11 +385,11 @@ mod live_hw_tests {
         } else {
             GainMode::High
         };
-        drv.set_gain_mode(hid_path, alt_gain == GainMode::High).unwrap();
+        drv.set_gain_mode(hid_path, alt_gain).unwrap();
         let after_gain = drv.read_state(hid_path, caps).unwrap();
         assert_eq!(after_gain.gain_mode, Some(alt_gain));
         if let Some(og) = orig_hw.gain_mode {
-            drv.set_gain_mode(hid_path, og == GainMode::High).unwrap();
+            drv.set_gain_mode(hid_path, og).unwrap();
         }
 
         // 3b. Test LED_SWITCH write + readback + restore

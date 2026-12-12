@@ -1304,7 +1304,7 @@ export function SettingsPage({
                         <div className="about-title">AudioFlow</div>
                         <div className="about-pills">
                           <span className="about-ver-pill mono">v{versionText}</span>
-                          <span className="about-license-pill mono">MIT</span>
+                          <span className="about-license-pill mono">GPL-3.0</span>
                         </div>
                         <p className="about-tagline-centered">{t(lang, 'aboutTaglineShort')}</p>
 

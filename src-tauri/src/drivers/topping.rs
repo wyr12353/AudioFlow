@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 
 use crate::drivers::{DacDriver, HidDeviceInfo};
 use crate::model::{
-    default_band_freq, default_peq_band, DriverCapabilities, FilterType, HardwareState, PeqBand,
+    default_band_freq, default_peq_band, DriverCapabilities, FilterType, GainMode, HardwareState,
+    PeqBand,
 };
 use crate::state::lock_unpoison;
 
@@ -141,6 +142,7 @@ impl DacDriver for ToppingDriver {
             peq_bands: spec.bands,
             peq_gain_min: -12.0,
             peq_gain_max: 12.0,
+            peq_q_max: None,
             filter_types: vec![
                 FilterType::PK,
                 FilterType::LSQ,
@@ -153,9 +155,12 @@ impl DacDriver for ToppingDriver {
             has_peq_toggle: true,
             has_global_gain: true,
             has_gain_mode: spec.has_hw_controls,
+            has_medium_gain: false,
             has_dac_filter: false,
+            dac_filters: Vec::new(),
             has_dac_work_mode: false,
             has_dac_balance: spec.has_hw_controls,
+            balance_max: None,
             has_mic_gain: false,
             has_led_switch: false,
             is_software_eq: false,
@@ -339,7 +344,8 @@ impl DacDriver for ToppingDriver {
         }
     }
 
-    fn set_gain_mode(&self, path: &str, high_gain: bool) -> Result<(), String> {
+    fn set_gain_mode(&self, path: &str, mode: GainMode) -> Result<(), String> {
+        let high_gain = mode == GainMode::High;
         #[cfg(windows)]
         {
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;

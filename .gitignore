@@ -8,3 +8,6 @@ Thumbs.db
 .env
 .env.*
 .workbuddy/
+.re_cache/
+docs/SHANLING_PROTOCOL.md
+docs/tools/

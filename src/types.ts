@@ -1,6 +1,6 @@
 export type FilterType = 'PK' | 'LSQ' | 'HSQ' | 'LP' | 'HP';
 export type DacFilter = 'FastLL' | 'FastPC' | 'SlowLL' | 'SlowPC' | 'NonOS';
-export type GainMode = 'Low' | 'High';
+export type GainMode = 'Low' | 'Medium' | 'High';
 export type DacWorkMode = 'ClassAB' | 'ClassH';
 
 export interface PeqBand {
@@ -25,14 +25,18 @@ export interface DriverCapabilities {
   peqBands: number;
   peqGainMin: number;
   peqGainMax: number;
+  peqQMax?: number | null;
   filterTypes: FilterType[];
   supportsRamPreview: boolean;
   hasPeqToggle: boolean;
   hasGlobalGain: boolean;
   hasGainMode: boolean;
+  hasMediumGain?: boolean;
   hasDacFilter: boolean;
+  dacFilters?: DacFilter[];
   hasDacWorkMode: boolean;
   hasDacBalance: boolean;
+  balanceMax?: number | null;
   hasMicGain: boolean;
   hasLedSwitch: boolean;
   isSoftwareEq: boolean;

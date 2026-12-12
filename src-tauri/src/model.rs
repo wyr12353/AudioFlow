@@ -48,6 +48,7 @@ pub enum DacFilter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GainMode {
     Low,
+    Medium,
     High,
 }
 
@@ -96,14 +97,22 @@ pub struct DriverCapabilities {
     pub peq_bands: u8,
     pub peq_gain_min: f32,
     pub peq_gain_max: f32,
+    #[serde(default)]
+    pub peq_q_max: Option<f32>,
     pub filter_types: Vec<FilterType>,
     pub supports_ram_preview: bool,
     pub has_peq_toggle: bool,
     pub has_global_gain: bool,
     pub has_gain_mode: bool,
+    #[serde(default)]
+    pub has_medium_gain: bool,
     pub has_dac_filter: bool,
+    #[serde(default)]
+    pub dac_filters: Vec<DacFilter>,
     pub has_dac_work_mode: bool,
     pub has_dac_balance: bool,
+    #[serde(default)]
+    pub balance_max: Option<i8>,
     pub has_mic_gain: bool,
     #[serde(default)]
     pub has_led_switch: bool,

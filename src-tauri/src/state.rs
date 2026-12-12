@@ -405,7 +405,7 @@ impl AppState {
 
         if let Some(gm) = patch.gain_mode {
             if next.gain_mode != Some(gm) {
-                match resolved.driver.set_gain_mode(&resolved.hid_path, gm == GainMode::High) {
+                match resolved.driver.set_gain_mode(&resolved.hid_path, gm) {
                     Ok(()) => next.gain_mode = Some(gm),
                     Err(e) => write_res = Err(e),
                 }
@@ -482,9 +482,9 @@ impl AppState {
         self.apply_patch_locked(endpoint_id, &resolved, patch)
     }
 
-    pub fn set_gain_mode_internal(&self, endpoint_id: &str, high_gain: bool) -> Result<(), String> {
+    pub fn set_gain_mode_internal(&self, endpoint_id: &str, mode: GainMode) -> Result<(), String> {
         let patch = HardwareControlsPatch {
-            gain_mode: Some(if high_gain { GainMode::High } else { GainMode::Low }),
+            gain_mode: Some(mode),
             ..Default::default()
         };
         self.apply_hardware_patch(endpoint_id, &patch).map(|_| ())

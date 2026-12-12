@@ -90,24 +90,36 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     }
 
     if let Some(dev) = active_dev {
-        // Gain quick submenu
+        // Gain quick submenu (only shown when hardware reports an active gain mode)
         if settings.tray_show_gain
             && dev.capabilities.as_ref().map(|c| c.has_gain_mode).unwrap_or(false)
         {
-            let cur_gain = dev.hardware.as_ref().and_then(|h| h.gain_mode);
-            let mut sub = SubmenuBuilder::new(app, if is_en { "Output Gain" } else { "推力增益" });
-            let low_mark = if cur_gain == Some(GainMode::Low) { "✓ " } else { "   " };
-            let high_mark = if cur_gain == Some(GainMode::High) { "✓ " } else { "   " };
-            sub = sub
-                .text(
+            if let Some(cur_gain) = dev.hardware.as_ref().and_then(|h| h.gain_mode) {
+                let has_med = dev
+                    .capabilities
+                    .as_ref()
+                    .map(|c| c.has_medium_gain)
+                    .unwrap_or(false);
+                let mut sub = SubmenuBuilder::new(app, if is_en { "Output Gain" } else { "推力增益" });
+                let low_mark = if cur_gain == GainMode::Low { "✓ " } else { "   " };
+                let med_mark = if cur_gain == GainMode::Medium { "✓ " } else { "   " };
+                let high_mark = if cur_gain == GainMode::High { "✓ " } else { "   " };
+                sub = sub.text(
                     format!("set_gain:{}:low", dev.endpoint_id),
                     format!("{}{}", low_mark, if is_en { "Low Gain" } else { "低增益" }),
-                )
-                .text(
+                );
+                if has_med {
+                    sub = sub.text(
+                        format!("set_gain:{}:medium", dev.endpoint_id),
+                        format!("{}{}", med_mark, if is_en { "Medium Gain" } else { "中增益" }),
+                    );
+                }
+                sub = sub.text(
                     format!("set_gain:{}:high", dev.endpoint_id),
                     format!("{}{}", high_mark, if is_en { "High Gain" } else { "高增益" }),
                 );
-            mb = mb.item(&sub.build()?);
+                mb = mb.item(&sub.build()?);
+            }
         }
 
         // LED indicator quick submenu
@@ -227,7 +239,12 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
             let _ = state.apply_profile_internal(pid, target_key.as_deref());
         } else if let Some(rest) = id_owned.strip_prefix("set_gain:") {
             if let Some((ep, mode)) = rest.rsplit_once(':') {
-                let _ = state.set_gain_mode_internal(ep, mode == "high");
+                let gm = match mode {
+                    "high" => GainMode::High,
+                    "medium" => GainMode::Medium,
+                    _ => GainMode::Low,
+                };
+                let _ = state.set_gain_mode_internal(ep, gm);
             }
         } else if let Some(rest) = id_owned.strip_prefix("set_led:") {
             if let Some((ep, mode)) = rest.rsplit_once(':') {

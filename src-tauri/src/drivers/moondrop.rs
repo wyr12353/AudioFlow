@@ -185,6 +185,7 @@ impl DacDriver for MoondropDriver {
                 peq_bands: 8,
                 peq_gain_min: -(gain_max as f32),
                 peq_gain_max: gain_max as f32,
+                peq_q_max: None,
                 filter_types: if supports_shelves {
                     vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ]
                 } else {
@@ -194,9 +195,12 @@ impl DacDriver for MoondropDriver {
                 has_peq_toggle: false,
                 has_global_gain: !device_handles_pregain,
                 has_gain_mode: true,
+                has_medium_gain: false,
                 has_dac_filter: true,
+                dac_filters: Vec::new(),
                 has_dac_work_mode: true,
                 has_dac_balance: true,
+                balance_max: None,
                 has_mic_gain: false,
                 has_led_switch: true,
                 is_software_eq: false,
@@ -208,14 +212,18 @@ impl DacDriver for MoondropDriver {
                 peq_bands: 9,
                 peq_gain_min: -12.0,
                 peq_gain_max: 12.0,
+                peq_q_max: None,
                 filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
                 supports_ram_preview: false,
                 has_peq_toggle: true,
                 has_global_gain: false,
                 has_gain_mode: false,
+                has_medium_gain: false,
                 has_dac_filter: false,
+                dac_filters: Vec::new(),
                 has_dac_work_mode: false,
                 has_dac_balance: false,
+                balance_max: None,
                 has_mic_gain: false,
                 has_led_switch: false,
                 is_software_eq: false,
@@ -445,7 +453,8 @@ impl DacDriver for MoondropDriver {
         }
     }
 
-    fn set_gain_mode(&self, path: &str, high_gain: bool) -> Result<(), String> {
+    fn set_gain_mode(&self, path: &str, mode: GainMode) -> Result<(), String> {
+        let high_gain = mode == GainMode::High;
         #[cfg(windows)]
         {
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;

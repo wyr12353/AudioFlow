@@ -286,14 +286,18 @@ impl DacDriver for WalkPlayDriver {
             peq_bands: bands,
             peq_gain_min: -10.0,
             peq_gain_max: 10.0,
+            peq_q_max: None,
             filter_types,
             supports_ram_preview: true,
             has_peq_toggle: true,
             has_global_gain: true,
             has_gain_mode,
+            has_medium_gain: false,
             has_dac_filter: true,
+            dac_filters: Vec::new(),
             has_dac_work_mode: true,
             has_dac_balance: true,
+            balance_max: None,
             has_mic_gain: true,
             has_led_switch: true,
             is_software_eq: false,
@@ -497,7 +501,8 @@ impl DacDriver for WalkPlayDriver {
         Self::send_only(path, &[WRITE, CMD_FLASH_EQ, if enabled { 1 } else { 0 }, s, END])
     }
 
-    fn set_gain_mode(&self, path: &str, high_gain: bool) -> Result<(), String> {
+    fn set_gain_mode(&self, path: &str, mode: GainMode) -> Result<(), String> {
+        let high_gain = mode == GainMode::High;
         self.wait_settle(path);
         Self::send_only(path, &[WRITE, CMD_GAIN_MODE, 0x01, if high_gain { 1 } else { 0 }])?;
         self.mark_busy(path);

@@ -223,9 +223,11 @@ export function PeqEditor({
     [bands, onChangeBands],
   );
 
+  const maxQ = caps.peqQMax ?? 16;
+
   // Keep latest bands/updateBand in a ref so the native non-passive wheel listener never re-binds
-  const wheelCtxRef = useRef({ bands, updateBand });
-  wheelCtxRef.current = { bands, updateBand };
+  const wheelCtxRef = useRef({ bands, updateBand, maxQ });
+  wheelCtxRef.current = { bands, updateBand, maxQ };
 
   useEffect(() => {
     const svg = svgRef.current;
@@ -234,12 +236,12 @@ export function PeqEditor({
       const nodeEl = (e.target as Element | null)?.closest<SVGGElement>('[data-band-idx]');
       if (!nodeEl) return;
       const idx = Number(nodeEl.dataset.bandIdx);
-      const { bands: curBands, updateBand: applyUpdate } = wheelCtxRef.current;
+      const { bands: curBands, updateBand: applyUpdate, maxQ: qLimit } = wheelCtxRef.current;
       const b = curBands[idx];
       if (!Number.isInteger(idx) || !b) return;
       e.preventDefault();
       const delta = e.deltaY < 0 ? 0.1 : -0.1;
-      const nextQ = Math.round(Math.max(0.2, Math.min(12.0, b.q + delta)) * 100) / 100;
+      const nextQ = Math.round(Math.max(0.2, Math.min(Math.min(12.0, qLimit), b.q + delta)) * 100) / 100;
       applyUpdate(idx, { q: nextQ });
     };
     svg.addEventListener('wheel', onWheel, { passive: false });
@@ -633,7 +635,7 @@ export function PeqEditor({
                 <NumericInput
                   value={b.q}
                   min={0.1}
-                  max={16}
+                  max={maxQ}
                   step={0.05}
                   decimals={2}
                   ariaLabel={`Band ${idx + 1} ${t(lang, 'qFactor')}`}

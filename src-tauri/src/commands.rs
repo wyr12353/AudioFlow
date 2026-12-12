@@ -701,6 +701,13 @@ pub fn get_diagnostics(app: AppHandle, state: State<'_, AppState>) -> AppDiagnos
             protocol: "USB HID Feature 0x01 (VID 152A) · 8B PEQ".into(),
         },
         DriverBrandInfo {
+            id: "shanling".into(),
+            name: "Shanling (EH50 / P1 Beta)".into(),
+            brands_zh: "山灵 EH50 / P1 系列（31 段 PEQ + 三档增益 / 滤波 / 平衡 / LED，实验性适配）".into(),
+            brands_en: "Shanling EH50 / P1 series (31B PEQ + 3-level Gain / Filter / Balance / LED, experimental)".into(),
+            protocol: "USB HID 0x01 CBOR + 0x03 Param · 31B PEQ + HW".into(),
+        },
+        DriverBrandInfo {
             id: "equalizer_apo".into(),
             name: "Equalizer APO (Soft EQ)".into(),
             brands_zh: "所有无硬件 EQ 的 Windows 播放设备（纯解码、NK1 Max、蓝牙、板载声卡与音箱）".into(),

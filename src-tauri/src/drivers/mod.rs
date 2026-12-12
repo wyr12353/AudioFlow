@@ -2,6 +2,7 @@ pub mod fiio;
 pub mod fosi;
 pub mod ktmicro;
 pub mod moondrop;
+pub mod shanling;
 pub mod topping;
 pub mod walkplay;
 
@@ -10,7 +11,7 @@ use std::f64::consts::TAU;
 use std::sync::{Arc, Mutex};
 
 use crate::model::{
-    DacFilter, DacWorkMode, DriverCapabilities, FilterType, HardwareState, PeqBand,
+    DacFilter, DacWorkMode, DriverCapabilities, FilterType, GainMode, HardwareState, PeqBand,
 };
 use crate::state::lock_unpoison;
 
@@ -53,7 +54,7 @@ pub trait DacDriver: Send + Sync {
     fn set_peq_enabled(&self, path: &str, slot: u8, enabled: bool) -> Result<(), String>;
 
     // Optional hardware register controls (override when supported by the device protocol)
-    fn set_gain_mode(&self, _path: &str, _high_gain: bool) -> Result<(), String> {
+    fn set_gain_mode(&self, _path: &str, _mode: GainMode) -> Result<(), String> {
         Err("Gain mode control is not supported by this device".to_string())
     }
     fn set_dac_filter(&self, _path: &str, _filter: DacFilter) -> Result<(), String> {
@@ -91,6 +92,7 @@ impl DriverRegistry {
                 Arc::new(ktmicro::KtMicroDriver::new()),
                 Arc::new(topping::ToppingDriver::new()),
                 Arc::new(fosi::FosiDriver::new()),
+                Arc::new(shanling::ShanlingDriver::new()),
                 Arc::new(walkplay::WalkPlayDriver::new()),
             ],
             device_locks: Mutex::new(HashMap::new()),
@@ -786,5 +788,13 @@ mod registry_tests {
         let (d, c) = reg.match_device(&mock_hid(0x152A, 0x8751, "Fosi Audio DS3", &[1], &[1], 64)).unwrap();
         assert_eq!(d.id(), "fosi");
         assert_eq!(c.peq_bands, 8);
+
+        // Shanling C-Gen (EH50 / P1) -> Shanling (31 bands, Q max 10)
+        let (d, c) = reg.match_device(&mock_hid(0x20B1, 0x301F, "Shanling EH50", &[1], &[1], 64)).unwrap();
+        assert_eq!(d.id(), "shanling");
+        assert_eq!(c.peq_bands, 31);
+        assert_eq!(c.peq_q_max, Some(10.0));
+        let (d, _) = reg.match_device(&mock_hid(0x2E3C, 0x5745, "Shanling P1", &[1], &[1], 64)).unwrap();
+        assert_eq!(d.id(), "shanling");
     }
 }
