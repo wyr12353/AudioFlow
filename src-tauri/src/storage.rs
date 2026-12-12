@@ -1,0 +1,406 @@
+use std::fs;
+use std::path::PathBuf;
+
+use crate::model::{
+    default_peq_band, AppSettings, AutoEqImportResult, ConfigBackup, FilterType, PeqBand,
+    SceneProfile, DEFAULT_BAND_FREQS,
+};
+
+pub fn app_data_dir() -> PathBuf {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let p = PathBuf::from(appdata).join("AudioFlow");
+        let _ = fs::create_dir_all(&p);
+        return p;
+    }
+    let fallback = PathBuf::from(".audioflow");
+    let _ = fs::create_dir_all(&fallback);
+    fallback
+}
+
+fn write_atomic(path: &PathBuf, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create_dir_all failed: {e}"))?;
+    }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, content).map_err(|e| format!("write temp failed: {e}"))?;
+    fs::rename(&tmp, path).map_err(|e| format!("rename failed: {e}"))?;
+    Ok(())
+}
+
+pub fn load_settings() -> AppSettings {
+    let path = app_data_dir().join("settings.json");
+    let mut settings = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
+        .unwrap_or_default();
+    settings.autostart = is_autostart_enabled();
+    settings
+}
+
+pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
+    if is_autostart_enabled() != settings.autostart {
+        set_autostart_enabled(settings.autostart)?;
+    }
+    let path = app_data_dir().join("settings.json");
+    let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    write_atomic(&path, &json)
+}
+
+pub fn export_backup_json(
+    settings: &AppSettings,
+    profiles: &[SceneProfile],
+) -> Result<String, String> {
+    let mut clean_settings = settings.clone();
+    clean_settings.window_bounds = None;
+    let backup = ConfigBackup {
+        version: 1,
+        settings: clean_settings,
+        profiles: profiles.to_vec(),
+    };
+    serde_json::to_string_pretty(&backup).map_err(|e| e.to_string())
+}
+
+pub fn parse_backup_json(text: &str) -> Result<ConfigBackup, String> {
+    let mut backup: ConfigBackup =
+        serde_json::from_str(text).map_err(|e| format!("Invalid backup file: {e}"))?;
+    backup.settings.safe_volume_limit_percent =
+        backup.settings.safe_volume_limit_percent.clamp(20, 100);
+    Ok(backup)
+}
+
+pub fn open_data_dir_in_explorer() -> Result<(), String> {
+    let dir = app_data_dir();
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("Failed to open Explorer: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Err("Open folder is only supported on Windows".to_string())
+    }
+}
+
+pub fn load_profiles() -> Vec<SceneProfile> {
+    let path = app_data_dir().join("profiles.json");
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<SceneProfile>>(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_profiles(profiles: &[SceneProfile]) -> Result<(), String> {
+    let path = app_data_dir().join("profiles.json");
+    let json = serde_json::to_string_pretty(profiles).map_err(|e| e.to_string())?;
+    write_atomic(&path, &json)
+}
+
+/// Parses standard AutoEQ / Equalizer APO / squig.link `.txt` parametric EQ files.
+pub fn parse_autoeq_txt(
+    text: &str,
+    max_bands: usize,
+    gain_min: f32,
+    gain_max: f32,
+) -> Result<AutoEqImportResult, String> {
+    let mut preamp_db: f32 = 0.0;
+    let mut parsed_bands: Vec<PeqBand> = Vec::new();
+    let mut truncated = false;
+
+    for raw_line in text.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+
+        if lower.starts_with("preamp:") {
+            let rest = line[7..].trim();
+            if let Some(num_tok) = rest.split_whitespace().next() {
+                if let Ok(v) = num_tok.replace(',', ".").parse::<f32>() {
+                    preamp_db = v.clamp(-12.0, 12.0);
+                }
+            }
+            continue;
+        }
+
+        if lower.starts_with("filter") {
+            let Some((_, after_colon)) = line.split_once(':') else {
+                continue;
+            };
+            let tokens: Vec<&str> = after_colon.split_whitespace().collect();
+            if tokens.len() < 4 {
+                continue;
+            }
+            let enabled = match tokens[0].to_ascii_uppercase().as_str() {
+                "ON" => true,
+                "OFF" => false,
+                _ => continue,
+            };
+            let filter_type = match tokens[1].to_ascii_uppercase().as_str() {
+                "PK" | "PEQ" | "PEAKING" => FilterType::PK,
+                "LS" | "LSC" | "LSQ" | "LOWSHELF" => FilterType::LSQ,
+                "HS" | "HSC" | "HSQ" | "HIGHSHELF" => FilterType::HSQ,
+                "LP" | "LPQ" | "LOWPASS" => FilterType::LP,
+                "HP" | "HPQ" | "HIGHPASS" => FilterType::HP,
+                _ => continue,
+            };
+
+            let mut freq: Option<f32> = None;
+            let mut gain: f32 = 0.0;
+            let mut q: f32 = 0.71;
+
+            let mut i = 2;
+            while i < tokens.len() {
+                let key = tokens[i].to_ascii_uppercase();
+                if key == "FC" && i + 1 < tokens.len() {
+                    if let Ok(v) = tokens[i + 1].replace(',', ".").parse::<f32>() {
+                        freq = Some(v.clamp(20.0, 20000.0));
+                    }
+                    i += 2;
+                } else if key == "GAIN" && i + 1 < tokens.len() {
+                    if let Ok(v) = tokens[i + 1].replace(',', ".").parse::<f32>() {
+                        gain = v.clamp(gain_min, gain_max);
+                    }
+                    i += 2;
+                } else if key == "Q" && i + 1 < tokens.len() {
+                    if let Ok(v) = tokens[i + 1].replace(',', ".").parse::<f32>() {
+                        q = v.clamp(0.1, 16.0);
+                    }
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+
+            if let Some(f) = freq {
+                if parsed_bands.len() >= max_bands {
+                    truncated = true;
+                    continue;
+                }
+                let idx = parsed_bands.len() as u8;
+                parsed_bands.push(PeqBand {
+                    index: idx,
+                    enabled,
+                    filter_type,
+                    freq: f,
+                    gain: if matches!(filter_type, FilterType::LP | FilterType::HP) {
+                        0.0
+                    } else {
+                        gain
+                    },
+                    q,
+                });
+            }
+        }
+    }
+
+    if parsed_bands.is_empty() {
+        return Err("No valid AutoEQ / Equalizer APO filter lines found".to_string());
+    }
+
+    // Pad remaining hardware slots with flat disabled bands so band count stays exact
+    while parsed_bands.len() < max_bands {
+        let idx = parsed_bands.len();
+        parsed_bands.push(default_peq_band(
+            idx as u8,
+            DEFAULT_BAND_FREQS[idx % DEFAULT_BAND_FREQS.len()],
+        ));
+    }
+
+    Ok(AutoEqImportResult {
+        preamp_db,
+        bands: parsed_bands,
+        truncated,
+    })
+}
+
+pub fn export_autoeq_txt(preamp_db: f32, bands: &[PeqBand]) -> String {
+    let mut lines = Vec::with_capacity(bands.len() + 2);
+    lines.push(format!("Preamp: {:.1} dB", preamp_db));
+    for (i, b) in bands.iter().enumerate() {
+        let state = if b.enabled { "ON" } else { "OFF" };
+        let ftype = match b.filter_type {
+            FilterType::PK => "PK",
+            FilterType::LSQ => "LSC",
+            FilterType::HSQ => "HSC",
+            FilterType::LP => "LPQ",
+            FilterType::HP => "HPQ",
+        };
+        if matches!(b.filter_type, FilterType::LP | FilterType::HP) {
+            lines.push(format!(
+                "Filter {}: {} {} Fc {:.0} Hz Q {:.2}",
+                i + 1,
+                state,
+                ftype,
+                b.freq,
+                b.q
+            ));
+        } else {
+            lines.push(format!(
+                "Filter {}: {} {} Fc {:.0} Hz Gain {:.2} dB Q {:.2}",
+                i + 1,
+                state,
+                ftype,
+                b.freq,
+                b.gain,
+                b.q
+            ));
+        }
+    }
+    lines.join("\n")
+}
+
+#[cfg(windows)]
+mod win_reg {
+    use crate::drivers::win_hid::utf16_z;
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+        HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SAM_FLAGS, REG_SZ,
+    };
+
+    const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    const THEME_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+
+    struct RegKey(HKEY);
+
+    impl RegKey {
+        fn open_hkcu(subkey: &str, access: REG_SAM_FLAGS) -> Result<Self, String> {
+            let wide = utf16_z(subkey);
+            let mut hkey = HKEY::default();
+            unsafe {
+                RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(wide.as_ptr()), 0, access, &mut hkey)
+                    .ok()
+                    .map_err(|e| format!("RegOpenKeyExW({subkey}) failed: {e}"))?;
+            }
+            Ok(Self(hkey))
+        }
+    }
+
+    impl Drop for RegKey {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            }
+        }
+    }
+
+    pub fn is_windows_dark_theme() -> bool {
+        let Ok(key) = RegKey::open_hkcu(THEME_SUBKEY, KEY_READ) else {
+            return true;
+        };
+        let name = utf16_z("AppsUseLightTheme");
+        let mut val: u32 = 0;
+        let mut sz: u32 = std::mem::size_of::<u32>() as u32;
+        let ok = unsafe {
+            RegQueryValueExW(
+                key.0,
+                PCWSTR(name.as_ptr()),
+                None,
+                None,
+                Some(&mut val as *mut u32 as *mut u8),
+                Some(&mut sz),
+            )
+            .is_ok()
+        };
+        if ok { val == 0 } else { true }
+    }
+
+    pub fn is_autostart_enabled() -> bool {
+        let Ok(key) = RegKey::open_hkcu(RUN_SUBKEY, KEY_READ) else {
+            return false;
+        };
+        let name = utf16_z("AudioFlow");
+        unsafe { RegQueryValueExW(key.0, PCWSTR(name.as_ptr()), None, None, None, None).is_ok() }
+    }
+
+    pub fn set_autostart_enabled(enable: bool) -> Result<(), String> {
+        let key = RegKey::open_hkcu(RUN_SUBKEY, KEY_SET_VALUE)?;
+        let name = utf16_z("AudioFlow");
+        unsafe {
+            if enable {
+                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                let wide = utf16_z(&format!("\"{}\" --minimized", exe.display()));
+                let bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
+                RegSetValueExW(key.0, PCWSTR(name.as_ptr()), 0, REG_SZ, Some(bytes))
+                    .ok()
+                    .map_err(|e| format!("RegSetValueExW failed: {e}"))
+            } else {
+                let _ = RegDeleteValueW(key.0, PCWSTR(name.as_ptr()));
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use win_reg::{is_autostart_enabled, is_windows_dark_theme, set_autostart_enabled};
+
+#[cfg(not(windows))]
+pub fn is_windows_dark_theme() -> bool {
+    true
+}
+#[cfg(not(windows))]
+pub fn is_autostart_enabled() -> bool {
+    false
+}
+#[cfg(not(windows))]
+pub fn set_autostart_enabled(_enable: bool) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn autoeq_parse_and_export_roundtrip() {
+        let sample = "\
+# Harman IE 2019 target
+Preamp: -5.4 dB
+Filter 1: ON LSC Fc 105 Hz Gain 4.5 dB Q 0.71
+Filter 2: ON PK Fc 1250 Hz Gain -2.3 dB Q 1.80
+Filter 3: OFF HSC Fc 8000 Hz Gain 1.5 dB Q 0.70
+Filter 4: ON HPQ Fc 25 Hz Q 0.71
+";
+        let res = parse_autoeq_txt(sample, 10, -10.0, 10.0).unwrap();
+        assert!(!res.truncated);
+        assert!((res.preamp_db + 5.4).abs() < 0.01);
+        assert_eq!(res.bands.len(), 10);
+        assert_eq!(res.bands[0].filter_type, FilterType::LSQ);
+        assert_eq!(res.bands[0].freq, 105.0);
+        assert!((res.bands[0].gain - 4.5).abs() < 0.01);
+        assert_eq!(res.bands[1].filter_type, FilterType::PK);
+        assert!(!res.bands[2].enabled);
+        assert_eq!(res.bands[3].filter_type, FilterType::HP);
+
+        let exported = export_autoeq_txt(res.preamp_db, &res.bands[..4]);
+        let reparsed = parse_autoeq_txt(&exported, 4, -10.0, 10.0).unwrap();
+        assert!((reparsed.bands[1].gain + 2.3).abs() < 0.02);
+        assert_eq!(reparsed.bands[0].filter_type, FilterType::LSQ);
+    }
+
+    #[test]
+    fn settings_backwards_compat_and_backup_roundtrip() {
+        // Legacy 6-field settings.json must upgrade cleanly with all new defaults
+        let legacy = r#"{"theme":"dark","language":"zh-CN","closeToTray":true,"autostart":false,"autoApplyOnConnect":true,"autoPreampDefault":false}"#;
+        let upgraded: AppSettings = serde_json::from_str(legacy).unwrap();
+        assert_eq!(upgraded.theme, "dark");
+        assert!(!upgraded.auto_preamp_default);
+        assert!(upgraded.show_system_audio_badge);
+        assert!(!upgraded.hide_non_hardware_devices);
+        assert!(upgraded.remember_window_bounds);
+        assert_eq!(upgraded.safe_volume_limit_percent, 60);
+        assert!(upgraded.peq_live_ram_preview);
+
+        let json = export_backup_json(&upgraded, &[]).unwrap();
+        let restored = parse_backup_json(&json).unwrap();
+        assert_eq!(restored.version, 1);
+        assert_eq!(restored.settings.theme, "dark");
+        assert!(restored.settings.window_bounds.is_none());
+    }
+}

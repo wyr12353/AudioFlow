@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        const saved = localStorage.getItem('audioflow-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.querySelector('meta[name="color-scheme"]').content = saved;
+        }
+      } catch {}
+    </script>
+    <style>
+      :root {
+        color-scheme: light dark;
+        background: #181a1f;
+      }
+      :root:has(> head > meta[name='color-scheme'][content='light']) {
+        background: #eef1f5;
+      }
+      @media (prefers-color-scheme: light) {
+        :root:has(> head > meta[name='color-scheme'][content='light dark']) {
+          background: #eef1f5;
+        }
+      }
+      html, body {
+        margin: 0;
+        background: inherit;
+      }
+    </style>
+    <title>AudioFlow</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

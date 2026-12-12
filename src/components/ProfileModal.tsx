@@ -1,0 +1,233 @@
+import { useEffect, useState } from 'react';
+import { BookmarkPlus, Pencil } from 'lucide-react';
+import { t, type Lang } from '../i18n';
+import { formatAudioFormat } from '../lib/hardware';
+import type { HardwareState, SceneProfile, UnifiedDevice } from '../types';
+import { Modal } from './Modal';
+import { ScrollArea } from './ScrollArea';
+
+interface ProfileModalProps {
+  lang: Lang;
+  open: boolean;
+  device: UnifiedDevice | null;
+  draftHw: HardwareState | null;
+  existingProfiles: SceneProfile[];
+  editingProfile: SceneProfile | null;
+  onClose: () => void;
+  onSave: (opts: {
+    id?: string;
+    name: string;
+    includeFormat: boolean;
+    includeHardware: boolean;
+    autoApplyOnConnect: boolean;
+    refreshSnapshot: boolean;
+  }) => void;
+}
+
+export function ProfileModal({
+  lang,
+  open,
+  device,
+  draftHw,
+  existingProfiles,
+  editingProfile,
+  onClose,
+  onSave,
+}: ProfileModalProps) {
+  const [name, setName] = useState('');
+  const [targetId, setTargetId] = useState<string>('');
+  const [includeFormat, setIncludeFormat] = useState(true);
+  const [includeHardware, setIncludeHardware] = useState(true);
+  const [autoApply, setAutoApply] = useState(false);
+  const [refreshSnapshot, setRefreshSnapshot] = useState(true);
+
+  const hasDraftHw = draftHw !== null;
+
+  useEffect(() => {
+    if (!open) return;
+    if (editingProfile) {
+      setName(editingProfile.name);
+      setTargetId(editingProfile.id);
+      setIncludeFormat(Boolean(editingProfile.audioFormat));
+      setIncludeHardware(Boolean(editingProfile.hardware));
+      setAutoApply(editingProfile.autoApplyOnConnect);
+      setRefreshSnapshot(false);
+    } else {
+      setName('');
+      setTargetId('');
+      setIncludeFormat(true);
+      setIncludeHardware(hasDraftHw);
+      setAutoApply(false);
+      setRefreshSnapshot(true);
+    }
+  }, [open, editingProfile, hasDraftHw]);
+
+  const previewChips: string[] = [];
+  if (includeFormat && device?.currentFormat) {
+    previewChips.push(formatAudioFormat(device.currentFormat));
+  }
+  if (includeHardware && draftHw) {
+    if (draftHw.gainMode) {
+      previewChips.push(draftHw.gainMode === 'High' ? t(lang, 'highGain') : t(lang, 'lowGain'));
+    }
+    if (draftHw.dacWorkMode) {
+      previewChips.push(draftHw.dacWorkMode === 'ClassH' ? 'Class H' : 'Class AB');
+    }
+    if (draftHw.dacFilter) previewChips.push(draftHw.dacFilter);
+    if (draftHw.ledEnabled !== null) {
+      previewChips.push(`LED ${draftHw.ledEnabled ? t(lang, 'ledOn') : t(lang, 'ledOff')}`);
+    }
+    const activeBands = draftHw.bands.filter(
+      (b) => b.enabled && (b.filterType === 'LP' || b.filterType === 'HP' || Math.abs(b.gain) > 0.01),
+    ).length;
+    previewChips.push(draftHw.peqEnabled ? `PEQ (${activeBands} bands)` : 'PEQ Off');
+  }
+
+  return (
+    <Modal
+      lang={lang}
+      open={open}
+      title={editingProfile ? t(lang, 'editProfileTitle') : t(lang, 'saveProfileTitle')}
+      icon={editingProfile ? <Pencil size={15} /> : <BookmarkPlus size={16} />}
+      onClose={onClose}
+    >
+      <form
+        className="dialog-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const trimmed = name.trim();
+          if (!trimmed) return;
+          onSave({
+            id: targetId || undefined,
+            name: trimmed,
+            includeFormat,
+            includeHardware: includeHardware && hasDraftHw,
+            autoApplyOnConnect: autoApply,
+            refreshSnapshot: editingProfile ? refreshSnapshot : true,
+          });
+          onClose();
+        }}
+      >
+        <ScrollArea viewportClassName="dialog-body">
+          {!editingProfile && existingProfiles.length > 0 && (
+            <div className="control-group">
+              <label className="control-label" htmlFor="af-profile-target">
+                {t(lang, 'overwriteExisting')}
+              </label>
+              <select
+                id="af-profile-target"
+                name="profile-target"
+                className="af-select"
+                style={{ width: '100%' }}
+                value={targetId}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setTargetId(id);
+                  const found = existingProfiles.find((p) => p.id === id);
+                  if (found) {
+                    setName(found.name);
+                    setAutoApply(found.autoApplyOnConnect);
+                  }
+                }}
+              >
+                <option value="">{t(lang, 'createNewOption')}</option>
+                {existingProfiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="control-group">
+            <label className="control-label" htmlFor="af-profile-name">
+              {t(lang, 'profileName')}
+            </label>
+            <input
+              id="af-profile-name"
+              name="profile-name"
+              className="text-input"
+              type="text"
+              autoFocus
+              required
+              placeholder={t(lang, 'profileNamePlaceholder')}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </div>
+
+          {editingProfile && (
+            <label className="check-row">
+              <input
+                type="checkbox"
+                className="af-checkbox"
+                checked={refreshSnapshot}
+                onChange={(e) => setRefreshSnapshot(e.target.checked)}
+              />
+              <span>{t(lang, 'refreshSnapshot')}</span>
+            </label>
+          )}
+
+          {(!editingProfile || refreshSnapshot) && (
+            <>
+              <label className="check-row">
+                <input
+                  type="checkbox"
+                  className="af-checkbox"
+                  checked={includeFormat}
+                  onChange={(e) => setIncludeFormat(e.target.checked)}
+                />
+                <span>{t(lang, 'includeFormat')}</span>
+              </label>
+
+              {hasDraftHw && (
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    className="af-checkbox"
+                    checked={includeHardware}
+                    onChange={(e) => setIncludeHardware(e.target.checked)}
+                  />
+                  <span>{t(lang, 'includeHardware')}</span>
+                </label>
+              )}
+
+              {previewChips.length > 0 && (
+                <div className="profile-preview-box">
+                  <div className="control-label">{t(lang, 'profilePreviewLabel')}</div>
+                  <div className="profile-preview-chips">
+                    {previewChips.map((c) => (
+                      <span key={c} className="badge badge-hw mono">
+                        {c}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          <label className="check-row">
+            <input
+              type="checkbox"
+              className="af-checkbox"
+              checked={autoApply}
+              onChange={(e) => setAutoApply(e.target.checked)}
+            />
+            <span>{t(lang, 'bindAutoApply')}</span>
+          </label>
+        </ScrollArea>
+
+        <div className="dialog-footer">
+          <button type="button" className="btn" onClick={onClose}>
+            {t(lang, 'cancel')}
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={!name.trim()}>
+            {t(lang, 'save')}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

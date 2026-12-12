@@ -1,0 +1,73 @@
+:root {
+  color-scheme: light dark;
+
+  &:has(> head > meta[name='color-scheme'][content='dark']) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name='color-scheme'][content='light']) {
+    color-scheme: light;
+  }
+
+  /* Reference-matched Carbon Dark & Crisp Light Palette */
+  --bg-chrome: light-dark(#eef1f5, #181a1f);
+  --bg-canvas: light-dark(#f6f8fb, #121417);
+  --bg-surface: light-dark(#ffffff, #1e2127);
+  --bg-surface-hover: light-dark(#f3f5f9, #252931);
+  --bg-elevated: light-dark(#edf0f5, #272b33);
+  --bg-elevated-hover: light-dark(#e3e7ef, #303540);
+  --bg-active-rail: light-dark(rgba(51, 125, 246, 0.14), rgba(255, 255, 255, 0.08));
+
+  /* Soft subtle borders (no harsh lines) */
+  --border-subtle: light-dark(rgba(15, 23, 42, 0.08), rgba(255, 255, 255, 0.065));
+  --border-strong: light-dark(rgba(15, 23, 42, 0.16), rgba(255, 255, 255, 0.13));
+
+  /* Typography hierarchy */
+  --text-primary: light-dark(#111827, #f2f4f8);
+  --text-secondary: light-dark(#4b5563, #9aa2b1);
+  --text-muted: light-dark(#6b7280, #6f7787);
+
+  /* Reference Vivid Azure Blue Accent (#337DF6 / #3B82F6) */
+  --accent: light-dark(#2563eb, #3b82f6);
+  --accent-hover: light-dark(#1d4ed8, #4f90ff);
+  --accent-soft: light-dark(rgba(37, 99, 235, 0.11), rgba(59, 130, 246, 0.18));
+  --accent-fill: light-dark(rgba(37, 99, 235, 0.13), rgba(59, 130, 246, 0.18));
+  --accent-glow: light-dark(0 2px 10px rgba(37, 99, 235, 0.24), 0 4px 16px rgba(59, 130, 246, 0.3));
+  --accent-contrast: #ffffff;
+
+  /* Semantic accents */
+  --ok: light-dark(#16a34a, #4ade80);
+  --ok-soft: light-dark(rgba(22, 163, 74, 0.12), rgba(74, 222, 128, 0.15));
+  --warn: light-dark(#d97706, #fbbf24);
+  --warn-soft: light-dark(rgba(217, 119, 6, 0.12), rgba(251, 191, 36, 0.15));
+  --danger: light-dark(#dc2626, #f87171);
+  --danger-soft: light-dark(rgba(220, 38, 38, 0.12), rgba(248, 113, 113, 0.16));
+
+  /* Custom scrollbar thumb (>= 3:1 contrast) */
+  --scrollbar-thumb: light-dark(rgba(100, 116, 139, 0.45), rgba(154, 162, 177, 0.36));
+  --scrollbar-thumb-hover: light-dark(rgba(71, 85, 105, 0.7), rgba(186, 195, 212, 0.62));
+
+  /* Reusable SVG checkmark mask */
+  --icon-check: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'><polyline points='20 6 9 17 4 12'/></svg>");
+
+  /* Typography */
+  --font-sans: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'SF Mono', Consolas, monospace;
+
+  /* Unified Rounded Radius Scale */
+  --radius-card: 18px;
+  --radius-panel: 12px;
+  --radius-control: 10px;
+  --radius-pill: 9999px;
+
+  /* Unified Motion Tokens */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.35, 0.64, 1);
+  --dur-fast: 150ms;
+  --dur-base: 220ms;
+  --dur-slow: 280ms;
+
+  /* Soft Shadows */
+  --shadow-card: light-dark(0 1px 3px rgba(15, 23, 42, 0.05), 0 2px 8px rgba(0, 0, 0, 0.22));
+  --shadow-popover: light-dark(0 12px 32px rgba(15, 23, 42, 0.14), 0 14px 36px rgba(0, 0, 0, 0.55));
+  --shadow-dialog: light-dark(0 24px 56px rgba(15, 23, 42, 0.18), 0 28px 68px rgba(0, 0, 0, 0.65));
+}

@@ -1,0 +1,151 @@
+export type FilterType = 'PK' | 'LSQ' | 'HSQ' | 'LP' | 'HP';
+export type DacFilter = 'FastLL' | 'FastPC' | 'SlowLL' | 'SlowPC' | 'NonOS';
+export type GainMode = 'Low' | 'High';
+export type DacWorkMode = 'ClassAB' | 'ClassH';
+
+export interface PeqBand {
+  index: number;
+  enabled: boolean;
+  filterType: FilterType;
+  freq: number;
+  gain: number;
+  q: number;
+}
+
+export interface AudioFormat {
+  channels: number;
+  bitDepth: number;
+  sampleRate: number;
+}
+
+export interface DriverCapabilities {
+  driverId: string;
+  driverName: string;
+  schemeLabel: string | null;
+  peqBands: number;
+  peqGainMin: number;
+  peqGainMax: number;
+  filterTypes: FilterType[];
+  supportsRamPreview: boolean;
+  hasPeqToggle: boolean;
+  hasGlobalGain: boolean;
+  hasGainMode: boolean;
+  hasDacFilter: boolean;
+  hasDacWorkMode: boolean;
+  hasDacBalance: boolean;
+  hasMicGain: boolean;
+  hasLedSwitch: boolean;
+}
+
+export interface HardwareState {
+  firmwareVersion: string | null;
+  peqSlot: number;
+  peqEnabled: boolean;
+  globalGainDb: number;
+  bands: PeqBand[];
+  gainMode: GainMode | null;
+  dacFilter: DacFilter | null;
+  dacWorkMode: DacWorkMode | null;
+  dacBalance: number | null;
+  micGainDb: number | null;
+  ledEnabled: boolean | null;
+}
+
+export interface UnifiedDevice {
+  deviceKey: string;
+  endpointId: string;
+  name: string;
+  isDefault: boolean;
+  volume: number;
+  muted: boolean;
+  currentFormat: AudioFormat | null;
+  supportedFormats: AudioFormat[];
+  vid: number | null;
+  pid: number | null;
+  manufacturer: string | null;
+  product: string | null;
+  serial: string | null;
+  hidPath: string | null;
+  capabilities: DriverCapabilities | null;
+  hardware: HardwareState | null;
+}
+
+export interface HardwareSnapshot {
+  peqEnabled: boolean;
+  globalGainDb: number;
+  bands: PeqBand[];
+  gainMode: GainMode | null;
+  dacFilter: DacFilter | null;
+  dacWorkMode: DacWorkMode | null;
+  dacBalance: number | null;
+  micGainDb: number | null;
+  ledEnabled: boolean | null;
+}
+
+export interface SceneProfile {
+  id: string;
+  name: string;
+  deviceKey: string | null;
+  autoApplyOnConnect: boolean;
+  audioFormat: AudioFormat | null;
+  hardware: HardwareSnapshot | null;
+}
+
+export interface WindowBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  maximized: boolean;
+}
+
+export interface AppSettings {
+  theme: 'system' | 'light' | 'dark';
+  language: 'zh-CN' | 'en-US';
+  showSystemAudioBadge: boolean;
+  hideNonHardwareDevices: boolean;
+  rememberWindowBounds: boolean;
+  windowBounds?: WindowBounds | null;
+  startAlwaysOnTop: boolean;
+  closeToTray: boolean;
+  autostart: boolean;
+  startToTray: boolean;
+  trayShowProfiles: boolean;
+  trayShowGain: boolean;
+  trayShowLed: boolean;
+  trayShowFormats: boolean;
+  autoApplyOnConnect: boolean;
+  autoSwitchDefaultOnDacConnect: boolean;
+  autoPreampDefault: boolean;
+  safeVolumeLimitEnabled: boolean;
+  safeVolumeLimitPercent: number;
+  peqLiveRamPreview: boolean;
+}
+
+export interface ConfigBackup {
+  version: number;
+  settings: AppSettings;
+  profiles: SceneProfile[];
+}
+
+export interface DriverBrandInfo {
+  id: string;
+  name: string;
+  brandsZh: string;
+  brandsEn: string;
+  protocol: string;
+}
+
+export interface AppDiagnostics {
+  appVersion: string;
+  dataDir: string;
+  singleInstanceActive: boolean;
+  supportedDrivers: DriverBrandInfo[];
+  devices: UnifiedDevice[];
+}
+
+export interface AutoEqImportResult {
+  preampDb: number;
+  bands: PeqBand[];
+  truncated: boolean;
+}

@@ -1,0 +1,670 @@
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::drivers::{compute_biquad_q30, encode_biquad_q30_le, DacDriver, HidDeviceInfo};
+use crate::model::{
+    default_peq_band, DacFilter, DacWorkMode, DriverCapabilities, FilterType, GainMode,
+    HardwareState, PeqBand, DEFAULT_BAND_FREQS,
+};
+use crate::state::lock_unpoison;
+
+// Sub-protocol A: Moondrop HID 0x4B (FreeDSP Pro, FreeDSP Mini, DAWN PRO2, MOONRIVER 3, Rays, Marigold, Echo A, DHA15)
+const MD_REPORT_ID: u8 = 0x4B;
+const MD_WRITE: u8 = 0x01;
+const MD_READ: u8 = 0x80;
+const MD_CMD_SAVE_FLASH: u8 = 0x01;
+const MD_CMD_DAC_OFFSET: u8 = 0x03;
+const MD_CMD_UPDATE_EQ: u8 = 0x09;
+const MD_CMD_APPLY_BAND: u8 = 0x0A;
+const MD_CMD_VERSION: u8 = 0x0C;
+const MD_CMD_DAC_FILTER: u8 = 0x11;
+const MD_CMD_BALANCE: u8 = 0x16;
+const MD_CMD_LED_SWITCH: u8 = 0x18;
+const MD_CMD_GAIN: u8 = 0x19;
+const MD_CMD_DAC_MODE: u8 = 0x1D;
+const MD_CMD_PRE_GAIN: u8 = 0x23;
+
+// Sub-protocol B: Conexant Freeman DSP HID 0x01 (Moondrop FreeDSP, Moondrop ECHO-B)
+const CX_REPORT_ID: u8 = 0x01;
+const CX_MAGIC: u32 = 0x00B3_07B0;
+const CX_PKT_SAVE: u32 = 220;
+const CX_PKT_MODE: u32 = 90;
+const CX_SAMPLE_RATES: &[(u32, f64)] = &[
+    (0x04, 44_100.0),
+    (0x05, 48_000.0),
+    (0x06, 96_000.0),
+    (0x07, 192_000.0),
+];
+const CX_FIXED_FREQS: [f32; 9] = [31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MoondropVariant {
+    Hid4b {
+        gain_max: i8,
+        supports_shelves: bool,
+        device_handles_pregain: bool,
+    },
+    Conexant,
+}
+
+fn match_moondrop_variant(product: Option<&str>, hid: &HidDeviceInfo) -> Option<MoondropVariant> {
+    let raw = product?.trim();
+    let upper = raw.to_ascii_uppercase();
+
+    // Conexant Freeman DSP models (exact product names from devicePEQ usbDeviceConfig.js)
+    if upper == "FREEDSP" || upper == "ECHO-B" {
+        if hid.output_report_ids.contains(&CX_REPORT_ID) || hid.output_report_len >= 61 {
+            return Some(MoondropVariant::Conexant);
+        }
+        return None;
+    }
+
+    // Moondrop HID 0x4B models (distinct from WalkPlay SchemeNo15 DAWN PRO 2 which has a space before '2')
+    let is_4b = hid.input_report_ids.contains(&MD_REPORT_ID)
+        && hid.output_report_ids.contains(&MD_REPORT_ID);
+    if !is_4b {
+        return None;
+    }
+
+    if upper.contains("FREEDSP PRO") || upper.contains("MOONRIVER 3") {
+        Some(MoondropVariant::Hid4b {
+            gain_max: 12,
+            supports_shelves: true,
+            device_handles_pregain: true,
+        })
+    } else if upper == "RAYS" || upper == "AG RAYS" {
+        Some(MoondropVariant::Hid4b {
+            gain_max: 12,
+            supports_shelves: false,
+            device_handles_pregain: true,
+        })
+    } else if upper.contains("MARIGOLD") {
+        Some(MoondropVariant::Hid4b {
+            gain_max: 6,
+            supports_shelves: false,
+            device_handles_pregain: false,
+        })
+    } else if upper == "ECHO A" {
+        Some(MoondropVariant::Hid4b {
+            gain_max: 12,
+            supports_shelves: false,
+            device_handles_pregain: false,
+        })
+    } else if upper.contains("FREEDSP MINI")
+        || upper == "DAWN PRO2"
+        || upper == "DHA15"
+        || upper == "DECO AUDIO SYSTEM"
+        || upper == "INN DECO75-DH AUDIO"
+        || upper == "DDHIFI DSP IEM - MEMORY"
+    {
+        Some(MoondropVariant::Hid4b {
+            gain_max: 12,
+            supports_shelves: true,
+            device_handles_pregain: false,
+        })
+    } else {
+        None
+    }
+}
+
+pub struct MoondropDriver {
+    variants: Mutex<HashMap<String, MoondropVariant>>,
+}
+
+impl MoondropDriver {
+    pub fn new() -> Self {
+        Self {
+            variants: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn variant_for(&self, path: &str) -> MoondropVariant {
+        lock_unpoison(&self.variants)
+            .get(&path.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(MoondropVariant::Hid4b {
+                gain_max: 12,
+                supports_shelves: true,
+                device_handles_pregain: false,
+            })
+    }
+
+    #[cfg(windows)]
+    fn query_4b(
+        ch: &crate::drivers::win_hid::HidChannel,
+        payload: &[u8],
+        expect_cmd: u8,
+        timeout_ms: u64,
+    ) -> Result<[u8; 64], String> {
+        let mut tx = [0u8; 64];
+        tx[0] = MD_REPORT_ID;
+        let n = payload.len().min(63);
+        tx[1..1 + n].copy_from_slice(&payload[..n]);
+        ch.write_report(&tx, 600)?;
+
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        while Instant::now() < deadline {
+            let rem = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .max(1) as u32;
+            let mut rx = [0u8; 64];
+            let got = ch.read_report(&mut rx, rem)?;
+            if got > 3 && rx[0] == MD_REPORT_ID && rx[1] == MD_READ && rx[2] == expect_cmd {
+                return Ok(rx);
+            }
+        }
+        Err(format!("Timeout waiting for Moondrop CMD 0x{expect_cmd:02X}"))
+    }
+}
+
+impl DacDriver for MoondropDriver {
+    fn id(&self) -> &'static str {
+        "moondrop"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Moondrop"
+    }
+
+    fn probe(&self, hid: &HidDeviceInfo) -> Option<DriverCapabilities> {
+        let variant = match_moondrop_variant(hid.product.as_deref(), hid)?;
+        lock_unpoison(&self.variants).insert(hid.path.to_ascii_lowercase(), variant);
+
+        match variant {
+            MoondropVariant::Hid4b {
+                gain_max,
+                supports_shelves,
+                device_handles_pregain,
+            } => Some(DriverCapabilities {
+                driver_id: self.id().to_string(),
+                driver_name: self.display_name().to_string(),
+                scheme_label: Some("Moondrop HID".to_string()),
+                peq_bands: 8,
+                peq_gain_min: -(gain_max as f32),
+                peq_gain_max: gain_max as f32,
+                filter_types: if supports_shelves {
+                    vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ]
+                } else {
+                    vec![FilterType::PK]
+                },
+                supports_ram_preview: true,
+                has_peq_toggle: false,
+                has_global_gain: !device_handles_pregain,
+                has_gain_mode: true,
+                has_dac_filter: true,
+                has_dac_work_mode: true,
+                has_dac_balance: true,
+                has_mic_gain: false,
+                has_led_switch: true,
+            }),
+            MoondropVariant::Conexant => Some(DriverCapabilities {
+                driver_id: self.id().to_string(),
+                driver_name: self.display_name().to_string(),
+                scheme_label: Some("Moondrop Conexant DSP".to_string()),
+                peq_bands: 9,
+                peq_gain_min: -12.0,
+                peq_gain_max: 12.0,
+                filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
+                supports_ram_preview: false,
+                has_peq_toggle: true,
+                has_global_gain: false,
+                has_gain_mode: false,
+                has_dac_filter: false,
+                has_dac_work_mode: false,
+                has_dac_balance: false,
+                has_mic_gain: false,
+                has_led_switch: false,
+            }),
+        }
+    }
+
+    #[cfg(windows)]
+    fn read_state(&self, path: &str, caps: &DriverCapabilities) -> Result<HardwareState, String> {
+        match self.variant_for(path) {
+            MoondropVariant::Conexant => {
+                // Conexant Freeman DSP is write-only; return clean flat 9-band baseline
+                let bands = CX_FIXED_FREQS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &f)| PeqBand {
+                        index: i as u8,
+                        enabled: true,
+                        filter_type: FilterType::PK,
+                        freq: f,
+                        gain: 0.0,
+                        q: 1.0,
+                    })
+                    .collect();
+                Ok(HardwareState {
+                    firmware_version: None,
+                    peq_slot: 0,
+                    peq_enabled: true,
+                    global_gain_db: 0.0,
+                    bands,
+                    gain_mode: None,
+                    dac_filter: None,
+                    dac_work_mode: None,
+                    dac_balance: None,
+                    mic_gain_db: None,
+                    led_enabled: None,
+                })
+            }
+            MoondropVariant::Hid4b { .. } => {
+                let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+
+                let firmware_version = Self::query_4b(&ch, &[MD_READ, MD_CMD_VERSION], MD_CMD_VERSION, 450)
+                    .ok()
+                    .map(|rx| format!("{}.{}.{}", rx[4], rx[5], rx[6]));
+
+                let global_gain_db = Self::query_4b(&ch, &[MD_READ, MD_CMD_DAC_OFFSET], MD_CMD_DAC_OFFSET, 400)
+                    .ok()
+                    .map(|rx| {
+                        let raw = i16::from_le_bytes([rx[4], rx[5]]);
+                        ((raw as f32 / 256.0) * 10.0).round() / 10.0
+                    })
+                    .unwrap_or(0.0);
+
+                let gain_mode = Self::query_4b(&ch, &[MD_READ, MD_CMD_GAIN, 0], MD_CMD_GAIN, 350)
+                    .ok()
+                    .map(|rx| if rx[4] == 1 { GainMode::High } else { GainMode::Low });
+
+                let dac_work_mode =
+                    Self::query_4b(&ch, &[MD_READ, MD_CMD_DAC_MODE, 0], MD_CMD_DAC_MODE, 350)
+                        .ok()
+                        .map(|rx| {
+                            if rx[4] == 1 {
+                                DacWorkMode::ClassH
+                            } else {
+                                DacWorkMode::ClassAB
+                            }
+                        });
+
+                let dac_filter =
+                    Self::query_4b(&ch, &[MD_READ, MD_CMD_DAC_FILTER, 0], MD_CMD_DAC_FILTER, 350)
+                        .ok()
+                        .and_then(|rx| crate::drivers::walkplay::decode_dac_filter(rx[4]));
+
+                let dac_balance = {
+                    let c0 = Self::query_4b(&ch, &[MD_READ, MD_CMD_BALANCE, 0, 0], MD_CMD_BALANCE, 350).ok();
+                    let c1 = Self::query_4b(&ch, &[MD_READ, MD_CMD_BALANCE, 0, 1], MD_CMD_BALANCE, 350).ok();
+                    match (c0, c1) {
+                        (Some(r0), Some(r1)) => Some((r0[6] as i16 - r1[6] as i16).clamp(-127, 127) as i8),
+                        _ => None,
+                    }
+                };
+
+                let led_enabled =
+                    Self::query_4b(&ch, &[MD_READ, MD_CMD_LED_SWITCH, 0], MD_CMD_LED_SWITCH, 220)
+                        .ok()
+                        .map(|rx| rx[4] != 0);
+
+                let mut bands = Vec::with_capacity(caps.peq_bands as usize);
+                for i in 0..caps.peq_bands {
+                    let fallback = DEFAULT_BAND_FREQS[i as usize % DEFAULT_BAND_FREQS.len()];
+                    match Self::query_4b(
+                        &ch,
+                        &[MD_READ, MD_CMD_UPDATE_EQ, 0x18, 0x00, i, 0x00],
+                        MD_CMD_UPDATE_EQ,
+                        450,
+                    ) {
+                        Ok(rx) => bands.push(parse_moondrop_band(i, &rx, fallback)),
+                        Err(_) => bands.push(default_peq_band(i, fallback)),
+                    }
+                }
+
+                Ok(HardwareState {
+                    firmware_version,
+                    peq_slot: 7,
+                    peq_enabled: true,
+                    global_gain_db,
+                    bands,
+                    gain_mode,
+                    dac_filter,
+                    dac_work_mode,
+                    dac_balance,
+                    mic_gain_db: None,
+                    led_enabled,
+                })
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn read_state(&self, _path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
+        Err("Moondrop HID requires Windows".to_string())
+    }
+
+    fn apply_peq_ram(
+        &self,
+        path: &str,
+        _slot: u8,
+        global_gain_db: f32,
+        bands: &[PeqBand],
+    ) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            match self.variant_for(path) {
+                MoondropVariant::Conexant => {
+                    let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+                    for (i, band) in bands.iter().take(CX_FIXED_FREQS.len()).enumerate() {
+                        let band_num = (i + 1) as u32;
+                        let eff_gain = if band.enabled { band.gain } else { 0.0 };
+                        let cfg = build_conexant_config_packet(band_num, band, eff_gain);
+                        ch.send_output_payload(CX_REPORT_ID, &cfg, 600)?;
+                        thread::sleep(Duration::from_millis(15));
+
+                        for &(sr_idx, sr_hz) in CX_SAMPLE_RATES {
+                            let bq = build_conexant_biquad_packet(
+                                sr_idx,
+                                band_num,
+                                band,
+                                eff_gain,
+                                sr_hz,
+                            );
+                            ch.send_output_payload(CX_REPORT_ID, &bq, 600)?;
+                            thread::sleep(Duration::from_millis(15));
+                        }
+                    }
+                    Ok(())
+                }
+                MoondropVariant::Hid4b {
+                    device_handles_pregain,
+                    ..
+                } => {
+                    let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+                    for (i, band) in bands.iter().take(8).enumerate() {
+                        let pkt = build_moondrop_band_packet(i as u8, band);
+                        ch.send_output_payload(MD_REPORT_ID, &pkt, 600)?;
+                        thread::sleep(Duration::from_millis(12));
+                        let apply = [MD_WRITE, MD_CMD_APPLY_BAND, i as u8, 0, 255, 255, 255];
+                        ch.send_output_payload(MD_REPORT_ID, &apply, 600)?;
+                        thread::sleep(Duration::from_millis(12));
+                    }
+                    if !device_handles_pregain && global_gain_db.abs() > 0.01 {
+                        let raw = (global_gain_db.clamp(-12.0, 12.0) * 256.0).round() as i16;
+                        let [lo, hi] = raw.to_le_bytes();
+                        ch.send_output_payload(
+                            MD_REPORT_ID,
+                            &[MD_WRITE, MD_CMD_PRE_GAIN, 0, lo, hi],
+                            600,
+                        )?;
+                    }
+                    Ok(())
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, global_gain_db, bands);
+            Err("Moondrop HID requires Windows".to_string())
+        }
+    }
+
+    fn commit_peq_flash(&self, path: &str, _slot: u8, _enabled: bool) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+            match self.variant_for(path) {
+                MoondropVariant::Conexant => {
+                    let mode_pkt = pack_conexant_packet(CX_PKT_MODE, &[90, 0]);
+                    ch.send_output_payload(CX_REPORT_ID, &mode_pkt, 600)
+                }
+                MoondropVariant::Hid4b { .. } => {
+                    ch.send_output_payload(MD_REPORT_ID, &[MD_WRITE, MD_CMD_SAVE_FLASH], 600)
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = path;
+            Err("Moondrop HID requires Windows".to_string())
+        }
+    }
+
+    fn set_peq_enabled(&self, path: &str, _slot: u8, enabled: bool) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            if let MoondropVariant::Conexant = self.variant_for(path) {
+                if !enabled {
+                    let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+                    let mode_pkt = pack_conexant_packet(CX_PKT_MODE, &[90, 0]);
+                    return ch.send_output_payload(CX_REPORT_ID, &mode_pkt, 600);
+                }
+            }
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, enabled);
+            Ok(())
+        }
+    }
+
+    fn set_gain_mode(&self, path: &str, high_gain: bool) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+            ch.send_output_payload(
+                MD_REPORT_ID,
+                &[MD_WRITE, MD_CMD_GAIN, 1, if high_gain { 1 } else { 0 }],
+                600,
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, high_gain);
+            Err("Moondrop HID requires Windows".to_string())
+        }
+    }
+
+    fn set_dac_filter(&self, path: &str, filter: DacFilter) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+            let code = crate::drivers::walkplay::encode_dac_filter(filter);
+            ch.send_output_payload(MD_REPORT_ID, &[MD_WRITE, MD_CMD_DAC_FILTER, 1, code], 600)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, filter);
+            Err("Moondrop HID requires Windows".to_string())
+        }
+    }
+
+    fn set_dac_work_mode(&self, path: &str, mode: DacWorkMode) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+            let code = match mode {
+                DacWorkMode::ClassAB => 0u8,
+                DacWorkMode::ClassH => 1u8,
+            };
+            ch.send_output_payload(MD_REPORT_ID, &[MD_WRITE, MD_CMD_DAC_MODE, 1, code], 600)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, mode);
+            Err("Moondrop HID requires Windows".to_string())
+        }
+    }
+
+    fn set_dac_balance(&self, path: &str, balance: i8) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+            let (att_l, att_r) = if balance < 0 {
+                (0u8, balance.unsigned_abs().min(127))
+            } else {
+                ((balance as u8).min(127), 0u8)
+            };
+            ch.send_output_payload(MD_REPORT_ID, &[MD_WRITE, MD_CMD_BALANCE, 0, 0, 0, att_l, 0], 600)?;
+            thread::sleep(Duration::from_millis(12));
+            ch.send_output_payload(MD_REPORT_ID, &[MD_WRITE, MD_CMD_BALANCE, 0, 1, 0, att_r, 0], 600)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, balance);
+            Err("Moondrop HID requires Windows".to_string())
+        }
+    }
+
+    fn set_led_enabled(&self, path: &str, enabled: bool) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+            ch.send_output_payload(
+                MD_REPORT_ID,
+                &[MD_WRITE, MD_CMD_LED_SWITCH, 1, if enabled { 1 } else { 0 }],
+                600,
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, enabled);
+            Err("Moondrop HID requires Windows".to_string())
+        }
+    }
+}
+
+pub fn build_moondrop_band_packet(index: u8, band: &PeqBand) -> [u8; 63] {
+    let mut pkt = [0u8; 63];
+    pkt[0] = MD_WRITE;
+    pkt[1] = MD_CMD_UPDATE_EQ;
+    pkt[2] = 0x18;
+    pkt[4] = index;
+
+    let freq = band.freq.round().clamp(20.0, 20000.0);
+    let q = band.q.clamp(0.1, 16.0);
+    let gain = if band.enabled { band.gain.clamp(-12.0, 12.0) } else { 0.0 };
+    let biquad = encode_biquad_q30_le(compute_biquad_q30(
+        freq as f64,
+        gain as f64,
+        q as f64,
+        band.filter_type,
+        96_000.0,
+    ));
+    pkt[7..27].copy_from_slice(&biquad);
+    pkt[27..29].copy_from_slice(&(freq as u16).to_le_bytes());
+    pkt[29..31].copy_from_slice(&((q * 256.0).round() as u16).to_le_bytes());
+    pkt[31..33].copy_from_slice(&((gain * 256.0).round() as i16).to_le_bytes());
+    pkt[33] = match band.filter_type {
+        FilterType::LSQ => 1,
+        FilterType::HSQ => 3,
+        _ => 2,
+    };
+    pkt[35] = 7; // fixed Moondrop peqIndex
+    pkt
+}
+
+pub fn parse_moondrop_band(index: u8, rx: &[u8; 64], fallback_freq: f32) -> PeqBand {
+    // rx[0] = report_id 0x4B; offsets +1 vs WebHID stripped view
+    let freq = u16::from_le_bytes([rx[28], rx[29]]) as f32;
+    let q_raw = i16::from_le_bytes([rx[30], rx[31]]);
+    let gain_raw = i16::from_le_bytes([rx[32], rx[33]]);
+    let filter_type = match rx[34] {
+        1 => FilterType::LSQ,
+        3 => FilterType::HSQ,
+        _ => FilterType::PK,
+    };
+    if freq <= 10.0 || freq >= 24000.0 || q_raw <= 0 {
+        return default_peq_band(index, fallback_freq);
+    }
+    PeqBand {
+        index,
+        enabled: true,
+        filter_type,
+        freq: freq.clamp(20.0, 20000.0),
+        gain: (((gain_raw as f32 / 256.0) * 100.0).round() / 100.0).clamp(-12.0, 12.0),
+        q: (((q_raw as f32 / 256.0) * 100.0).round() / 100.0).clamp(0.1, 16.0),
+    }
+}
+
+pub fn pack_conexant_packet(packet_id: u32, words: &[u32]) -> [u8; 61] {
+    let mut pkt = [0u8; 61];
+    pkt[0] = 1;
+    pkt[1] = 1;
+    pkt[2] = 0;
+    let packed = (words.len() as u32) | ((packet_id & 0xFFF) << 16);
+    pkt[3..7].copy_from_slice(&packed.to_le_bytes());
+    pkt[7..11].copy_from_slice(&CX_MAGIC.to_le_bytes());
+    for (i, &w) in words.iter().enumerate() {
+        let off = 11 + i * 4;
+        if off + 4 <= pkt.len() {
+            pkt[off..off + 4].copy_from_slice(&w.to_le_bytes());
+        }
+    }
+    pkt
+}
+
+fn build_conexant_config_packet(band_num: u32, band: &PeqBand, eff_gain: f32) -> [u8; 61] {
+    let ftype = match band.filter_type {
+        FilterType::LSQ => 1u32,
+        FilterType::HSQ => 2u32,
+        _ => 0u32,
+    };
+    pack_conexant_packet(
+        CX_PKT_SAVE,
+        &[
+            0,
+            band_num,
+            band.freq.round().clamp(20.0, 20000.0) as u32,
+            (band.q.clamp(0.1, 16.0) * 256.0).round() as u32,
+            ftype,
+            ((eff_gain.clamp(-12.0, 12.0) * 256.0).round() as i32) as u32,
+        ],
+    )
+}
+
+fn build_conexant_biquad_packet(
+    sr_idx: u32,
+    band_num: u32,
+    band: &PeqBand,
+    eff_gain: f32,
+    sample_rate: f64,
+) -> [u8; 61] {
+    let c = compute_biquad_q30(
+        band.freq as f64,
+        eff_gain as f64,
+        band.q as f64,
+        band.filter_type,
+        sample_rate,
+    );
+    pack_conexant_packet(
+        CX_PKT_SAVE,
+        &[sr_idx, band_num, 3, c[0] as u32, c[1] as u32, c[2] as u32, c[3] as u32, c[4] as u32],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moondrop_and_conexant_packet_layout() {
+        let band = PeqBand {
+            index: 0,
+            enabled: true,
+            filter_type: FilterType::HSQ,
+            freq: 8000.0,
+            gain: -2.5,
+            q: 0.71,
+        };
+        let pkt = build_moondrop_band_packet(0, &band);
+        assert_eq!(pkt[33], 3);
+        assert_eq!(pkt[35], 7);
+        let mut rx = [0u8; 64];
+        rx[0] = MD_REPORT_ID;
+        rx[1..64].copy_from_slice(&pkt);
+        let parsed = parse_moondrop_band(0, &rx, 1000.0);
+        assert_eq!(parsed.filter_type, FilterType::HSQ);
+        assert_eq!(parsed.freq, 8000.0);
+        assert!((parsed.gain + 2.5).abs() < 0.02);
+
+        let cx = pack_conexant_packet(CX_PKT_MODE, &[90, 0]);
+        assert_eq!(&cx[0..3], &[1, 1, 0]);
+        assert_eq!(u32::from_le_bytes([cx[7], cx[8], cx[9], cx[10]]), CX_MAGIC);
+    }
+}

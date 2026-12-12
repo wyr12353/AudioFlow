@@ -1,0 +1,427 @@
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::drivers::{DacDriver, HidDeviceInfo};
+use crate::model::{
+    default_peq_band, DriverCapabilities, FilterType, HardwareState, PeqBand, DEFAULT_BAND_FREQS,
+};
+use crate::state::lock_unpoison;
+
+/// KT Micro (KT02H20) USB HID driver.
+/// Covers: Moondrop Chu II DSP / CDSP, Tanchjim ONE DSP / Bunny DSP / Fission DSP,
+/// Kiwi Ears Allegro Mini / Allegro PRO / Chorus / S-Link, JCally JM12 (KT02H20 HIFI Audio).
+const KTMICRO_VID: u16 = 0x31B2;
+const REPORT_ID: u8 = 0x4B;
+
+const CMD_READ: u8 = 0x52;
+const CMD_WRITE: u8 = 0x57;
+const CMD_COMMIT: u8 = 0x53;
+
+const REG_EQ_SLOT: u8 = 0x24;
+const REG_PREGAIN: u8 = 0x66;
+const SLOT_ENABLED: u8 = 0x03;
+const SLOT_DISABLED: u8 = 0x02;
+
+#[derive(Debug, Clone, Copy)]
+struct KtBandRegs {
+    gain_freq: u8,
+    q_type: u8,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct KtModelSpec {
+    band_regs: [KtBandRegs; 5],
+    compensate_2x: bool,
+    supports_shelves: bool,
+    /// Only write reg 0x66 when explicitly supported — avoids volume lockouts on devices like Kiwi Ears Allegro Mini.
+    write_pregain: bool,
+}
+
+const REGS_CONSECUTIVE_26: [KtBandRegs; 5] = [
+    KtBandRegs { gain_freq: 0x26, q_type: 0x27 },
+    KtBandRegs { gain_freq: 0x28, q_type: 0x29 },
+    KtBandRegs { gain_freq: 0x2A, q_type: 0x2B },
+    KtBandRegs { gain_freq: 0x2C, q_type: 0x2D },
+    KtBandRegs { gain_freq: 0x2E, q_type: 0x2F },
+];
+
+// Kiwi Ears Chorus (0x1132, 0x3006): Band4 Q lives at 0x3F (0x3E is a phantom register)
+const REGS_KT_1132L: [KtBandRegs; 5] = [
+    KtBandRegs { gain_freq: 0x35, q_type: 0x36 },
+    KtBandRegs { gain_freq: 0x37, q_type: 0x38 },
+    KtBandRegs { gain_freq: 0x39, q_type: 0x3A },
+    KtBandRegs { gain_freq: 0x3B, q_type: 0x3C },
+    KtBandRegs { gain_freq: 0x3D, q_type: 0x3F },
+];
+
+// Kiwi Ears S-Link (0x3016): physical registers stored out of band order
+const REGS_KT_3016L: [KtBandRegs; 5] = [
+    KtBandRegs { gain_freq: 0x37, q_type: 0x38 },
+    KtBandRegs { gain_freq: 0x3B, q_type: 0x3C },
+    KtBandRegs { gain_freq: 0x3D, q_type: 0x3F },
+    KtBandRegs { gain_freq: 0x39, q_type: 0x3A },
+    KtBandRegs { gain_freq: 0x35, q_type: 0x36 },
+];
+
+fn match_kt_spec(hid: &HidDeviceInfo) -> KtModelSpec {
+    if hid.pid == 0x1132 || hid.pid == 0x3006 {
+        return KtModelSpec {
+            band_regs: REGS_KT_1132L,
+            compensate_2x: false,
+            supports_shelves: true,
+            write_pregain: false,
+        };
+    }
+    if hid.pid == 0x3016 {
+        return KtModelSpec {
+            band_regs: REGS_KT_3016L,
+            compensate_2x: false,
+            supports_shelves: true,
+            write_pregain: false,
+        };
+    }
+
+    let p = hid.product.as_deref().unwrap_or("").to_ascii_uppercase();
+    if p.contains("CHU2") || p.contains("CDSP") || p.contains("ALLEGRO") || p.contains("ONE DSP") {
+        KtModelSpec {
+            band_regs: REGS_CONSECUTIVE_26,
+            compensate_2x: false,
+            supports_shelves: true,
+            write_pregain: false,
+        }
+    } else if p.contains("BUNNY") || p.contains("FISSION") {
+        KtModelSpec {
+            band_regs: REGS_CONSECUTIVE_26,
+            compensate_2x: false,
+            supports_shelves: true,
+            write_pregain: true,
+        }
+    } else if p.contains("KT02H20") {
+        // JCally JM12 / generic KT02H20: legacy 2x clock frequency compensation, PK-only
+        KtModelSpec {
+            band_regs: REGS_CONSECUTIVE_26,
+            compensate_2x: true,
+            supports_shelves: false,
+            write_pregain: false,
+        }
+    } else {
+        KtModelSpec {
+            band_regs: REGS_CONSECUTIVE_26,
+            compensate_2x: false,
+            supports_shelves: true,
+            write_pregain: false,
+        }
+    }
+}
+
+pub struct KtMicroDriver {
+    specs: Mutex<HashMap<String, KtModelSpec>>,
+}
+
+impl KtMicroDriver {
+    pub fn new() -> Self {
+        Self {
+            specs: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn spec_for(&self, path: &str) -> KtModelSpec {
+        lock_unpoison(&self.specs)
+            .get(&path.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(KtModelSpec {
+                band_regs: REGS_CONSECUTIVE_26,
+                compensate_2x: false,
+                supports_shelves: true,
+                write_pregain: false,
+            })
+    }
+
+    #[cfg(windows)]
+    fn query_reg(
+        ch: &crate::drivers::win_hid::HidChannel,
+        packet: &[u8; 10],
+        timeout_ms: u64,
+    ) -> Result<[u8; 10], String> {
+        let expect_reg = packet[0];
+        let expect_cmd = packet[4];
+        ch.send_output_payload(REPORT_ID, packet, 600)?;
+
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        while Instant::now() < deadline {
+            let rem = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .max(1) as u32;
+            let rx = ch.read_input_vec(rem)?;
+            let body = if rx.first() == Some(&REPORT_ID) { &rx[1..] } else { &rx[..] };
+            if body.len() >= 10 && body[0] == expect_reg && body[4] == expect_cmd {
+                let mut out = [0u8; 10];
+                out.copy_from_slice(&body[..10]);
+                return Ok(out);
+            }
+        }
+        Err(format!("Timeout waiting for KT Micro reg 0x{expect_reg:02X}"))
+    }
+}
+
+impl DacDriver for KtMicroDriver {
+    fn id(&self) -> &'static str {
+        "ktmicro"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "KT Micro"
+    }
+
+    fn probe(&self, hid: &HidDeviceInfo) -> Option<DriverCapabilities> {
+        if hid.vid != KTMICRO_VID {
+            return None;
+        }
+        let has_4b = hid.input_report_ids.contains(&REPORT_ID)
+            && hid.output_report_ids.contains(&REPORT_ID);
+        if !has_4b {
+            return None;
+        }
+        let spec = match_kt_spec(hid);
+        lock_unpoison(&self.specs).insert(hid.path.to_ascii_lowercase(), spec);
+
+        Some(DriverCapabilities {
+            driver_id: self.id().to_string(),
+            driver_name: self.display_name().to_string(),
+            scheme_label: Some("KT02H20 DSP (5B)".to_string()),
+            peq_bands: 5,
+            peq_gain_min: -12.0,
+            peq_gain_max: 12.0,
+            filter_types: if spec.supports_shelves {
+                vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ]
+            } else {
+                vec![FilterType::PK]
+            },
+            // KT Micro commits directly to EEPROM on 0x53; avoid burning flash during live dragging
+            supports_ram_preview: false,
+            has_peq_toggle: true,
+            has_global_gain: spec.write_pregain,
+            has_gain_mode: false,
+            has_dac_filter: false,
+            has_dac_work_mode: false,
+            has_dac_balance: false,
+            has_mic_gain: false,
+            has_led_switch: false,
+        })
+    }
+
+    #[cfg(windows)]
+    fn read_state(&self, path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
+        let spec = self.spec_for(path);
+        let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+
+        let slot = Self::query_reg(&ch, &[REG_EQ_SLOT, 0, 0, 0, CMD_READ, 0, SLOT_ENABLED, 0, 0, 0], 600)
+            .ok()
+            .map(|d| d[6])
+            .unwrap_or(SLOT_ENABLED);
+        let peq_enabled = slot != SLOT_DISABLED;
+
+        let global_gain_db = if spec.write_pregain {
+            Self::query_reg(&ch, &[REG_PREGAIN, 0, 0, 0, CMD_READ, 0, 0, 0, 0, 0], 500)
+                .ok()
+                .map(|d| (d[6] as i8) as f32)
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+
+        let mut bands = Vec::with_capacity(5);
+        for (i, regs) in spec.band_regs.iter().enumerate() {
+            let fallback = DEFAULT_BAND_FREQS[(i * 2) % DEFAULT_BAND_FREQS.len()];
+            let gf = Self::query_reg(&ch, &[regs.gain_freq, 0, 0, 0, CMD_READ, 0, 0, 0, 0, 0], 600);
+            let qt = Self::query_reg(&ch, &[regs.q_type, 0, 0, 0, CMD_READ, 0, 0, 0, 0, 0], 600);
+            match (gf, qt) {
+                (Ok(d_gf), Ok(d_qt)) => {
+                    bands.push(decode_kt_band(i as u8, &d_gf, &d_qt, spec.compensate_2x, fallback));
+                }
+                _ => bands.push(default_peq_band(i as u8, fallback)),
+            }
+        }
+
+        Ok(HardwareState {
+            firmware_version: None,
+            peq_slot: SLOT_ENABLED,
+            peq_enabled,
+            global_gain_db,
+            bands,
+            gain_mode: None,
+            dac_filter: None,
+            dac_work_mode: None,
+            dac_balance: None,
+            mic_gain_db: None,
+            led_enabled: None,
+        })
+    }
+
+    #[cfg(not(windows))]
+    fn read_state(&self, _path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
+        Err("KT Micro HID requires Windows".to_string())
+    }
+
+    fn apply_peq_ram(
+        &self,
+        path: &str,
+        _slot: u8,
+        global_gain_db: f32,
+        bands: &[PeqBand],
+    ) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let spec = self.spec_for(path);
+            let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+
+            for (i, regs) in spec.band_regs.iter().enumerate() {
+                let Some(band) = bands.get(i) else { break };
+                let (pkt_gf, pkt_qt) = build_kt_band_packets(*regs, band, spec.compensate_2x);
+                ch.send_output_payload(REPORT_ID, &pkt_gf, 600)?;
+                thread::sleep(Duration::from_millis(12));
+                ch.send_output_payload(REPORT_ID, &pkt_qt, 600)?;
+                thread::sleep(Duration::from_millis(12));
+            }
+            if spec.write_pregain {
+                let g = global_gain_db.round().clamp(-12.0, 12.0) as i8;
+                ch.send_output_payload(
+                    REPORT_ID,
+                    &[REG_PREGAIN, 0, 0, 0, CMD_WRITE, 0, g as u8, 0, 0, 0],
+                    600,
+                )?;
+            }
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, global_gain_db, bands);
+            Err("KT Micro HID requires Windows".to_string())
+        }
+    }
+
+    fn commit_peq_flash(&self, path: &str, _slot: u8, enabled: bool) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+            let target = if enabled { SLOT_ENABLED } else { SLOT_DISABLED };
+            let _ = ch.send_output_payload(
+                REPORT_ID,
+                &[REG_EQ_SLOT, 0, 0, 0, CMD_WRITE, 0, target, 0, 0, 0],
+                600,
+            );
+            thread::sleep(Duration::from_millis(20));
+            ch.send_output_payload(REPORT_ID, &[0, 0, 0, 0, CMD_COMMIT, 0, 0, 0, 0, 0], 600)?;
+            thread::sleep(Duration::from_millis(250));
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, enabled);
+            Err("KT Micro HID requires Windows".to_string())
+        }
+    }
+
+    fn set_peq_enabled(&self, path: &str, _slot: u8, enabled: bool) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+            let target = if enabled { SLOT_ENABLED } else { SLOT_DISABLED };
+            ch.send_output_payload(
+                REPORT_ID,
+                &[REG_EQ_SLOT, 0, 0, 0, CMD_WRITE, 0, target, 0, 0, 0],
+                600,
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, enabled);
+            Err("KT Micro HID requires Windows".to_string())
+        }
+    }
+}
+
+fn build_kt_band_packets(regs: KtBandRegs, band: &PeqBand, compensate_2x: bool) -> ([u8; 10], [u8; 10]) {
+    let freq_val = if compensate_2x { band.freq / 2.0 } else { band.freq };
+    let freq_u16 = freq_val.round().clamp(10.0, 20000.0) as u16;
+    let gain_i16 = if band.enabled {
+        (band.gain.clamp(-12.0, 12.0) * 10.0).round() as i16
+    } else {
+        0i16
+    };
+    let q_u16 = (band.q.clamp(0.1, 16.0) * 1000.0).round() as u16;
+    let ftype = match band.filter_type {
+        FilterType::LSQ => 3u8,
+        FilterType::HSQ => 4u8,
+        _ => 0u8,
+    };
+
+    let [g_lo, g_hi] = gain_i16.to_le_bytes();
+    let [f_lo, f_hi] = freq_u16.to_le_bytes();
+    let [q_lo, q_hi] = q_u16.to_le_bytes();
+
+    (
+        [regs.gain_freq, 0, 0, 0, CMD_WRITE, 0, g_lo, g_hi, f_lo, f_hi],
+        [regs.q_type, 0, 0, 0, CMD_WRITE, 0, q_lo, q_hi, ftype, 0],
+    )
+}
+
+fn decode_kt_band(
+    index: u8,
+    d_gf: &[u8; 10],
+    d_qt: &[u8; 10],
+    compensate_2x: bool,
+    fallback_freq: f32,
+) -> PeqBand {
+    let gain = i16::from_le_bytes([d_gf[6], d_gf[7]]) as f32 / 10.0;
+    let mut freq = u16::from_le_bytes([d_gf[8], d_gf[9]]) as f32;
+    if compensate_2x {
+        freq *= 2.0;
+    }
+    let q = u16::from_le_bytes([d_qt[6], d_qt[7]]) as f32 / 1000.0;
+    let filter_type = match d_qt[8] {
+        3 => FilterType::LSQ,
+        4 => FilterType::HSQ,
+        _ => FilterType::PK,
+    };
+    if freq < 10.0 || q < 0.05 {
+        return default_peq_band(index, fallback_freq);
+    }
+    PeqBand {
+        index,
+        enabled: true,
+        filter_type,
+        freq: freq.clamp(20.0, 20000.0),
+        gain: gain.clamp(-12.0, 12.0),
+        q: ((q * 100.0).round() / 100.0).clamp(0.1, 16.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ktmicro_packet_roundtrip_and_2x_comp() {
+        let band = PeqBand {
+            index: 1,
+            enabled: true,
+            filter_type: FilterType::LSQ,
+            freq: 200.0,
+            gain: -3.2,
+            q: 0.71,
+        };
+        let (gf, qt) = build_kt_band_packets(REGS_CONSECUTIVE_26[1], &band, true);
+        assert_eq!(gf[0], 0x28);
+        assert_eq!(qt[0], 0x29);
+        assert_eq!(qt[8], 3);
+        let decoded = decode_kt_band(1, &gf, &qt, true, 100.0);
+        assert_eq!(decoded.freq, 200.0);
+        assert!((decoded.gain + 3.2).abs() < 0.05);
+        assert!((decoded.q - 0.71).abs() < 0.01);
+        assert_eq!(decoded.filter_type, FilterType::LSQ);
+    }
+}

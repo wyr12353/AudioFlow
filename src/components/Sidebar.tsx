@@ -1,0 +1,137 @@
+import { Cpu, PanelLeft, RefreshCw, Settings, Volume2 } from 'lucide-react';
+import { t, type Lang } from '../i18n';
+import type { UnifiedDevice } from '../types';
+import { ScrollArea } from './ScrollArea';
+
+interface SidebarProps {
+  lang: Lang;
+  collapsed: boolean;
+  devices: UnifiedDevice[];
+  selectedEndpointId: string | null;
+  showSystemAudioBadge: boolean;
+  hiddenNonHwCount: number;
+  busy: boolean;
+  onToggleCollapse: () => void;
+  onSelectDevice: (endpointId: string) => void;
+  onRefresh: () => void;
+  onOpenSettings: () => void;
+}
+
+export function Sidebar({
+  lang,
+  collapsed,
+  devices,
+  selectedEndpointId,
+  showSystemAudioBadge,
+  hiddenNonHwCount,
+  busy,
+  onToggleCollapse,
+  onSelectDevice,
+  onRefresh,
+  onOpenSettings,
+}: SidebarProps) {
+  const toggleLabel = collapsed ? t(lang, 'expandSidebar') : t(lang, 'collapseSidebar');
+
+  return (
+    <aside className={`sidebar ${collapsed ? 'is-collapsed' : ''}`}>
+      {/* Top toggle row — icon locked at exact same (x, y) */}
+      <div className="sidebar-top-row">
+        <button
+          type="button"
+          className="nav-row"
+          title={toggleLabel}
+          aria-label={toggleLabel}
+          aria-expanded={!collapsed}
+          onClick={onToggleCollapse}
+        >
+          <span className="nav-icon-slot" aria-hidden="true">
+            <PanelLeft size={19} strokeWidth={1.8} />
+          </span>
+        </button>
+      </div>
+
+      {/* Unified Device Rows — identical (x, y) icon coordinates in both states */}
+      <ScrollArea className="sidebar-devices-wrap" viewportClassName="sidebar-list">
+        {devices.length === 0 ? (
+          <div className="sidebar-empty-hint">
+            {hiddenNonHwCount > 0 ? t(lang, 'noHwDevicesFiltered') : t(lang, 'noDevices')}
+          </div>
+        ) : (
+          devices.map((dev) => {
+            const active = dev.endpointId === selectedEndpointId;
+            const hasHw = dev.capabilities !== null;
+            const showSysTag = !hasHw && showSystemAudioBadge;
+
+            return (
+              <button
+                key={dev.endpointId}
+                type="button"
+                className={`nav-row device-row ${active ? 'active' : ''}`}
+                title={dev.name}
+                aria-label={dev.name}
+                onClick={() => onSelectDevice(dev.endpointId)}
+              >
+                <span className="nav-icon-slot" aria-hidden="true">
+                  {hasHw ? <Cpu size={18} strokeWidth={1.85} /> : <Volume2 size={18} strokeWidth={1.8} />}
+                  {dev.isDefault && <span className="rail-default-dot" />}
+                </span>
+                <div className="nav-row-body device-content">
+                  <span className="device-name">{dev.name}</span>
+                  {(hasHw || showSysTag || dev.isDefault) && (
+                    <div className="device-meta">
+                      {hasHw ? (
+                        <span className="badge badge-hw">
+                          <span>{dev.capabilities!.driverName}</span>
+                        </span>
+                      ) : (
+                        showSysTag && (
+                          <span className="badge badge-sys">
+                            <span>{t(lang, 'systemAudio')}</span>
+                          </span>
+                        )
+                      )}
+                      {dev.isDefault && (
+                        <span className="badge badge-ok">
+                          <span>{t(lang, 'defaultDevice')}</span>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </button>
+            );
+          })
+        )}
+      </ScrollArea>
+
+      {/* Unified Footer — Refresh List & Settings in exact same coordinates in both states */}
+      <div className="sidebar-footer">
+        <button
+          type="button"
+          className="nav-row"
+          title={t(lang, 'refresh')}
+          aria-label={t(lang, 'refresh')}
+          disabled={busy}
+          onClick={onRefresh}
+        >
+          <span className="nav-icon-slot" aria-hidden="true">
+            <RefreshCw size={17} strokeWidth={1.8} />
+          </span>
+          <span className="nav-row-label">{t(lang, 'refresh')}</span>
+        </button>
+        <button
+          type="button"
+          className="nav-row"
+          title={t(lang, 'settings')}
+          aria-label={t(lang, 'settings')}
+          onClick={onOpenSettings}
+        >
+          <span className="nav-icon-slot" aria-hidden="true">
+            <Settings size={18} strokeWidth={1.8} />
+          </span>
+          <span className="nav-row-label">{t(lang, 'settings')}</span>
+        </button>
+      </div>
+    </aside>
+  );
+}

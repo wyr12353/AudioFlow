@@ -1,0 +1,1067 @@
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import {
+  Activity,
+  ArrowLeft,
+  Bookmark,
+  Check,
+  Copy,
+  Cpu,
+  Database,
+  Download,
+  FolderOpen,
+  Headphones,
+  Info,
+  Palette,
+  Pencil,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Shield,
+  SlidersHorizontal,
+  Trash2,
+  Upload,
+  X,
+  Zap,
+} from 'lucide-react';
+import { t, type I18nKey, type Lang } from '../i18n';
+import { formatAudioFormat, formatProfileTooltip } from '../lib/hardware';
+import type { AppDiagnostics, AppSettings, SceneProfile, UnifiedDevice } from '../types';
+import { RangeSlider } from './RangeSlider';
+import { ScrollArea } from './ScrollArea';
+import { SegmentedControl } from './SegmentedControl';
+
+export type SettingsSectionId =
+  | 'appearance'
+  | 'general'
+  | 'audio'
+  | 'data'
+  | 'diagnostics'
+  | 'about';
+
+interface SettingsPageProps {
+  settings: AppSettings;
+  devices: UnifiedDevice[];
+  profiles: SceneProfile[];
+  busy: boolean;
+  onBack: () => void;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onEditProfile: (profile: SceneProfile) => void;
+  onDeleteProfile: (profile: SceneProfile) => void;
+  onExportBackup: () => void;
+  onImportBackup: () => void;
+  onOpenDataDir: () => void;
+  onRequestResetSettings: () => void;
+  onRescanDevices: () => Promise<void>;
+  onNotify: (msg: string) => void;
+}
+
+interface SearchableSettingItem {
+  id: string;
+  section: SettingsSectionId;
+  groupKey: I18nKey;
+  titleKey: I18nKey;
+  descKey: I18nKey;
+  keywords: string;
+  render: () => ReactNode;
+}
+
+const SECTIONS: {
+  id: SettingsSectionId;
+  labelKey: I18nKey;
+  descKey: I18nKey;
+  icon: typeof Palette;
+}[] = [
+  { id: 'appearance', labelKey: 'secAppearance', descKey: 'secAppearanceDesc', icon: Palette },
+  { id: 'general', labelKey: 'secGeneral', descKey: 'secGeneralDesc', icon: SlidersHorizontal },
+  { id: 'audio', labelKey: 'secAudio', descKey: 'secAudioDesc', icon: Headphones },
+  { id: 'data', labelKey: 'secData', descKey: 'secDataDesc', icon: Database },
+  { id: 'diagnostics', labelKey: 'secDiagnostics', descKey: 'secDiagnosticsDesc', icon: Activity },
+  { id: 'about', labelKey: 'secAbout', descKey: 'secAboutDesc', icon: Info },
+];
+
+export function SettingsPage({
+  settings,
+  devices,
+  profiles,
+  busy,
+  onBack,
+  onUpdateSettings,
+  onEditProfile,
+  onDeleteProfile,
+  onExportBackup,
+  onImportBackup,
+  onOpenDataDir,
+  onRequestResetSettings,
+  onRescanDevices,
+  onNotify,
+}: SettingsPageProps) {
+  const lang: Lang = settings.language;
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>('appearance');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [diagnostics, setDiagnostics] = useState<AppDiagnostics | null>(null);
+  const [copiedDiag, setCopiedDiag] = useState(false);
+  const [safeVolDraft, setSafeVolDraft] = useState(settings.safeVolumeLimitPercent);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setSafeVolDraft(settings.safeVolumeLimitPercent);
+  }, [settings.safeVolumeLimitPercent]);
+
+  const loadDiagnostics = () => {
+    invoke<AppDiagnostics>('get_diagnostics')
+      .then(setDiagnostics)
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    loadDiagnostics();
+  }, [devices]);
+
+  // Global Escape returns to device view (unless user is inside search box or an open modal)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (e.isComposing || e.keyCode === 229) return;
+      if (document.querySelector('dialog[open]')) return;
+      if (document.activeElement === searchInputRef.current && searchQuery) {
+        return;
+      }
+      e.preventDefault();
+      onBack();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onBack, searchQuery]);
+
+  const deviceNameByKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const d of devices) map.set(d.deviceKey, d.name);
+    return map;
+  }, [devices]);
+
+  const handleCopyDiagnostics = async () => {
+    const diag =
+      diagnostics ?? (await invoke<AppDiagnostics>('get_diagnostics').catch(() => null));
+    if (!diag) return;
+    const lines: string[] = [
+      `AudioFlow v${diag.appVersion}`,
+      `DataDir: ${diag.dataDir}`,
+      `SingleInstance: ${diag.singleInstanceActive}`,
+      `Devices (${diag.devices.length}):`,
+      ...diag.devices.map((d) => {
+        const vidPid =
+          d.vid !== null && d.pid !== null
+            ? `${d.vid.toString(16).toUpperCase().padStart(4, '0')}:${d.pid.toString(16).toUpperCase().padStart(4, '0')}`
+            : '-';
+        const fmt = d.currentFormat ? formatAudioFormat(d.currentFormat, ' / ') : '-';
+        const drv = d.capabilities
+          ? `${d.capabilities.driverName} (${d.capabilities.schemeLabel ?? d.capabilities.driverId})`
+          : 'Windows Universal';
+        const fw = d.hardware?.firmwareVersion ?? '-';
+        return `  - ${d.name} | default=${d.isDefault} | drv=${drv} | id=${vidPid} | fw=${fw} | fmt=${fmt}`;
+      }),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopiedDiag(true);
+      onNotify(t(lang, 'toastDiagCopied'));
+      window.setTimeout(() => setCopiedDiag(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const searchableItems: SearchableSettingItem[] = [
+    // Appearance
+    {
+      id: 'theme',
+      section: 'appearance',
+      groupKey: 'groupVisual',
+      titleKey: 'themeLabel',
+      descKey: 'themeDesc',
+      keywords: 'theme dark light system 主题 深色 浅色 暗黑 外观',
+      render: () => (
+        <div className="setting-row">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'themeLabel')}</div>
+            <div className="setting-desc">{t(lang, 'themeDesc')}</div>
+          </div>
+          <SegmentedControl
+            ariaLabel={t(lang, 'themeLabel')}
+            value={settings.theme}
+            options={[
+              { value: 'system', label: t(lang, 'themeSystem') },
+              { value: 'light', label: t(lang, 'themeLight') },
+              { value: 'dark', label: t(lang, 'themeDark') },
+            ]}
+            onChange={(theme) => onUpdateSettings({ theme })}
+          />
+        </div>
+      ),
+    },
+    {
+      id: 'language',
+      section: 'appearance',
+      groupKey: 'groupVisual',
+      titleKey: 'langLabel',
+      descKey: 'langDesc',
+      keywords: 'language english chinese 语言 中文 英文',
+      render: () => (
+        <div className="setting-row">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'langLabel')}</div>
+            <div className="setting-desc">{t(lang, 'langDesc')}</div>
+          </div>
+          <SegmentedControl
+            ariaLabel={t(lang, 'langLabel')}
+            value={settings.language}
+            options={[
+              { value: 'zh-CN', label: '中文' },
+              { value: 'en-US', label: 'English' },
+            ]}
+            onChange={(language) => onUpdateSettings({ language })}
+          />
+        </div>
+      ),
+    },
+    {
+      id: 'show-sys-badge',
+      section: 'appearance',
+      groupKey: 'groupSidebarWindow',
+      titleKey: 'showSysBadgeLabel',
+      descKey: 'showSysBadgeDesc',
+      keywords: 'system audio badge tag sidebar 系统音频 标签 侧边栏',
+      render: () => (
+        <label className="setting-row is-clickable">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'showSysBadgeLabel')}</div>
+            <div className="setting-desc">{t(lang, 'showSysBadgeDesc')}</div>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            className="af-switch"
+            checked={settings.showSystemAudioBadge}
+            onChange={(e) => onUpdateSettings({ showSystemAudioBadge: e.target.checked })}
+          />
+        </label>
+      ),
+    },
+    {
+      id: 'hide-non-hw',
+      section: 'appearance',
+      groupKey: 'groupSidebarWindow',
+      titleKey: 'hideNonHwLabel',
+      descKey: 'hideNonHwDesc',
+      keywords: 'hide filter hardware dac only sidebar 仅显示 隐藏 声卡 解码耳放',
+      render: () => (
+        <label className="setting-row is-clickable">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'hideNonHwLabel')}</div>
+            <div className="setting-desc">{t(lang, 'hideNonHwDesc')}</div>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            className="af-switch"
+            checked={settings.hideNonHardwareDevices}
+            onChange={(e) => onUpdateSettings({ hideNonHardwareDevices: e.target.checked })}
+          />
+        </label>
+      ),
+    },
+    {
+      id: 'remember-bounds',
+      section: 'appearance',
+      groupKey: 'groupSidebarWindow',
+      titleKey: 'rememberBoundsLabel',
+      descKey: 'rememberBoundsDesc',
+      keywords: 'window size position bounds memory 窗口 大小 位置 记住',
+      render: () => (
+        <label className="setting-row is-clickable">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'rememberBoundsLabel')}</div>
+            <div className="setting-desc">{t(lang, 'rememberBoundsDesc')}</div>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            className="af-switch"
+            checked={settings.rememberWindowBounds}
+            onChange={(e) => onUpdateSettings({ rememberWindowBounds: e.target.checked })}
+          />
+        </label>
+      ),
+    },
+    {
+      id: 'start-pin',
+      section: 'appearance',
+      groupKey: 'groupSidebarWindow',
+      titleKey: 'startPinLabel',
+      descKey: 'startPinDesc',
+      keywords: 'always on top pin window startup 置顶 窗口',
+      render: () => (
+        <label className="setting-row is-clickable">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'startPinLabel')}</div>
+            <div className="setting-desc">{t(lang, 'startPinDesc')}</div>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            className="af-switch"
+            checked={settings.startAlwaysOnTop}
+            onChange={(e) => onUpdateSettings({ startAlwaysOnTop: e.target.checked })}
+          />
+        </label>
+      ),
+    },
+
+    // General & Tray
+    {
+      id: 'autostart',
+      section: 'general',
+      groupKey: 'groupStartup',
+      titleKey: 'autostartLabel',
+      descKey: 'autostartDesc',
+      keywords: 'autostart startup boot windows login 开机 自启 启动',
+      render: () => (
+        <label className="setting-row is-clickable">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'autostartLabel')}</div>
+            <div className="setting-desc">{t(lang, 'autostartDesc')}</div>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            className="af-switch"
+            checked={settings.autostart}
+            onChange={(e) => onUpdateSettings({ autostart: e.target.checked })}
+          />
+        </label>
+      ),
+    },
+    {
+      id: 'start-to-tray',
+      section: 'general',
+      groupKey: 'groupStartup',
+      titleKey: 'startToTrayLabel',
+      descKey: 'startToTrayDesc',
+      keywords: 'silent minimized tray launch 静默 最小化 托盘 启动',
+      render: () => (
+        <label className="setting-row is-clickable">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'startToTrayLabel')}</div>
+            <div className="setting-desc">{t(lang, 'startToTrayDesc')}</div>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            className="af-switch"
+            checked={settings.startToTray}
+            onChange={(e) => onUpdateSettings({ startToTray: e.target.checked })}
+          />
+        </label>
+      ),
+    },
+    {
+      id: 'close-action',
+      section: 'general',
+      groupKey: 'groupStartup',
+      titleKey: 'closeActionLabel',
+      descKey: 'closeActionDesc',
+      keywords: 'close exit quit tray minimize 关闭 退出 最小化 托盘',
+      render: () => (
+        <div className="setting-row">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'closeActionLabel')}</div>
+            <div className="setting-desc">{t(lang, 'closeActionDesc')}</div>
+          </div>
+          <SegmentedControl
+            ariaLabel={t(lang, 'closeActionLabel')}
+            value={settings.closeToTray ? 'tray' : 'exit'}
+            options={[
+              { value: 'tray', label: t(lang, 'closeActionTray') },
+              { value: 'exit', label: t(lang, 'closeActionExit') },
+            ]}
+            onChange={(v) => onUpdateSettings({ closeToTray: v === 'tray' })}
+          />
+        </div>
+      ),
+    },
+    {
+      id: 'tray-profiles',
+      section: 'general',
+      groupKey: 'groupTrayMenu',
+      titleKey: 'trayProfilesLabel',
+      descKey: 'trayProfilesDesc',
+      keywords: 'tray menu profiles 托盘 菜单 预设',
+      render: () => (
+        <label className="setting-row is-clickable">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'trayProfilesLabel')}</div>
+            <div className="setting-desc">{t(lang, 'trayProfilesDesc')}</div>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            className="af-switch"
+            checked={settings.trayShowProfiles}
+            onChange={(e) => onUpdateSettings({ trayShowProfiles: e.target.checked })}
+          />
+        </label>
+      ),
+    },
+    {
+      id: 'tray-gain',
+      section: 'general',
+      groupKey: 'groupTrayMenu',
+      titleKey: 'trayGainLabel',
+      descKey: 'trayGainDesc',
+      keywords: 'tray menu gain high low 托盘 菜单 增益 推力',
+      render: () => (
+        <label className="setting-row is-clickable">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'trayGainLabel')}</div>
+            <div className="setting-desc">{t(lang, 'trayGainDesc')}</div>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            className="af-switch"
+            checked={settings.trayShowGain}
+            onChange={(e) => onUpdateSettings({ trayShowGain: e.target.checked })}
+          />
+        </label>
+      ),
+    },
+    {
+      id: 'tray-led',
+      section: 'general',
+      groupKey: 'groupTrayMenu',
+      titleKey: 'trayLedLabel',
+      descKey: 'trayLedDesc',
+      keywords: 'tray menu led indicator light 托盘 菜单 指示灯 灯光',
+      render: () => (
+        <label className="setting-row is-clickable">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'trayLedLabel')}</div>
+            <div className="setting-desc">{t(lang, 'trayLedDesc')}</div>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            className="af-switch"
+            checked={settings.trayShowLed}
+            onChange={(e) => onUpdateSettings({ trayShowLed: e.target.checked })}
+          />
+        </label>
+      ),
+    },
+    {
+      id: 'tray-formats',
+      section: 'general',
+      groupKey: 'groupTrayMenu',
+      titleKey: 'trayFormatsLabel',
+      descKey: 'trayFormatsDesc',
+      keywords: 'tray menu sample rate bit depth pcm 托盘 菜单 采样率 位深',
+      render: () => (
+        <label className="setting-row is-clickable">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'trayFormatsLabel')}</div>
+            <div className="setting-desc">{t(lang, 'trayFormatsDesc')}</div>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            className="af-switch"
+            checked={settings.trayShowFormats}
+            onChange={(e) => onUpdateSettings({ trayShowFormats: e.target.checked })}
+          />
+        </label>
+      ),
+    },
+
+    // Audio & Hardware
+    {
+      id: 'auto-apply',
+      section: 'audio',
+      groupKey: 'groupPlugAutomation',
+      titleKey: 'autoApplyLabel',
+      descKey: 'autoApplyDesc',
+      keywords: 'plug hotplug auto apply profile preset 插入 自动 应用 预设',
+      render: () => (
+        <label className="setting-row is-clickable">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'autoApplyLabel')}</div>
+            <div className="setting-desc">{t(lang, 'autoApplyDesc')}</div>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            className="af-switch"
+            checked={settings.autoApplyOnConnect}
+            onChange={(e) => onUpdateSettings({ autoApplyOnConnect: e.target.checked })}
+          />
+        </label>
+      ),
+    },
+    {
+      id: 'auto-default-dac',
+      section: 'audio',
+      groupKey: 'groupPlugAutomation',
+      titleKey: 'autoDefaultDacLabel',
+      descKey: 'autoDefaultDacDesc',
+      keywords: 'plug default output device dac switch 自动 切换 输出设备 小尾巴',
+      render: () => (
+        <label className="setting-row is-clickable">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'autoDefaultDacLabel')}</div>
+            <div className="setting-desc">{t(lang, 'autoDefaultDacDesc')}</div>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            className="af-switch"
+            checked={settings.autoSwitchDefaultOnDacConnect}
+            onChange={(e) => onUpdateSettings({ autoSwitchDefaultOnDacConnect: e.target.checked })}
+          />
+        </label>
+      ),
+    },
+    {
+      id: 'auto-preamp',
+      section: 'audio',
+      groupKey: 'groupPeqSafety',
+      titleKey: 'autoPreampDefLabel',
+      descKey: 'autoPreampDefDesc',
+      keywords: 'preamp clipping eq auto 前级 防削波 均衡器',
+      render: () => (
+        <label className="setting-row is-clickable">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'autoPreampDefLabel')}</div>
+            <div className="setting-desc">{t(lang, 'autoPreampDefDesc')}</div>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            className="af-switch"
+            checked={settings.autoPreampDefault}
+            onChange={(e) => onUpdateSettings({ autoPreampDefault: e.target.checked })}
+          />
+        </label>
+      ),
+    },
+    {
+      id: 'peq-live-preview',
+      section: 'audio',
+      groupKey: 'groupPeqSafety',
+      titleKey: 'peqLivePreviewLabel',
+      descKey: 'peqLivePreviewDesc',
+      keywords: 'peq eq ram live preview drag 实时 预览 拖动 均衡器',
+      render: () => (
+        <label className="setting-row is-clickable">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'peqLivePreviewLabel')}</div>
+            <div className="setting-desc">{t(lang, 'peqLivePreviewDesc')}</div>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            className="af-switch"
+            checked={settings.peqLiveRamPreview}
+            onChange={(e) => onUpdateSettings({ peqLiveRamPreview: e.target.checked })}
+          />
+        </label>
+      ),
+    },
+    {
+      id: 'safe-volume',
+      section: 'audio',
+      groupKey: 'groupPeqSafety',
+      titleKey: 'safeVolLabel',
+      descKey: 'safeVolDesc',
+      keywords: 'safe volume limit cap protection ear 防炸耳 安全 音量 上限 保护',
+      render: () => (
+        <div className="setting-stack">
+          <label className="setting-row is-clickable">
+            <div className="setting-text">
+              <div className="setting-title">
+                <Shield size={14} aria-hidden="true" style={{ color: 'var(--accent)' }} />
+                <span>{t(lang, 'safeVolLabel')}</span>
+              </div>
+              <div className="setting-desc">{t(lang, 'safeVolDesc')}</div>
+            </div>
+            <input
+              type="checkbox"
+              role="switch"
+              className="af-switch"
+              checked={settings.safeVolumeLimitEnabled}
+              onChange={(e) => onUpdateSettings({ safeVolumeLimitEnabled: e.target.checked })}
+            />
+          </label>
+          {settings.safeVolumeLimitEnabled && (
+            <div className="setting-subrow">
+              <label className="setting-subrow-label" htmlFor="af-safe-vol-cap">
+                {t(lang, 'safeVolCeilingLabel')}
+              </label>
+              <div className="setting-subrow-slider">
+                <RangeSlider
+                  id="af-safe-vol-cap"
+                  min={20}
+                  max={100}
+                  step={5}
+                  value={safeVolDraft}
+                  valueText={`${safeVolDraft}%`}
+                  onChange={setSafeVolDraft}
+                  onCommit={(v) => onUpdateSettings({ safeVolumeLimitPercent: v })}
+                />
+                <span className="volume-value mono">{safeVolDraft}%</span>
+              </div>
+            </div>
+          )}
+        </div>
+      ),
+    },
+
+    // Data & Backup actions
+    {
+      id: 'export-backup',
+      section: 'data',
+      groupKey: 'groupBackupReset',
+      titleKey: 'exportBackupLabel',
+      descKey: 'exportBackupDesc',
+      keywords: 'export backup json config 导出 备份 配置',
+      render: () => (
+        <div className="setting-row">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'exportBackupLabel')}</div>
+            <div className="setting-desc">{t(lang, 'exportBackupDesc')}</div>
+          </div>
+          <button type="button" className="btn btn-sm" onClick={onExportBackup}>
+            <Download size={14} aria-hidden="true" />
+            <span>{t(lang, 'exportBackupBtn')}</span>
+          </button>
+        </div>
+      ),
+    },
+    {
+      id: 'import-backup',
+      section: 'data',
+      groupKey: 'groupBackupReset',
+      titleKey: 'importBackupLabel',
+      descKey: 'importBackupDesc',
+      keywords: 'import restore backup json 导入 恢复 备份',
+      render: () => (
+        <div className="setting-row">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'importBackupLabel')}</div>
+            <div className="setting-desc">{t(lang, 'importBackupDesc')}</div>
+          </div>
+          <button type="button" className="btn btn-sm" onClick={onImportBackup}>
+            <Upload size={14} aria-hidden="true" />
+            <span>{t(lang, 'importBackupBtn')}</span>
+          </button>
+        </div>
+      ),
+    },
+    {
+      id: 'open-data-dir',
+      section: 'data',
+      groupKey: 'groupBackupReset',
+      titleKey: 'openDataDirLabel',
+      descKey: 'openDataDirDesc',
+      keywords: 'folder directory appdata path 目录 文件夹 路径',
+      render: () => (
+        <div className="setting-row">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'openDataDirLabel')}</div>
+            <div className="setting-desc">{t(lang, 'openDataDirDesc')}</div>
+            {diagnostics?.dataDir && (
+              <div className="setting-path mono" title={diagnostics.dataDir}>
+                {diagnostics.dataDir}
+              </div>
+            )}
+          </div>
+          <button type="button" className="btn btn-sm" onClick={onOpenDataDir}>
+            <FolderOpen size={14} aria-hidden="true" />
+            <span>{t(lang, 'openDataDirBtn')}</span>
+          </button>
+        </div>
+      ),
+    },
+    {
+      id: 'reset-settings',
+      section: 'data',
+      groupKey: 'groupBackupReset',
+      titleKey: 'resetSettingsLabel',
+      descKey: 'resetSettingsDesc',
+      keywords: 'reset default factory 重置 恢复 默认',
+      render: () => (
+        <div className="setting-row">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'resetSettingsLabel')}</div>
+            <div className="setting-desc">{t(lang, 'resetSettingsDesc')}</div>
+          </div>
+          <button type="button" className="btn btn-sm btn-danger-outline" onClick={onRequestResetSettings}>
+            <RotateCcw size={14} aria-hidden="true" />
+            <span>{t(lang, 'resetSettingsBtn')}</span>
+          </button>
+        </div>
+      ),
+    },
+  ];
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const isSearching = normalizedQuery.length > 0;
+
+  const matchedItems = useMemo(() => {
+    if (!isSearching) return [];
+    return searchableItems.filter((item) => {
+      const title = t(lang, item.titleKey).toLowerCase();
+      const desc = t(lang, item.descKey).toLowerCase();
+      const secMeta = SECTIONS.find((s) => s.id === item.section);
+      const secLabel = secMeta ? t(lang, secMeta.labelKey).toLowerCase() : '';
+      return (
+        title.includes(normalizedQuery) ||
+        desc.includes(normalizedQuery) ||
+        secLabel.includes(normalizedQuery) ||
+        item.keywords.toLowerCase().includes(normalizedQuery)
+      );
+    });
+  }, [isSearching, normalizedQuery, lang, settings, safeVolDraft, diagnostics]);
+
+  const activeMeta = SECTIONS.find((s) => s.id === activeSection) ?? SECTIONS[0];
+
+  const renderSectionGroups = (sectionId: SettingsSectionId) => {
+    const items = searchableItems.filter((i) => i.section === sectionId);
+    const groups: { groupKey: I18nKey; items: SearchableSettingItem[] }[] = [];
+    for (const item of items) {
+      let grp = groups.find((g) => g.groupKey === item.groupKey);
+      if (!grp) {
+        grp = { groupKey: item.groupKey, items: [] };
+        groups.push(grp);
+      }
+      grp.items.push(item);
+    }
+
+    return groups.map((grp) => (
+      <section key={grp.groupKey} className="card settings-card">
+        <h2 className="settings-group-title">{t(lang, grp.groupKey)}</h2>
+        <div className="settings-rows">
+          {grp.items.map((item) => (
+            <div key={item.id} className="settings-row-slot">
+              {item.render()}
+            </div>
+          ))}
+        </div>
+      </section>
+    ));
+  };
+
+  return (
+    <div className="settings-shell">
+      <aside className="settings-sidebar">
+        <button type="button" className="settings-back-btn" onClick={onBack}>
+          <ArrowLeft size={16} aria-hidden="true" />
+          <span>{t(lang, 'settingsBack')}</span>
+        </button>
+
+        <div className="settings-search-wrap">
+          <label htmlFor="af-settings-search" className="visually-hidden">
+            {t(lang, 'settingsSearchLabel')}
+          </label>
+          <Search size={14} className="settings-search-icon" aria-hidden="true" />
+          <input
+            ref={searchInputRef}
+            id="af-settings-search"
+            type="search"
+            className="settings-search-input"
+            placeholder={t(lang, 'settingsSearchPlaceholder')}
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === 'Escape' && searchQuery) {
+                e.preventDefault();
+                e.stopPropagation();
+                setSearchQuery('');
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+              }
+            }}
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              className="settings-search-clear"
+              aria-label={t(lang, 'settingsSearchClear')}
+              onClick={() => {
+                setSearchQuery('');
+                searchInputRef.current?.focus();
+              }}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+
+        <nav className="settings-nav" aria-label={t(lang, 'settingsNavLabel')}>
+          {SECTIONS.map((sec) => {
+            const Icon = sec.icon;
+            const isCurrent = !isSearching && activeSection === sec.id;
+            return (
+              <button
+                key={sec.id}
+                type="button"
+                className={`settings-nav-item ${isCurrent ? 'active' : ''}`}
+                aria-current={isCurrent ? 'page' : undefined}
+                onClick={() => {
+                  setSearchQuery('');
+                  setActiveSection(sec.id);
+                }}
+              >
+                <Icon size={16} strokeWidth={1.85} aria-hidden="true" />
+                <span>{t(lang, sec.labelKey)}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </aside>
+
+      <main className="settings-main">
+        <ScrollArea className="workspace-scroll" viewportClassName="settings-content-inner">
+          <div className="settings-container">
+            {isSearching ? (
+              <>
+                <header className="settings-page-header">
+                  <h1 className="settings-page-title">{t(lang, 'settingsSearchResults')}</h1>
+                  <p className="settings-page-desc" aria-live="polite">
+                    {matchedItems.length > 0
+                      ? lang === 'en-US'
+                        ? `${matchedItems.length} matching setting${matchedItems.length > 1 ? 's' : ''}`
+                        : `共找到 ${matchedItems.length} 项匹配设置`
+                      : t(lang, 'settingsSearchEmpty')}
+                  </p>
+                </header>
+
+                {matchedItems.length > 0 ? (
+                  <section className="card settings-card">
+                    <div className="settings-rows">
+                      {matchedItems.map((item) => {
+                        const secMeta = SECTIONS.find((s) => s.id === item.section);
+                        return (
+                          <div key={item.id} className="settings-row-slot">
+                            {secMeta && (
+                              <div className="settings-search-crumb">
+                                <span className="badge badge-sys">{t(lang, secMeta.labelKey)}</span>
+                              </div>
+                            )}
+                            {item.render()}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ) : (
+                  <section className="card empty-state">
+                    <Search size={20} aria-hidden="true" />
+                    <div>{t(lang, 'settingsSearchEmpty')}</div>
+                  </section>
+                )}
+              </>
+            ) : (
+              <>
+                <header className="settings-page-header">
+                  <h1 className="settings-page-title">{t(lang, activeMeta.labelKey)}</h1>
+                  <p className="settings-page-desc">{t(lang, activeMeta.descKey)}</p>
+                </header>
+
+                {(activeSection === 'appearance' ||
+                  activeSection === 'general' ||
+                  activeSection === 'audio') &&
+                  renderSectionGroups(activeSection)}
+
+                {activeSection === 'data' && (
+                  <>
+                    <section className="card settings-card">
+                      <h2 className="settings-group-title">{t(lang, 'groupProfilesMgr')}</h2>
+                      {profiles.length === 0 ? (
+                        <div className="settings-empty-inline">{t(lang, 'noProfilesYet')}</div>
+                      ) : (
+                        <div className="settings-profiles-list">
+                          {profiles.map((p) => {
+                            const boundLabel = p.deviceKey
+                              ? (deviceNameByKey.get(p.deviceKey) ?? p.deviceKey)
+                              : t(lang, 'profileGlobalDevice');
+                            return (
+                              <div key={p.id} className="settings-profile-row">
+                                <div className="settings-profile-info">
+                                  <div className="settings-profile-name">
+                                    {p.autoApplyOnConnect ? (
+                                      <Zap size={14} aria-hidden="true" style={{ color: 'var(--accent)' }} />
+                                    ) : (
+                                      <Bookmark size={14} aria-hidden="true" style={{ color: 'var(--text-muted)' }} />
+                                    )}
+                                    <span>{p.name}</span>
+                                    {p.autoApplyOnConnect && (
+                                      <span className="badge badge-hw">{t(lang, 'profileAutoTag')}</span>
+                                    )}
+                                  </div>
+                                  <div className="settings-profile-meta mono">
+                                    {boundLabel} · {formatProfileTooltip(p, lang)}
+                                  </div>
+                                </div>
+                                <div className="settings-profile-actions">
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-ghost"
+                                    aria-label={`${t(lang, 'edit')} ${p.name}`}
+                                    onClick={() => onEditProfile(p)}
+                                  >
+                                    <Pencil size={14} aria-hidden="true" />
+                                    <span>{t(lang, 'edit')}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-ghost"
+                                    aria-label={`${t(lang, 'delete')} ${p.name}`}
+                                    onClick={() => onDeleteProfile(p)}
+                                  >
+                                    <Trash2 size={14} aria-hidden="true" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+                    {renderSectionGroups('data')}
+                  </>
+                )}
+
+                {activeSection === 'diagnostics' && (
+                  <>
+                    <section className="card settings-card">
+                      <div className="settings-card-toolbar">
+                        <h2 className="settings-group-title">{t(lang, 'groupConnectedDevices')}</h2>
+                        <div className="peq-toolbar-group">
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={busy}
+                            onClick={async () => {
+                              await onRescanDevices();
+                              loadDiagnostics();
+                            }}
+                          >
+                            <RefreshCw size={13} aria-hidden="true" />
+                            <span>{t(lang, 'diagRefreshBtn')}</span>
+                          </button>
+                          <button type="button" className="btn btn-sm btn-primary" onClick={handleCopyDiagnostics}>
+                            {copiedDiag ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                            <span>{copiedDiag ? t(lang, 'copied') : t(lang, 'diagCopyBtn')}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="diag-table-wrap">
+                        <table className="diag-table">
+                          <caption className="visually-hidden">{t(lang, 'groupConnectedDevices')}</caption>
+                          <thead>
+                            <tr>
+                              <th scope="col">{t(lang, 'diagColDevice')}</th>
+                              <th scope="col">{t(lang, 'diagColDriver')}</th>
+                              <th scope="col">{t(lang, 'diagColIds')}</th>
+                              <th scope="col">{t(lang, 'diagColFw')}</th>
+                              <th scope="col">{t(lang, 'diagColFormat')}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {(diagnostics?.devices ?? devices).map((d) => {
+                              const ids =
+                                d.vid !== null && d.pid !== null
+                                  ? `${d.vid.toString(16).toUpperCase().padStart(4, '0')}:${d.pid
+                                      .toString(16)
+                                      .toUpperCase()
+                                      .padStart(4, '0')}`
+                                  : '—';
+                              return (
+                                <tr key={d.endpointId}>
+                                  <td>
+                                    <div className="diag-dev-name">{d.name}</div>
+                                  </td>
+                                  <td>
+                                    {d.capabilities ? (
+                                      <span className="badge badge-hw">
+                                        {d.capabilities.schemeLabel ?? d.capabilities.driverName}
+                                      </span>
+                                    ) : (
+                                      <span className="badge badge-sys">{t(lang, 'diagNoHw')}</span>
+                                    )}
+                                  </td>
+                                  <td className="mono">{ids}</td>
+                                  <td className="mono">{d.hardware?.firmwareVersion ?? '—'}</td>
+                                  <td className="mono">
+                                    {d.currentFormat ? formatAudioFormat(d.currentFormat, ' / ') : '—'}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </section>
+
+                    <section className="card settings-card">
+                      <h2 className="settings-group-title">{t(lang, 'groupSupportedBrands')}</h2>
+                      <div className="drivers-grid">
+                        {(diagnostics?.supportedDrivers ?? []).map((drv) => (
+                          <div key={drv.id} className="driver-info-card">
+                            <div className="driver-info-head">
+                              <Cpu size={14} aria-hidden="true" style={{ color: 'var(--accent)' }} />
+                              <strong>{drv.name}</strong>
+                            </div>
+                            <div className="driver-info-proto mono">{drv.protocol}</div>
+                            <div className="driver-info-brands">
+                              {lang === 'en-US' ? drv.brandsEn : drv.brandsZh}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  </>
+                )}
+
+                {activeSection === 'about' && (
+                  <section className="card settings-card">
+                    <div className="about-hero">
+                      <div className="about-logo-badge" aria-hidden="true">
+                        <Headphones size={24} strokeWidth={1.9} />
+                      </div>
+                      <div>
+                        <div className="about-app-name">
+                          <span>AudioFlow</span>
+                          <span className="badge badge-hw mono">
+                            v{diagnostics?.appVersion ?? '0.1.0'}
+                          </span>
+                        </div>
+                        <div className="about-tagline">
+                          {lang === 'en-US'
+                            ? 'Lightweight Windows desktop control center for USB DACs, dongles, and headphone amplifiers, supporting hardware PEQ, DAC registers, sample rates, and scene profiles.'
+                            : '轻量级 Windows USB 解码耳放与小尾巴控制中心，支持多品牌硬件参数均衡器（PEQ）、芯片参数调节、采样率管理与场景预设。'}
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                )}
+              </>
+            )}
+          </div>
+        </ScrollArea>
+      </main>
+    </div>
+  );
+}
