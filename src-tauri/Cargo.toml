@@ -1,6 +1,6 @@
 [package]
 name = "audioflow"
-version = "0.1.0"
+version = "0.2.0"
 description = "Multi-brand desktop DAC & headphone amplifier control center"
 authors = ["AudioFlow"]
 edition = "2021"
