@@ -2096,16 +2096,12 @@ dialog.af-dialog[open]::backdrop {
   gap: 14px;
 }
 
-.about-logo-badge {
+.about-logo-img {
   width: 48px;
   height: 48px;
-  border-radius: 14px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  border-radius: 12px;
   flex-shrink: 0;
+  display: block;
 }
 
 .about-app-name {

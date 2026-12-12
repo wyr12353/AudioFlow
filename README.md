@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./docs/banner.jpg" alt="AudioFlow" width="100%" />
+</p>
+
 # AudioFlow
 
 轻量级 **Windows 原生 USB 解码耳放 / 小尾巴控制中心**（基于 Tauri v2 + Rust + React 19），免驱直连主流品牌 USB HID 协议，一站式管理硬件参数均衡器（PEQ）、DAC 芯片寄存器、采样率/位深、场景预设与系统音量同步。

@@ -24,6 +24,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import appIcon from '../assets/icon.png';
 import { t, type I18nKey, type Lang } from '../i18n';
 import { formatAudioFormat, formatProfileTooltip } from '../lib/hardware';
 import type { AppDiagnostics, AppSettings, SceneProfile, UnifiedDevice } from '../types';
@@ -1038,9 +1039,13 @@ export function SettingsPage({
                 {activeSection === 'about' && (
                   <section className="card settings-card">
                     <div className="about-hero">
-                      <div className="about-logo-badge" aria-hidden="true">
-                        <Headphones size={24} strokeWidth={1.9} />
-                      </div>
+                      <img
+                        src={appIcon}
+                        alt="AudioFlow"
+                        className="about-logo-img"
+                        width={48}
+                        height={48}
+                      />
                       <div>
                         <div className="about-app-name">
                           <span>AudioFlow</span>
