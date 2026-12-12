@@ -57,8 +57,8 @@ mod win_impl {
     };
     use windows::Win32::Media::KernelStreaming::WAVE_FORMAT_EXTENSIBLE;
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
-        STGM_READ,
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+        COINIT_APARTMENTTHREADED, STGM_READ,
     };
     use windows::Win32::System::Variant::{VT_BLOB, VT_CLSID, VT_LPWSTR};
     use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
@@ -141,13 +141,37 @@ mod win_impl {
         }
     }
 
-    fn ensure_com() -> Result<(), String> {
-        unsafe {
-            let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            if hr.is_ok() || hr == RPC_E_CHANGED_MODE {
-                Ok(())
-            } else {
-                Err(format!("CoInitializeEx failed: 0x{:08X}", hr.0))
+    /// RAII COM apartment guard. Must be declared BEFORE any COM interface locals so Rust drops
+    /// all COM objects prior to `CoUninitialize()`.
+    struct ComGuard {
+        should_uninit: bool,
+    }
+
+    impl ComGuard {
+        fn init() -> Result<Self, String> {
+            unsafe {
+                let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                if hr.is_ok() {
+                    // S_OK or S_FALSE: MSDN requires a paired CoUninitialize().
+                    Ok(Self {
+                        should_uninit: true,
+                    })
+                } else if hr == RPC_E_CHANGED_MODE {
+                    // Thread already initialized in another apartment; must NOT call CoUninitialize().
+                    Ok(Self {
+                        should_uninit: false,
+                    })
+                } else {
+                    Err(format!("CoInitializeEx failed: 0x{:08X}", hr.0))
+                }
+            }
+        }
+    }
+
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.should_uninit {
+                unsafe { CoUninitialize() };
             }
         }
     }
@@ -216,8 +240,7 @@ mod win_impl {
         }
     }
 
-    unsafe fn get_device_by_id(id: &str) -> Result<IMMDevice, String> {
-        ensure_com()?;
+    unsafe fn get_device_by_id(_com: &ComGuard, id: &str) -> Result<IMMDevice, String> {
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
                 .map_err(|e| format!("MMDeviceEnumerator failed: {e}"))?;
@@ -228,7 +251,7 @@ mod win_impl {
     }
 
     pub fn enumerate_render_endpoints() -> Result<Vec<WinAudioEndpoint>, String> {
-        ensure_com()?;
+        let _com = ComGuard::init()?;
         let mut out = Vec::new();
         unsafe {
             let enumerator: IMMDeviceEnumerator =
@@ -333,9 +356,9 @@ mod win_impl {
     }
 
     pub fn set_device_format(endpoint_id: &str, format: AudioFormat) -> Result<(), String> {
-        ensure_com()?;
+        let _com = ComGuard::init()?;
         unsafe {
-            let dev = get_device_by_id(endpoint_id)?;
+            let dev = get_device_by_id(&_com, endpoint_id)?;
             let client: IAudioClient = dev
                 .Activate(CLSCTX_ALL, None)
                 .map_err(|e| format!("Activate IAudioClient failed: {e}"))?;
@@ -386,7 +409,7 @@ mod win_impl {
     }
 
     pub fn set_default_endpoint(endpoint_id: &str) -> Result<(), String> {
-        ensure_com()?;
+        let _com = ComGuard::init()?;
         unsafe {
             let policy = PolicyConfigHandle::create()?;
             let wide_id = utf16_z(endpoint_id);
@@ -405,8 +428,9 @@ mod win_impl {
     }
 
     pub fn set_endpoint_volume(endpoint_id: &str, volume: f32) -> Result<(), String> {
+        let _com = ComGuard::init()?;
         unsafe {
-            let dev = get_device_by_id(endpoint_id)?;
+            let dev = get_device_by_id(&_com, endpoint_id)?;
             let vol: IAudioEndpointVolume = dev
                 .Activate(CLSCTX_ALL, None)
                 .map_err(|e| format!("Activate IAudioEndpointVolume failed: {e}"))?;
@@ -416,13 +440,32 @@ mod win_impl {
     }
 
     pub fn set_endpoint_mute(endpoint_id: &str, muted: bool) -> Result<(), String> {
+        let _com = ComGuard::init()?;
         unsafe {
-            let dev = get_device_by_id(endpoint_id)?;
+            let dev = get_device_by_id(&_com, endpoint_id)?;
             let vol: IAudioEndpointVolume = dev
                 .Activate(CLSCTX_ALL, None)
                 .map_err(|e| format!("Activate IAudioEndpointVolume failed: {e}"))?;
             vol.SetMute(muted, &AUDIOFLOW_EVENT_CONTEXT)
                 .map_err(|e| format!("SetMute failed: {e}"))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn com_guard_balanced_repeated_enumeration() {
+            // Run on a dedicated fresh thread so CoInitializeEx/CoUninitialize balance is exercised cleanly
+            std::thread::spawn(|| {
+                for _ in 0..3 {
+                    let eps = enumerate_render_endpoints().expect("enumerate_render_endpoints");
+                    assert!(eps.iter().all(|e| !e.id.is_empty()));
+                }
+            })
+            .join()
+            .expect("worker thread panicked");
         }
     }
 }

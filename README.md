@@ -50,7 +50,7 @@ AudioFlow 采用插件式 `DacDriver` 架构，支持 **6 大原生 USB HID 驱�
 | **KT Micro (`KT02H20`)** | **水月雨** Chu II DSP / CDSP、**天使吉米** ONE / Bunny / Fission DSP、**Kiwi Ears** Allegro Mini / PRO / Chorus / S-Link、**JCally** JM12 | 5 段 PEQ、EQ 开关（含 Chorus/S-Link 寄存器重排、JM12 双倍频补偿与防锁死保护） |
 | **拓品 Topping** | **DX1 II**、**DX5 II**、**E50 II** | 10–11 段双声道 PEQ、前级、EQ 开关；DX1 II 额外支持高低增益与平衡 |
 | **弗西 Fosi Audio** | **DS3** 等 HID 协议解码耳放 | 8 段浮点 PEQ（RBJ Q 值补偿）、EQ 开关与 Flash 保存 |
-| **Windows 通用音频层** | 任意 USB / 板载 / 蓝牙声卡（含无硬件 PEQ 的 Apple 小尾巴、CX31993 通用尾巴等） | 采样率/位深切换、系统音量/静音双向同步、一键设为当前输出设备 |
+| **Windows 通用音频层 + 软 EQ** | 任意 USB / 板载 / 蓝牙声卡（含纯解码 E70 VELVET、原道 NK1 Max、苹果官线等） | 采样率/位深切换、音量/静音双向同步、一键切输出；支持一键接入开源 **Equalizer APO** 解锁 10 段系统级软 EQ（Windows 共享模式生效） |
 
 > **硬件验证说明 / Hardware Verification Note**：
 > 本项目已在 **EPZ TP35 Pro（`VID 3302 : PID 43E6`, FW `v1.5`, WalkPlay Scheme 16）** 上完成全链路实机读写验证；其余品牌驱动严格依据开源协议规范实现并通过协议编解码与路由单元测试，欢迎持有对应设备的用户反馈实测结果。

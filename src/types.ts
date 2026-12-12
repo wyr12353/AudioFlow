@@ -35,6 +35,31 @@ export interface DriverCapabilities {
   hasDacBalance: boolean;
   hasMicGain: boolean;
   hasLedSwitch: boolean;
+  isSoftwareEq: boolean;
+}
+
+export interface SoftEqEngineStatus {
+  installed: boolean;
+  installPath: string | null;
+  configPath: string | null;
+  selectorExe: string | null;
+  includeActive: boolean;
+  installerVersion: string;
+  downloadUrl: string;
+}
+
+export interface SoftEqDeviceStatus {
+  engineInstalled: boolean;
+  endpointEnabled: boolean;
+  enhancementsDisabled: boolean;
+}
+
+export interface SoftEqInstallProgress {
+  stage: 'downloading' | 'installing' | 'selecting' | 'done' | 'canceled' | 'error';
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number | null;
+  message: string | null;
 }
 
 export interface HardwareState {
@@ -68,6 +93,7 @@ export interface UnifiedDevice {
   hidPath: string | null;
   capabilities: DriverCapabilities | null;
   hardware: HardwareState | null;
+  softEqStatus: SoftEqDeviceStatus | null;
 }
 
 export interface HardwareSnapshot {
@@ -120,6 +146,29 @@ export interface AppSettings {
   safeVolumeLimitEnabled: boolean;
   safeVolumeLimitPercent: number;
   peqLiveRamPreview: boolean;
+  autoCheckUpdates: boolean;
+  updateChannel: 'stable' | 'prerelease';
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  isPrerelease: boolean;
+  releaseNotes: string;
+  releaseUrl: string;
+  assetName: string | null;
+  assetUrl: string | null;
+  assetSize: number;
+  publishedAt: string | null;
+}
+
+export interface AppUpdateProgress {
+  stage: 'downloading' | 'launching' | 'error';
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number | null;
+  message: string | null;
 }
 
 export interface ConfigBackup {

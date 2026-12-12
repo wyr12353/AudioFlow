@@ -41,6 +41,8 @@
   --warn-soft: light-dark(rgba(217, 119, 6, 0.12), rgba(251, 191, 36, 0.15));
   --danger: light-dark(#dc2626, #f87171);
   --danger-soft: light-dark(rgba(220, 38, 38, 0.12), rgba(248, 113, 113, 0.16));
+  --soft-eq: light-dark(#7c3aed, #a78bfa);
+  --soft-eq-soft: light-dark(rgba(124, 58, 237, 0.11), rgba(167, 139, 250, 0.17));
 
   /* Custom scrollbar thumb (>= 3:1 contrast) */
   --scrollbar-thumb: light-dark(rgba(100, 116, 139, 0.45), rgba(154, 162, 177, 0.36));

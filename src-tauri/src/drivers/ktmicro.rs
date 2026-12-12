@@ -210,6 +210,7 @@ impl DacDriver for KtMicroDriver {
             has_dac_balance: false,
             has_mic_gain: false,
             has_led_switch: false,
+            is_software_eq: false,
         })
     }
 
@@ -308,11 +309,13 @@ impl DacDriver for KtMicroDriver {
         {
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
             let target = if enabled { SLOT_ENABLED } else { SLOT_DISABLED };
-            let _ = ch.send_output_payload(
+            // Must propagate: sending CMD_COMMIT after a failed slot write would persist the
+            // wrong EQ slot state to EEPROM.
+            ch.send_output_payload(
                 REPORT_ID,
                 &[REG_EQ_SLOT, 0, 0, 0, CMD_WRITE, 0, target, 0, 0, 0],
                 600,
-            );
+            )?;
             thread::sleep(Duration::from_millis(20));
             ch.send_output_payload(REPORT_ID, &[0, 0, 0, 0, CMD_COMMIT, 0, 0, 0, 0, 0], 600)?;
             thread::sleep(Duration::from_millis(250));

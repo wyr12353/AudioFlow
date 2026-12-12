@@ -1,4 +1,4 @@
-import { Cpu, PanelLeft, RefreshCw, Settings, Volume2 } from 'lucide-react';
+import { Cpu, PanelLeft, RefreshCw, Settings, Sliders, Volume2 } from 'lucide-react';
 import { t, type Lang } from '../i18n';
 import type { UnifiedDevice } from '../types';
 import { ScrollArea } from './ScrollArea';
@@ -10,6 +10,7 @@ interface SidebarProps {
   selectedEndpointId: string | null;
   showSystemAudioBadge: boolean;
   hiddenNonHwCount: number;
+  hasUpdate?: boolean;
   busy: boolean;
   onToggleCollapse: () => void;
   onSelectDevice: (endpointId: string) => void;
@@ -24,6 +25,7 @@ export function Sidebar({
   selectedEndpointId,
   showSystemAudioBadge,
   hiddenNonHwCount,
+  hasUpdate = false,
   busy,
   onToggleCollapse,
   onSelectDevice,
@@ -59,8 +61,9 @@ export function Sidebar({
         ) : (
           devices.map((dev) => {
             const active = dev.endpointId === selectedEndpointId;
-            const hasHw = dev.capabilities !== null;
-            const showSysTag = !hasHw && showSystemAudioBadge;
+            const isHwDac = dev.capabilities !== null && !dev.capabilities.isSoftwareEq;
+            const isSoftEq = dev.capabilities !== null && dev.capabilities.isSoftwareEq;
+            const showSysTag = !isHwDac && !isSoftEq && showSystemAudioBadge;
 
             return (
               <button
@@ -72,16 +75,26 @@ export function Sidebar({
                 onClick={() => onSelectDevice(dev.endpointId)}
               >
                 <span className="nav-icon-slot" aria-hidden="true">
-                  {hasHw ? <Cpu size={18} strokeWidth={1.85} /> : <Volume2 size={18} strokeWidth={1.8} />}
+                  {isHwDac ? (
+                    <Cpu size={18} strokeWidth={1.85} />
+                  ) : isSoftEq ? (
+                    <Sliders size={18} strokeWidth={1.8} />
+                  ) : (
+                    <Volume2 size={18} strokeWidth={1.8} />
+                  )}
                   {dev.isDefault && <span className="rail-default-dot" />}
                 </span>
                 <div className="nav-row-body device-content">
                   <span className="device-name">{dev.name}</span>
-                  {(hasHw || showSysTag || dev.isDefault) && (
+                  {(isHwDac || isSoftEq || showSysTag || dev.isDefault) && (
                     <div className="device-meta">
-                      {hasHw ? (
+                      {isHwDac ? (
                         <span className="badge badge-hw">
                           <span>{dev.capabilities!.driverName}</span>
+                        </span>
+                      ) : isSoftEq ? (
+                        <span className="badge badge-soft-eq">
+                          <span>{t(lang, 'softEqBadge')}</span>
                         </span>
                       ) : (
                         showSysTag && (
@@ -128,6 +141,7 @@ export function Sidebar({
         >
           <span className="nav-icon-slot" aria-hidden="true">
             <Settings size={18} strokeWidth={1.8} />
+            {hasUpdate && <span className="nav-update-dot" />}
           </span>
           <span className="nav-row-label">{t(lang, 'settings')}</span>
         </button>

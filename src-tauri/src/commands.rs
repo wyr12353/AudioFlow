@@ -1,15 +1,19 @@
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::audio_win;
 use crate::model::{
-    AppDiagnostics, AppSettings, AudioFormat, AutoEqImportResult, ConfigBackup, DriverBrandInfo,
-    HardwareControlsPatch, HardwareState, PeqBand, SceneProfile, UnifiedDevice,
+    AppDiagnostics, AppSettings, AppUpdateProgress, AudioFormat, AutoEqImportResult, ConfigBackup,
+    DriverBrandInfo, HardwareControlsPatch, HardwareState, PeqBand, SceneProfile,
+    SoftEqEngineStatus, SoftEqInstallProgress, UnifiedDevice, UpdateCheckResult,
 };
+use crate::soft_eq;
 use crate::state::{apply_window_theme_bg, lock_unpoison, AppState};
 use crate::storage;
 use crate::tray;
+use crate::updater;
 
 #[tauri::command]
 pub fn list_devices(state: State<'_, AppState>) -> Vec<UnifiedDevice> {
@@ -27,9 +31,8 @@ pub fn refresh_devices(
 }
 
 #[tauri::command]
-pub fn select_device(app: AppHandle, state: State<'_, AppState>, endpoint_id: String) {
+pub fn select_device(state: State<'_, AppState>, endpoint_id: String) {
     *lock_unpoison(&state.selected_endpoint) = Some(endpoint_id);
-    tray::rebuild_tray_menu(&app);
 }
 
 #[tauri::command]
@@ -69,7 +72,7 @@ pub fn set_volume(
     let is_hw_dac = lock_unpoison(&state.devices)
         .iter()
         .find(|d| d.endpoint_id == endpoint_id)
-        .map(|d| d.capabilities.is_some())
+        .map(UnifiedDevice::is_hardware_dac)
         .unwrap_or(false);
     if is_hw_dac {
         let cfg = lock_unpoison(&state.settings);
@@ -115,6 +118,9 @@ pub fn apply_peq_ram(
     global_gain_db: f32,
     bands: Vec<PeqBand>,
 ) -> Result<(), String> {
+    if state.is_soft_eq_endpoint(&endpoint_id) {
+        return state.apply_soft_eq_live(&endpoint_id, global_gain_db, &bands);
+    }
     let resolved = state.resolve_driver(&endpoint_id)?;
     let lock = state.registry.device_lock(&resolved.hid_path);
     let _g = lock_unpoison(&lock);
@@ -131,6 +137,9 @@ pub fn commit_peq_flash(
     global_gain_db: f32,
     bands: Vec<PeqBand>,
 ) -> Result<(), String> {
+    if state.is_soft_eq_endpoint(&endpoint_id) {
+        return state.commit_soft_eq(&endpoint_id, enabled, global_gain_db, bands);
+    }
     let resolved = state.resolve_driver(&endpoint_id)?;
     let lock = state.registry.device_lock(&resolved.hid_path);
     let _g = lock_unpoison(&lock);
@@ -156,6 +165,9 @@ pub fn set_peq_enabled(
     endpoint_id: String,
     enabled: bool,
 ) -> Result<(), String> {
+    if state.is_soft_eq_endpoint(&endpoint_id) {
+        return state.set_soft_eq_enabled(&endpoint_id, enabled);
+    }
     let resolved = state.resolve_driver(&endpoint_id)?;
     let lock = state.registry.device_lock(&resolved.hid_path);
     let _g = lock_unpoison(&lock);
@@ -371,6 +383,277 @@ pub fn open_data_dir() -> Result<(), String> {
     storage::open_data_dir_in_explorer()
 }
 
+fn emit_install_progress(
+    app: &AppHandle,
+    stage: &str,
+    downloaded_bytes: u64,
+    total_bytes: u64,
+    message: Option<String>,
+) {
+    let percent = downloaded_bytes
+        .saturating_mul(100)
+        .checked_div(total_bytes)
+        .map(|p| p.min(100) as u8);
+    let _ = app.emit(
+        "soft-eq-install-progress",
+        SoftEqInstallProgress {
+            stage: stage.to_string(),
+            downloaded_bytes,
+            total_bytes,
+            percent,
+            message,
+        },
+    );
+}
+
+fn finish_soft_eq_install_pipeline(
+    app: &AppHandle,
+    installer_path: &Path,
+    cleanup_after: bool,
+) -> Result<(), String> {
+    let was_installed = soft_eq::detect_engine_status().installed;
+
+    emit_install_progress(app, "installing", 0, 0, None);
+    let install_res = soft_eq::run_silent_installer(installer_path);
+    if cleanup_after {
+        soft_eq::cleanup_temp_installer(installer_path);
+    }
+    install_res?;
+
+    // Verify engine is now visible and non-destructively wire `Include: audioflow.txt`
+    let status = soft_eq::detect_engine_status();
+    if !status.installed {
+        return Err("Equalizer APO installation completed, but engine files were not detected".to_string());
+    }
+    {
+        let st = app.state::<AppState>();
+        let store = lock_unpoison(&st.soft_eq_store).clone();
+        let _ = soft_eq::write_apo_files(&store, !was_installed);
+    }
+
+    // Launch Device Selector so the user checks which playback devices get soft EQ
+    if status.selector_exe.is_some() {
+        emit_install_progress(app, "selecting", 0, 0, None);
+        let _ = soft_eq::launch_device_selector_and_wait();
+    }
+
+    let st = app.state::<AppState>();
+    let _ = st.refresh_devices_internal(false);
+    tray::rebuild_tray_menu(app);
+    let _ = app.emit("devices-changed", ());
+    emit_install_progress(app, "done", 0, 0, None);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_soft_eq_status() -> SoftEqEngineStatus {
+    soft_eq::detect_engine_status()
+}
+
+#[tauri::command]
+pub fn cancel_soft_eq_install(state: State<'_, AppState>) {
+    state.soft_eq_cancel.store(true, Ordering::SeqCst);
+}
+
+#[tauri::command]
+pub fn install_soft_eq(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if state.soft_eq_installing.swap(true, Ordering::SeqCst) {
+        return Err("Equalizer APO installation is already in progress".to_string());
+    }
+    state.soft_eq_cancel.store(false, Ordering::SeqCst);
+    std::thread::spawn(move || {
+        let res = (|| -> Result<(), String> {
+            let dest = soft_eq::temp_installer_path();
+            emit_install_progress(&app, "downloading", 0, 0, None);
+            let mut last_emit = std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(1))
+                .unwrap_or_else(std::time::Instant::now);
+            let cancel_ref = &app.state::<AppState>().soft_eq_cancel;
+            soft_eq::download_installer(&dest, cancel_ref, |downloaded, total| {
+                if downloaded == 0
+                    || (total > 0 && downloaded >= total)
+                    || last_emit.elapsed() >= std::time::Duration::from_millis(120)
+                {
+                    last_emit = std::time::Instant::now();
+                    emit_install_progress(&app, "downloading", downloaded, total, None);
+                }
+            })?;
+            if cancel_ref.load(Ordering::SeqCst) {
+                soft_eq::cleanup_temp_installer(&dest);
+                return Err(soft_eq::DOWNLOAD_CANCELED_ERR.to_string());
+            }
+            finish_soft_eq_install_pipeline(&app, &dest, true)
+        })();
+        let st = app.state::<AppState>();
+        st.soft_eq_installing.store(false, Ordering::SeqCst);
+        st.soft_eq_cancel.store(false, Ordering::SeqCst);
+        if let Err(e) = res {
+            if e == soft_eq::DOWNLOAD_CANCELED_ERR {
+                emit_install_progress(&app, "canceled", 0, 0, None);
+            } else {
+                emit_install_progress(&app, "error", 0, 0, Some(e));
+            }
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn install_soft_eq_from_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_path: String,
+) -> Result<(), String> {
+    let path = PathBuf::from(&file_path);
+    soft_eq::validate_pe_installer(&path)?;
+    if state.soft_eq_installing.swap(true, Ordering::SeqCst) {
+        return Err("Equalizer APO installation is already in progress".to_string());
+    }
+    std::thread::spawn(move || {
+        let res = finish_soft_eq_install_pipeline(&app, &path, false);
+        app.state::<AppState>()
+            .soft_eq_installing
+            .store(false, Ordering::SeqCst);
+        if let Err(e) = res {
+            emit_install_progress(&app, "error", 0, 0, Some(e));
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_soft_eq_selector(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let status = soft_eq::detect_engine_status();
+    if status.selector_exe.is_none() {
+        return Err("Equalizer APO Device Selector not found".to_string());
+    }
+    if state.soft_eq_installing.swap(true, Ordering::SeqCst) {
+        return Err("Equalizer APO Device Selector or installer is already open".to_string());
+    }
+    std::thread::spawn(move || {
+        emit_install_progress(&app, "selecting", 0, 0, None);
+        let res = soft_eq::launch_device_selector_and_wait();
+        let st = app.state::<AppState>();
+        let _ = st.refresh_devices_internal(false);
+        tray::rebuild_tray_menu(&app);
+        let _ = app.emit("devices-changed", ());
+        st.soft_eq_installing.store(false, Ordering::SeqCst);
+        match res {
+            Ok(()) => emit_install_progress(&app, "done", 0, 0, None),
+            Err(e) => emit_install_progress(&app, "error", 0, 0, Some(e)),
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_soft_eq_download_page() -> Result<(), String> {
+    soft_eq::open_download_page()
+}
+
+#[tauri::command]
+pub fn open_soft_eq_config_dir() -> Result<(), String> {
+    soft_eq::open_config_dir()
+}
+
+#[tauri::command]
+pub async fn check_for_updates(
+    app: AppHandle,
+    channel: Option<String>,
+) -> Result<UpdateCheckResult, String> {
+    let ch = channel.unwrap_or_else(|| {
+        lock_unpoison(&app.state::<AppState>().settings)
+            .update_channel
+            .clone()
+    });
+    let current = app.package_info().version.to_string();
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = updater::check_for_updates(&current, &ch)?;
+        *lock_unpoison(&app_clone.state::<AppState>().latest_update) = Some(res.clone());
+        Ok(res)
+    })
+    .await
+    .map_err(|e| format!("Update task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn get_cached_update(state: State<'_, AppState>) -> Option<UpdateCheckResult> {
+    lock_unpoison(&state.latest_update).clone()
+}
+
+#[tauri::command]
+pub fn download_and_install_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    asset_url: String,
+    asset_name: String,
+) -> Result<(), String> {
+    if state.app_updating.swap(true, Ordering::SeqCst) {
+        return Err("An update download is already in progress".to_string());
+    }
+    let current = app.package_info().version.to_string();
+    std::thread::spawn(move || {
+        let emit_prog = |stage: &str, dl: u64, total: u64, message: Option<String>| {
+            let percent = dl
+                .saturating_mul(100)
+                .checked_div(total)
+                .map(|p| p.min(100) as u8);
+            let _ = app.emit(
+                "app-update-progress",
+                AppUpdateProgress {
+                    stage: stage.to_string(),
+                    downloaded_bytes: dl,
+                    total_bytes: total,
+                    percent,
+                    message,
+                },
+            );
+        };
+
+        let res = (|| -> Result<(), String> {
+            let dest = updater::update_temp_path(&asset_name);
+            emit_prog("downloading", 0, 0, None);
+            let mut last_emit = std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(1))
+                .unwrap_or_else(std::time::Instant::now);
+            updater::download_update_installer(&asset_url, &dest, &current, |dl, total| {
+                if dl == 0
+                    || (total > 0 && dl >= total)
+                    || last_emit.elapsed() >= std::time::Duration::from_millis(120)
+                {
+                    last_emit = std::time::Instant::now();
+                    emit_prog("downloading", dl, total, None);
+                }
+            })?;
+            emit_prog("launching", 0, 0, None);
+            updater::launch_update_installer(&dest)?;
+            Ok(())
+        })();
+
+        app.state::<AppState>()
+            .app_updating
+            .store(false, Ordering::SeqCst);
+
+        match res {
+            Ok(()) => {
+                // Exit so the NSIS installer can cleanly replace audioflow.exe in place
+                std::thread::sleep(std::time::Duration::from_millis(450));
+                app.exit(0);
+            }
+            Err(e) => {
+                emit_prog("error", 0, 0, Some(e));
+            }
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), String> {
+    updater::open_allowed_url(&url)
+}
+
 #[tauri::command]
 pub fn get_diagnostics(app: AppHandle, state: State<'_, AppState>) -> AppDiagnostics {
     let devices = lock_unpoison(&state.devices).clone();
@@ -417,12 +700,19 @@ pub fn get_diagnostics(app: AppHandle, state: State<'_, AppState>) -> AppDiagnos
             brands_en: "Fosi Audio DS3 and compatible HID DACs".into(),
             protocol: "USB HID Feature 0x01 (VID 152A) · 8B PEQ".into(),
         },
+        DriverBrandInfo {
+            id: "equalizer_apo".into(),
+            name: "Equalizer APO (Soft EQ)".into(),
+            brands_zh: "所有无硬件 EQ 的 Windows 播放设备（纯解码、NK1 Max、蓝牙、板载声卡与音箱）".into(),
+            brands_en: "All Windows playback endpoints without hardware EQ (pure DACs, dongles, Bluetooth, speakers)".into(),
+            protocol: "Windows APO Bridge · 10B PEQ (Shared Mode)".into(),
+        },
     ];
 
     AppDiagnostics {
         app_version: app.package_info().version.to_string(),
         data_dir: storage::app_data_dir().display().to_string(),
-        single_instance_active: cfg!(windows),
+        single_instance_active: state.single_instance_active,
         supported_drivers,
         devices,
     }

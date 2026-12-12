@@ -74,6 +74,7 @@ impl DacDriver for FosiDriver {
             has_dac_balance: false,
             has_mic_gain: false,
             has_led_switch: false,
+            is_software_eq: false,
         })
     }
 

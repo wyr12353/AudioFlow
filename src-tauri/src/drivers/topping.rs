@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::drivers::{DacDriver, HidDeviceInfo};
 use crate::model::{
-    default_peq_band, DriverCapabilities, FilterType, HardwareState, PeqBand, DEFAULT_BAND_FREQS,
+    default_band_freq, default_peq_band, DriverCapabilities, FilterType, HardwareState, PeqBand,
 };
 use crate::state::lock_unpoison;
 
@@ -158,6 +158,7 @@ impl DacDriver for ToppingDriver {
             has_dac_balance: spec.has_hw_controls,
             has_mic_gain: false,
             has_led_switch: false,
+            is_software_eq: false,
         })
     }
 
@@ -242,7 +243,9 @@ impl DacDriver for ToppingDriver {
             (enabled, preamp, out)
         } else {
             let fallback_bands = (0..caps.peq_bands)
-                .map(|i| default_peq_band(i, DEFAULT_BAND_FREQS[i as usize % DEFAULT_BAND_FREQS.len()]))
+                .map(|i| {
+                    default_peq_band(i, default_band_freq(i as usize, caps.peq_bands as usize))
+                })
                 .collect();
             (true, 0.0, fallback_bands)
         };

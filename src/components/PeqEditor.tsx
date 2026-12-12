@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Download, RotateCcw, Save, Sliders, Upload } from 'lucide-react';
+import { AlertTriangle, Download, Info, RotateCcw, Save, Sliders, Upload, Wrench } from 'lucide-react';
 import { t, type Lang } from '../i18n';
 import {
   computeCombinedCurve,
@@ -31,6 +31,8 @@ interface PeqEditorProps {
   onSaveFlash: () => void;
   onImportAutoEq: () => void;
   onExportAutoEq: () => void;
+  enhancementsDisabled?: boolean;
+  onOpenSoftEqSelector?: () => void;
 }
 
 interface NumericInputProps {
@@ -61,8 +63,15 @@ function NumericInput({
 }: NumericInputProps) {
   const [focused, setFocused] = useState(false);
   const [draft, setDraft] = useState(() => formatNum(value, decimals));
+  // Escape must discard the edit, but blur() runs synchronously with the pre-update
+  // closure, so the flag tells the ensuing commit to no-op.
+  const cancelRef = useRef(false);
 
   const commit = (raw: string) => {
+    if (cancelRef.current) {
+      cancelRef.current = false;
+      return;
+    }
     const parsed = Number(raw.trim().replace(',', '.'));
     if (!Number.isFinite(parsed)) {
       setDraft(formatNum(value, decimals));
@@ -84,6 +93,7 @@ function NumericInput({
       spellCheck={false}
       value={focused ? draft : formatNum(value, decimals)}
       onFocus={(e) => {
+        cancelRef.current = false;
         setFocused(true);
         setDraft(formatNum(value, decimals));
         e.currentTarget.select();
@@ -101,6 +111,7 @@ function NumericInput({
           e.currentTarget.blur();
         } else if (e.key === 'Escape') {
           e.preventDefault();
+          cancelRef.current = true;
           setDraft(formatNum(value, decimals));
           e.currentTarget.blur();
         } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
@@ -110,7 +121,8 @@ function NumericInput({
           const next = Math.max(min, Math.min(max, base + (e.key === 'ArrowUp' ? step : -step)));
           const rounded = decimals === 0 ? Math.round(next) : Number(next.toFixed(decimals));
           setDraft(formatNum(rounded, decimals));
-          onCommit(rounded);
+          // Skip no-op commits at the clamp boundary so we don't trigger a redundant RAM preview
+          if (Math.abs(rounded - value) > 1e-4) onCommit(rounded);
         }
       }}
     />
@@ -170,6 +182,8 @@ export function PeqEditor({
   onSaveFlash,
   onImportAutoEq,
   onExportAutoEq,
+  enhancementsDisabled = false,
+  onOpenSoftEqSelector,
 }: PeqEditorProps) {
   const [selectedIdx, setSelectedIdx] = useState<number>(0);
   const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
@@ -281,7 +295,15 @@ export function PeqEditor({
           <span className={`badge ${dirty ? 'badge-warn' : 'badge-ok'}`}>
             {dirty && <span className="dirty-dot" />}
             <span>
-              {dirty ? (liveRamPreview ? t(lang, 'unsavedRam') : t(lang, 'unsavedPeq')) : t(lang, 'savedFlash')}
+              {dirty
+                ? liveRamPreview
+                  ? caps.isSoftwareEq
+                    ? t(lang, 'unsavedSoftEqLive')
+                    : t(lang, 'unsavedRam')
+                  : t(lang, 'unsavedPeq')
+                : caps.isSoftwareEq
+                  ? t(lang, 'savedSoftEq')
+                  : t(lang, 'savedFlash')}
             </span>
           </span>
         </div>
@@ -309,10 +331,32 @@ export function PeqEditor({
             onClick={onSaveFlash}
           >
             <Save size={14} />
-            <span>{t(lang, 'saveToFlash')}</span>
+            <span>{caps.isSoftwareEq ? t(lang, 'saveSoftEq') : t(lang, 'saveToFlash')}</span>
           </button>
         </div>
       </div>
+
+      {caps.isSoftwareEq && (
+        <div className="soft-eq-notice">
+          <div className="soft-eq-notice-text">
+            <Info size={14} aria-hidden="true" />
+            <span>{t(lang, 'softEqSharedHint')}</span>
+          </div>
+          {onOpenSoftEqSelector && (
+            <button type="button" className="btn btn-sm" onClick={onOpenSoftEqSelector}>
+              <Wrench size={13} aria-hidden="true" />
+              <span>{t(lang, 'openDeviceSelector')}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {caps.isSoftwareEq && enhancementsDisabled && (
+        <div className="soft-eq-warn" role="alert">
+          <AlertTriangle size={15} aria-hidden="true" />
+          <span>{t(lang, 'softEqEnhancementsWarn')}</span>
+        </div>
+      )}
 
       {caps.hasGlobalGain && (
         <div className="peq-preamp-bar">

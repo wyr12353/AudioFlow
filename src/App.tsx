@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
-import { Bookmark, BookmarkPlus, Check, Cpu, Info, Pencil, Trash2, Zap } from 'lucide-react';
+import { Bookmark, BookmarkPlus, Check, Cpu, Info, Pencil, Sliders, Trash2, Zap } from 'lucide-react';
 import { AudioFormatBar } from './components/AudioFormatBar';
 import { AutoEqModal } from './components/AutoEqModal';
 import { ConfirmModal } from './components/ConfirmModal';
@@ -12,6 +12,7 @@ import { ProfileModal } from './components/ProfileModal';
 import { ScrollArea } from './components/ScrollArea';
 import { SettingsPage } from './components/SettingsPage';
 import { Sidebar } from './components/Sidebar';
+import { SoftEqSetupCard } from './components/SoftEqSetupCard';
 import { TitleBar } from './components/TitleBar';
 import { formatDeleteProfileMessage, t, type Lang } from './i18n';
 import { computeCombinedCurve, recommendedPreampDb } from './lib/biquad';
@@ -24,13 +25,16 @@ import {
 } from './lib/hardware';
 import type {
   AppSettings,
+  AppUpdateProgress,
   AudioFormat,
   AutoEqImportResult,
   ConfigBackup,
   HardwareState,
   PeqBand,
   SceneProfile,
+  SoftEqInstallProgress,
   UnifiedDevice,
+  UpdateCheckResult,
 } from './types';
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -54,6 +58,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   safeVolumeLimitEnabled: false,
   safeVolumeLimitPercent: 60,
   peqLiveRamPreview: true,
+  autoCheckUpdates: true,
+  updateChannel: 'stable',
 };
 
 function applyThemeToDocument(theme: AppSettings['theme']) {
@@ -72,6 +78,12 @@ function applyThemeToDocument(theme: AppSettings['theme']) {
   }
 }
 
+/** Date.now() alone collides when two profiles are saved within the same millisecond. */
+function newProfileId(): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `p_${Date.now().toString(36)}_${rand}`;
+}
+
 export function App() {
   const [devices, setDevices] = useState<UnifiedDevice[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -86,6 +98,10 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [savingHw, setSavingHw] = useState(false);
   const [savingFlash, setSavingFlash] = useState(false);
+  const [softEqProgress, setSoftEqProgress] = useState<SoftEqInstallProgress | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<AppUpdateProgress | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const [profileModalOpen, setProfileModalOpen] = useState(false);
@@ -95,7 +111,10 @@ export function App() {
   const [autoEqText, setAutoEqText] = useState('');
   const [pendingDeleteProfile, setPendingDeleteProfile] = useState<SceneProfile | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<
-    { type: 'reset' } | { type: 'import'; filePath: string } | null
+    | { type: 'reset' }
+    | { type: 'import'; filePath: string }
+    | { type: 'switchDevice'; endpointId: string }
+    | null
   >(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
@@ -113,6 +132,9 @@ export function App() {
   const settingsSeqRef = useRef(0);
   const selectedIdRef = useRef<string | null>(null);
   const dirtyRef = useRef(false);
+  const busyRef = useRef(false);
+  const checkingUpdateRef = useRef(false);
+  const lastFocusSyncRef = useRef(0);
 
   const lang: Lang = settings.language;
 
@@ -121,7 +143,10 @@ export function App() {
   }, [lang]);
 
   const visibleDevices = useMemo(
-    () => (settings.hideNonHardwareDevices ? devices.filter((d) => d.capabilities !== null) : devices),
+    () =>
+      settings.hideNonHardwareDevices
+        ? devices.filter((d) => d.capabilities !== null && !d.capabilities.isSoftwareEq)
+        : devices,
     [devices, settings.hideNonHardwareDevices],
   );
   const hiddenNonHwCount = devices.length - visibleDevices.length;
@@ -136,6 +161,7 @@ export function App() {
 
   selectedIdRef.current = activeDevice?.endpointId ?? null;
   dirtyRef.current = hwDirty || peqDirty;
+  busyRef.current = busy || savingHw || savingFlash;
   settingsRef.current = settings;
 
   const deviceProfiles = useMemo(
@@ -245,11 +271,62 @@ export function App() {
         }
       },
     );
+    const unlistenSoftEq = listen<SoftEqInstallProgress>('soft-eq-install-progress', ({ payload }) => {
+      if (payload.stage === 'done') {
+        setSoftEqProgress(null);
+        showToast(t(settingsRef.current.language, 'toastSoftEqReady'));
+        syncFromBackend({ forceRefresh: false });
+      } else if (payload.stage === 'canceled') {
+        setSoftEqProgress(null);
+        showToast(t(settingsRef.current.language, 'toastSoftEqCanceled'));
+      } else {
+        setSoftEqProgress(payload);
+      }
+    });
+    const unlistenUpdate = listen<UpdateCheckResult>('update-available', ({ payload }) => {
+      setUpdateInfo(payload);
+    });
+    const unlistenUpdateProgress = listen<AppUpdateProgress>('app-update-progress', ({ payload }) => {
+      setUpdateProgress(payload);
+    });
+    invoke<UpdateCheckResult | null>('get_cached_update')
+      .then((cached) => {
+        if (cached) setUpdateInfo(cached);
+      })
+      .catch(() => {});
+
+    // Silently re-read hardware HID registers when returning from external tools (e.g. browser WalkPlay)
+    const onWindowFocus = () => {
+      const now = Date.now();
+      if (now - lastFocusSyncRef.current < 1500) return;
+      if (dirtyRef.current || busyRef.current) return;
+      lastFocusSyncRef.current = now;
+      invoke<UnifiedDevice[]>('refresh_devices')
+        .then((devs) => {
+          setDevices(devs);
+          if (!dirtyRef.current) {
+            const cur = devs.find((d) => d.endpointId === selectedIdRef.current) ?? devs[0] ?? null;
+            if (cur) {
+              setLocalVol(cur.volume);
+              const snap = cur.hardware ? structuredClone(cur.hardware) : null;
+              setCommittedHw(snap);
+              setDraftHw(snap ? structuredClone(snap) : null);
+            }
+          }
+        })
+        .catch(() => {});
+    };
+    window.addEventListener('focus', onWindowFocus);
+
     return () => {
+      window.removeEventListener('focus', onWindowFocus);
       unlistenDevices.then((fn) => fn());
       unlistenVolume.then((fn) => fn());
+      unlistenSoftEq.then((fn) => fn());
+      unlistenUpdate.then((fn) => fn());
+      unlistenUpdateProgress.then((fn) => fn());
     };
-  }, [syncFromBackend]);
+  }, [syncFromBackend, showToast]);
 
   const handleToggleSidebar = () => {
     setSidebarCollapsed((prev) => {
@@ -282,13 +359,39 @@ export function App() {
     [clearRamTimer, showToast],
   );
 
-  const handleSelectDevice = async (endpointId: string) => {
-    if (endpointId === activeDevice?.endpointId) return;
+  const performSelectDevice = async (endpointId: string, revertUnsavedRam: boolean) => {
+    clearRamTimer();
+    if (
+      revertUnsavedRam &&
+      activeDevice &&
+      committedHw &&
+      peqDirty &&
+      activeDevice.capabilities?.supportsRamPreview
+    ) {
+      invoke('apply_peq_ram', {
+        endpointId: activeDevice.endpointId,
+        globalGainDb: committedHw.globalGainDb,
+        bands: committedHw.bands,
+      }).catch(() => {});
+    }
     setSelectedId(endpointId);
     setActiveProfileId(null);
     const target = devices.find((d) => d.endpointId === endpointId) ?? null;
     resetActiveHardware(target);
-    await invoke('select_device', { endpointId });
+    try {
+      await invoke('select_device', { endpointId });
+    } catch (e) {
+      showToast(String(e));
+    }
+  };
+
+  const handleSelectDevice = async (endpointId: string) => {
+    if (endpointId === activeDevice?.endpointId) return;
+    if (hwDirty || peqDirty) {
+      setPendingConfirm({ type: 'switchDevice', endpointId });
+      return;
+    }
+    await performSelectDevice(endpointId, false);
   };
 
   const handleFormatChange = async (format: AudioFormat) => {
@@ -529,7 +632,11 @@ export function App() {
             : d,
         ),
       );
-      showToast(t(lang, 'toastSavedFlash'));
+      showToast(
+        activeDevice.capabilities?.isSoftwareEq
+          ? t(lang, 'toastSoftEqSaved')
+          : t(lang, 'toastSavedFlash'),
+      );
     } catch (e) {
       showToast(String(e));
     } finally {
@@ -578,11 +685,18 @@ export function App() {
 
   const handleImportAutoEqFromFile = async () => {
     if (!activeDevice?.capabilities) return;
-    const picked = await openFileDialog({
-      multiple: false,
-      filters: [{ name: 'AutoEQ / Equalizer APO', extensions: ['txt'] }],
-    });
-    if (!picked || typeof picked !== 'string') return;
+    let picked: string | null;
+    try {
+      const result = await openFileDialog({
+        multiple: false,
+        filters: [{ name: 'AutoEQ / Equalizer APO', extensions: ['txt'] }],
+      });
+      picked = typeof result === 'string' ? result : null;
+    } catch (e) {
+      showToast(String(e));
+      return;
+    }
+    if (!picked) return;
     try {
       const res = await invoke<AutoEqImportResult>('import_autoeq_file', {
         filePath: picked,
@@ -612,10 +726,16 @@ export function App() {
 
   const handleExportToFile = async () => {
     if (!draftHw || !activeDevice) return;
-    const outPath = await saveFileDialog({
-      defaultPath: `${activeDevice.product ?? activeDevice.name}-peq.txt`,
-      filters: [{ name: 'Equalizer APO', extensions: ['txt'] }],
-    });
+    let outPath: string | null;
+    try {
+      outPath = await saveFileDialog({
+        defaultPath: `${activeDevice.product ?? activeDevice.name}-peq.txt`,
+        filters: [{ name: 'Equalizer APO', extensions: ['txt'] }],
+      });
+    } catch (e) {
+      showToast(String(e));
+      return;
+    }
     if (!outPath) return;
     try {
       await invoke('export_autoeq_file', {
@@ -640,7 +760,7 @@ export function App() {
     if (!activeDevice) return;
     const prev = opts.id ? profiles.find((p) => p.id === opts.id) : undefined;
     const profile: SceneProfile = {
-      id: opts.id ?? `p_${Date.now()}`,
+      id: opts.id ?? newProfileId(),
       name: opts.name,
       deviceKey: prev?.deviceKey ?? activeDevice.deviceKey,
       autoApplyOnConnect: opts.autoApplyOnConnect,
@@ -728,10 +848,16 @@ export function App() {
   };
 
   const handleExportBackup = async () => {
-    const outPath = await saveFileDialog({
-      defaultPath: 'audioflow-backup.json',
-      filters: [{ name: 'AudioFlow Backup', extensions: ['json'] }],
-    });
+    let outPath: string | null;
+    try {
+      outPath = await saveFileDialog({
+        defaultPath: 'audioflow-backup.json',
+        filters: [{ name: 'AudioFlow Backup', extensions: ['json'] }],
+      });
+    } catch (e) {
+      showToast(String(e));
+      return;
+    }
     if (!outPath) return;
     try {
       await invoke('export_backup_file', { filePath: outPath });
@@ -742,11 +868,18 @@ export function App() {
   };
 
   const handlePickImportBackup = async () => {
-    const picked = await openFileDialog({
-      multiple: false,
-      filters: [{ name: 'AudioFlow Backup', extensions: ['json'] }],
-    });
-    if (!picked || typeof picked !== 'string') return;
+    let picked: string | null;
+    try {
+      const result = await openFileDialog({
+        multiple: false,
+        filters: [{ name: 'AudioFlow Backup', extensions: ['json'] }],
+      });
+      picked = typeof result === 'string' ? result : null;
+    } catch (e) {
+      showToast(String(e));
+      return;
+    }
+    if (!picked) return;
     setPendingConfirm({ type: 'import', filePath: picked });
   };
 
@@ -768,6 +901,154 @@ export function App() {
   const handleOpenDataDir = async () => {
     try {
       await invoke('open_data_dir');
+    } catch (e) {
+      showToast(String(e));
+    }
+  };
+
+  const handleInstallSoftEq = async () => {
+    setSoftEqProgress({
+      stage: 'downloading',
+      downloadedBytes: 0,
+      totalBytes: 0,
+      percent: null,
+      message: null,
+    });
+    try {
+      await invoke('install_soft_eq');
+    } catch (e) {
+      setSoftEqProgress({
+        stage: 'error',
+        downloadedBytes: 0,
+        totalBytes: 0,
+        percent: null,
+        message: String(e),
+      });
+    }
+  };
+
+  const handleCancelSoftEqInstall = async () => {
+    try {
+      await invoke('cancel_soft_eq_install');
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleInstallSoftEqFromFile = async () => {
+    let picked: string | null;
+    try {
+      const result = await openFileDialog({
+        multiple: false,
+        filters: [{ name: 'Equalizer APO Installer', extensions: ['exe'] }],
+      });
+      picked = typeof result === 'string' ? result : null;
+    } catch (e) {
+      showToast(String(e));
+      return;
+    }
+    if (!picked) return;
+    setSoftEqProgress({
+      stage: 'installing',
+      downloadedBytes: 0,
+      totalBytes: 0,
+      percent: null,
+      message: null,
+    });
+    try {
+      await invoke('install_soft_eq_from_file', { filePath: picked });
+    } catch (e) {
+      setSoftEqProgress({
+        stage: 'error',
+        downloadedBytes: 0,
+        totalBytes: 0,
+        percent: null,
+        message: String(e),
+      });
+    }
+  };
+
+  const handleOpenSoftEqSelector = async () => {
+    try {
+      await invoke('open_soft_eq_selector');
+    } catch (e) {
+      showToast(String(e));
+    }
+  };
+
+  const handleOpenSoftEqDownloadPage = async () => {
+    try {
+      await invoke('open_soft_eq_download_page');
+    } catch (e) {
+      showToast(String(e));
+    }
+  };
+
+  const handleOpenSoftEqConfigDir = async () => {
+    try {
+      await invoke('open_soft_eq_config_dir');
+    } catch (e) {
+      showToast(String(e));
+    }
+  };
+
+  const handleCheckForUpdates = async (channelOverride?: 'stable' | 'prerelease') => {
+    // Ref, not state: `checkingUpdate` is still false within the same tick as a double-click
+    if (checkingUpdateRef.current) return;
+    checkingUpdateRef.current = true;
+    setCheckingUpdate(true);
+    setUpdateProgress(null);
+    try {
+      const res = await invoke<UpdateCheckResult>('check_for_updates', {
+        channel: channelOverride ?? settingsRef.current.updateChannel,
+      });
+      setUpdateInfo(res);
+      if (res.hasUpdate) {
+        showToast(`${t(settingsRef.current.language, 'aboutUpdateAvailable')} v${res.latestVersion}`);
+      } else {
+        showToast(`${t(settingsRef.current.language, 'aboutUpToDate')} (v${res.currentVersion})`);
+      }
+    } catch (e) {
+      showToast(String(e));
+    } finally {
+      checkingUpdateRef.current = false;
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleDownloadAndInstallUpdate = async () => {
+    if (!updateInfo?.assetUrl || !updateInfo.assetName) {
+      if (updateInfo?.releaseUrl) {
+        await handleOpenExternalUrl(updateInfo.releaseUrl);
+      }
+      return;
+    }
+    setUpdateProgress({
+      stage: 'downloading',
+      downloadedBytes: 0,
+      totalBytes: updateInfo.assetSize,
+      percent: 0,
+      message: null,
+    });
+    try {
+      await invoke('download_and_install_update', {
+        assetUrl: updateInfo.assetUrl,
+        assetName: updateInfo.assetName,
+      });
+    } catch (e) {
+      setUpdateProgress({
+        stage: 'error',
+        downloadedBytes: 0,
+        totalBytes: 0,
+        percent: null,
+        message: String(e),
+      });
+    }
+  };
+
+  const handleOpenExternalUrl = async (url: string) => {
+    try {
+      await invoke('open_external_url', { url });
     } catch (e) {
       showToast(String(e));
     }
@@ -819,6 +1100,19 @@ export function App() {
           onRequestResetSettings={() => setPendingConfirm({ type: 'reset' })}
           onRescanDevices={() => syncFromBackend({ forceRefresh: true })}
           onNotify={showToast}
+          softEqProgress={softEqProgress}
+          onInstallSoftEq={handleInstallSoftEq}
+          onCancelSoftEqInstall={handleCancelSoftEqInstall}
+          onInstallSoftEqFromFile={handleInstallSoftEqFromFile}
+          onOpenSoftEqSelector={handleOpenSoftEqSelector}
+          onOpenSoftEqConfigDir={handleOpenSoftEqConfigDir}
+          onOpenSoftEqDownloadPage={handleOpenSoftEqDownloadPage}
+          updateInfo={updateInfo}
+          checkingUpdate={checkingUpdate}
+          updateProgress={updateProgress}
+          onCheckForUpdates={handleCheckForUpdates}
+          onDownloadAndInstallUpdate={handleDownloadAndInstallUpdate}
+          onOpenExternalUrl={handleOpenExternalUrl}
         />
       ) : (
         <div className="app-shell">
@@ -829,6 +1123,7 @@ export function App() {
             selectedEndpointId={activeDevice?.endpointId ?? null}
             showSystemAudioBadge={settings.showSystemAudioBadge}
             hiddenNonHwCount={hiddenNonHwCount}
+            hasUpdate={Boolean(updateInfo?.hasUpdate)}
             busy={busy}
             onToggleCollapse={handleToggleSidebar}
             onSelectDevice={handleSelectDevice}
@@ -852,10 +1147,18 @@ export function App() {
                   <h1 className="workspace-title">
                     <span>{activeDevice.name}</span>
                     {activeDevice.capabilities && (
-                      <span className="badge badge-hw">
-                        <Cpu size={12} />
+                      <span
+                        className={`badge ${activeDevice.capabilities.isSoftwareEq ? 'badge-soft-eq' : 'badge-hw'}`}
+                      >
+                        {activeDevice.capabilities.isSoftwareEq ? (
+                          <Sliders size={12} aria-hidden="true" />
+                        ) : (
+                          <Cpu size={12} aria-hidden="true" />
+                        )}
                         <span>
-                          {activeDevice.capabilities.schemeLabel ?? activeDevice.capabilities.driverName}
+                          {activeDevice.capabilities.isSoftwareEq
+                            ? `${t(lang, 'softEqBadge')} · Equalizer APO`
+                            : (activeDevice.capabilities.schemeLabel ?? activeDevice.capabilities.driverName)}
                         </span>
                       </span>
                     )}
@@ -947,7 +1250,9 @@ export function App() {
                 device={activeDevice}
                 localVolume={localVol}
                 safeVolumeMaxPercent={
-                  settings.safeVolumeLimitEnabled && activeDevice.capabilities
+                  settings.safeVolumeLimitEnabled &&
+                  activeDevice.capabilities &&
+                  !activeDevice.capabilities.isSoftwareEq
                     ? settings.safeVolumeLimitPercent
                     : null
                 }
@@ -1006,15 +1311,28 @@ export function App() {
                       setAutoEqMode('import');
                     }}
                     onExportAutoEq={handleOpenExportModal}
+                    enhancementsDisabled={Boolean(activeDevice.softEqStatus?.enhancementsDisabled)}
+                    onOpenSoftEqSelector={
+                      activeDevice.capabilities.isSoftwareEq ? handleOpenSoftEqSelector : undefined
+                    }
                   />
                 </>
               ) : (
-                <section className="card empty-state">
-                  <div style={{ fontWeight: 600, fontSize: 15, color: 'var(--text-primary)' }}>
-                    {t(lang, 'noDriverTitle')}
-                  </div>
-                  <div style={{ maxWidth: 460 }}>{t(lang, 'noDriverDesc')}</div>
-                </section>
+                <SoftEqSetupCard
+                  lang={lang}
+                  status={activeDevice.softEqStatus}
+                  progress={softEqProgress}
+                  busy={busy}
+                  onInstallOnline={handleInstallSoftEq}
+                  onCancelInstall={handleCancelSoftEqInstall}
+                  onInstallLocal={handleInstallSoftEqFromFile}
+                  onOpenDownloadPage={handleOpenSoftEqDownloadPage}
+                  onOpenSelector={handleOpenSoftEqSelector}
+                  onRecheck={() => {
+                    setSoftEqProgress((prev) => (prev?.stage === 'error' ? null : prev));
+                    syncFromBackend({ forceRefresh: true });
+                  }}
+                />
               )}
             </div>
           )}
@@ -1064,25 +1382,33 @@ export function App() {
         title={
           pendingConfirm?.type === 'import'
             ? t(lang, 'confirmImportTitle')
-            : t(lang, 'confirmResetTitle')
+            : pendingConfirm?.type === 'switchDevice'
+              ? t(lang, 'confirmSwitchDeviceTitle')
+              : t(lang, 'confirmResetTitle')
         }
         message={
           pendingConfirm?.type === 'import'
             ? t(lang, 'confirmImportMsg')
-            : t(lang, 'confirmResetMsg')
+            : pendingConfirm?.type === 'switchDevice'
+              ? t(lang, 'confirmSwitchDeviceMsg')
+              : t(lang, 'confirmResetMsg')
         }
         confirmLabel={
           pendingConfirm?.type === 'import'
             ? t(lang, 'importBackupBtn')
-            : t(lang, 'resetSettingsBtn')
+            : pendingConfirm?.type === 'switchDevice'
+              ? t(lang, 'discardAndSwitch')
+              : t(lang, 'resetSettingsBtn')
         }
-        danger={pendingConfirm?.type === 'reset'}
+        danger={pendingConfirm?.type !== 'import'}
         onClose={() => setPendingConfirm(null)}
         onConfirm={() => {
           if (pendingConfirm?.type === 'reset') {
             handleConfirmResetSettings();
           } else if (pendingConfirm?.type === 'import') {
             handleConfirmImportBackup(pendingConfirm.filePath);
+          } else if (pendingConfirm?.type === 'switchDevice') {
+            performSelectDevice(pendingConfirm.endpointId, true);
           }
         }}
       />

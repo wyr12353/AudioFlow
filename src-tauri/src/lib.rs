@@ -3,12 +3,14 @@ mod commands;
 mod drivers;
 mod hotplug;
 mod model;
+mod soft_eq;
 mod state;
 mod storage;
 mod tray;
+mod updater;
 
 use std::sync::atomic::Ordering;
-use tauri::{Manager, PhysicalPosition, PhysicalSize, WindowEvent};
+use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, WindowEvent};
 
 use crate::model::WindowBounds;
 use crate::state::{apply_window_theme_bg, lock_unpoison, AppState};
@@ -63,6 +65,10 @@ mod single_instance {
             self.wake_event
         }
 
+        pub fn is_active(&self) -> bool {
+            !self.mutex.0.is_null()
+        }
+
         /// Spawns a lightweight background waiter that surfaces the main window when a second launch occurs.
         pub fn spawn_wake_listener(wake_event: isize, app: AppHandle) {
             if wake_event == 0 {
@@ -105,9 +111,14 @@ pub fn run() {
     #[cfg(windows)]
     let wake_event = _instance_guard.wake_event_raw();
 
+    #[cfg(windows)]
+    let single_instance_active = _instance_guard.is_active();
+    #[cfg(not(windows))]
+    let single_instance_active = false;
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(AppState::new(start_minimized))
+        .manage(AppState::new(start_minimized, single_instance_active))
         .setup(move |app| {
             let handle = app.handle().clone();
 
@@ -132,6 +143,23 @@ pub fn run() {
             let _ = app.state::<AppState>().refresh_devices_internal(true);
             tray::setup_tray(&handle)?;
             hotplug::start_device_watcher(handle.clone());
+
+            // Non-blocking background update check on startup if enabled
+            if init_settings.auto_check_updates {
+                let upd_handle = handle.clone();
+                let upd_channel = init_settings.update_channel.clone();
+                let cur_ver = app.package_info().version.to_string();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(4));
+                    if let Ok(res) = updater::check_for_updates(&cur_ver, &upd_channel) {
+                        *lock_unpoison(&upd_handle.state::<AppState>().latest_update) =
+                            Some(res.clone());
+                        if res.has_update {
+                            let _ = upd_handle.emit("update-available", res);
+                        }
+                    }
+                });
+            }
 
             // Safety fallback: guarantee window reveals if frontend ready_to_show is delayed
             if !app.state::<AppState>().start_minimized {
@@ -188,6 +216,17 @@ pub fn run() {
             commands::import_backup_file,
             commands::open_data_dir,
             commands::get_diagnostics,
+            commands::get_soft_eq_status,
+            commands::install_soft_eq,
+            commands::cancel_soft_eq_install,
+            commands::install_soft_eq_from_file,
+            commands::open_soft_eq_selector,
+            commands::open_soft_eq_download_page,
+            commands::open_soft_eq_config_dir,
+            commands::check_for_updates,
+            commands::get_cached_update,
+            commands::download_and_install_update,
+            commands::open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AudioFlow");
@@ -275,7 +314,7 @@ mod live_hw_tests {
     #[test]
     #[ignore]
     fn live_tp35_pro_verification() {
-        let state = AppState::new(false);
+        let state = AppState::new(false, false);
         let devices = state.refresh_devices_internal(true).expect("refresh_devices failed");
         println!("=== DISCOVERED {} AUDIO DEVICES ===", devices.len());
         for d in &devices {

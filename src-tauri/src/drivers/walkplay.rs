@@ -296,6 +296,7 @@ impl DacDriver for WalkPlayDriver {
             has_dac_balance: true,
             has_mic_gain: true,
             has_led_switch: true,
+            is_software_eq: false,
         })
     }
 
@@ -356,6 +357,8 @@ impl DacDriver for WalkPlayDriver {
             None
         };
 
+        // Official WalkPlay / TTGK 0x1D mapping (verified on peq.szwalkplay.com & live TP35 Pro):
+        // 0 = Class H, 1 = Class AB
         let dac_work_mode = Self::query_with_retry(
             &mut ch,
             path,
@@ -366,9 +369,9 @@ impl DacDriver for WalkPlayDriver {
         .ok()
         .map(|rx| {
             if rx[4] == 1 {
-                DacWorkMode::ClassH
-            } else {
                 DacWorkMode::ClassAB
+            } else {
+                DacWorkMode::ClassH
             }
         });
 
@@ -477,6 +480,10 @@ impl DacDriver for WalkPlayDriver {
     fn commit_peq_flash(&self, path: &str, _slot: u8, enabled: bool) -> Result<(), String> {
         self.wait_settle(path);
         // Safe persist: NEVER send 0x05 (ERASE_FLASH) or 0x17 (RESTORE_FACTORY).
+        // WalkPlay CB chips store only a single active EQ bank in Flash (no multi-slot Flash
+        // banks; pkt[36] is an app-side eqTag). Per official peq.szwalkplay.com / devicePEQ
+        // walkplayHidHandler.js, [WRITE, CMD_FLASH_EQ, 0x01, END] commits RAM to Flash while
+        // keeping PEQ enabled, whereas [WRITE, CMD_FLASH_EQ, 0x00, 0x00, END] disables PEQ.
         if enabled {
             Self::send_only(path, &[WRITE, CMD_FLASH_EQ, 0x01, END])
         } else {
@@ -508,8 +515,8 @@ impl DacDriver for WalkPlayDriver {
     fn set_dac_work_mode(&self, path: &str, mode: DacWorkMode) -> Result<(), String> {
         self.wait_settle(path);
         let code = match mode {
-            DacWorkMode::ClassAB => 0u8,
-            DacWorkMode::ClassH => 1u8,
+            DacWorkMode::ClassH => 0u8,
+            DacWorkMode::ClassAB => 1u8,
         };
         Self::send_only(path, &[WRITE, CMD_DAC_WORK_MODE, 0x01, code])?;
         self.mark_busy(path);

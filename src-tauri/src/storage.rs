@@ -2,8 +2,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::model::{
-    default_peq_band, AppSettings, AutoEqImportResult, ConfigBackup, FilterType, PeqBand,
-    SceneProfile, DEFAULT_BAND_FREQS,
+    default_band_freq, default_peq_band, AppSettings, AutoEqImportResult, ConfigBackup, FilterType,
+    PeqBand, SceneProfile,
 };
 
 pub fn app_data_dir() -> PathBuf {
@@ -202,12 +202,12 @@ pub fn parse_autoeq_txt(
         return Err("No valid AutoEQ / Equalizer APO filter lines found".to_string());
     }
 
-    // Pad remaining hardware slots with flat disabled bands so band count stays exact
+    // Pad remaining hardware slots with flat disabled bands using unique frequencies
     while parsed_bands.len() < max_bands {
         let idx = parsed_bands.len();
         parsed_bands.push(default_peq_band(
             idx as u8,
-            DEFAULT_BAND_FREQS[idx % DEFAULT_BAND_FREQS.len()],
+            default_band_freq(idx, max_bands),
         ));
     }
 
@@ -402,5 +402,22 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
         assert_eq!(restored.version, 1);
         assert_eq!(restored.settings.theme, "dark");
         assert!(restored.settings.window_bounds.is_none());
+    }
+
+    #[test]
+    fn autoeq_padding_has_unique_monotonic_freqs_for_31_and_11_bands() {
+        let one_band = "Preamp: -1.0 dB\nFilter 1: ON PK Fc 100 Hz Gain 2.0 dB Q 1.0\n";
+        for total in [11usize, 31usize] {
+            let res = parse_autoeq_txt(one_band, total, -12.0, 12.0).unwrap();
+            assert_eq!(res.bands.len(), total);
+            for pair in res.bands[1..].windows(2) {
+                assert!(
+                    pair[1].freq > pair[0].freq,
+                    "expected strictly increasing padded freq for {total}-band: {} vs {}",
+                    pair[0].freq,
+                    pair[1].freq
+                );
+            }
+        }
     }
 }

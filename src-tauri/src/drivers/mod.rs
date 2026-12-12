@@ -128,8 +128,13 @@ pub fn compute_biquad_q30(
     ftype: FilterType,
     sample_rate: f64,
 ) -> [i32; 5] {
-    if freq <= 0.0 || q <= 0.0 || sample_rate <= 0.0 {
-        return [0; 5];
+    const SCALE: f64 = 1_073_741_824.0; // 2^30
+
+    // Degenerate parameters must fall back to a unity passthrough, never to all-zero
+    // coefficients: b0 == 0 makes the filter emit silence and would mute the device.
+    // Written as `!(x > 0.0)` so NaN inputs are caught too.
+    if !(freq > 0.0 && q > 0.0 && sample_rate > 0.0) {
+        return [SCALE as i32, 0, 0, 0, 0];
     }
 
     let a_lin = 10.0_f64.powf(gain_db / 40.0);
@@ -183,7 +188,6 @@ pub fn compute_biquad_q30(
         ),
     };
 
-    const SCALE: f64 = 1_073_741_824.0; // 2^30
     [
         ((b0 / a0) * SCALE).round() as i32,
         ((b1 / a0) * SCALE).round() as i32,
@@ -718,6 +722,19 @@ mod registry_tests {
             input_report_ids: in_ids.to_vec(),
             output_report_ids: out_ids.to_vec(),
         }
+    }
+
+    #[test]
+    fn degenerate_biquad_inputs_fall_back_to_unity_not_silence() {
+        // All-zero coefficients mean b0 == 0, which would mute the DAC. Must stay unity.
+        let unity = [1_073_741_824, 0, 0, 0, 0];
+        assert_eq!(compute_biquad_q30(0.0, 3.0, 1.0, FilterType::PK, 96_000.0), unity);
+        assert_eq!(compute_biquad_q30(1000.0, 3.0, 0.0, FilterType::PK, 96_000.0), unity);
+        assert_eq!(compute_biquad_q30(1000.0, 3.0, 1.0, FilterType::PK, 0.0), unity);
+        assert_eq!(compute_biquad_q30(-50.0, 3.0, 1.0, FilterType::PK, 96_000.0), unity);
+        // NaN must not slip through the guard and produce garbage coefficients
+        assert_eq!(compute_biquad_q30(f64::NAN, 3.0, 1.0, FilterType::PK, 96_000.0), unity);
+        assert_eq!(compute_biquad_q30(1000.0, 3.0, f64::NAN, FilterType::PK, 96_000.0), unity);
     }
 
     #[test]

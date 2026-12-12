@@ -7,9 +7,10 @@ use tauri::{AppHandle, Manager};
 use crate::audio_win;
 use crate::drivers::{DacDriver, DriverRegistry};
 use crate::model::{
-    AppSettings, DriverCapabilities, GainMode, HardwareControlsPatch, HardwareState, SceneProfile,
-    UnifiedDevice,
+    AppSettings, DriverCapabilities, GainMode, HardwareControlsPatch, HardwareState, PeqBand,
+    SceneProfile, UnifiedDevice, UpdateCheckResult,
 };
+use crate::soft_eq;
 use crate::storage;
 
 pub fn lock_unpoison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -45,14 +46,21 @@ pub struct AppState {
     pub selected_endpoint: Mutex<Option<String>>,
     pub settings: Mutex<AppSettings>,
     pub profiles: Mutex<Vec<SceneProfile>>,
+    pub soft_eq_store: Mutex<HashMap<String, soft_eq::SoftEqEntry>>,
+    pub soft_eq_installing: AtomicBool,
+    pub soft_eq_cancel: AtomicBool,
+    pub latest_update: Mutex<Option<UpdateCheckResult>>,
+    pub app_updating: AtomicBool,
     pub start_minimized: bool,
+    pub single_instance_active: bool,
     pub shown_once: AtomicBool,
 }
 
 impl AppState {
-    pub fn new(cli_minimized: bool) -> Self {
+    pub fn new(cli_minimized: bool, single_instance_active: bool) -> Self {
         let settings = storage::load_settings();
         let profiles = storage::load_profiles();
+        let soft_eq_store = soft_eq::load_store();
         let start_minimized = cli_minimized || settings.start_to_tray;
         Self {
             registry: DriverRegistry::new(),
@@ -60,7 +68,13 @@ impl AppState {
             selected_endpoint: Mutex::new(None),
             settings: Mutex::new(settings),
             profiles: Mutex::new(profiles),
+            soft_eq_store: Mutex::new(soft_eq_store),
+            soft_eq_installing: AtomicBool::new(false),
+            soft_eq_cancel: AtomicBool::new(false),
+            latest_update: Mutex::new(None),
+            app_updating: AtomicBool::new(false),
             start_minimized,
+            single_instance_active,
             shown_once: AtomicBool::new(false),
         }
     }
@@ -94,6 +108,8 @@ impl AppState {
             })
             .collect();
 
+        let engine = soft_eq::detect_engine_status();
+        let soft_store = lock_unpoison(&self.soft_eq_store).clone();
         let mut used_hid_paths = HashSet::new();
         let mut unified = Vec::with_capacity(endpoints.len());
 
@@ -120,7 +136,7 @@ impl AppState {
                     })
                 });
 
-            let (vid, pid, manufacturer, product, serial, hid_path, capabilities, hardware) =
+            let (vid, pid, manufacturer, product, serial, hid_path, capabilities, hardware, soft_eq_status) =
                 if let Some(idx) = matched_idx {
                     let (h, drv, caps) = &matched_hids[idx];
                     used_hid_paths.insert(h.path.clone());
@@ -141,9 +157,29 @@ impl AppState {
                         Some(h.path.clone()),
                         Some(caps.clone()),
                         hw_state,
+                        None,
                     )
                 } else {
-                    (None, None, None, None, None, None, None, None)
+                    let soft_status = soft_eq::detect_endpoint_status(&ep.id, engine.installed);
+                    if soft_status.endpoint_enabled {
+                        let hw_state = soft_eq::extract_endpoint_guid(&ep.id)
+                            .and_then(|g| soft_store.get(&g))
+                            .map(soft_eq::entry_to_hardware_state)
+                            .unwrap_or_else(soft_eq::default_hardware_state);
+                        (
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            Some(soft_eq::soft_eq_capabilities()),
+                            Some(hw_state),
+                            Some(soft_status),
+                        )
+                    } else {
+                        (None, None, None, None, None, None, None, None, Some(soft_status))
+                    }
                 };
 
             let device_key = match (&vid, &pid, &serial) {
@@ -169,14 +205,15 @@ impl AppState {
                 hid_path,
                 capabilities,
                 hardware,
+                soft_eq_status,
             });
         }
 
-        // Sort: hardware-capable devices first, then default device, then alphabetical
+        // Sort: hardware DACs first, then soft-EQ-enabled devices, then default device, then alphabetical
         unified.sort_by(|a, b| {
-            b.capabilities
-                .is_some()
-                .cmp(&a.capabilities.is_some())
+            b.is_hardware_dac()
+                .cmp(&a.is_hardware_dac())
+                .then_with(|| b.is_software_eq().cmp(&a.is_software_eq()))
                 .then_with(|| b.is_default.cmp(&a.is_default))
                 .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
         });
@@ -196,6 +233,115 @@ impl AppState {
         }
 
         Ok(unified)
+    }
+
+    pub fn is_soft_eq_endpoint(&self, endpoint_id: &str) -> bool {
+        lock_unpoison(&self.devices)
+            .iter()
+            .find(|d| d.endpoint_id == endpoint_id)
+            .map(UnifiedDevice::is_software_eq)
+            .unwrap_or(false)
+    }
+
+    fn endpoint_name_and_guid(&self, endpoint_id: &str) -> Result<(String, String, bool), String> {
+        let devs = lock_unpoison(&self.devices);
+        let dev = devs
+            .iter()
+            .find(|d| d.endpoint_id == endpoint_id)
+            .ok_or_else(|| "Device not found".to_string())?;
+        let guid = soft_eq::extract_endpoint_guid(&dev.endpoint_id)
+            .ok_or_else(|| "Unable to extract Windows audio endpoint GUID".to_string())?;
+        let cur_enabled = dev.hardware.as_ref().map(|h| h.peq_enabled).unwrap_or(true);
+        Ok((dev.name.clone(), guid, cur_enabled))
+    }
+
+    pub fn apply_soft_eq_live(
+        &self,
+        endpoint_id: &str,
+        global_gain_db: f32,
+        bands: &[PeqBand],
+    ) -> Result<(), String> {
+        let (device_name, guid, cur_enabled) = self.endpoint_name_and_guid(endpoint_id)?;
+        // Hold the store lock across the file write: `commit_soft_eq` writes under the same
+        // lock, so releasing early let a concurrent commit interleave and leave audioflow.txt
+        // out of sync with soft_eq.json.
+        let mut store = lock_unpoison(&self.soft_eq_store);
+        store.insert(
+            guid.clone(),
+            soft_eq::SoftEqEntry {
+                device_name,
+                endpoint_guid: guid,
+                enabled: cur_enabled,
+                global_gain_db: global_gain_db.clamp(-12.0, 12.0),
+                bands: soft_eq::normalize_bands(bands),
+            },
+        );
+        soft_eq::write_apo_files(&store, false)
+    }
+
+    pub fn commit_soft_eq(
+        &self,
+        endpoint_id: &str,
+        enabled: bool,
+        global_gain_db: f32,
+        bands: Vec<PeqBand>,
+    ) -> Result<(), String> {
+        let (device_name, guid, _) = self.endpoint_name_and_guid(endpoint_id)?;
+        let norm_bands = soft_eq::normalize_bands(&bands);
+        let gain = global_gain_db.clamp(-12.0, 12.0);
+        {
+            let mut store = lock_unpoison(&self.soft_eq_store);
+            store.insert(
+                guid.clone(),
+                soft_eq::SoftEqEntry {
+                    device_name,
+                    endpoint_guid: guid,
+                    enabled,
+                    global_gain_db: gain,
+                    bands: norm_bands.clone(),
+                },
+            );
+            soft_eq::write_apo_files(&store, false)?;
+            soft_eq::save_store(&store)?;
+        }
+        self.mutate_device(endpoint_id, |d| {
+            if let Some(hw) = d.hardware.as_mut() {
+                hw.peq_enabled = enabled;
+                hw.global_gain_db = gain;
+                hw.bands = norm_bands;
+            }
+        });
+        Ok(())
+    }
+
+    pub fn set_soft_eq_enabled(&self, endpoint_id: &str, enabled: bool) -> Result<(), String> {
+        let (device_name, guid, _) = self.endpoint_name_and_guid(endpoint_id)?;
+        let (cur_gain, cur_bands) = lock_unpoison(&self.devices)
+            .iter()
+            .find(|d| d.endpoint_id == endpoint_id)
+            .and_then(|d| d.hardware.as_ref())
+            .map(|h| (h.global_gain_db, h.bands.clone()))
+            .unwrap_or_else(|| (0.0, soft_eq::default_soft_eq_bands()));
+        {
+            let mut store = lock_unpoison(&self.soft_eq_store);
+            let entry = store.entry(guid.clone()).or_insert_with(|| soft_eq::SoftEqEntry {
+                device_name: device_name.clone(),
+                endpoint_guid: guid.clone(),
+                enabled,
+                global_gain_db: cur_gain.clamp(-12.0, 12.0),
+                bands: soft_eq::normalize_bands(&cur_bands),
+            });
+            entry.device_name = device_name;
+            entry.enabled = enabled;
+            soft_eq::write_apo_files(&store, false)?;
+            soft_eq::save_store(&store)?;
+        }
+        self.mutate_device(endpoint_id, |d| {
+            if let Some(hw) = d.hardware.as_mut() {
+                hw.peq_enabled = enabled;
+            }
+        });
+        Ok(())
     }
 
     pub fn resolve_driver(&self, endpoint_id: &str) -> Result<ResolvedDriver, String> {
@@ -383,9 +529,16 @@ impl AppState {
             audio_win::set_device_format(&target_endpoint_id, fmt)?;
         }
 
-        // 2. Apply hardware controls + PEQ if included and device has a driver
+        // 2. Apply hardware controls + PEQ (or Soft EQ) if included in profile
         if let Some(hw) = profile.hardware {
-            if let Ok(resolved) = self.resolve_driver(&target_endpoint_id) {
+            if self.is_soft_eq_endpoint(&target_endpoint_id) {
+                self.commit_soft_eq(
+                    &target_endpoint_id,
+                    hw.peq_enabled,
+                    hw.global_gain_db,
+                    hw.bands,
+                )?;
+            } else if let Ok(resolved) = self.resolve_driver(&target_endpoint_id) {
                 let lock = self.registry.device_lock(&resolved.hid_path);
                 let _g = lock_unpoison(&lock);
                 let patch = HardwareControlsPatch::from(&hw);

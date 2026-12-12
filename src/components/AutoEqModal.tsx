@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Download, FileText, Upload } from 'lucide-react';
 import { t, type Lang } from '../i18n';
 import { Modal } from './Modal';
@@ -24,6 +24,7 @@ export function AutoEqModal({
 }: AutoEqModalProps) {
   const [text, setText] = useState('');
   const [copied, setCopied] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!mode) return;
@@ -31,11 +32,22 @@ export function AutoEqModal({
     setCopied(false);
   }, [mode, initialText]);
 
+  useEffect(
+    () => () => {
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    },
+    [],
+  );
+
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
     } catch {
       // ignore clipboard errors
     }

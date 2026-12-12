@@ -56,13 +56,12 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let settings = lock_unpoison(&state.settings).clone();
     let is_en = settings.language.starts_with("en");
     let devices = lock_unpoison(&state.devices).clone();
-    let selected_id = lock_unpoison(&state.selected_endpoint).clone();
     let profiles = lock_unpoison(&state.profiles).clone();
 
-    let active_dev = selected_id
-        .as_deref()
-        .and_then(|id| devices.iter().find(|d| d.endpoint_id == id))
-        .or_else(|| devices.iter().find(|d| d.capabilities.is_some()))
+    // Tray always tracks the system's active default output device (never sidebar selection)
+    let active_dev = devices
+        .iter()
+        .find(|d| d.is_default)
         .or_else(|| devices.first());
 
     let mut mb = MenuBuilder::new(app);
@@ -215,7 +214,17 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
     std::thread::spawn(move || {
         let state = app_clone.state::<AppState>();
         if let Some(pid) = id_owned.strip_prefix("profile:") {
-            let _ = state.apply_profile_internal(pid, None);
+            let bound = lock_unpoison(&state.profiles)
+                .iter()
+                .find(|p| p.id == pid)
+                .and_then(|p| p.device_key.clone());
+            let target_key = bound.or_else(|| {
+                lock_unpoison(&state.devices)
+                    .iter()
+                    .find(|d| d.is_default)
+                    .map(|d| d.device_key.clone())
+            });
+            let _ = state.apply_profile_internal(pid, target_key.as_deref());
         } else if let Some(rest) = id_owned.strip_prefix("set_gain:") {
             if let Some((ep, mode)) = rest.rsplit_once(':') {
                 let _ = state.set_gain_mode_internal(ep, mode == "high");

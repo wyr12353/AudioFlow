@@ -570,6 +570,11 @@ svg {
   color: var(--accent);
 }
 
+.badge-soft-eq {
+  background: var(--soft-eq-soft);
+  color: var(--soft-eq);
+}
+
 .badge-ok {
   background: var(--ok-soft);
   color: var(--ok);
@@ -2090,34 +2095,240 @@ dialog.af-dialog[open]::backdrop {
   white-space: nowrap;
 }
 
-.about-hero {
+.about-page {
   display: flex;
-  align-items: flex-start;
-  gap: 14px;
+  flex-direction: column;
+  gap: 24px;
+  padding-top: 8px;
 }
 
-.about-logo-img {
-  width: 48px;
-  height: 48px;
-  border-radius: 12px;
-  flex-shrink: 0;
+.about-hero-centered {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 12px 16px 8px;
+}
+
+.about-logo-lg {
+  width: 74px;
+  height: 74px;
+  border-radius: 20px;
   display: block;
+  box-shadow: var(--shadow-card);
+  margin-bottom: 4px;
 }
 
-.about-app-name {
-  display: flex;
+.about-title {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  line-height: 1.2;
+}
+
+.about-pills {
+  display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 18px;
-  font-weight: 700;
-  line-height: 1.25;
 }
 
-.about-tagline {
-  margin-top: 6px;
-  font-size: 13px;
+.about-ver-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 11px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.about-license-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 11px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
   color: var(--text-secondary);
-  line-height: 1.55;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.about-tagline-centered {
+  margin: 4px 0 6px;
+  max-width: 440px;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.about-update-cta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.about-pill-btn {
+  border-radius: var(--radius-pill);
+  padding: 0 18px;
+  height: 38px;
+}
+
+.about-status-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ok);
+  margin-top: 2px;
+}
+
+.about-progress-wrap {
+  width: 100%;
+  max-width: 440px;
+  margin-top: 8px;
+  text-align: left;
+}
+
+.about-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.about-section-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  padding-left: 4px;
+}
+
+.about-card {
+  padding: 0;
+  overflow: hidden;
+}
+
+.about-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 18px;
+  min-height: 60px;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.about-row + .about-row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.about-row.is-clickable {
+  cursor: pointer;
+}
+
+.about-row.is-clickable:hover,
+.about-row-btn:hover {
+  background: var(--bg-surface-hover);
+}
+
+.about-row-btn {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.about-row-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.about-row-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.about-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.about-row-title {
+  font-size: 14.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.about-row-sub {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.about-row-ext {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.about-channel-select {
+  min-width: 112px;
+  width: auto;
+}
+
+.nav-update-dot {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--bg-chrome);
+}
+
+.settings-nav-update-dot {
+  margin-left: auto;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.is-spinning {
+  animation: afSpin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .is-spinning {
+    animation-duration: 3s;
+  }
+}
+
+@keyframes afSpin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 /* Custom Animated Toast */
@@ -2164,4 +2375,191 @@ dialog.af-dialog[open]::backdrop {
   padding: 40px 24px;
   color: var(--text-secondary);
   gap: 8px;
+}
+
+/* ============================================================
+   Soft EQ (Equalizer APO) Onboarding, Notice & Native Progress
+   ============================================================ */
+.soft-eq-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.soft-eq-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.soft-eq-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-panel);
+  background: var(--soft-eq-soft);
+  color: var(--soft-eq);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.soft-eq-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.soft-eq-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.soft-eq-desc {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+  max-width: 660px;
+}
+
+.soft-eq-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.soft-eq-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.soft-eq-footnote {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.soft-eq-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-control);
+  background: var(--soft-eq-soft);
+  border: 1px solid color-mix(in srgb, var(--soft-eq) 22%, transparent);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.soft-eq-notice-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.soft-eq-notice-text svg {
+  color: var(--soft-eq);
+}
+
+.soft-eq-warn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-control);
+  background: var(--warn-soft);
+  border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
+  color: var(--warn);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.soft-eq-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-panel);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.soft-eq-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+/* Native <progress> bar styled per modern-web-guidance `progress` guide */
+.af-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  display: block;
+  inline-size: 100%;
+  block-size: 7px;
+  --progress-bar-radius: 1e5px;
+  --progress-bar-indeterminate-size: 32%;
+  --progress-bar-indeterminate-animation-duration: 1.4s;
+  border-radius: var(--progress-bar-radius);
+  background: var(--bg-canvas);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.14);
+  container-type: inline-size;
+
+  @media (prefers-reduced-motion: reduce) {
+    --progress-bar-indeterminate-animation-duration: 10s;
+  }
+}
+
+.af-progress:indeterminate {
+  --progress-bar-animation: af-progress-indeterminate
+    var(--progress-bar-indeterminate-animation-duration) infinite linear;
+}
+
+.af-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.af-progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.25s var(--ease-out);
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+.af-progress::-moz-progress-bar {
+  background: var(--accent);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.25s var(--ease-out);
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+@keyframes af-progress-indeterminate {
+  from,
+  to {
+    inline-size: var(--progress-bar-indeterminate-size);
+    margin-right: auto;
+  }
+  from {
+    translate: -100%;
+  }
+  to {
+    translate: 100cqi;
+  }
 }

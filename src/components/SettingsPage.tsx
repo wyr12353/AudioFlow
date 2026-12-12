@@ -2,15 +2,20 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   Activity,
+  AlertTriangle,
   ArrowLeft,
   Bookmark,
   Check,
+  Code2,
   Copy,
   Cpu,
   Database,
   Download,
+  ExternalLink,
   FolderOpen,
+  GitBranch,
   Headphones,
+  History,
   Info,
   Palette,
   Pencil,
@@ -18,16 +23,27 @@ import {
   RotateCcw,
   Search,
   Shield,
+  Sliders,
   SlidersHorizontal,
   Trash2,
   Upload,
+  Wrench,
   X,
   Zap,
 } from 'lucide-react';
 import appIcon from '../assets/icon.png';
 import { t, type I18nKey, type Lang } from '../i18n';
 import { formatAudioFormat, formatProfileTooltip } from '../lib/hardware';
-import type { AppDiagnostics, AppSettings, SceneProfile, UnifiedDevice } from '../types';
+import type {
+  AppDiagnostics,
+  AppSettings,
+  AppUpdateProgress,
+  SceneProfile,
+  SoftEqEngineStatus,
+  SoftEqInstallProgress,
+  UnifiedDevice,
+  UpdateCheckResult,
+} from '../types';
 import { RangeSlider } from './RangeSlider';
 import { ScrollArea } from './ScrollArea';
 import { SegmentedControl } from './SegmentedControl';
@@ -55,6 +71,19 @@ interface SettingsPageProps {
   onRequestResetSettings: () => void;
   onRescanDevices: () => Promise<void>;
   onNotify: (msg: string) => void;
+  softEqProgress: SoftEqInstallProgress | null;
+  onInstallSoftEq: () => void;
+  onCancelSoftEqInstall: () => void;
+  onInstallSoftEqFromFile: () => void;
+  onOpenSoftEqSelector: () => void;
+  onOpenSoftEqConfigDir: () => void;
+  onOpenSoftEqDownloadPage: () => void;
+  updateInfo: UpdateCheckResult | null;
+  checkingUpdate: boolean;
+  updateProgress: AppUpdateProgress | null;
+  onCheckForUpdates: (channel?: 'stable' | 'prerelease') => void;
+  onDownloadAndInstallUpdate: () => void;
+  onOpenExternalUrl: (url: string) => void;
 }
 
 interface SearchableSettingItem {
@@ -96,28 +125,53 @@ export function SettingsPage({
   onRequestResetSettings,
   onRescanDevices,
   onNotify,
+  softEqProgress,
+  onInstallSoftEq,
+  onCancelSoftEqInstall,
+  onInstallSoftEqFromFile,
+  onOpenSoftEqSelector,
+  onOpenSoftEqConfigDir,
+  onOpenSoftEqDownloadPage,
+  updateInfo,
+  checkingUpdate,
+  updateProgress,
+  onCheckForUpdates,
+  onDownloadAndInstallUpdate,
+  onOpenExternalUrl,
 }: SettingsPageProps) {
   const lang: Lang = settings.language;
   const [activeSection, setActiveSection] = useState<SettingsSectionId>('appearance');
   const [searchQuery, setSearchQuery] = useState('');
   const [diagnostics, setDiagnostics] = useState<AppDiagnostics | null>(null);
+  const [softEqEngine, setSoftEqEngine] = useState<SoftEqEngineStatus | null>(null);
   const [copiedDiag, setCopiedDiag] = useState(false);
   const [safeVolDraft, setSafeVolDraft] = useState(settings.safeVolumeLimitPercent);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const copiedTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setSafeVolDraft(settings.safeVolumeLimitPercent);
   }, [settings.safeVolumeLimitPercent]);
 
+  useEffect(
+    () => () => {
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    },
+    [],
+  );
+
   const loadDiagnostics = () => {
     invoke<AppDiagnostics>('get_diagnostics')
       .then(setDiagnostics)
+      .catch(() => {});
+    invoke<SoftEqEngineStatus>('get_soft_eq_status')
+      .then(setSoftEqEngine)
       .catch(() => {});
   };
 
   useEffect(() => {
     loadDiagnostics();
-  }, [devices]);
+  }, [devices, softEqProgress?.stage]);
 
   // Global Escape returns to device view (unless user is inside search box or an open modal)
   useEffect(() => {
@@ -167,7 +221,11 @@ export function SettingsPage({
       await navigator.clipboard.writeText(lines.join('\n'));
       setCopiedDiag(true);
       onNotify(t(lang, 'toastDiagCopied'));
-      window.setTimeout(() => setCopiedDiag(false), 1800);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopiedDiag(false);
+      }, 1800);
     } catch {
       // ignore clipboard errors
     }
@@ -625,6 +683,129 @@ export function SettingsPage({
         </div>
       ),
     },
+    {
+      id: 'soft-eq-engine',
+      section: 'audio',
+      groupKey: 'groupSoftEqEngine',
+      titleKey: 'softEqEngineLabel',
+      descKey: 'softEqEngineDesc',
+      keywords: 'equalizer apo soft eq software engine 软 均衡器 引擎 下载 安装 勾选器',
+      render: () => {
+        const installed = softEqEngine?.installed ?? false;
+        const working =
+          softEqProgress !== null &&
+          (softEqProgress.stage === 'downloading' ||
+            softEqProgress.stage === 'installing' ||
+            softEqProgress.stage === 'selecting');
+        const isDet =
+          softEqProgress?.stage === 'downloading' &&
+          softEqProgress.percent !== null &&
+          softEqProgress.totalBytes > 0;
+        const stageText =
+          softEqProgress?.stage === 'downloading'
+            ? t(lang, 'softEqStageDownloading')
+            : softEqProgress?.stage === 'installing'
+              ? t(lang, 'softEqStageInstalling')
+              : softEqProgress?.stage === 'selecting'
+                ? t(lang, 'softEqStageSelecting')
+                : null;
+        return (
+          <div className="setting-stack">
+            <div className="setting-row">
+              <div className="setting-text">
+                <div className="setting-title">
+                  <Sliders size={14} aria-hidden="true" style={{ color: 'var(--soft-eq)' }} />
+                  <span>{t(lang, 'softEqEngineLabel')}</span>
+                  <span className={`badge ${installed ? 'badge-ok' : 'badge-sys'}`}>
+                    {installed ? t(lang, 'softEqInstalledBadge') : t(lang, 'softEqNotInstalledBadge')}
+                  </span>
+                </div>
+                <div className="setting-desc">{t(lang, 'softEqEngineDesc')}</div>
+                {installed && softEqEngine?.configPath && (
+                  <div className="setting-path mono">{softEqEngine.configPath}</div>
+                )}
+              </div>
+              <div className="soft-eq-settings-actions">
+                {installed ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      disabled={working}
+                      onClick={onOpenSoftEqSelector}
+                    >
+                      <Wrench size={13} aria-hidden="true" />
+                      <span>{t(lang, 'openDeviceSelector')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={working}
+                      onClick={onOpenSoftEqConfigDir}
+                    >
+                      <FolderOpen size={13} aria-hidden="true" />
+                      <span>{t(lang, 'softEqOpenConfigDirBtn')}</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      disabled={working}
+                      onClick={onInstallSoftEq}
+                    >
+                      <Download size={13} aria-hidden="true" />
+                      <span>{t(lang, 'softEqInstallBtn')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={working}
+                      onClick={onInstallSoftEqFromFile}
+                    >
+                      <FolderOpen size={13} aria-hidden="true" />
+                      <span>{t(lang, 'softEqLocalBtn')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={working}
+                      onClick={onOpenSoftEqDownloadPage}
+                    >
+                      <ExternalLink size={13} aria-hidden="true" />
+                      <span>{t(lang, 'softEqBrowserBtn')}</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+            {working && stageText && (
+              <div className="soft-eq-progress-box">
+                <div className="soft-eq-progress-meta">
+                  <span>{stageText}</span>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+                    {isDet && <span className="mono">{softEqProgress.percent}%</span>}
+                    {softEqProgress.stage === 'downloading' && (
+                      <button type="button" className="btn btn-sm" onClick={onCancelSoftEqInstall}>
+                        <X size={13} aria-hidden="true" />
+                        <span>{t(lang, 'softEqCancelBtn')}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <progress
+                  className="af-progress"
+                  aria-label={stageText}
+                  max={100}
+                  value={isDet ? (softEqProgress.percent ?? 0) : undefined}
+                />
+              </div>
+            )}
+          </div>
+        );
+      },
+    },
 
     // Data & Backup actions
     {
@@ -712,26 +893,80 @@ export function SettingsPage({
         </div>
       ),
     },
+    {
+      id: 'auto-check-updates',
+      section: 'about',
+      groupKey: 'aboutGroupUpdate',
+      titleKey: 'aboutAutoCheckLabel',
+      descKey: 'aboutAutoCheckDesc',
+      keywords: 'update auto check version github 自动 检查 更新 版本',
+      render: () => (
+        <label className="setting-row is-clickable">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'aboutAutoCheckLabel')}</div>
+            <div className="setting-desc">{t(lang, 'aboutAutoCheckDesc')}</div>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            className="af-switch"
+            checked={settings.autoCheckUpdates}
+            onChange={(e) => onUpdateSettings({ autoCheckUpdates: e.target.checked })}
+          />
+        </label>
+      ),
+    },
+    {
+      id: 'update-channel',
+      section: 'about',
+      groupKey: 'aboutGroupUpdate',
+      titleKey: 'aboutChannelLabel',
+      descKey: 'aboutChannelDesc',
+      keywords: 'update channel stable beta prerelease 更新 渠道 正式版 测试版',
+      render: () => (
+        <div className="setting-row">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'aboutChannelLabel')}</div>
+            <div className="setting-desc">{t(lang, 'aboutChannelDesc')}</div>
+          </div>
+          <select
+            className="af-select about-channel-select"
+            aria-label={t(lang, 'aboutChannelLabel')}
+            value={settings.updateChannel}
+            onChange={(e) =>
+              onUpdateSettings({
+                updateChannel: e.target.value === 'prerelease' ? 'prerelease' : 'stable',
+              })
+            }
+          >
+            <option value="stable">{t(lang, 'aboutChannelStable')}</option>
+            <option value="prerelease">{t(lang, 'aboutChannelBeta')}</option>
+          </select>
+        </div>
+      ),
+    },
   ];
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const isSearching = normalizedQuery.length > 0;
 
-  const matchedItems = useMemo(() => {
-    if (!isSearching) return [];
-    return searchableItems.filter((item) => {
-      const title = t(lang, item.titleKey).toLowerCase();
-      const desc = t(lang, item.descKey).toLowerCase();
-      const secMeta = SECTIONS.find((s) => s.id === item.section);
-      const secLabel = secMeta ? t(lang, secMeta.labelKey).toLowerCase() : '';
-      return (
-        title.includes(normalizedQuery) ||
-        desc.includes(normalizedQuery) ||
-        secLabel.includes(normalizedQuery) ||
-        item.keywords.toLowerCase().includes(normalizedQuery)
-      );
-    });
-  }, [isSearching, normalizedQuery, lang, settings, safeVolDraft, diagnostics]);
+  // Deliberately NOT memoized: every `render` closure in `searchableItems` captures live
+  // state (softEqEngine, softEqProgress, callbacks). Memoizing the filtered list would freeze
+  // those closures and leave search results showing stale install progress / badges.
+  const matchedItems = isSearching
+    ? searchableItems.filter((item) => {
+        const title = t(lang, item.titleKey).toLowerCase();
+        const desc = t(lang, item.descKey).toLowerCase();
+        const secMeta = SECTIONS.find((s) => s.id === item.section);
+        const secLabel = secMeta ? t(lang, secMeta.labelKey).toLowerCase() : '';
+        return (
+          title.includes(normalizedQuery) ||
+          desc.includes(normalizedQuery) ||
+          secLabel.includes(normalizedQuery) ||
+          item.keywords.toLowerCase().includes(normalizedQuery)
+        );
+      })
+    : [];
 
   const activeMeta = SECTIONS.find((s) => s.id === activeSection) ?? SECTIONS[0];
 
@@ -825,6 +1060,9 @@ export function SettingsPage({
               >
                 <Icon size={16} strokeWidth={1.85} aria-hidden="true" />
                 <span>{t(lang, sec.labelKey)}</span>
+                {sec.id === 'about' && updateInfo?.hasUpdate && (
+                  <span className="settings-nav-update-dot" aria-hidden="true" />
+                )}
               </button>
             );
           })}
@@ -876,7 +1114,9 @@ export function SettingsPage({
               <>
                 <header className="settings-page-header">
                   <h1 className="settings-page-title">{t(lang, activeMeta.labelKey)}</h1>
-                  <p className="settings-page-desc">{t(lang, activeMeta.descKey)}</p>
+                  {activeSection !== 'about' && (
+                    <p className="settings-page-desc">{t(lang, activeMeta.descKey)}</p>
+                  )}
                 </header>
 
                 {(activeSection === 'appearance' ||
@@ -996,7 +1236,9 @@ export function SettingsPage({
                                   </td>
                                   <td>
                                     {d.capabilities ? (
-                                      <span className="badge badge-hw">
+                                      <span
+                                        className={`badge ${d.capabilities.isSoftwareEq ? 'badge-soft-eq' : 'badge-hw'}`}
+                                      >
                                         {d.capabilities.schemeLabel ?? d.capabilities.driverName}
                                       </span>
                                     ) : (
@@ -1036,32 +1278,202 @@ export function SettingsPage({
                   </>
                 )}
 
-                {activeSection === 'about' && (
-                  <section className="card settings-card">
-                    <div className="about-hero">
-                      <img
-                        src={appIcon}
-                        alt="AudioFlow"
-                        className="about-logo-img"
-                        width={48}
-                        height={48}
-                      />
-                      <div>
-                        <div className="about-app-name">
-                          <span>AudioFlow</span>
-                          <span className="badge badge-hw mono">
-                            v{diagnostics?.appVersion ?? '0.1.0'}
-                          </span>
+                {activeSection === 'about' && (() => {
+                  const versionText = diagnostics?.appVersion ?? '0.1.0';
+                  const isDownloadingUpdate =
+                    updateProgress !== null &&
+                    (updateProgress.stage === 'downloading' || updateProgress.stage === 'launching');
+                  const isUpdateDet =
+                    updateProgress?.stage === 'downloading' &&
+                    updateProgress.percent !== null &&
+                    updateProgress.totalBytes > 0;
+                  const updateStageLabel =
+                    updateProgress?.stage === 'launching'
+                      ? t(lang, 'aboutUpdatingLaunching')
+                      : t(lang, 'aboutUpdatingDownloading');
+                  return (
+                    <div className="about-page">
+                      <div className="about-hero-centered">
+                        <img
+                          src={appIcon}
+                          alt="AudioFlow"
+                          className="about-logo-lg"
+                          width={74}
+                          height={74}
+                        />
+                        <div className="about-title">AudioFlow</div>
+                        <div className="about-pills">
+                          <span className="about-ver-pill mono">v{versionText}</span>
+                          <span className="about-license-pill mono">MIT</span>
                         </div>
-                        <div className="about-tagline">
-                          {lang === 'en-US'
-                            ? 'Lightweight Windows desktop control center for USB DACs, dongles, and headphone amplifiers, supporting hardware PEQ, DAC registers, sample rates, and scene profiles.'
-                            : '轻量级 Windows USB 解码耳放与小尾巴控制中心，支持多品牌硬件参数均衡器（PEQ）、芯片参数调节、采样率管理与场景预设。'}
+                        <p className="about-tagline-centered">{t(lang, 'aboutTaglineShort')}</p>
+
+                        <div className="about-update-cta">
+                          {updateInfo?.hasUpdate ? (
+                            <>
+                              <button
+                                type="button"
+                                className="btn btn-primary about-pill-btn"
+                                disabled={isDownloadingUpdate}
+                                onClick={onDownloadAndInstallUpdate}
+                              >
+                                <Download size={15} aria-hidden="true" />
+                                <span>
+                                  {t(lang, 'aboutDownloadUpdate')} v{updateInfo.latestVersion}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                className="btn about-pill-btn"
+                                disabled={isDownloadingUpdate}
+                                onClick={() => onOpenExternalUrl(updateInfo.releaseUrl)}
+                              >
+                                <ExternalLink size={14} aria-hidden="true" />
+                                <span>{t(lang, 'aboutViewRelease')}</span>
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn about-pill-btn"
+                              disabled={checkingUpdate || isDownloadingUpdate}
+                              onClick={() => onCheckForUpdates()}
+                            >
+                              <RefreshCw
+                                size={15}
+                                aria-hidden="true"
+                                className={checkingUpdate ? 'is-spinning' : undefined}
+                              />
+                              <span>
+                                {checkingUpdate
+                                  ? t(lang, 'aboutCheckingUpdate')
+                                  : t(lang, 'aboutCheckUpdate')}
+                              </span>
+                            </button>
+                          )}
                         </div>
+
+                        {updateInfo && !updateInfo.hasUpdate && !checkingUpdate && !isDownloadingUpdate && (
+                          <div className="about-status-hint" role="status">
+                            <Check size={14} aria-hidden="true" />
+                            <span>
+                              {t(lang, 'aboutUpToDate')} (v{updateInfo.currentVersion})
+                            </span>
+                          </div>
+                        )}
+
+                        {isDownloadingUpdate && (
+                          <div className="soft-eq-progress-box about-progress-wrap">
+                            <div className="soft-eq-progress-meta">
+                              <span>{updateStageLabel}</span>
+                              {isUpdateDet && (
+                                <span className="mono">
+                                  {(updateProgress.downloadedBytes / (1024 * 1024)).toFixed(1)} /{' '}
+                                  {(updateProgress.totalBytes / (1024 * 1024)).toFixed(1)} MB (
+                                  {updateProgress.percent}%)
+                                </span>
+                              )}
+                            </div>
+                            <progress
+                              className="af-progress"
+                              aria-label={updateStageLabel}
+                              max={100}
+                              value={isUpdateDet ? (updateProgress.percent ?? 0) : undefined}
+                            />
+                          </div>
+                        )}
+
+                        {updateProgress?.stage === 'error' && (
+                          <div className="soft-eq-warn about-progress-wrap" role="alert">
+                            <AlertTriangle size={15} aria-hidden="true" />
+                            <span>
+                              {t(lang, 'aboutUpdateFailed')}: {updateProgress.message}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="about-group">
+                        <div className="about-section-label">{t(lang, 'aboutGroupUpdate')}</div>
+                        <section className="card about-card">
+                          <label className="about-row is-clickable">
+                            <div className="about-row-left">
+                              <span className="about-row-icon" aria-hidden="true">
+                                <History size={16} />
+                              </span>
+                              <div className="about-row-text">
+                                <div className="about-row-title">{t(lang, 'aboutAutoCheckLabel')}</div>
+                              </div>
+                            </div>
+                            <input
+                              type="checkbox"
+                              role="switch"
+                              className="af-switch"
+                              checked={settings.autoCheckUpdates}
+                              onChange={(e) =>
+                                onUpdateSettings({ autoCheckUpdates: e.target.checked })
+                              }
+                            />
+                          </label>
+
+                          <div className="about-row">
+                            <div className="about-row-left">
+                              <span className="about-row-icon" aria-hidden="true">
+                                <GitBranch size={16} />
+                              </span>
+                              <div className="about-row-text">
+                                <div className="about-row-title">{t(lang, 'aboutChannelLabel')}</div>
+                              </div>
+                            </div>
+                            <select
+                              className="af-select about-channel-select"
+                              aria-label={t(lang, 'aboutChannelLabel')}
+                              value={settings.updateChannel}
+                              onChange={(e) => {
+                                const next =
+                                  e.target.value === 'prerelease' ? 'prerelease' : 'stable';
+                                onUpdateSettings({ updateChannel: next });
+                              }}
+                            >
+                              <option value="stable">{t(lang, 'aboutChannelStable')}</option>
+                              <option value="prerelease">{t(lang, 'aboutChannelBeta')}</option>
+                            </select>
+                          </div>
+                        </section>
+                      </div>
+
+                      <div className="about-group">
+                        <div className="about-section-label">{t(lang, 'aboutGroupMore')}</div>
+                        <section className="card about-card">
+                          <button
+                            type="button"
+                            className="about-row about-row-btn"
+                            onClick={() =>
+                              onOpenExternalUrl('https://github.com/wyr12353/AudioFlow')
+                            }
+                          >
+                            <div className="about-row-left">
+                              <span className="about-row-icon" aria-hidden="true">
+                                <Code2 size={16} />
+                              </span>
+                              <div className="about-row-text">
+                                <div className="about-row-title">{t(lang, 'aboutProjectLabel')}</div>
+                                <div className="about-row-sub mono">
+                                  github.com/wyr12353/AudioFlow
+                                </div>
+                              </div>
+                            </div>
+                            <ExternalLink
+                              size={16}
+                              className="about-row-ext"
+                              aria-hidden="true"
+                            />
+                          </button>
+                        </section>
                       </div>
                     </div>
-                  </section>
-                )}
+                  );
+                })()}
               </>
             )}
           </div>

@@ -199,6 +199,7 @@ impl DacDriver for MoondropDriver {
                 has_dac_balance: true,
                 has_mic_gain: false,
                 has_led_switch: true,
+                is_software_eq: false,
             }),
             MoondropVariant::Conexant => Some(DriverCapabilities {
                 driver_id: self.id().to_string(),
@@ -217,6 +218,7 @@ impl DacDriver for MoondropDriver {
                 has_dac_balance: false,
                 has_mic_gain: false,
                 has_led_switch: false,
+                is_software_eq: false,
             }),
         }
     }
@@ -276,9 +278,9 @@ impl DacDriver for MoondropDriver {
                         .ok()
                         .map(|rx| {
                             if rx[4] == 1 {
-                                DacWorkMode::ClassH
-                            } else {
                                 DacWorkMode::ClassAB
+                            } else {
+                                DacWorkMode::ClassH
                             }
                         });
 
@@ -479,8 +481,8 @@ impl DacDriver for MoondropDriver {
         {
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
             let code = match mode {
-                DacWorkMode::ClassAB => 0u8,
-                DacWorkMode::ClassH => 1u8,
+                DacWorkMode::ClassH => 0u8,
+                DacWorkMode::ClassAB => 1u8,
             };
             ch.send_output_payload(MD_REPORT_ID, &[MD_WRITE, MD_CMD_DAC_MODE, 1, code], 600)
         }

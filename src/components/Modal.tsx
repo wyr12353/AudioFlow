@@ -9,7 +9,6 @@ interface ModalProps {
   icon: ReactNode;
   dangerIcon?: boolean;
   size?: 'sm' | 'md' | 'wide';
-  autoFocusClose?: boolean;
   onClose: () => void;
   children: ReactNode;
 }
@@ -21,7 +20,6 @@ export function Modal({
   icon,
   dangerIcon = false,
   size = 'md',
-  autoFocusClose = false,
   onClose,
   children,
 }: ModalProps) {
@@ -65,7 +63,6 @@ export function Modal({
             type="button"
             className="btn btn-ghost btn-icon"
             aria-label={t(lang, 'close')}
-            autoFocus={autoFocusClose}
             onClick={() => ref.current?.close()}
           >
             <X size={16} />

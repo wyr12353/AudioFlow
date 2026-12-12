@@ -45,7 +45,7 @@ pub fn start_device_watcher(app: AppHandle) {
 
                     for dev_key in &added {
                         if let Some(dev) = settled.iter().find(|d| &d.device_key == dev_key) {
-                            let is_hw_dac = dev.capabilities.is_some();
+                            let is_hw_dac = dev.is_hardware_dac();
 
                             // 1. Ear-safety volume clamp on newly plugged hardware DACs
                             if is_hw_dac

@@ -7,7 +7,7 @@ use crate::drivers::{
     compensate_q_rbj_write, decompensate_q_rbj_read, DacDriver, HidDeviceInfo,
 };
 use crate::model::{
-    default_peq_band, DriverCapabilities, FilterType, HardwareState, PeqBand, DEFAULT_BAND_FREQS,
+    default_band_freq, default_peq_band, DriverCapabilities, FilterType, HardwareState, PeqBand,
 };
 use crate::state::lock_unpoison;
 
@@ -279,6 +279,7 @@ impl DacDriver for FiioDriver {
             has_dac_balance: false,
             has_mic_gain: false,
             has_led_switch: false,
+            is_software_eq: false,
         })
     }
 
@@ -308,7 +309,7 @@ impl DacDriver for FiioDriver {
 
         let mut bands = Vec::with_capacity(caps.peq_bands as usize);
         for i in 0..caps.peq_bands {
-            let fallback = DEFAULT_BAND_FREQS[i as usize % DEFAULT_BAND_FREQS.len()];
+            let fallback = default_band_freq(i as usize, caps.peq_bands as usize);
             if i < count {
                 match Self::query(&ch, spec.report_id, CMD_FILTER_PARAMS, &[i], 500) {
                     Ok(body) if body.len() >= 14 => {

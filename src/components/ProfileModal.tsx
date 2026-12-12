@@ -189,7 +189,11 @@ export function ProfileModal({
                     checked={includeHardware}
                     onChange={(e) => setIncludeHardware(e.target.checked)}
                   />
-                  <span>{t(lang, 'includeHardware')}</span>
+                  <span>
+                    {device?.capabilities?.isSoftwareEq
+                      ? t(lang, 'includeSoftEq')
+                      : t(lang, 'includeHardware')}
+                  </span>
                 </label>
               )}
 

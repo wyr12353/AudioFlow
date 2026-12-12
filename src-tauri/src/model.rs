@@ -4,6 +4,28 @@ pub const DEFAULT_BAND_FREQS: [f32; 10] = [
     31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
 ];
 
+/// Standard ISO 1/3-octave 31-band graphic EQ center frequencies (20 Hz – 20 kHz).
+pub const DEFAULT_31_BAND_FREQS: [f32; 31] = [
+    20.0, 25.0, 31.5, 40.0, 50.0, 63.0, 80.0, 100.0, 125.0, 160.0, 200.0, 250.0, 315.0, 400.0,
+    500.0, 630.0, 800.0, 1000.0, 1250.0, 1600.0, 2000.0, 2500.0, 3150.0, 4000.0, 5000.0, 6300.0,
+    8000.0, 10000.0, 12500.0, 16000.0, 20000.0,
+];
+
+/// Returns a unique, monotonically increasing default center frequency for band `idx` out of
+/// `total_bands` (10-band octave table, 31-band ISO 1/3-octave table, or log-spaced fallback).
+pub fn default_band_freq(idx: usize, total_bands: usize) -> f32 {
+    if total_bands <= DEFAULT_BAND_FREQS.len() && idx < DEFAULT_BAND_FREQS.len() {
+        return DEFAULT_BAND_FREQS[idx];
+    }
+    if total_bands == DEFAULT_31_BAND_FREQS.len() && idx < DEFAULT_31_BAND_FREQS.len() {
+        return DEFAULT_31_BAND_FREQS[idx];
+    }
+    let denom = total_bands.saturating_sub(1).max(1) as f64;
+    let ratio = (idx.min(total_bands.saturating_sub(1)) as f64) / denom;
+    let freq = 20.0 * (20_000.0_f64 / 20.0).powf(ratio);
+    (freq.round() as f32).clamp(20.0, 20_000.0)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::upper_case_acronyms)]
 pub enum FilterType {
@@ -85,6 +107,8 @@ pub struct DriverCapabilities {
     pub has_mic_gain: bool,
     #[serde(default)]
     pub has_led_switch: bool,
+    #[serde(default)]
+    pub is_software_eq: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,6 +143,37 @@ pub struct HardwareControlsPatch {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SoftEqEngineStatus {
+    pub installed: bool,
+    pub install_path: Option<String>,
+    pub config_path: Option<String>,
+    pub selector_exe: Option<String>,
+    pub include_active: bool,
+    pub installer_version: String,
+    pub download_url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoftEqDeviceStatus {
+    pub engine_installed: bool,
+    pub endpoint_enabled: bool,
+    pub enhancements_disabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoftEqInstallProgress {
+    /// "downloading" | "installing" | "selecting" | "done" | "error"
+    pub stage: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub percent: Option<u8>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UnifiedDevice {
     /// Stable key used to bind default profiles (serial or VID:PID or endpoint ID)
     pub device_key: String,
@@ -137,6 +192,24 @@ pub struct UnifiedDevice {
     pub hid_path: Option<String>,
     pub capabilities: Option<DriverCapabilities>,
     pub hardware: Option<HardwareState>,
+    #[serde(default)]
+    pub soft_eq_status: Option<SoftEqDeviceStatus>,
+}
+
+impl UnifiedDevice {
+    pub fn is_hardware_dac(&self) -> bool {
+        self.capabilities
+            .as_ref()
+            .map(|c| !c.is_software_eq)
+            .unwrap_or(false)
+    }
+
+    pub fn is_software_eq(&self) -> bool {
+        self.capabilities
+            .as_ref()
+            .map(|c| c.is_software_eq)
+            .unwrap_or(false)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -192,6 +265,10 @@ fn default_language() -> String {
 
 fn default_safe_volume_limit() -> u8 {
     60
+}
+
+fn default_update_channel() -> String {
+    "stable".to_string()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,6 +331,13 @@ pub struct AppSettings {
     pub safe_volume_limit_percent: u8,
     #[serde(default = "default_true")]
     pub peq_live_ram_preview: bool,
+
+    // Updates
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    /// "stable" | "prerelease"
+    #[serde(default = "default_update_channel")]
+    pub update_channel: String,
 }
 
 impl Default for AppSettings {
@@ -279,8 +363,36 @@ impl Default for AppSettings {
             safe_volume_limit_enabled: false,
             safe_volume_limit_percent: default_safe_volume_limit(),
             peq_live_ram_preview: true,
+            auto_check_updates: true,
+            update_channel: default_update_channel(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub is_prerelease: bool,
+    pub release_notes: String,
+    pub release_url: String,
+    pub asset_name: Option<String>,
+    pub asset_url: Option<String>,
+    pub asset_size: u64,
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateProgress {
+    /// "downloading" | "launching" | "error"
+    pub stage: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub percent: Option<u8>,
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
