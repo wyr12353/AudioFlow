@@ -94,7 +94,15 @@ const SCHEME21_PIDS: &[u16] = &[
     0x3DCC, 0x3DCD,
 ];
 
+/// Dedicated scheme marker for iBasso Family A (DC04 Ultra / Macchiato) which shares Report ID 0x4B
+/// and readback layout with WalkPlay, but uses 10-band plaintext `[3]=31` PEQ writes + `[35]` PreAmp.
+const IBASSO_SCHEME: u8 = 99;
+
 fn classify_scheme(vid: u16, pid: u16, product: Option<&str>) -> (Option<u8>, u8, bool) {
+    // §3.1: iBasso DC04U (0x0883/0x0884) & Macchiato (0x0881/0x0882) share VID 0x0661 & Report 0x4B.
+    if vid == 0x0661 && matches!(pid, 0x0881..=0x0884) {
+        return (Some(IBASSO_SCHEME), 10, false);
+    }
     let prod_upper = product.unwrap_or("").to_ascii_uppercase();
     if prod_upper.contains("SPACE PRO") || prod_upper.contains("PROTOCOL MAX") {
         return (Some(16), 10, true);
@@ -145,13 +153,19 @@ fn classify_scheme(vid: u16, pid: u16, product: Option<&str>) -> (Option<u8>, u8
 
 pub struct WalkPlayDriver {
     busy_until: Mutex<HashMap<String, Instant>>,
+    ibasso_paths: Mutex<std::collections::HashSet<String>>,
 }
 
 impl WalkPlayDriver {
     pub fn new() -> Self {
         Self {
             busy_until: Mutex::new(HashMap::new()),
+            ibasso_paths: Mutex::new(std::collections::HashSet::new()),
         }
+    }
+
+    fn is_ibasso(&self, path: &str) -> bool {
+        lock_unpoison(&self.ibasso_paths).contains(&path.to_ascii_lowercase())
     }
 
     fn mark_busy(&self, path: &str) {
@@ -264,6 +278,13 @@ impl DacDriver for WalkPlayDriver {
         let (scheme, bands, has_gain_mode) =
             classify_scheme(hid.vid, hid.pid, hid.product.as_deref());
 
+        let is_ibasso_a = scheme == Some(IBASSO_SCHEME);
+        if is_ibasso_a {
+            lock_unpoison(&self.ibasso_paths).insert(hid.path.to_ascii_lowercase());
+        } else {
+            lock_unpoison(&self.ibasso_paths).remove(&hid.path.to_ascii_lowercase());
+        }
+
         let filter_types = match scheme {
             Some(10) | Some(20) | Some(21) => vec![FilterType::PK],
             Some(11) => vec![FilterType::PK, FilterType::LSQ, FilterType::LP],
@@ -278,29 +299,36 @@ impl DacDriver for WalkPlayDriver {
 
         Some(DriverCapabilities {
             driver_id: self.id().to_string(),
-            driver_name: self.display_name().to_string(),
+            driver_name: if is_ibasso_a {
+                "iBasso (0x4B PEQ)".to_string()
+            } else {
+                self.display_name().to_string()
+            },
             scheme_label: Some(match scheme {
+                Some(IBASSO_SCHEME) => "iBasso Family A (10B PEQ)".to_string(),
                 Some(n) => format!("WalkPlay Scheme {n}"),
                 None => "WalkPlay HID".to_string(),
             }),
             peq_bands: bands,
-            peq_gain_min: -10.0,
-            peq_gain_max: 10.0,
+            peq_gain_min: if is_ibasso_a { -12.0 } else { -10.0 },
+            peq_gain_max: if is_ibasso_a { 12.0 } else { 10.0 },
             peq_q_max: None,
             filter_types,
             supports_ram_preview: true,
-            has_peq_toggle: true,
+            has_peq_toggle: !is_ibasso_a,
             has_global_gain: true,
             has_gain_mode,
             has_medium_gain: false,
-            has_dac_filter: true,
+            has_dac_filter: !is_ibasso_a,
             dac_filters: Vec::new(),
-            has_dac_work_mode: true,
-            has_dac_balance: true,
+            has_dac_work_mode: !is_ibasso_a,
+            has_dac_balance: !is_ibasso_a,
             balance_max: None,
-            has_mic_gain: true,
-            has_led_switch: true,
+            has_mic_gain: !is_ibasso_a,
+            has_led_switch: !is_ibasso_a,
             is_software_eq: false,
+            write_only: false,
+            instant_commit: false,
         })
     }
 
@@ -318,6 +346,43 @@ impl DacDriver for WalkPlayDriver {
                     let s = String::from_utf8_lossy(&raw[..end]).trim().to_string();
                     if s.is_empty() { None } else { Some(s) }
                 });
+
+        if self.is_ibasso(path) {
+            let slot = 7u8;
+            let mut global_gain_db = 0.0f32;
+            let mut bands = Vec::with_capacity(caps.peq_bands as usize);
+            for i in 0..caps.peq_bands {
+                let fallback = DEFAULT_BAND_FREQS[i as usize % DEFAULT_BAND_FREQS.len()];
+                match Self::query_with_retry(
+                    &mut ch,
+                    path,
+                    &[READ, CMD_PEQ_VALUES, 31, slot, i, END],
+                    CMD_PEQ_VALUES,
+                    450,
+                ) {
+                    Ok(rx) => {
+                        if i == 0 {
+                            global_gain_db = ((rx[35] as i8) as f32).clamp(-12.0, 12.0);
+                        }
+                        bands.push(parse_ibasso_band_packet(i, &rx, fallback));
+                    }
+                    Err(_) => bands.push(default_peq_band(i, fallback)),
+                }
+            }
+            return Ok(HardwareState {
+                firmware_version,
+                peq_slot: slot,
+                peq_enabled: true,
+                global_gain_db,
+                bands,
+                gain_mode: None,
+                dac_filter: None,
+                dac_work_mode: None,
+                dac_balance: None,
+                mic_gain_db: None,
+                led_enabled: None,
+            });
+        }
 
         let peq_slot = Self::query_with_retry(
             &mut ch,
@@ -458,10 +523,28 @@ impl DacDriver for WalkPlayDriver {
         bands: &[PeqBand],
     ) -> Result<(), String> {
         self.wait_settle(path);
-        let active_slot = if slot == 0 { 1 } else { slot };
         #[cfg(windows)]
         {
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+            if self.is_ibasso(path) {
+                let active_slot = if (7..=9).contains(&slot) { slot } else { 7 };
+                let mut mask: u16 = 0;
+                for band in bands {
+                    if band.index < 10 {
+                        mask |= 1u16 << band.index;
+                    }
+                    let pkt = build_ibasso_peq_write_packet(band, active_slot, global_gain_db);
+                    Self::write_payload(&ch, &pkt)?;
+                    thread::sleep(Duration::from_millis(16));
+                }
+                thread::sleep(Duration::from_millis(30));
+                let mask_byte = if mask > 0xFF { 0xFF } else { mask as u8 };
+                return Self::write_payload(
+                    &ch,
+                    &[WRITE, CMD_TEMP_WRITE, 0x04, active_slot, 0x00, mask_byte, mask_byte],
+                );
+            }
+            let active_slot = if slot == 0 { 1 } else { slot };
             for band in bands {
                 let pkt = build_peq_write_packet(band, active_slot);
                 Self::write_payload(&ch, &pkt)?;
@@ -476,13 +559,17 @@ impl DacDriver for WalkPlayDriver {
         }
         #[cfg(not(windows))]
         {
-            let _ = (path, active_slot, global_gain_db, bands);
+            let _ = (path, slot, global_gain_db, bands);
             Err("WalkPlay HID requires Windows".to_string())
         }
     }
 
     fn commit_peq_flash(&self, path: &str, _slot: u8, enabled: bool) -> Result<(), String> {
         self.wait_settle(path);
+        if self.is_ibasso(path) {
+            // §4.1: saveParametricEqualizer -> [0x4B, 1, 1, 4, 0, 0, 2]
+            return Self::send_only(path, &[WRITE, CMD_FLASH_EQ, 0x04, 0x00, 0x00, 0x02]);
+        }
         // Safe persist: NEVER send 0x05 (ERASE_FLASH) or 0x17 (RESTORE_FACTORY).
         // WalkPlay CB chips store only a single active EQ bank in Flash (no multi-slot Flash
         // banks; pkt[36] is an app-side eqTag). Per official peq.szwalkplay.com / devicePEQ
@@ -682,6 +769,56 @@ pub fn compute_walkplay_biquad(freq: f64, gain_db: f64, q: f64, ftype: FilterTyp
     encode_biquad_q30_le(compute_biquad_q30(freq, gain_db, q, ftype, 96_000.0))
 }
 
+/// Builds an iBasso Family A (DC04 Ultra / Macchiato) plaintext PEQ payload (excluding Report ID 0x4B).
+/// Wire layout with Report ID: `[0]=0x4B [1]=1 [2]=9 [3]=31 [4]=slot [5]=band [28..29]=freq [30..31]=Q*256 [32..33]=gain*256 [34]=type [35]=totalGain`.
+pub fn build_ibasso_peq_write_packet(band: &PeqBand, slot: u8, global_gain_db: f32) -> Vec<u8> {
+    let mut pkt = vec![0u8; 35]; // payload indices 0..34 map to report bytes 1..35
+    pkt[0] = WRITE;
+    pkt[1] = CMD_PEQ_VALUES;
+    pkt[2] = 31;
+    pkt[3] = slot;
+    pkt[4] = band.index;
+
+    let freq = band.freq.round().clamp(20.0, 20_000.0) as u16;
+    let q_raw = (band.q.clamp(0.1, 16.0) * 256.0).round() as u16;
+    let gain_raw = (band.gain.clamp(-12.0, 12.0) * 256.0).round() as i16;
+    let ftype = if !band.enabled {
+        0u8 // DISABLE
+    } else {
+        encode_filter_type(band.filter_type)
+    };
+    let preamp = global_gain_db.round().clamp(-12.0, 12.0) as i8;
+
+    pkt[27..29].copy_from_slice(&freq.to_le_bytes());
+    pkt[29..31].copy_from_slice(&q_raw.to_le_bytes());
+    pkt[31..33].copy_from_slice(&gain_raw.to_le_bytes());
+    pkt[33] = ftype;
+    pkt[34] = preamp as u8;
+    pkt
+}
+
+pub fn parse_ibasso_band_packet(index: u8, rx: &[u8; 64], fallback_freq: f32) -> PeqBand {
+    let freq_raw = u16::from_le_bytes([rx[28], rx[29]]);
+    let q_raw = u16::from_le_bytes([rx[30], rx[31]]);
+    let gain_raw = i16::from_le_bytes([rx[32], rx[33]]);
+    let ftype_raw = rx[34];
+
+    if ftype_raw == 0 || freq_raw == 0xFFFF || freq_raw == 0 || q_raw == 0 {
+        return default_peq_band(index, fallback_freq);
+    }
+
+    let q = ((q_raw as f32 / 256.0) * 100.0).round() / 100.0;
+    let gain = ((gain_raw as f32 / 256.0) * 100.0).round() / 100.0;
+    PeqBand {
+        index,
+        enabled: true,
+        filter_type: decode_filter_type(ftype_raw),
+        freq: (freq_raw as f32).clamp(20.0, 20_000.0),
+        gain: gain.clamp(-12.0, 12.0),
+        q: q.clamp(0.1, 16.0),
+    }
+}
+
 pub fn build_peq_write_packet(band: &PeqBand, slot: u8) -> Vec<u8> {
     let mut pkt = Vec::with_capacity(37);
     pkt.extend_from_slice(&[WRITE, CMD_PEQ_VALUES, 0x18, 0x00, band.index, 0x00, 0x00]);
@@ -777,5 +914,36 @@ mod tests {
         assert_eq!(classify_scheme(0x3302, 0x44D1, Some("Octave")), (Some(18), 10, true));
         assert_eq!(classify_scheme(0x3302, 0x4353, Some("TRUTHEAR KEYX")), (Some(15), 8, false));
         assert_eq!(classify_scheme(0x3302, 0x2010, None), (Some(17), 5, false));
+        // iBasso Family A (DC04 Ultra / Macchiato) must get 10-band IBASSO_SCHEME, not Scheme 20 or 8-band fallback
+        assert_eq!(classify_scheme(0x0661, 0x0883, Some("DC04 Ultra")), (Some(IBASSO_SCHEME), 10, false));
+        assert_eq!(classify_scheme(0x0661, 0x0881, Some("Macchiato")), (Some(IBASSO_SCHEME), 10, false));
+    }
+
+    #[test]
+    fn ibasso_plaintext_peq_and_preamp_roundtrip() {
+        let band = PeqBand {
+            index: 3,
+            enabled: true,
+            filter_type: FilterType::LSQ,
+            freq: 105.0,
+            gain: -4.5,
+            q: 0.71,
+        };
+        let payload = build_ibasso_peq_write_packet(&band, 7, -6.0);
+        assert_eq!(payload.len(), 35);
+        assert_eq!(&payload[0..5], &[WRITE, CMD_PEQ_VALUES, 31, 7, 3]);
+        assert_eq!(payload[33], 1); // LSQ
+        assert_eq!(payload[34] as i8, -6); // totalGain unscaled i8
+
+        let mut rx = [0u8; 64];
+        rx[0] = REPORT_ID;
+        rx[1..36].copy_from_slice(&payload);
+        let parsed = parse_ibasso_band_packet(3, &rx, 1000.0);
+        assert!(parsed.enabled);
+        assert_eq!(parsed.filter_type, FilterType::LSQ);
+        assert_eq!(parsed.freq, 105.0);
+        assert!((parsed.gain + 4.5).abs() < 0.02);
+        assert!((parsed.q - 0.71).abs() < 0.02);
+        assert_eq!(rx[35] as i8, -6);
     }
 }

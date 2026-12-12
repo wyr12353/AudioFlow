@@ -1,36 +1,135 @@
-import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Download, FileText, Upload } from 'lucide-react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import {
+  Check,
+  Copy,
+  Download,
+  FileText,
+  Globe,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Upload,
+} from 'lucide-react';
 import { t, type Lang } from '../i18n';
+import type {
+  AutoEqIndexEntry,
+  AutoEqSyncResult,
+  DriverCapabilities,
+  EqFitResult,
+} from '../types';
 import { Modal } from './Modal';
 
 interface AutoEqModalProps {
   lang: Lang;
   mode: 'import' | 'export' | null;
   initialText: string;
+  caps: DriverCapabilities | null;
   onClose: () => void;
   onImportText: (text: string) => Promise<boolean>;
   onImportFromFile: () => void;
   onExportToFile: () => void;
+  onApplyOnlineEntry: (entry: AutoEqIndexEntry) => Promise<boolean>;
+  onApplyFitResult: (fit: EqFitResult) => void;
+  onNotify: (msg: string) => void;
 }
+
+type ImportTab = 'online' | 'paste' | 'fit';
 
 export function AutoEqModal({
   lang,
   mode,
   initialText,
+  caps,
   onClose,
   onImportText,
   onImportFromFile,
   onExportToFile,
+  onApplyOnlineEntry,
+  onApplyFitResult,
+  onNotify,
 }: AutoEqModalProps) {
+  const idPrefix = useId();
+  const [activeTab, setActiveTab] = useState<ImportTab>('online');
   const [text, setText] = useState('');
   const [copied, setCopied] = useState(false);
   const copiedTimerRef = useRef<number | null>(null);
+
+  // Online AutoEQ library state
+  const [query, setQuery] = useState('');
+  const queryRef = useRef('');
+  const searchSeqRef = useRef(0);
+  queryRef.current = query;
+  const [results, setResults] = useState<AutoEqIndexEntry[]>([]);
+  const [syncInfo, setSyncInfo] = useState<AutoEqSyncResult | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [applyingPath, setApplyingPath] = useState<string | null>(null);
+
+  // Auto-Fit FR state
+  const [measuredCsv, setMeasuredCsv] = useState('');
+  const [measuredLabel, setMeasuredLabel] = useState('');
+  const [targetPreset, setTargetPreset] = useState('harman_ie_2019');
+  const [customTargetCsv, setCustomTargetCsv] = useState('');
+  const [customTargetLabel, setCustomTargetLabel] = useState('');
+  const [fitMaxHz, setFitMaxHz] = useState(10000);
+  const [fitting, setFitting] = useState(false);
+  const [fitError, setFitError] = useState<string | null>(null);
+  const [fitResult, setFitResult] = useState<EqFitResult | null>(null);
+
+  const runSearch = useCallback(async (q: string) => {
+    const seq = ++searchSeqRef.current;
+    try {
+      const items = await invoke<AutoEqIndexEntry[]>('search_autoeq_index', {
+        query: q,
+        limit: 50,
+      });
+      if (seq === searchSeqRef.current) setResults(items);
+    } catch {
+      if (seq === searchSeqRef.current) setResults([]);
+    }
+  }, []);
+
+  const syncOnlineIndex = useCallback(
+    async (force: boolean) => {
+      setSyncing(true);
+      setSyncError(null);
+      try {
+        const res = await invoke<AutoEqSyncResult>('sync_autoeq_index', { force });
+        setSyncInfo(res);
+        await runSearch(queryRef.current);
+        if (force) {
+          onNotify(res.updated ? t(lang, 'toastAutoEqSynced') : t(lang, 'toastAutoEqUpToDate'));
+        }
+      } catch (e) {
+        setSyncError(String(e));
+      } finally {
+        setSyncing(false);
+      }
+    },
+    [lang, onNotify, runSearch],
+  );
 
   useEffect(() => {
     if (!mode) return;
     setText(mode === 'export' ? initialText : '');
     setCopied(false);
-  }, [mode, initialText]);
+    if (mode === 'import') {
+      setFitError(null);
+      setSyncError(null);
+      // Load cached index immediately (or sync once if empty / stale > 7 days)
+      syncOnlineIndex(false);
+    }
+  }, [mode, initialText]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (mode !== 'import' || activeTab !== 'online') return;
+    const timer = window.setTimeout(() => {
+      runSearch(query);
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [mode, activeTab, query, runSearch]);
 
   useEffect(
     () => () => {
@@ -53,6 +152,65 @@ export function AutoEqModal({
     }
   };
 
+  const handlePickFrFile = async (kind: 'measured' | 'target') => {
+    try {
+      const selected = await openDialog({
+        multiple: false,
+        filters: [{ name: 'Frequency Response (CSV / TXT)', extensions: ['csv', 'txt'] }],
+      });
+      if (!selected || Array.isArray(selected)) return;
+      const content = await invoke<string>('read_text_file', { filePath: selected });
+      const baseName = selected.split(/[\\/]/).pop()?.replace(/\.(csv|txt)$/i, '') ?? '';
+      if (kind === 'measured') {
+        setMeasuredCsv(content);
+        if (baseName) setMeasuredLabel(baseName);
+        setFitResult(null);
+      } else {
+        setCustomTargetCsv(content);
+        if (baseName) setCustomTargetLabel(baseName);
+        setFitResult(null);
+      }
+    } catch (e) {
+      setFitError(String(e));
+    }
+  };
+
+  const handleRunAutoFit = async () => {
+    if (!caps || !measuredCsv.trim()) return;
+    setFitting(true);
+    setFitError(null);
+    try {
+      const allowShelves =
+        caps.filterTypes.includes('LSQ') || caps.filterTypes.includes('HSQ');
+      const res = await invoke<EqFitResult>('fit_peq_from_fr', {
+        req: {
+          measuredCsv,
+          measuredLabel: measuredLabel.trim() || null,
+          targetPreset,
+          targetCsv: targetPreset === 'custom' ? customTargetCsv : null,
+          targetLabel: targetPreset === 'custom' ? customTargetLabel.trim() || null : null,
+          maxBands: caps.peqBands,
+          gainMin: caps.peqGainMin,
+          gainMax: caps.peqGainMax,
+          qMax: caps.peqQMax ?? 10.0,
+          allowShelves,
+          fitMinHz: 20,
+          fitMaxHz,
+        },
+      });
+      setFitResult(res);
+    } catch (e) {
+      setFitError(String(e));
+      setFitResult(null);
+    } finally {
+      setFitting(false);
+    }
+  };
+
+  const tabIdOnline = `${idPrefix}-tab-online`;
+  const tabIdPaste = `${idPrefix}-tab-paste`;
+  const tabIdFit = `${idPrefix}-tab-fit`;
+
   return (
     <Modal
       lang={lang}
@@ -62,61 +220,346 @@ export function AutoEqModal({
       size="wide"
       onClose={onClose}
     >
-      <div className="dialog-body">
-        <div className="setting-desc" style={{ marginTop: 0 }}>
-          {mode === 'export' ? t(lang, 'exportAutoEqHint') : t(lang, 'importAutoEqHint')}
-        </div>
-        <textarea
-          name="autoeq-text"
-          className="af-textarea mono"
-          rows={11}
-          readOnly={mode === 'export'}
-          autoFocus
-          spellCheck={false}
-          placeholder={
-            mode === 'import'
-              ? 'Preamp: -4.2 dB\nFilter 1: ON LSC Fc 105 Hz Gain 4.0 dB Q 0.71\nFilter 2: ON PK Fc 1000 Hz Gain -2.0 dB Q 1.50'
-              : ''
-          }
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-        />
-      </div>
-
-      <div className="dialog-footer dialog-footer-split">
-        {mode === 'import' ? (
-          <>
+      {mode === 'import' ? (
+        <>
+          {/* Accessible tablist following modern-web-guidance `tabs` pattern */}
+          <div
+            className="af-tablist"
+            role="tablist"
+            aria-label={t(lang, 'importAutoEqTitle')}
+            {...({ focusgroup: 'tablist nomemory' } as Record<string, string>)}
+          >
             <button
               type="button"
-              className="btn"
-              onClick={() => {
-                onClose();
-                onImportFromFile();
-              }}
+              id={tabIdOnline}
+              role="tab"
+              className="af-tab"
+              aria-selected={activeTab === 'online'}
+              {...(activeTab === 'online' ? ({ focusgroupstart: '' } as Record<string, string>) : {})}
+              onClick={() => setActiveTab('online')}
             >
-              <FileText size={14} />
-              <span>{t(lang, 'chooseTxtFile')}</span>
+              <Globe size={14} aria-hidden="true" />
+              <span>{t(lang, 'autoEqTabOnline')}</span>
             </button>
-            <div className="dialog-footer-actions">
+            <button
+              type="button"
+              id={tabIdPaste}
+              role="tab"
+              className="af-tab"
+              aria-selected={activeTab === 'paste'}
+              {...(activeTab === 'paste' ? ({ focusgroupstart: '' } as Record<string, string>) : {})}
+              onClick={() => setActiveTab('paste')}
+            >
+              <FileText size={14} aria-hidden="true" />
+              <span>{t(lang, 'autoEqTabPaste')}</span>
+            </button>
+            <button
+              type="button"
+              id={tabIdFit}
+              role="tab"
+              className="af-tab"
+              aria-selected={activeTab === 'fit'}
+              {...(activeTab === 'fit' ? ({ focusgroupstart: '' } as Record<string, string>) : {})}
+              onClick={() => setActiveTab('fit')}
+            >
+              <Sparkles size={14} aria-hidden="true" />
+              <span>{t(lang, 'autoEqTabFit')}</span>
+            </button>
+          </div>
+
+          {/* Tab Panel 1: Online AutoEQ Library */}
+          <div role="tabpanel" aria-labelledby={tabIdOnline} hidden={activeTab !== 'online'}>
+            <div className="dialog-body autoeq-online-body">
+              <div className="autoeq-search-row">
+                <div className="autoeq-search-wrap">
+                  <Search size={14} className="autoeq-search-icon" aria-hidden="true" />
+                  <input
+                    type="search"
+                    className="af-input autoeq-search-input"
+                    placeholder={t(lang, 'autoEqSearchPlaceholder')}
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={syncing}
+                  onClick={() => syncOnlineIndex(true)}
+                >
+                  <RefreshCw size={13} className={syncing ? 'is-spinning' : ''} />
+                  <span>{syncing ? t(lang, 'autoEqSyncing') : t(lang, 'autoEqSyncBtn')}</span>
+                </button>
+              </div>
+
+              <div className="autoeq-meta-row">
+                <span>
+                  {syncInfo && syncInfo.count > 0
+                    ? `${t(lang, 'autoEqCacheCount')}: ${syncInfo.count.toLocaleString()}`
+                    : t(lang, 'autoEqNoCache')}
+                </span>
+                {syncError && <span className="autoeq-err-text">{syncError}</span>}
+              </div>
+
+              <div className="autoeq-results-list">
+                {results.length === 0 ? (
+                  <div className="autoeq-empty">
+                    {syncing ? t(lang, 'autoEqSyncing') : t(lang, 'autoEqNoMatches')}
+                  </div>
+                ) : (
+                  results.map((entry) => {
+                    const isBusy = applyingPath === entry.relPath;
+                    return (
+                      <div key={entry.relPath} className="autoeq-result-row">
+                        <div className="autoeq-result-info">
+                          <div className="autoeq-result-name">{entry.name}</div>
+                          <div className="autoeq-result-sub">
+                            <span className="autoeq-ff-tag">{entry.formFactor}</span>
+                            <span>{entry.source}</span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={applyingPath !== null}
+                          onClick={async () => {
+                            setApplyingPath(entry.relPath);
+                            try {
+                              const ok = await onApplyOnlineEntry(entry);
+                              if (ok) onClose();
+                            } finally {
+                              setApplyingPath(null);
+                            }
+                          }}
+                        >
+                          {isBusy ? t(lang, 'autoEqFetching') : t(lang, 'autoEqApply')}
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            <div className="dialog-footer">
               <button type="button" className="btn" onClick={onClose}>
-                {t(lang, 'cancel')}
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={!text.trim()}
-                onClick={async () => {
-                  const ok = await onImportText(text);
-                  if (ok) onClose();
-                }}
-              >
-                <Upload size={14} />
-                <span>{t(lang, 'applyImport')}</span>
+                {t(lang, 'close')}
               </button>
             </div>
-          </>
-        ) : (
-          <>
+          </div>
+
+          {/* Tab Panel 2: Paste / Local File */}
+          <div role="tabpanel" aria-labelledby={tabIdPaste} hidden={activeTab !== 'paste'}>
+            <div className="dialog-body">
+              <div className="setting-desc" style={{ marginTop: 0 }}>
+                {t(lang, 'importAutoEqHint')}
+              </div>
+              <textarea
+                name="autoeq-text"
+                className="af-textarea mono"
+                rows={10}
+                spellCheck={false}
+                placeholder={
+                  'Preamp: -4.2 dB\nFilter 1: ON LSC Fc 105 Hz Gain 4.0 dB Q 0.71\nFilter 2: ON PK Fc 1000 Hz Gain -2.0 dB Q 1.50'
+                }
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+              />
+            </div>
+
+            <div className="dialog-footer dialog-footer-split">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  onClose();
+                  onImportFromFile();
+                }}
+              >
+                <FileText size={14} />
+                <span>{t(lang, 'chooseTxtFile')}</span>
+              </button>
+              <div className="dialog-footer-actions">
+                <button type="button" className="btn" onClick={onClose}>
+                  {t(lang, 'cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!text.trim()}
+                  onClick={async () => {
+                    const ok = await onImportText(text);
+                    if (ok) onClose();
+                  }}
+                >
+                  <Upload size={14} />
+                  <span>{t(lang, 'applyImport')}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Tab Panel 3: Auto-Fit from Measured FR CSV/TXT */}
+          <div role="tabpanel" aria-labelledby={tabIdFit} hidden={activeTab !== 'fit'}>
+            <div className="dialog-body autofit-body">
+              <div className="autofit-row-head">
+                <span className="setting-title">{t(lang, 'autoFitMeasuredLabel')}</span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => handlePickFrFile('measured')}
+                >
+                  <FileText size={13} />
+                  <span>{t(lang, 'autoFitLoadCsv')}</span>
+                </button>
+              </div>
+              <textarea
+                className="af-textarea mono"
+                rows={4}
+                spellCheck={false}
+                placeholder={'frequency,raw\n20.0,82.1\n50.0,84.5\n1000.0,80.0\n3000.0,87.4'}
+                value={measuredCsv}
+                onChange={(e) => {
+                  setMeasuredCsv(e.target.value);
+                  setFitResult(null);
+                }}
+              />
+
+              <div className="autofit-controls-row">
+                <label className="autofit-field">
+                  <span>{t(lang, 'autoFitTargetLabel')}</span>
+                  <select
+                    className="af-select af-select-compact"
+                    value={targetPreset}
+                    onChange={(e) => {
+                      setTargetPreset(e.target.value);
+                      setFitResult(null);
+                    }}
+                  >
+                    <option value="harman_ie_2019">{t(lang, 'targetHarmanIe')}</option>
+                    <option value="harman_oe_2018">{t(lang, 'targetHarmanOe')}</option>
+                    <option value="ief_neutral_2023">{t(lang, 'targetIefNeutral')}</option>
+                    <option value="flat">{t(lang, 'targetFlat')}</option>
+                    <option value="custom">{t(lang, 'autoFitTargetCustom')}</option>
+                  </select>
+                </label>
+
+                <label className="autofit-field">
+                  <span>{t(lang, 'autoFitRangeLabel')}</span>
+                  <select
+                    className="af-select af-select-compact mono"
+                    value={fitMaxHz}
+                    onChange={(e) => {
+                      setFitMaxHz(Number(e.target.value));
+                      setFitResult(null);
+                    }}
+                  >
+                    <option value={6000}>6 kHz</option>
+                    <option value={8000}>8 kHz</option>
+                    <option value={10000}>10 kHz</option>
+                    <option value={16000}>16 kHz</option>
+                  </select>
+                </label>
+              </div>
+
+              {targetPreset === 'custom' && (
+                <>
+                  <div className="autofit-row-head">
+                    <span className="setting-title">{t(lang, 'autoFitTargetCustom')}</span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => handlePickFrFile('target')}
+                    >
+                      <FileText size={13} />
+                      <span>{t(lang, 'autoFitLoadCsv')}</span>
+                    </button>
+                  </div>
+                  <textarea
+                    className="af-textarea mono"
+                    rows={3}
+                    spellCheck={false}
+                    placeholder="frequency,target"
+                    value={customTargetCsv}
+                    onChange={(e) => {
+                      setCustomTargetCsv(e.target.value);
+                      setFitResult(null);
+                    }}
+                  />
+                </>
+              )}
+
+              {fitError && <div className="autoeq-err-text">{fitError}</div>}
+
+              {fitResult && (
+                <div className="autofit-summary">
+                  <div className="autofit-summary-stats mono">
+                    <span>
+                      {t(lang, 'autoFitRmseSummary')}: {fitResult.rmseBeforeDb.toFixed(2)} dB →{' '}
+                      <strong>{fitResult.rmseAfterDb.toFixed(2)} dB</strong>
+                    </span>
+                    <span>
+                      Preamp: {fitResult.recommendedPreampDb.toFixed(1)} dB ·{' '}
+                      {fitResult.bands.filter((b) => b.enabled).length} Bands
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="dialog-footer dialog-footer-split">
+              <button
+                type="button"
+                className="btn"
+                disabled={
+                  fitting ||
+                  !measuredCsv.trim() ||
+                  (targetPreset === 'custom' && !customTargetCsv.trim())
+                }
+                onClick={handleRunAutoFit}
+              >
+                <Sparkles size={14} />
+                <span>{fitting ? t(lang, 'autoFitRunning') : t(lang, 'autoFitRunBtn')}</span>
+              </button>
+              <div className="dialog-footer-actions">
+                <button type="button" className="btn" onClick={onClose}>
+                  {t(lang, 'cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!fitResult}
+                  onClick={() => {
+                    if (!fitResult) return;
+                    onApplyFitResult(fitResult);
+                    onClose();
+                  }}
+                >
+                  <Check size={14} />
+                  <span>{t(lang, 'autoFitApplyBtn')}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="dialog-body">
+            <div className="setting-desc" style={{ marginTop: 0 }}>
+              {t(lang, 'exportAutoEqHint')}
+            </div>
+            <textarea
+              name="autoeq-text"
+              className="af-textarea mono"
+              rows={11}
+              readOnly
+              autoFocus
+              spellCheck={false}
+              value={text}
+            />
+          </div>
+
+          <div className="dialog-footer dialog-footer-split">
             <button type="button" className="btn" onClick={handleCopy}>
               {copied ? <Check size={14} /> : <Copy size={14} />}
               <span>{copied ? t(lang, 'copied') : t(lang, 'copyText')}</span>
@@ -137,9 +580,9 @@ export function AutoEqModal({
                 <span>{t(lang, 'saveTxtFile')}</span>
               </button>
             </div>
-          </>
-        )}
-      </div>
+          </div>
+        </>
+      )}
     </Modal>
   );
 }

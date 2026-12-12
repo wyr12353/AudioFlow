@@ -1,5 +1,7 @@
+use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use serde::Deserialize;
 
@@ -90,20 +92,30 @@ fn cmp_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+impl Ord for SemVer {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (&self.pre, &other.pre) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Greater, // 0.2.0 > 0.2.0-beta.1
+                (Some(_), None) => Ordering::Less,    // 0.2.0-beta.1 < 0.2.0
+                (Some(a), Some(b)) => cmp_prerelease(a, b),
+            })
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 pub fn is_newer_version(current: &str, candidate: &str) -> bool {
     let (Some(cur), Some(cand)) = (parse_semver(current), parse_semver(candidate)) else {
         return false;
     };
-    let core_cmp = (cand.major, cand.minor, cand.patch).cmp(&(cur.major, cur.minor, cur.patch));
-    if core_cmp != std::cmp::Ordering::Equal {
-        return core_cmp == std::cmp::Ordering::Greater;
-    }
-    match (&cur.pre, &cand.pre) {
-        (Some(_), None) => true, // 0.2.0 > 0.2.0-beta.1
-        (None, Some(_)) => false, // 0.2.0-beta.1 < 0.2.0
-        (None, None) => false, // identical
-        (Some(a), Some(b)) => cmp_prerelease(b, a) == std::cmp::Ordering::Greater,
-    }
+    cand > cur
 }
 
 fn pick_installer_asset(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
@@ -188,15 +200,7 @@ pub fn check_for_updates(current_version: &str, channel: &str) -> Result<UpdateC
                 let best = releases
                     .into_iter()
                     .filter(|r| !r.draft)
-                    .max_by(|a, b| {
-                        if is_newer_version(&a.tag_name, &b.tag_name) {
-                            std::cmp::Ordering::Less
-                        } else if is_newer_version(&b.tag_name, &a.tag_name) {
-                            std::cmp::Ordering::Greater
-                        } else {
-                            std::cmp::Ordering::Equal
-                        }
-                    })
+                    .max_by(|a, b| parse_semver(&a.tag_name).cmp(&parse_semver(&b.tag_name)))
                     .ok_or_else(|| "No published releases found".to_string())?;
                 Ok(to_check_result(current_version, best))
             } else {
@@ -242,27 +246,45 @@ where
     {
         return Err("Update URL is outside the trusted GitHub release origin".to_string());
     }
+    download_https_pe_installer(url, dest, current_version, None, on_progress)
+}
+
+pub(crate) fn download_https_pe_installer<F>(
+    url: &str,
+    dest: &Path,
+    version: &str,
+    cancel: Option<&AtomicBool>,
+    on_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(u64, u64),
+{
     #[cfg(windows)]
     {
-        win_net::download_https_url(url, dest, current_version, on_progress)
+        win_net::download_https_url(url, dest, version, cancel, on_progress)
     }
     #[cfg(not(windows))]
     {
-        let _ = (dest, current_version, on_progress);
-        Err("Auto-update download is only supported on Windows".to_string())
+        let _ = (url, dest, version, cancel, on_progress);
+        Err("HTTPS download is only supported on Windows".to_string())
+    }
+}
+
+pub(crate) fn shell_open_target(target: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        win_net::shell_open(target)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = target;
+        Err("Opening external targets is only supported on Windows".to_string())
     }
 }
 
 pub fn launch_update_installer(installer_path: &Path) -> Result<(), String> {
     soft_eq::validate_pe_installer(installer_path)?;
-    #[cfg(windows)]
-    {
-        win_net::shell_open(&installer_path.display().to_string())
-    }
-    #[cfg(not(windows))]
-    {
-        Err("Installer launch is only supported on Windows".to_string())
-    }
+    shell_open_target(&installer_path.display().to_string())
 }
 
 pub fn open_allowed_url(url: &str) -> Result<(), String> {
@@ -271,13 +293,31 @@ pub fn open_allowed_url(url: &str) -> Result<(), String> {
     if !allowed {
         return Err("Blocked opening untrusted URL".to_string());
     }
+    shell_open_target(url)
+}
+
+#[derive(Debug, Clone)]
+pub struct HttpTextResponse {
+    pub not_modified: bool,
+    pub body: String,
+    pub etag: Option<String>,
+}
+
+pub fn https_get_text_with_etag(
+    host: &str,
+    path: &str,
+    accept: &str,
+    current_version: &str,
+    if_none_match: Option<&str>,
+) -> Result<HttpTextResponse, String> {
     #[cfg(windows)]
     {
-        win_net::shell_open(url)
+        win_net::get_https_text_with_etag(host, path, accept, current_version, if_none_match)
     }
     #[cfg(not(windows))]
     {
-        Err("Opening links is only supported on Windows".to_string())
+        let _ = (host, path, accept, current_version, if_none_match);
+        Err("HTTPS requests are only supported on Windows".to_string())
     }
 }
 
@@ -311,7 +351,8 @@ mod win_net {
         WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
         WinHttpSendRequest, WinHttpSetOption, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS,
-        WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+        WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_ETAG, WINHTTP_QUERY_FLAG_NUMBER,
+        WINHTTP_QUERY_STATUS_CODE,
     };
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -352,10 +393,27 @@ mod win_net {
         accept: &str,
         version: &str,
     ) -> Result<String, String> {
+        let resp = get_https_text_with_etag(host, path, accept, version, None)?;
+        Ok(resp.body)
+    }
+
+    pub fn get_https_text_with_etag(
+        host: &str,
+        path: &str,
+        accept: &str,
+        version: &str,
+        if_none_match: Option<&str>,
+    ) -> Result<HttpTextResponse, String> {
         let agent = utf16_z(&format!("AudioFlow/{version}"));
         let host_w = utf16_z(host);
         let path_w = utf16_z(path);
-        let headers_w = utf16_z(&format!("Accept: {accept}\r\n"));
+        let mut raw_headers = format!("Accept: {accept}\r\n");
+        if let Some(etag) = if_none_match {
+            if !etag.trim().is_empty() {
+                raw_headers.push_str(&format!("If-None-Match: {}\r\n", etag.trim()));
+            }
+        }
+        let headers_w = utf16_z(&raw_headers);
 
         unsafe {
             let h_session = WinHttpOpen(
@@ -416,11 +474,40 @@ mod win_net {
             )
             .map_err(|e| format!("HTTP status query failed: {e}"))?;
 
+            let mut etag_buf = vec![0u16; 128];
+            let mut etag_bytes = (etag_buf.len() * 2) as u32;
+            let etag = if WinHttpQueryHeaders(
+                h_request,
+                WINHTTP_QUERY_ETAG,
+                PCWSTR::null(),
+                Some(etag_buf.as_mut_ptr() as *mut c_void),
+                &mut etag_bytes,
+                std::ptr::null_mut(),
+            )
+            .is_ok()
+            {
+                let u16_count = (etag_bytes as usize / 2).min(etag_buf.len());
+                let s = String::from_utf16_lossy(&etag_buf[..u16_count])
+                    .trim_matches('\0')
+                    .trim()
+                    .to_string();
+                if s.is_empty() { None } else { Some(s) }
+            } else {
+                None
+            };
+
+            if status_code == 304 {
+                return Ok(HttpTextResponse {
+                    not_modified: true,
+                    body: String::new(),
+                    etag: etag.or_else(|| if_none_match.map(|s| s.to_string())),
+                });
+            }
             if status_code == 403 {
                 return Err("GitHub API rate limit reached, please try again later".to_string());
             }
             if status_code == 404 {
-                return Err("No published release found on GitHub".to_string());
+                return Err("Requested resource not found on GitHub".to_string());
             }
             if status_code != 200 {
                 return Err(format!("GitHub returned HTTP {status_code}"));
@@ -442,12 +529,18 @@ mod win_net {
                 if read == 0 {
                     break;
                 }
-                body.extend_from_slice(&chunk[..read as usize]);
-                if body.len() > 2 * 1024 * 1024 {
-                    break;
+                if body.len().saturating_add(read as usize) > 8 * 1024 * 1024 {
+                    return Err("HTTP response exceeded maximum allowed size (8 MB)".to_string());
                 }
+                body.extend_from_slice(&chunk[..read as usize]);
             }
-            String::from_utf8(body).map_err(|e| format!("Invalid UTF-8 response: {e}"))
+            let text =
+                String::from_utf8(body).map_err(|e| format!("Invalid UTF-8 response: {e}"))?;
+            Ok(HttpTextResponse {
+                not_modified: false,
+                body: text,
+                etag,
+            })
         }
     }
 
@@ -455,13 +548,22 @@ mod win_net {
         url: &str,
         dest: &Path,
         version: &str,
+        cancel: Option<&AtomicBool>,
         mut on_progress: F,
     ) -> Result<(), String>
     where
         F: FnMut(u64, u64),
     {
+        let is_canceled = || {
+            cancel
+                .map(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+                .unwrap_or(false)
+        };
+        if is_canceled() {
+            return Err(soft_eq::DOWNLOAD_CANCELED_ERR.to_string());
+        }
         if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("create update dir failed: {e}"))?;
+            fs::create_dir_all(parent).map_err(|e| format!("create download dir failed: {e}"))?;
         }
         let (host, port, path) = parse_https_url(url)?;
         let agent = utf16_z(&format!("AudioFlow/{version}"));
@@ -555,11 +657,21 @@ mod win_net {
 
             on_progress(0, total_bytes);
             loop {
+                if is_canceled() {
+                    drop(file);
+                    let _ = fs::remove_file(&tmp);
+                    return Err(soft_eq::DOWNLOAD_CANCELED_ERR.to_string());
+                }
                 let mut avail: u32 = 0;
                 WinHttpQueryDataAvailable(h_request, &mut avail)
                     .map_err(|e| format!("Download interrupted: {e}"))?;
                 if avail == 0 {
                     break;
+                }
+                if is_canceled() {
+                    drop(file);
+                    let _ = fs::remove_file(&tmp);
+                    return Err(soft_eq::DOWNLOAD_CANCELED_ERR.to_string());
                 }
                 let to_read = (avail as usize).min(buf.len()) as u32;
                 let mut read: u32 = 0;

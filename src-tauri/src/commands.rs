@@ -15,6 +15,15 @@ use crate::storage;
 use crate::tray;
 use crate::updater;
 
+const MAX_IMPORT_TEXT_BYTES: u64 = 8 * 1024 * 1024;
+
+fn calc_progress_percent(downloaded: u64, total: u64) -> Option<u8> {
+    downloaded
+        .saturating_mul(100)
+        .checked_div(total)
+        .map(|p| p.min(100) as u8)
+}
+
 #[tauri::command]
 pub fn list_devices(state: State<'_, AppState>) -> Vec<UnifiedDevice> {
     lock_unpoison(&state.devices).clone()
@@ -266,8 +275,7 @@ pub fn import_autoeq_file(
     gain_min: f32,
     gain_max: f32,
 ) -> Result<AutoEqImportResult, String> {
-    let text =
-        std::fs::read_to_string(&file_path).map_err(|e| format!("Failed to read file: {e}"))?;
+    let text = storage::read_text_file_bounded(&file_path, MAX_IMPORT_TEXT_BYTES)?;
     storage::parse_autoeq_txt(&text, max_bands, gain_min, gain_max)
 }
 
@@ -359,8 +367,7 @@ pub fn import_backup_file(
     state: State<'_, AppState>,
     file_path: String,
 ) -> Result<ConfigBackup, String> {
-    let text =
-        std::fs::read_to_string(&file_path).map_err(|e| format!("Failed to read backup: {e}"))?;
+    let text = storage::read_text_file_bounded(&file_path, MAX_IMPORT_TEXT_BYTES)?;
     let mut backup = storage::parse_backup_json(&text)?;
     {
         let mut guard = lock_unpoison(&state.settings);
@@ -390,17 +397,13 @@ fn emit_install_progress(
     total_bytes: u64,
     message: Option<String>,
 ) {
-    let percent = downloaded_bytes
-        .saturating_mul(100)
-        .checked_div(total_bytes)
-        .map(|p| p.min(100) as u8);
     let _ = app.emit(
         "soft-eq-install-progress",
         SoftEqInstallProgress {
             stage: stage.to_string(),
             downloaded_bytes,
             total_bytes,
-            percent,
+            percent: calc_progress_percent(downloaded_bytes, total_bytes),
             message,
         },
     );
@@ -595,17 +598,13 @@ pub fn download_and_install_update(
     let current = app.package_info().version.to_string();
     std::thread::spawn(move || {
         let emit_prog = |stage: &str, dl: u64, total: u64, message: Option<String>| {
-            let percent = dl
-                .saturating_mul(100)
-                .checked_div(total)
-                .map(|p| p.min(100) as u8);
             let _ = app.emit(
                 "app-update-progress",
                 AppUpdateProgress {
                     stage: stage.to_string(),
                     downloaded_bytes: dl,
                     total_bytes: total,
-                    percent,
+                    percent: calc_progress_percent(dl, total),
                     message,
                 },
             );
@@ -652,6 +651,75 @@ pub fn download_and_install_update(
 #[tauri::command]
 pub fn open_external_url(url: String) -> Result<(), String> {
     updater::open_allowed_url(&url)
+}
+
+#[tauri::command]
+pub async fn sync_autoeq_index(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    force: bool,
+) -> Result<crate::autoeq_online::AutoEqSyncResult, String> {
+    let ver = app.package_info().version.to_string();
+    let (res, entries) =
+        tauri::async_runtime::spawn_blocking(move || crate::autoeq_online::sync_index(&ver, force))
+            .await
+            .map_err(|e| format!("AutoEQ sync task failed: {e}"))??;
+    *lock_unpoison(&state.autoeq_index) = entries;
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn search_autoeq_index(
+    state: State<'_, AppState>,
+    query: String,
+    limit: Option<usize>,
+) -> Vec<crate::autoeq_online::AutoEqIndexEntry> {
+    let guard = lock_unpoison(&state.autoeq_index);
+    crate::autoeq_online::search_entries(&guard, &query, limit.unwrap_or(40).clamp(1, 100))
+}
+
+#[tauri::command]
+pub async fn fetch_autoeq_profile(
+    app: AppHandle,
+    rel_path: String,
+    target_bands: u8,
+    gain_min: f32,
+    gain_max: f32,
+) -> Result<AutoEqImportResult, String> {
+    let ver = app.package_info().version.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let raw_txt = crate::autoeq_online::fetch_profile_text(&rel_path, &ver)?;
+        storage::parse_autoeq_txt(&raw_txt, target_bands as usize, gain_min, gain_max)
+    })
+    .await
+    .map_err(|e| format!("AutoEQ fetch task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn fit_peq_from_fr(
+    req: crate::eq_fit::EqFitRequest,
+) -> Result<crate::eq_fit::EqFitResult, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::eq_fit::fit_peq_from_fr(&req))
+        .await
+        .map_err(|e| format!("PEQ auto-fit task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn get_target_curve_overlay(preset_id: String) -> crate::eq_fit::CurveOverlayData {
+    crate::eq_fit::builtin_target_overlay(&preset_id)
+}
+
+#[tauri::command]
+pub fn read_text_file(file_path: String) -> Result<String, String> {
+    storage::read_text_file_bounded(&file_path, MAX_IMPORT_TEXT_BYTES)
+}
+
+#[tauri::command]
+pub fn save_png_file(file_path: String, bytes: Vec<u8>) -> Result<(), String> {
+    if bytes.len() < 8 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" {
+        return Err("Invalid PNG payload".to_string());
+    }
+    std::fs::write(&file_path, bytes).map_err(|e| format!("Failed to save PNG: {e}"))
 }
 
 #[tauri::command]
@@ -706,6 +774,55 @@ pub fn get_diagnostics(app: AppHandle, state: State<'_, AppState>) -> AppDiagnos
             brands_zh: "山灵 EH50 / P1 系列（31 段 PEQ + 三档增益 / 滤波 / 平衡 / LED，实验性适配）".into(),
             brands_en: "Shanling EH50 / P1 series (31B PEQ + 3-level Gain / Filter / Balance / LED, experimental)".into(),
             protocol: "USB HID 0x01 CBOR + 0x03 Param · 31B PEQ + HW".into(),
+        },
+        DriverBrandInfo {
+            id: "ibasso".into(),
+            name: "iBasso (Family A / B / C)".into(),
+            brands_zh: "艾巴索 DC04 Ultra / Macchiato (10段 PEQ + PreAmp)；Nunchaku / Tonfa R2R / DC07 Pro / DC-Elite / Macaron / DC04 Pro (硬件滤波/增益/平衡)".into(),
+            brands_en: "iBasso DC04 Ultra / Macchiato (10B PEQ + PreAmp); Nunchaku / DC-Tonfa R2R / DC07 Pro / DC-Elite / Macaron / DC04 Pro (HW Filter/Gain/Balance)".into(),
+            protocol: "USB HID 0x4B / 0x00 · 10B PEQ or HW Only".into(),
+        },
+        DriverBrandInfo {
+            id: "rme".into(),
+            name: "RME ADI-2 (USB-MIDI)".into(),
+            brands_zh: "RME ADI-2 DAC / Pro / 2/4 Pro SE（需设备端开启 MIDI Control = On，即时持久化）".into(),
+            brands_en: "RME ADI-2 DAC / Pro / 2/4 Pro SE (requires MIDI Control = On, instant persist)".into(),
+            protocol: "USB-MIDI SysEx · 5+2B PEQ + Filter/Gain/Balance".into(),
+        },
+        DriverBrandInfo {
+            id: "airoha_hid".into(),
+            name: "Audeze / AKG (Airoha RACE HID)".into(),
+            brands_zh: "Audeze Maxwell、AKG N9 Hybrid（USB 接收器 HID 62B RACE 协议）".into(),
+            brands_en: "Audeze Maxwell, AKG N9 Hybrid (USB HID 62B Airoha RACE)".into(),
+            protocol: "USB HID OUT=0x06/IN=0x07 · 10B PEQ".into(),
+        },
+        DriverBrandInfo {
+            id: "hiby".into(),
+            name: "HiBy FC Series".into(),
+            brands_zh: "海贝 FC3 / FC4 / FC5 / FC6 等 USB HID 协议小尾巴（写后 30ms 回读校验）".into(),
+            brands_en: "HiBy FC3 / FC4 / FC5 / FC6 USB HID dongles (30ms settle + readback verify)".into(),
+            protocol: "USB HID 0xFF32 Report 5 · 10B PEQ".into(),
+        },
+        DriverBrandInfo {
+            id: "qudelix".into(),
+            name: "Qudelix 5K / T71".into(),
+            brands_zh: "Qudelix 5K / 5K+ (10段) / T71 (20段)，动态探测 Report 长度防掉线".into(),
+            brands_en: "Qudelix 5K / 5K+ (10B) / T71 (20B), dynamic report length probe".into(),
+            protocol: "USB HID 0xFF00 Report 8/9 · 10–20B PEQ".into(),
+        },
+        DriverBrandInfo {
+            id: "usb_serial".into(),
+            name: "USB Serial (JDS Labs / FiiO DSP)".into(),
+            brands_zh: "JDS Labs Element IV (10段 JSON RPC)、飞傲 USB DSP 串口小尾巴 (0x1A86:0x55D3)".into(),
+            brands_en: "JDS Labs Element IV (10B JSON RPC), FiiO USB DSP serial dongle (0x1A86:0x55D3)".into(),
+            protocol: "USB Serial CDC-ACM · 10B PEQ".into(),
+        },
+        DriverBrandInfo {
+            id: "bluetooth_spp".into(),
+            name: "Bluetooth SPP Headphones".into(),
+            brands_zh: "天使吉米 Rita (12段)、水月雨 Edge (5段)、飞傲 EH11/EH13 (10段)、Nothing Headphone (1) (8段槽5)、EarFun Tune Pro (只写10段)、漫步者 W830NB (只写4段)".into(),
+            brands_en: "Tanchjim Rita (12B), Moondrop Edge (5B), FiiO EH11/EH13 (10B), Nothing Headphone (1) (8B Slot 5), EarFun Tune Pro (WO 10B), Edifier W830NB (WO 4B)".into(),
+            protocol: "Classic Bluetooth SPP · Dynamic COM Lookup".into(),
         },
         DriverBrandInfo {
             id: "equalizer_apo".into(),

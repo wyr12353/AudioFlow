@@ -1,9 +1,17 @@
+pub mod airoha;
 pub mod fiio;
 pub mod fosi;
+pub mod hiby;
+pub mod ibasso;
 pub mod ktmicro;
 pub mod moondrop;
+pub mod qudelix;
+pub mod rme;
+pub mod serial_io;
 pub mod shanling;
+pub mod spp_peq;
 pub mod topping;
+pub mod usb_serial;
 pub mod walkplay;
 
 use std::collections::HashMap;
@@ -15,10 +23,20 @@ use crate::model::{
 };
 use crate::state::lock_unpoison;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TransportKind {
+    #[default]
+    Hid,
+    Midi,
+    Serial,
+    BluetoothSpp,
+}
+
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct HidDeviceInfo {
     pub path: String,
+    pub transport: TransportKind,
     pub vid: u16,
     pub pid: u16,
     pub version: u16,
@@ -26,6 +44,7 @@ pub struct HidDeviceInfo {
     pub product: Option<String>,
     pub serial: Option<String>,
     pub container_id: Option<String>,
+    pub bt_service_uuid: Option<String>,
     pub usage_page: u16,
     pub usage: u16,
     pub input_report_len: u16,
@@ -40,6 +59,9 @@ pub struct HidDeviceInfo {
 pub trait DacDriver: Send + Sync {
     fn id(&self) -> &'static str;
     fn display_name(&self) -> &'static str;
+    fn transport(&self) -> TransportKind {
+        TransportKind::Hid
+    }
     fn probe(&self, hid: &HidDeviceInfo) -> Option<DriverCapabilities>;
 
     fn read_state(&self, path: &str, caps: &DriverCapabilities) -> Result<HardwareState, String>;
@@ -83,17 +105,36 @@ impl DriverRegistry {
     pub fn new() -> Self {
         // Order matters when multiple brands share a USB VID:
         // - Moondrop precedes WalkPlay (shares VID 0x3302/0x0762/0x2FC6, matched by exact product name)
-        // - Topping precedes Fosi (shares VID 0x152A, matched by PID 0x8750 / model name)
+        // - Topping precedes Fosi (shares VID 0x152A, matched by PID 0x8750 / model name; both exclude JDS 0x88FA)
         // - FiiO excludes WalkPlay-SchemeNo10 PID 0x0104
+        // - iBasso non-PEQ (Family B/C, reportId=0) precedes WalkPlay; iBasso Family A (0x0661:0881..0884, 0x4B) runs in WalkPlay IBASSO_SCHEME
+        // - Non-HID transports (MIDI, USB Serial, Bluetooth SPP) are gated by `d.transport() == hid.transport`
         Self {
             drivers: vec![
+                // USB HID drivers
                 Arc::new(fiio::FiioDriver::new()),
                 Arc::new(moondrop::MoondropDriver::new()),
                 Arc::new(ktmicro::KtMicroDriver::new()),
                 Arc::new(topping::ToppingDriver::new()),
                 Arc::new(fosi::FosiDriver::new()),
                 Arc::new(shanling::ShanlingDriver::new()),
+                Arc::new(ibasso::IbassoDriver::new()),
+                Arc::new(airoha::AirohaHidDriver::new()),
+                Arc::new(hiby::HibyDriver::new()),
+                Arc::new(qudelix::QudelixDriver::new()),
                 Arc::new(walkplay::WalkPlayDriver::new()),
+                // USB-MIDI driver
+                Arc::new(rme::RmeDriver::new()),
+                // USB Serial drivers
+                Arc::new(usb_serial::JdsLabsElementDriver::new()),
+                Arc::new(usb_serial::FiioSerialDriver::new()),
+                // Classic Bluetooth SPP drivers
+                Arc::new(spp_peq::NothingHeadphoneDriver::new()),
+                Arc::new(spp_peq::TanchjimRitaDriver::new()),
+                Arc::new(spp_peq::MoondropEdgeDriver::new()),
+                Arc::new(spp_peq::EarFunTuneProDriver::new()),
+                Arc::new(spp_peq::EdifierSppDriver::new()),
+                Arc::new(spp_peq::FiioSppDriver::new()),
             ],
             device_locks: Mutex::new(HashMap::new()),
         }
@@ -101,6 +142,9 @@ impl DriverRegistry {
 
     pub fn match_device(&self, hid: &HidDeviceInfo) -> Option<(Arc<dyn DacDriver>, DriverCapabilities)> {
         for d in &self.drivers {
+            if d.transport() != hid.transport {
+                continue;
+            }
             if let Some(caps) = d.probe(hid) {
                 return Some((Arc::clone(d), caps));
             }
@@ -234,9 +278,17 @@ pub fn enumerate_hid_devices() -> Vec<HidDeviceInfo> {
     Vec::new()
 }
 
+/// Enumerate all hardware control interfaces across USB HID, USB-MIDI, USB Serial, and Bluetooth SPP.
+pub fn enumerate_all_control_devices() -> Vec<HidDeviceInfo> {
+    let mut all = enumerate_hid_devices();
+    all.extend(rme::enumerate_midi_devices());
+    all.extend(serial_io::enumerate_serial_and_spp_devices());
+    all
+}
+
 #[cfg(windows)]
 pub mod win_hid {
-    use super::HidDeviceInfo;
+    use super::{HidDeviceInfo, TransportKind};
     use std::ffi::{c_void, OsStr};
     use std::os::windows::ffi::OsStrExt;
     use windows::core::{GUID, PCWSTR};
@@ -498,6 +550,7 @@ pub mod win_hid {
 
                 results.push(HidDeviceInfo {
                     path,
+                    transport: TransportKind::Hid,
                     vid: attrs.VendorID,
                     pid: attrs.ProductID,
                     version: attrs.VersionNumber,
@@ -505,6 +558,7 @@ pub mod win_hid {
                     product,
                     serial,
                     container_id,
+                    bt_service_uuid: None,
                     usage_page,
                     usage,
                     input_report_len: input_len,
@@ -709,6 +763,7 @@ mod registry_tests {
     ) -> HidDeviceInfo {
         HidDeviceInfo {
             path: format!(r"\\?\hid#vid_{vid:04x}&pid_{pid:04x}#{product}"),
+            transport: TransportKind::Hid,
             vid,
             pid,
             version: 0x0100,
@@ -716,6 +771,7 @@ mod registry_tests {
             product: Some(product.to_string()),
             serial: None,
             container_id: None,
+            bt_service_uuid: None,
             usage_page: 0xFF00,
             usage: 0x01,
             input_report_len: report_len,
@@ -796,5 +852,96 @@ mod registry_tests {
         assert_eq!(c.peq_q_max, Some(10.0));
         let (d, _) = reg.match_device(&mock_hid(0x2E3C, 0x5745, "Shanling P1", &[1], &[1], 64)).unwrap();
         assert_eq!(d.id(), "shanling");
+
+        // iBasso Family A (DC04 Ultra 0x0661:0x0883) -> WalkPlay IBASSO_SCHEME (10 bands, global gain)
+        let (d, c) = reg.match_device(&mock_hid(0x0661, 0x0883, "DC04 Ultra", &[0x4B], &[0x4B], 64)).unwrap();
+        assert_eq!(d.id(), "walkplay");
+        assert_eq!(c.peq_bands, 10);
+        assert!(c.has_global_gain);
+
+        // iBasso Family B/C (DC07 Pro / Macaron) -> iBasso non-PEQ (strictly 0 PEQ bands!)
+        let (d, c) = reg.match_device(&mock_hid(0x2FC6, 0xF0B7, "DC07PRO", &[0], &[0], 8)).unwrap();
+        assert_eq!(d.id(), "ibasso");
+        assert_eq!(c.peq_bands, 0);
+        assert!(c.has_dac_filter && c.has_gain_mode);
+        let (d, c) = reg.match_device(&mock_hid(0x262A, 0x1A0B, "Macaron", &[0], &[0], 16)).unwrap();
+        assert_eq!(d.id(), "ibasso");
+        assert_eq!(c.peq_bands, 0);
+
+        // Audeze Maxwell (USB HID Airoha RACE, OUT=6 / IN=7, 62B) -> airoha_hid
+        let (d, c) = reg.match_device(&mock_hid(0x3329, 0x4B18, "Audeze Maxwell", &[7], &[6], 62)).unwrap();
+        assert_eq!(d.id(), "airoha_hid");
+        assert_eq!(c.peq_bands, 10);
+
+        // HiBy FC4 (VID 0x32BB PID 5, usagePage 0xFF32, usage 3, reportId 5, 61B) -> hiby
+        let mut hiby_dev = mock_hid(0x32BB, 0x0005, "HiBy FC4", &[5], &[5], 61);
+        hiby_dev.usage_page = 0xFF32;
+        hiby_dev.usage = 3;
+        let (d, c) = reg.match_device(&hiby_dev).unwrap();
+        assert_eq!(d.id(), "hiby");
+        assert_eq!(c.peq_bands, 10);
+
+        // Qudelix 5K (VID 0x0A12 PID 0x4005, usagePage 0xFF00, TX 8 / RX 9) -> qudelix
+        let mut q5k = mock_hid(0x0A12, 0x4005, "Qudelix-5K USB DAC", &[9], &[8], 64);
+        q5k.usage_page = 0xFF00;
+        let (d, c) = reg.match_device(&q5k).unwrap();
+        assert_eq!(d.id(), "qudelix");
+        assert_eq!(c.peq_bands, 10);
+
+        // JDS Labs Element IV (0x152A:0x88FA) must NOT be claimed by Topping/Fosi on HID,
+        // and MUST match jds_labs on Serial!
+        assert!(reg.match_device(&mock_hid(0x152A, 0x88FA, "JDS Labs Element IV", &[0], &[0], 64)).is_none());
+        let mut jds_serial = mock_hid(0x152A, 0x88FA, "JDS Labs Element IV", &[], &[], 0);
+        jds_serial.transport = TransportKind::Serial;
+        let (d, c) = reg.match_device(&jds_serial).unwrap();
+        assert_eq!(d.id(), "jds_labs");
+        assert_eq!(c.peq_bands, 10);
+        assert!(c.instant_commit);
+
+        // Generic WCH 0x1A86:0x55D3 must NOT match; FiiO Audio DSP serial MUST match
+        let mut generic_wch = mock_hid(0x1A86, 0x55D3, "USB-ENHANCED-SERIAL CH343", &[], &[], 0);
+        generic_wch.transport = TransportKind::Serial;
+        assert!(reg.match_device(&generic_wch).is_none());
+        let mut fiio_ser = mock_hid(0x1A86, 0x55D3, "FiiO Audio DSP", &[], &[], 0);
+        fiio_ser.transport = TransportKind::Serial;
+        let (d, c) = reg.match_device(&fiio_ser).unwrap();
+        assert_eq!(d.id(), "fiio_serial");
+        assert_eq!(c.peq_bands, 10);
+
+        // RME ADI-2 DAC (USB-MIDI) -> rme (instant_commit, 7 bands)
+        let mut rme_midi = mock_hid(0x2A39, 0x0071, "ADI-2 DAC (52401234)", &[], &[], 0);
+        rme_midi.transport = TransportKind::Midi;
+        let (d, c) = reg.match_device(&rme_midi).unwrap();
+        assert_eq!(d.id(), "rme");
+        assert_eq!(c.peq_bands, 7);
+        assert!(c.instant_commit);
+
+        // Bluetooth SPP devices (Rita, Moondrop Edge, EarFun write-only, Edifier write-only, FiiO EH11, Nothing private UUID)
+        let make_spp = |name: &str, uuid: &str| {
+            let mut h = mock_hid(0, 0, name, &[], &[], 0);
+            h.transport = TransportKind::BluetoothSpp;
+            h.bt_service_uuid = Some(uuid.to_string());
+            h
+        };
+        let (d, c) = reg.match_device(&make_spp("Tanchjim Rita", serial_io::STANDARD_SPP_UUID)).unwrap();
+        assert_eq!(d.id(), "tanchjim_rita");
+        assert_eq!(c.peq_bands, 12);
+        let (d, c) = reg.match_device(&make_spp("MOONDROP EDGE", serial_io::STANDARD_SPP_UUID)).unwrap();
+        assert_eq!(d.id(), "moondrop_edge");
+        assert_eq!(c.peq_bands, 5);
+        let (d, c) = reg.match_device(&make_spp("EarFun Tune Pro", serial_io::STANDARD_SPP_UUID)).unwrap();
+        assert_eq!(d.id(), "earfun_spp");
+        assert_eq!(c.peq_bands, 10);
+        assert!(c.write_only);
+        let (d, c) = reg.match_device(&make_spp("EDIFIER W830NB", serial_io::STANDARD_SPP_UUID)).unwrap();
+        assert_eq!(d.id(), "edifier_spp");
+        assert_eq!(c.peq_bands, 4);
+        assert!(c.write_only);
+        let (d, c) = reg.match_device(&make_spp("FiiO EH13", serial_io::STANDARD_SPP_UUID)).unwrap();
+        assert_eq!(d.id(), "fiio_spp");
+        assert_eq!(c.peq_bands, 10);
+        let (d, c) = reg.match_device(&make_spp("Nothing Headphone (1)", serial_io::NOTHING_SPP_UUID)).unwrap();
+        assert_eq!(d.id(), "nothing_spp");
+        assert_eq!(c.peq_bands, 8);
     }
 }

@@ -139,6 +139,43 @@ export function HardwarePanel({
           </div>
         )}
 
+        {caps.hasDacFilter && hw.dacFilter !== null && (
+          <div className="control-group hw-filter-row">
+            <div className="control-label">
+              <span>{t(lang, 'dacFilter')}</span>
+              {activeFilterMeta && (
+                <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>
+                  {t(lang, activeFilterMeta.descKey)}
+                </span>
+              )}
+            </div>
+            <SegmentedControl
+              ariaLabel={t(lang, 'dacFilter')}
+              value={hw.dacFilter}
+              disabled={saving}
+              mono
+              options={visibleFilters.map((f) => ({ value: f.value, label: f.label }))}
+              onChange={onSetFilter}
+            />
+          </div>
+        )}
+
+        {caps.hasLedSwitch && hw.ledEnabled !== null && (
+          <div className="control-group hw-led-control" title={t(lang, 'ledEnableTooltip')}>
+            <span className="control-label">{t(lang, 'ledIndicator')}</span>
+            <SegmentedControl
+              ariaLabel={t(lang, 'ledIndicator')}
+              value={hw.ledEnabled ? 'on' : 'off'}
+              disabled={saving}
+              options={[
+                { value: 'off', label: t(lang, 'ledOff') },
+                { value: 'on', label: t(lang, 'ledOn') },
+              ]}
+              onChange={(v) => onSetLedEnabled(v === 'on')}
+            />
+          </div>
+        )}
+
         {caps.hasDacBalance && hw.dacBalance !== null && (
           <div className="control-group">
             <label className="control-label" htmlFor="af-balance-slider">
@@ -194,43 +231,6 @@ export function HardwarePanel({
                 onChange={onSetMicGain}
               />
             </div>
-          </div>
-        )}
-
-        {caps.hasDacFilter && hw.dacFilter !== null && (
-          <div className="control-group hw-filter-row">
-            <div className="control-label">
-              <span>{t(lang, 'dacFilter')}</span>
-              {activeFilterMeta && (
-                <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>
-                  {t(lang, activeFilterMeta.descKey)}
-                </span>
-              )}
-            </div>
-            <SegmentedControl
-              ariaLabel={t(lang, 'dacFilter')}
-              value={hw.dacFilter}
-              disabled={saving}
-              mono
-              options={visibleFilters.map((f) => ({ value: f.value, label: f.label }))}
-              onChange={onSetFilter}
-            />
-          </div>
-        )}
-
-        {caps.hasLedSwitch && hw.ledEnabled !== null && (
-          <div className="control-group hw-led-control" title={t(lang, 'ledEnableTooltip')}>
-            <span className="control-label">{t(lang, 'ledIndicator')}</span>
-            <SegmentedControl
-              ariaLabel={t(lang, 'ledIndicator')}
-              value={hw.ledEnabled ? 'on' : 'off'}
-              disabled={saving}
-              options={[
-                { value: 'off', label: t(lang, 'ledOff') },
-                { value: 'on', label: t(lang, 'ledOn') },
-              ]}
-              onChange={(v) => onSetLedEnabled(v === 'on')}
-            />
           </div>
         )}
       </div>

@@ -18,9 +18,16 @@
 - [五、拓品 Topping](#五拓品-topping)
 - [六、弗西 Fosi Audio](#六弗西-fosi-audio)
 - [七、山灵 Shanling（C 代 EH50 / P1 实验性支持）](#七山灵-shanlingc-代-eh50--p1-实验性支持)
-- [八、Windows 通用音频层](#八windows-通用音频层)
-- [九、暂不支持硬件控制的常见型号](#九暂不支持硬件控制的常见型号)
-- [十、反馈实测结果与申请新设备适配](#十反馈实测结果与申请新设备适配)
+- [八、艾巴索 iBasso（Family A PEQ + Family B/C 硬件控制）](#八艾巴索-ibassofamily-a-peq--family-bc-硬件控制)
+- [九、RME ADI-2 系列（USB-MIDI SysEx）](#九rme-adi-2-系列usb-midi-sysex)
+- [十、Audeze / AKG（Airoha RACE USB HID）](#十audeze--akgairoha-race-usb-hid)
+- [十一、海贝 HiBy FC 系列（USB HID）](#十一海贝-hiby-fc-系列usb-hid)
+- [十二、Qudelix 5K / 5K+ / T71（USB HID）](#十二qudelix-5k--5k--t71usb-hid)
+- [十三、USB 串口设备（JDS Labs Element IV / FiiO USB DSP）](#十三usb-串口设备jds-labs-element-iv--fiio-usb-dsp)
+- [十四、经典蓝牙 SPP 耳机（6 款）](#十四经典蓝牙-spp-耳机6-款)
+- [十五、Windows 通用音频层](#十五windows-通用音频层)
+- [十六、暂不支持硬件控制的常见型号](#十六暂不支持硬件控制的常见型号)
+- [十七、反馈实测结果与申请新设备适配](#十七反馈实测结果与申请新设备适配)
 
 ---
 
@@ -208,7 +215,100 @@
 
 ---
 
-## 八、Windows 通用音频层
+## 八、艾巴索 iBasso（Family A PEQ + Family B/C 硬件控制）
+
+- **驱动模块**：
+  - **Family A（10 段 PEQ）**：归入 `walkplay` 的 `IBASSO_SCHEME` 能力分支（`VID 0x0661`，PID `0x0881..0x0884`，Report ID `0x4B`，明文 `[3]=31` 10 段 PEQ + `[35]` 全局前级 + 槽位掩码提交 + Flash 保存）。
+  - **Family B / C（纯硬件控制，无 PEQ）**：`ibasso`（Report ID `0x00`，`peqBands = 0`，前端自动隐藏 PEQ 卡片，仅显示硬件滤波 / 增益 / 平衡）。
+
+| 家族 | 型号 | VID : PID | 帧长 / Report ID | 支持能力 | 验证状态 |
+|---|---|---|---|:---:|:---:|
+| **Family A** | **DC04 Ultra** | `0661:0883` / `0884` | 64B / `0x4B` | 10 段 PEQ + PreAmp + 硬件寄存器 | 🟡 |
+| **Family A** | **Macchiato** | `0661:0881` / `0882` | 64B / `0x4B` | 10 段 PEQ + PreAmp + 硬件寄存器 | 🟡 |
+| **Family B** | **Nunchaku / DC-Tonfa R2R** | `2FC6:F0B9` / `6011` | 8B / `0x00` | 滤波 / 高低增益 / 平衡（无 PEQ） | 🟡 |
+| **Family B** | **DC07 Pro / DC-Elite** | `2FC6:F0B7` / `F0B5` | 8B / `0x00` | 滤波 / 三档增益 / 平衡（无 PEQ） | 🟡 |
+| **Family C** | **Macaron / DC04 Pro** | `262A:1A0B` / `187F` | 16B / `0x00` | 双芯片寄存器：滤波 / 三档增益（无 PEQ） | 🟡 |
+
+---
+
+## 九、RME ADI-2 系列（USB-MIDI SysEx）
+
+- **驱动模块**：`rme`（Win32 `winmm` 原生 USB-MIDI，免装 RME 私有驱动；按 MIDI 端口名含 `ADI-2` 匹配）
+- **使用前提**：须在设备机身开启 **`SETUP → Options → Device Mode/DSD → MIDI Control = On`**。
+- **能力与特性**：5 段参数均衡 + 2 段 Bass/Treble 搁架（共 7 段，±12 dB，步进 0.5 dB / Q 0.1，支持 Dual EQ 左右独立编解码）、DA 滤波、Phones 低/高推力参考电平、声道平衡；**修改后即时生效并持久化**（无独立保存按钮）。
+
+| 品牌 | 型号 | SysEx Device ID | PEQ 段数 | 验证状态 |
+|---|---|:---:|:---:|:---:|
+| **RME** | ADI-2 DAC | `0x71` | 5+2 段 | 🟡 |
+| **RME** | ADI-2 Pro | `0x72` | 5+2 段 | 🟡 |
+| **RME** | ADI-2/4 Pro SE | `0x73` | 5+2 段 | 🟡 |
+
+---
+
+## 十、Audeze / AKG（Airoha RACE USB HID）
+
+- **驱动模块**：`airoha`（USB HID 62 字节报告封装 Airoha RACE 帧：`OUT = 0x06 / IN = 0x07`；按 VID/PID 或产品名 `Maxwell` / `N9` 匹配）
+- **支持能力**：10 段参数均衡（±12 dB，同步写入 6 组采样率 biquad 系数；EQ 索引 `0–104`，其中 `101–104` 为 4 个自定义槽）。
+
+| 品牌 | 型号 | VID : PID | PEQ 段数 | 验证状态 |
+|---|---|---|:---:|:---:|
+| **Audeze** | Maxwell（USB 接收器） | `3329:4B18` / `4B19` | 10 段 | 🟡 |
+| **AKG** | N9 Hybrid（USB 接收器） | `0ECB:20D9` | 10 段 | 🟡 |
+
+---
+
+## 十一、海贝 HiBy FC 系列（USB HID）
+
+- **驱动模块**：`hiby`（`VID 0x32BB` PID `[4, 5, 8, 10]` 或 `VID 0x22E1`，要求 `usagePage 0xFF32`、`usage 3`、Report ID `5`、61 字节帧 + XOR 校验；自动探测 V1/V2 协议与 `GET_FUNCTION_LIST` 能力位掩码）
+- **支持能力**：10 段参数均衡（`PK / LSQ / HSQ`，±12 dB）、全局前级、EQ 开关；写入后固定等待 30 ms 并执行回读校验。不触碰认证/固件升级通道。
+
+| 品牌 | 型号 | VID : PID | PEQ 段数 | 验证状态 |
+|---|---|---|:---:|:---:|
+| **海贝 HiBy** | FC3 / FC4 / FC5 / FC6 | `32BB:0004` / `0005` / `0008` / `000A` | 10 段 | 🟡 |
+
+---
+
+## 十二、Qudelix 5K / 5K+ / T71（USB HID）
+
+- **驱动模块**：`qudelix`（`usagePage 0xFF00`，TX Report ID `8` 回退 `7`，RX Report ID `9` 回退 `1`；**强制使用 HID 描述符动态探测的报告长度**，绝不硬编码 64 字节以避免 5K 总线掉线）
+- **支持能力**：10 段（5K / 5K+）或 20 段（T71）参数均衡（`PK / LSQ / HSQ / LP / HP`，±12 dB）、全局前级、EQ 开关、V3 位流预设解析与保存。
+
+| 品牌 | 型号 | PEQ 段数 | 验证状态 |
+|---|---|:---:|:---:|
+| **Qudelix** | 5K / 5K+（USB 模式） | 10 段 | 🟡 |
+| **Qudelix** | T71（USB 模式） | 20 段 | 🟡 |
+
+---
+
+## 十三、USB 串口设备（JDS Labs Element IV / FiiO USB DSP）
+
+- **驱动模块**：`jds_labs`、`fiio_serial`（基于 Windows `SetupAPI` 枚举 `USB\VID_xxxx&PID_xxxx` 虚拟串口）
+- **安全约束**：通用串口芯片 `VID 0x1A86` **绝不单独匹配**，`fiio_serial` 严格要求 `PID == 0x55D3` 且设备名含 `FiiO / Jade / Snowsky / Audio DSP`。
+
+| 品牌 | 型号 | VID : PID | 波特率 | 协议与能力 | 验证状态 |
+|---|---|---|:---:|---|:---:|
+| **JDS Labs** | Element IV | `152A:88FA` | 115200 | NUL 结尾 JSON RPC，10 段（±12 dB）+ PreAmp，即时保存 | 🟡 |
+| **飞傲 FiiO** | USB Audio DSP 串口小尾巴 | `1A86:55D3` + 产品名双条件 | 57600 | `AA 0A / BB 0B ... EE` 10 段 PEQ（±12 dB）+ PreAmp + Flash 保存 | 🟡 |
+
+---
+
+## 十四、经典蓝牙 SPP 耳机（6 款）
+
+- **驱动模块**：`tanchjim_rita`、`moondrop_edge`、`earfun_spp`、`edifier_spp`、`fiio_spp`、`nothing_spp`
+- **动态端口发现**：Windows 蓝牙 SPP 分配的 COM 号在重配对后会变动；AudioFlow **绝不持久化 COM 号**，每次连接按 **`BTHENUM` 服务 UUID + 蓝牙设备名** 现查当前 `PortName`。
+
+| 品牌 | 型号 | SPP Service UUID | 波特率 | 段数 / 范围 | 读写模式与限制 | 验证状态 |
+|---|---|---|:---:|:---:|---|:---:|
+| **天使吉米 Tanchjim** | Rita | 标准 SPP (`00001101-...`) | 9600 | 12 段 ±15 dB | 双向读写（`FF A1/A2`） | 🟡 |
+| **水月雨 Moondrop** | Edge ANC | 标准 SPP (`00001101-...`) | 115200 | 5 段 ±12 dB | 双向读写（偏移增益编码）+ EQ 开关 | 🟡 |
+| **飞傲 FiiO** | EH11 / EH13 | 标准 SPP (`00001101-...`) | 115200 | 10 段 ±20 dB | 双向读写（`F1 10` 帧，支持 PK/LSQ/HSQ） | 🟡 |
+| **Nothing** | Headphone (1) | **私有 UUID** (`aeac4a03-...`) | 115200 | 8 段 ±12 dB | 双向读写 + PreAmp；**仅槽位 5（Custom）可写，槽 0–3 只读** | 🟡 |
+| **EarFun** | Tune Pro | 标准 SPP (`00001101-...`) | 115200 | 10 段 ±12 dB | **仅支持写入（Write-Only）**，固定 Q，UI 自动隐藏读回按钮 | 🟡 |
+| **漫步者 Edifier** | W830NB | 标准 SPP (`00001101-...`) | 115200 | 4 段 ±6 dB | **仅支持写入（Write-Only）**，频点吸附至 21 点验证表 | 🟡 |
+
+---
+
+## 十五、Windows 通用音频层
 
 凡是 Windows 能识别为标准播放端点的设备（无需任何专用 HID 协议），均可在 AudioFlow 中直接管理：
 
@@ -222,23 +322,23 @@
 
 ---
 
-## 九、暂不支持硬件控制的常见型号
+## 十六、暂不支持硬件控制的常见型号
 
-以下型号因硬件架构或私有非 HID 协议限制，目前插入后仅作为 **Windows 通用音频设备** 使用（可调采样率/音量/切换输出，不支持硬件 PEQ 或芯片开关）：
+以下型号因硬件架构或私有非 HID 协议限制，目前插入后仅作为 **Windows 通用音频设备** 使用（可调采样率/音量/切换输出，并可一键启用 Equalizer APO 系统软 EQ）：
 
 | 型号 | 原因说明 |
 |---|---|
-| **山灵 Shanling A 代小尾巴**（UA1 / UA1 Pro / UA3 / UA4 / UA5 / UaMini / XB） | 控制通道走非标准 `controlTransfer(0x43, 0xA0)`，Windows 下无法免驱通过 `hid.dll` 发送；可使用 AudioFlow 内置系统软 EQ 调 10 段 PEQ |
-| **原道 NICEHCK NK1 / NK1 Max / NK1 Ultra** | 采用 `CX31993`（+ 模拟运放）纯硬件方案，无内置 DSP/EQ 与硬件控制接口（原道官方 App 内也仅做只读参数展示） |
-| **天使吉米 LUNA / LUNA AT「银之剑」** | 使用 ComTrue USB EP0 Vendor 控制传输而非标准 HID，且机身无硬件 PEQ；Windows 下被系统音频驱动占用无法免驱直通（注：**LUNA II** 已切换至 WalkPlay HID，已支持） |
+| **山灵 Shanling A 代小尾巴**（UA1 / UA1 Pro / UA3 / UA4 / UA5 / UaMini / XB） | 控制通道走非标准 `controlTransfer(0x43, 0xA0)` 且无硬件 PEQ；可使用 AudioFlow 内置系统软 EQ 调 10 段 PEQ |
+| **山灵 UA6 / UA7 / UA1 II / EH1 / EH2 / ONIX XI2** | 机身无硬件参数均衡（仅增益/滤波/平衡） |
+| **原道 NICEHCK NK1 / NK1 Max / NK1 Ultra** | 采用 `CX31993`（+ 模拟运放）纯硬件方案，无内置 DSP/EQ 与硬件控制接口 |
+| **天使吉米 LUNA / LUNA AT「银之剑」** | 使用 ComTrue USB EP0 Vendor 控制传输而非标准 HID，且机身无硬件 PEQ（注：**LUNA II** 已切换至 WalkPlay HID，已支持） |
 | **水月雨 Dawn Pro（一代）/ MoonRiver 2 Ti / Dawn 3.5** | ComTrue 非 HID 方案，无硬件 PEQ（注：**DAWN PRO 2 / MOONRIVER 3** 已切换至 HID，已支持） |
-| **艾巴索 iBasso 全系**（DC03 Pro / DC04 Pro / DC07 Pro / DC-Elite 等） | 独立 WebHID 私有协议，目前尚未编写对应驱动模块 |
-| **飞傲老款无 HID 型号 / 蓝牙模式** | 仅支持 USB 有线 HID 模式，不支持蓝牙 GATT 控制 |
+| **Creative Sound Blaster X5 / G6 / AE 系列** | 仅 10 段固定频点图形 EQ，不支持自由设置频点与 Q 值 |
 | **苹果官方 Type-C 转 3.5mm 等纯转接线** | 无硬件 DSP/寄存器控制接口 |
 
 ---
 
-## 十、反馈实测结果与申请新设备适配
+## 十七、反馈实测结果与申请新设备适配
 
 1. 打开 AudioFlow，进入 **设置 → 诊断与驱动**；
 2. 点击 **复制诊断报告**（包含已连接设备的 `VID:PID`、固件版本、驱动命中状态与音频格式）；

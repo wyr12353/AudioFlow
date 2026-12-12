@@ -38,11 +38,11 @@ struct ToppingSpec {
 }
 
 fn match_topping_spec(hid: &HidDeviceInfo) -> Option<ToppingSpec> {
-    if hid.vid != TOPPING_VID {
+    if hid.vid != TOPPING_VID || hid.pid == 0x88FA {
         return None;
     }
     let p = hid.product.as_deref().unwrap_or("").to_ascii_uppercase();
-    if p.contains("FOSI") || p.contains("DS3") {
+    if p.contains("FOSI") || p.contains("DS3") || p.contains("JDS") || p.contains("ELEMENT") {
         return None;
     }
     if p.contains("E50 II") {
@@ -164,6 +164,8 @@ impl DacDriver for ToppingDriver {
             has_mic_gain: false,
             has_led_switch: false,
             is_software_eq: false,
+            write_only: false,
+            instant_commit: false,
         })
     }
 

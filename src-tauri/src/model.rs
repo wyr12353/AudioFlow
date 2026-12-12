@@ -118,6 +118,10 @@ pub struct DriverCapabilities {
     pub has_led_switch: bool,
     #[serde(default)]
     pub is_software_eq: bool,
+    #[serde(default)]
+    pub write_only: bool,
+    #[serde(default)]
+    pub instant_commit: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -284,6 +284,8 @@ impl DacDriver for FiioDriver {
             has_mic_gain: false,
             has_led_switch: false,
             is_software_eq: false,
+            write_only: false,
+            instant_commit: false,
         })
     }
 

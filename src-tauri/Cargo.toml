@@ -1,6 +1,6 @@
 [package]
 name = "audioflow"
-version = "0.2.0"
+version = "0.3.0"
 description = "Multi-brand desktop DAC & headphone amplifier control center"
 authors = ["AudioFlow"]
 license = "GPL-3.0"
@@ -24,6 +24,7 @@ windows-core = "0.58"
 windows = { version = "0.58", features = [
     "implement",
     "Win32_Foundation",
+    "Win32_Devices_Communication",
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Properties",

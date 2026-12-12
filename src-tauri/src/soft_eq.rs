@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +10,7 @@ use crate::model::{
     SoftEqEngineStatus, DEFAULT_BAND_FREQS,
 };
 use crate::storage;
+use crate::updater;
 
 pub const INSTALLER_VERSION: &str = "1.4.2";
 pub const INSTALLER_FILENAME: &str = "EqualizerAPO-x64-1.4.2.exe";
@@ -60,6 +61,8 @@ pub fn soft_eq_capabilities() -> DriverCapabilities {
         has_mic_gain: false,
         has_led_switch: false,
         is_software_eq: true,
+        write_only: false,
+        instant_commit: true,
     }
 }
 
@@ -152,14 +155,8 @@ pub fn load_store() -> HashMap<String, SoftEqEntry> {
 }
 
 pub fn save_store(map: &HashMap<String, SoftEqEntry>) -> Result<(), String> {
-    let path = store_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create_dir_all failed: {e}"))?;
-    }
     let json = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, json).map_err(|e| format!("write temp soft_eq.json failed: {e}"))?;
-    fs::rename(&tmp, &path).map_err(|e| format!("rename soft_eq.json failed: {e}"))
+    storage::write_atomic(&store_path(), &json)
 }
 
 pub fn has_include_directive(content: &str) -> bool {
@@ -384,15 +381,13 @@ pub fn download_installer<F>(
 where
     F: FnMut(u64, u64),
 {
-    #[cfg(windows)]
-    {
-        win_apo::download_installer(dest, cancel, on_progress)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (dest, cancel, on_progress);
-        Err("Equalizer APO download is only supported on Windows".to_string())
-    }
+    updater::download_https_pe_installer(
+        DOWNLOAD_URL,
+        dest,
+        env!("CARGO_PKG_VERSION"),
+        Some(cancel),
+        on_progress,
+    )
 }
 
 pub fn run_silent_installer(installer_path: &Path) -> Result<(), String> {
@@ -424,14 +419,7 @@ pub fn launch_device_selector_and_wait() -> Result<(), String> {
 }
 
 pub fn open_download_page() -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        win_apo::shell_open(DOWNLOAD_PAGE_URL)
-    }
-    #[cfg(not(windows))]
-    {
-        Err("Open browser is only supported on Windows".to_string())
-    }
+    updater::shell_open_target(DOWNLOAD_PAGE_URL)
 }
 
 pub fn open_config_dir() -> Result<(), String> {
@@ -471,25 +459,15 @@ pub fn cleanup_temp_installer(path: &Path) {
 mod win_apo {
     use super::*;
     use crate::drivers::win_hid::utf16_z;
-    use std::ffi::c_void;
-    use std::io::Write;
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_CANCELLED};
-    use windows::Win32::Networking::WinHttp::{
-        WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
-        WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-        WinHttpSendRequest, WinHttpSetOption, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS,
-        WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
-    };
     use windows::Win32::System::Registry::{
         RegCloseKey, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE,
         KEY_READ, KEY_WOW64_64KEY, REG_DWORD, REG_MULTI_SZ, REG_SZ, REG_VALUE_TYPE,
     };
     use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
     use windows::Win32::UI::Shell::{
-        ShellExecuteExW, ShellExecuteW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
-        SHELLEXECUTEINFOW,
+        ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
     };
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -710,169 +688,6 @@ mod win_apo {
         }
     }
 
-    struct WinHttpHandle(*mut c_void);
-
-    impl Drop for WinHttpHandle {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe {
-                    let _ = WinHttpCloseHandle(self.0);
-                }
-            }
-        }
-    }
-
-    pub fn download_installer<F>(
-        dest: &Path,
-        cancel: &AtomicBool,
-        mut on_progress: F,
-    ) -> Result<(), String>
-    where
-        F: FnMut(u64, u64),
-    {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(DOWNLOAD_CANCELED_ERR.to_string());
-        }
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("create temp dir failed: {e}"))?;
-        }
-
-        let agent = utf16_z("AudioFlow/0.1");
-        let host = utf16_z("downloads.sourceforge.net");
-        let path = utf16_z("/project/equalizerapo/1.4.2/EqualizerAPO-x64-1.4.2.exe");
-
-        unsafe {
-            let h_session = WinHttpOpen(
-                PCWSTR(agent.as_ptr()),
-                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                PCWSTR::null(),
-                PCWSTR::null(),
-                0,
-            );
-            if h_session.is_null() {
-                return Err(format!("WinHttpOpen failed: {:?}", GetLastError()));
-            }
-            let _session = WinHttpHandle(h_session);
-
-            // Allow HTTPS -> HTTPS/HTTP redirects across SourceForge CDN mirrors
-            let redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS.to_ne_bytes();
-            let _ = WinHttpSetOption(
-                Some(h_session),
-                WINHTTP_OPTION_REDIRECT_POLICY,
-                Some(&redirect_policy),
-            );
-
-            let h_connect = WinHttpConnect(h_session, PCWSTR(host.as_ptr()), 443, 0);
-            if h_connect.is_null() {
-                return Err(format!("WinHttpConnect failed: {:?}", GetLastError()));
-            }
-            let _connect = WinHttpHandle(h_connect);
-
-            let h_request = WinHttpOpenRequest(
-                h_connect,
-                w!("GET"),
-                PCWSTR(path.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                std::ptr::null(),
-                WINHTTP_FLAG_SECURE,
-            );
-            if h_request.is_null() {
-                return Err(format!("WinHttpOpenRequest failed: {:?}", GetLastError()));
-            }
-            let _request = WinHttpHandle(h_request);
-
-            WinHttpSendRequest(h_request, None, None, 0, 0, 0)
-                .map_err(|e| format!("Download request failed (check network): {e}"))?;
-
-            WinHttpReceiveResponse(h_request, std::ptr::null_mut())
-                .map_err(|e| format!("Download response failed: {e}"))?;
-
-            let mut status_code: u32 = 0;
-            let mut status_len = std::mem::size_of::<u32>() as u32;
-            WinHttpQueryHeaders(
-                h_request,
-                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                PCWSTR::null(),
-                Some(&mut status_code as *mut u32 as *mut c_void),
-                &mut status_len,
-                std::ptr::null_mut(),
-            )
-            .map_err(|e| format!("HTTP status query failed: {e}"))?;
-
-            if status_code != 200 {
-                return Err(format!("Server returned HTTP {status_code}"));
-            }
-
-            let mut total_bytes: u64 = 0;
-            let mut cl_buf = [0u16; 32];
-            let mut cl_len = (cl_buf.len() * 2) as u32;
-            if WinHttpQueryHeaders(
-                h_request,
-                WINHTTP_QUERY_CONTENT_LENGTH,
-                PCWSTR::null(),
-                Some(cl_buf.as_mut_ptr() as *mut c_void),
-                &mut cl_len,
-                std::ptr::null_mut(),
-            )
-            .is_ok()
-            {
-                let chars = (cl_len as usize) / 2;
-                let s = String::from_utf16_lossy(&cl_buf[..chars]);
-                total_bytes = s.trim().parse::<u64>().unwrap_or(0);
-            }
-
-            let tmp = dest.with_extension("part");
-            let mut file =
-                fs::File::create(&tmp).map_err(|e| format!("Failed to create temp file: {e}"))?;
-            let mut downloaded: u64 = 0;
-            let mut buf = vec![0u8; 32 * 1024];
-
-            on_progress(0, total_bytes);
-
-            loop {
-                if cancel.load(Ordering::Relaxed) {
-                    drop(file);
-                    let _ = fs::remove_file(&tmp);
-                    return Err(DOWNLOAD_CANCELED_ERR.to_string());
-                }
-                let mut avail: u32 = 0;
-                WinHttpQueryDataAvailable(h_request, &mut avail)
-                    .map_err(|e| format!("Download interrupted: {e}"))?;
-                if avail == 0 {
-                    break;
-                }
-                if cancel.load(Ordering::Relaxed) {
-                    drop(file);
-                    let _ = fs::remove_file(&tmp);
-                    return Err(DOWNLOAD_CANCELED_ERR.to_string());
-                }
-                let to_read = (avail as usize).min(buf.len()) as u32;
-                let mut read: u32 = 0;
-                WinHttpReadData(h_request, buf.as_mut_ptr() as *mut c_void, to_read, &mut read)
-                    .map_err(|e| format!("Download read failed: {e}"))?;
-                if read == 0 {
-                    break;
-                }
-                file.write_all(&buf[..read as usize])
-                    .map_err(|e| format!("Failed writing installer: {e}"))?;
-                downloaded += read as u64;
-                on_progress(downloaded, total_bytes);
-            }
-            file.flush().map_err(|e| format!("Flush failed: {e}"))?;
-            drop(file);
-
-            if let Err(e) = validate_pe_installer(&tmp) {
-                let _ = fs::remove_file(&tmp);
-                return Err(e);
-            }
-
-            let _ = fs::remove_file(dest);
-            fs::rename(&tmp, dest).map_err(|e| format!("Finalize installer failed: {e}"))?;
-            Ok(())
-        }
-    }
-
     pub fn run_elevated_and_wait(exe_path: &Path, args: Option<&str>) -> Result<(), String> {
         let file_w = utf16_z(&exe_path.display().to_string());
         let params_w = args.map(utf16_z);
@@ -915,24 +730,6 @@ mod win_apo {
                 if args == Some("/S") && exit_code != 0 {
                     return Err(format!("Installer exited with code {exit_code}"));
                 }
-            }
-        }
-        Ok(())
-    }
-
-    pub fn shell_open(target: &str) -> Result<(), String> {
-        let target_w = utf16_z(target);
-        unsafe {
-            let res = ShellExecuteW(
-                None,
-                w!("open"),
-                PCWSTR(target_w.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                SW_SHOWNORMAL,
-            );
-            if (res.0 as isize) <= 32 {
-                return Err(format!("Failed to open {target}"));
             }
         }
         Ok(())

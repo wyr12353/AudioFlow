@@ -46,7 +46,7 @@ impl DacDriver for FosiDriver {
     }
 
     fn probe(&self, hid: &HidDeviceInfo) -> Option<DriverCapabilities> {
-        if hid.vid != FOSI_VID {
+        if hid.vid != FOSI_VID || hid.pid == 0x88FA {
             return None;
         }
         let p = hid.product.as_deref().unwrap_or("").to_ascii_uppercase();
@@ -79,6 +79,8 @@ impl DacDriver for FosiDriver {
             has_mic_gain: false,
             has_led_switch: false,
             is_software_eq: false,
+            write_only: false,
+            instant_commit: false,
         })
     }
 

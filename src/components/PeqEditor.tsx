@@ -1,15 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Download, Info, RotateCcw, Save, Sliders, Upload, Wrench } from 'lucide-react';
+import {
+  AlertTriangle,
+  Copy,
+  Download,
+  ImageDown,
+  Info,
+  RotateCcw,
+  Save,
+  Sliders,
+  Upload,
+  Wrench,
+} from 'lucide-react';
 import { t, type Lang } from '../i18n';
 import {
   computeCombinedCurve,
+  computeDeviationCurve,
   computeSingleBandCurve,
   freqToNormX,
   normXToFreq,
   recommendedPreampDb,
   SAMPLE_FREQS,
 } from '../lib/biquad';
-import type { DriverCapabilities, FilterType, PeqBand } from '../types';
+import type { CurveOverlayData, DriverCapabilities, FilterType, PeqBand } from '../types';
 import { RangeSlider } from './RangeSlider';
 
 interface PeqEditorProps {
@@ -22,6 +34,19 @@ interface PeqEditorProps {
   liveRamPreview: boolean;
   dirty: boolean;
   saving: boolean;
+  overlay: CurveOverlayData | null;
+  targetPresetId: string;
+  viewMode: 'response' | 'deviation';
+  abSlot: 'A' | 'B';
+  loudnessMatch: boolean;
+  loudnessCompDb: number;
+  onSelectTargetPreset: (presetId: string) => void;
+  onChangeViewMode: (mode: 'response' | 'deviation') => void;
+  onSelectAbSlot: (slot: 'A' | 'B') => void;
+  onCopyAbToOther: () => void;
+  onFlatBSlot: () => void;
+  onToggleLoudnessMatch: (enabled: boolean) => void;
+  onExportSharePng: () => void;
   onToggleEnabled: (enabled: boolean) => void;
   onToggleAutoPreamp: (auto: boolean) => void;
   onChangeGlobalGain: (db: number) => void;
@@ -173,6 +198,19 @@ export function PeqEditor({
   liveRamPreview,
   dirty,
   saving,
+  overlay,
+  targetPresetId,
+  viewMode,
+  abSlot,
+  loudnessMatch,
+  loudnessCompDb,
+  onSelectTargetPreset,
+  onChangeViewMode,
+  onSelectAbSlot,
+  onCopyAbToOther,
+  onFlatBSlot,
+  onToggleLoudnessMatch,
+  onExportSharePng,
   onToggleEnabled,
   onToggleAutoPreamp,
   onChangeGlobalGain,
@@ -200,7 +238,30 @@ export function PeqEditor({
     [selectedBand],
   );
 
+  const deviationData = useMemo(
+    () =>
+      overlay ? computeDeviationCurve(totalDb, overlay.targetDb, overlay.measuredDb) : null,
+    [overlay, totalDb],
+  );
+
   const totalPath = useMemo(() => buildPath(SAMPLE_FREQS, totalDb), [totalDb]);
+  const targetPath = useMemo(
+    () => (overlay ? buildPath(SAMPLE_FREQS, overlay.targetDb) : ''),
+    [overlay],
+  );
+  const rawMeasuredPath = useMemo(
+    () => (overlay?.measuredDb ? buildPath(SAMPLE_FREQS, overlay.measuredDb) : ''),
+    [overlay],
+  );
+  const eqdMeasuredPath = useMemo(
+    () => (deviationData?.eqdDb ? buildPath(SAMPLE_FREQS, deviationData.eqdDb) : ''),
+    [deviationData],
+  );
+  const deviationPath = useMemo(
+    () => (deviationData ? buildPath(SAMPLE_FREQS, deviationData.deviationDb) : ''),
+    [deviationData],
+  );
+  const showDeviation = viewMode === 'deviation' && deviationData !== null;
   const selectedAreaPath = useMemo(() => {
     if (selectedCurve.length === 0) return '';
     const line = buildPath(SAMPLE_FREQS, selectedCurve);
@@ -215,28 +276,32 @@ export function PeqEditor({
     [bands, globalGainDb],
   );
 
+  const peqDisabled = caps.hasPeqToggle && !enabled;
+
   const updateBand = useCallback(
     (idx: number, patch: Partial<PeqBand>) => {
+      if (peqDisabled) return;
       const next = bands.map((b, i) => (i === idx ? { ...b, ...patch } : b));
       onChangeBands(next);
     },
-    [bands, onChangeBands],
+    [bands, onChangeBands, peqDisabled],
   );
 
   const maxQ = caps.peqQMax ?? 16;
 
   // Keep latest bands/updateBand in a ref so the native non-passive wheel listener never re-binds
-  const wheelCtxRef = useRef({ bands, updateBand, maxQ });
-  wheelCtxRef.current = { bands, updateBand, maxQ };
+  const wheelCtxRef = useRef({ bands, updateBand, maxQ, peqDisabled });
+  wheelCtxRef.current = { bands, updateBand, maxQ, peqDisabled };
 
   useEffect(() => {
     const svg = svgRef.current;
     if (!svg) return;
     const onWheel = (e: WheelEvent) => {
+      const { bands: curBands, updateBand: applyUpdate, maxQ: qLimit, peqDisabled: locked } = wheelCtxRef.current;
+      if (locked) return;
       const nodeEl = (e.target as Element | null)?.closest<SVGGElement>('[data-band-idx]');
       if (!nodeEl) return;
       const idx = Number(nodeEl.dataset.bandIdx);
-      const { bands: curBands, updateBand: applyUpdate, maxQ: qLimit } = wheelCtxRef.current;
       const b = curBands[idx];
       if (!Number.isInteger(idx) || !b) return;
       e.preventDefault();
@@ -253,10 +318,16 @@ export function PeqEditor({
     setDraggingIdx(null);
   };
 
+  useEffect(() => {
+    if (peqDisabled) endDrag();
+  }, [peqDisabled]);
+
   const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (peqDisabled) return;
     const idx = draggingRef.current;
     if (idx === null || !svgRef.current) return;
     const rect = svgRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
     const xSvg = ((e.clientX - rect.left) / rect.width) * SVG_W;
     const ySvg = ((e.clientY - rect.top) / rect.height) * SVG_H;
 
@@ -311,7 +382,7 @@ export function PeqEditor({
         </div>
 
         <div className="peq-toolbar-group">
-          <button type="button" className="btn btn-sm" onClick={onImportAutoEq}>
+          <button type="button" className="btn btn-sm" disabled={peqDisabled || saving} onClick={onImportAutoEq}>
             <Upload size={14} />
             <span>{t(lang, 'importAutoEq')}</span>
           </button>
@@ -319,17 +390,23 @@ export function PeqEditor({
             <Download size={14} />
             <span>{t(lang, 'exportAutoEq')}</span>
           </button>
-          <button type="button" className="btn btn-sm" disabled={isAlreadyFlat || saving} onClick={onFlat}>
+          <button type="button" className="btn btn-sm" onClick={onExportSharePng}>
+            <ImageDown size={14} />
+            <span>{t(lang, 'sharePngBtn')}</span>
+          </button>
+          <button type="button" className="btn btn-sm" disabled={peqDisabled || isAlreadyFlat || saving} onClick={onFlat}>
             {t(lang, 'flat')}
           </button>
-          <button type="button" className="btn btn-sm" disabled={!dirty || saving} onClick={onRevert}>
-            <RotateCcw size={14} />
-            <span>{t(lang, 'revert')}</span>
-          </button>
+          {!caps.writeOnly && (
+            <button type="button" className="btn btn-sm" disabled={peqDisabled || !dirty || saving} onClick={onRevert}>
+              <RotateCcw size={14} />
+              <span>{t(lang, 'revert')}</span>
+            </button>
+          )}
           <button
             type="button"
-            className={`btn btn-sm ${dirty ? 'btn-primary' : ''}`}
-            disabled={!dirty || saving}
+            className={`btn btn-sm ${dirty && !peqDisabled ? 'btn-primary' : ''}`}
+            disabled={peqDisabled || !dirty || saving}
             onClick={onSaveFlash}
           >
             <Save size={14} />
@@ -337,6 +414,15 @@ export function PeqEditor({
           </button>
         </div>
       </div>
+
+      {caps.writeOnly && (
+        <div className="soft-eq-notice">
+          <div className="soft-eq-notice-text">
+            <Info size={14} aria-hidden="true" />
+            <span>{t(lang, 'writeOnlyEqHint')}</span>
+          </div>
+        </div>
+      )}
 
       {caps.isSoftwareEq && (
         <div className="soft-eq-notice">
@@ -360,6 +446,11 @@ export function PeqEditor({
         </div>
       )}
 
+      <div
+        className={`peq-body ${peqDisabled ? 'is-disabled' : ''}`}
+        inert={peqDisabled || undefined}
+        aria-disabled={peqDisabled || undefined}
+      >
       {caps.hasGlobalGain && (
         <div className="peq-preamp-bar">
           <div
@@ -410,7 +501,109 @@ export function PeqEditor({
         </div>
       )}
 
-      <div className="peq-svg-wrap" style={{ opacity: enabled ? 1 : 0.48 }}>
+      {/* A/B Compare + Loudness Match + Target Overlay / Deviation bar */}
+      <div className="peq-tools-bar">
+        <div className="peq-tools-group">
+          <span className="peq-tools-label">{t(lang, 'abCompareLabel')}</span>
+          <div className="peq-mini-seg" role="group" aria-label={t(lang, 'abCompareLabel')}>
+            <button
+              type="button"
+              className={abSlot === 'A' ? 'active' : ''}
+              aria-pressed={abSlot === 'A'}
+              onClick={() => onSelectAbSlot('A')}
+            >
+              A
+            </button>
+            <button
+              type="button"
+              className={abSlot === 'B' ? 'active' : ''}
+              aria-pressed={abSlot === 'B'}
+              onClick={() => onSelectAbSlot('B')}
+            >
+              B
+            </button>
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost-subtle"
+            title={t(lang, 'abCopyToOther')}
+            onClick={onCopyAbToOther}
+          >
+            <Copy size={12} />
+            <span>{abSlot === 'A' ? 'A→B' : 'B→A'}</span>
+          </button>
+          <button type="button" className="btn btn-sm btn-ghost-subtle" onClick={onFlatBSlot}>
+            {t(lang, 'abLoadFlatB')}
+          </button>
+          <label className="toggle-label peq-tools-toggle">
+            <input
+              type="checkbox"
+              role="switch"
+              className="af-switch"
+              checked={loudnessMatch}
+              onChange={(e) => onToggleLoudnessMatch(e.target.checked)}
+            />
+            <span>{t(lang, 'loudnessMatch')}</span>
+          </label>
+          {loudnessMatch && Math.abs(loudnessCompDb) >= 0.05 && (
+            <span className="peq-comp-pill mono">
+              {t(lang, 'loudnessOffsetPrefix')} {loudnessCompDb > 0 ? `+${loudnessCompDb.toFixed(1)}` : loudnessCompDb.toFixed(1)} dB
+            </span>
+          )}
+        </div>
+
+        <div className="peq-tools-group">
+          <select
+            className="af-select af-select-compact"
+            aria-label={t(lang, 'autoFitTargetLabel')}
+            value={targetPresetId}
+            onChange={(e) => onSelectTargetPreset(e.target.value)}
+          >
+            <option value="none">{t(lang, 'targetNone')}</option>
+            <option value="harman_ie_2019">{t(lang, 'targetHarmanIe')}</option>
+            <option value="harman_oe_2018">{t(lang, 'targetHarmanOe')}</option>
+            <option value="ief_neutral_2023">{t(lang, 'targetIefNeutral')}</option>
+            <option value="flat">{t(lang, 'targetFlat')}</option>
+            {targetPresetId === 'custom' && overlay && (
+              <option value="custom">
+                {overlay.measuredLabel
+                  ? `${overlay.measuredLabel} → ${overlay.targetLabel}`
+                  : `${t(lang, 'targetCustomLoaded')} (${overlay.targetLabel})`}
+              </option>
+            )}
+          </select>
+
+          {overlay && (
+            <>
+              <div className="peq-mini-seg" role="group">
+                <button
+                  type="button"
+                  className={viewMode === 'response' ? 'active' : ''}
+                  aria-pressed={viewMode === 'response'}
+                  onClick={() => onChangeViewMode('response')}
+                >
+                  {t(lang, 'chartViewResponse')}
+                </button>
+                <button
+                  type="button"
+                  className={viewMode === 'deviation' ? 'active' : ''}
+                  aria-pressed={viewMode === 'deviation'}
+                  onClick={() => onChangeViewMode('deviation')}
+                >
+                  {t(lang, 'chartViewDeviation')}
+                </button>
+              </div>
+              {deviationData && (
+                <span className="peq-rmse-pill mono">
+                  RMSE {deviationData.rmseDb.toFixed(2)} dB
+                </span>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="peq-svg-wrap">
         {draggingBand && (
           <div className="peq-drag-hud mono" aria-live="off">
             <span>#{draggingBand.index + 1}</span>
@@ -489,21 +682,81 @@ export function PeqEditor({
             );
           })}
 
-          {/* Selected band subtle fill */}
-          {selectedAreaPath && <path d={selectedAreaPath} fill="var(--accent-fill)" />}
+          {/* Response view vs Deviation view curves */}
+          {showDeviation ? (
+            <>
+              {/* ±1 dB tolerance band around 0 dB */}
+              <rect
+                x={PAD_L}
+                y={dbToY(1)}
+                width={PLOT_W}
+                height={dbToY(-1) - dbToY(1)}
+                fill="var(--ok-soft)"
+                opacity={0.7}
+              />
+              <path
+                d={deviationPath}
+                fill="none"
+                stroke="var(--ok)"
+                strokeWidth={2.4}
+                strokeLinejoin="round"
+                strokeLinecap="round"
+              />
+            </>
+          ) : (
+            <>
+              {/* Selected band subtle fill */}
+              {selectedAreaPath && <path d={selectedAreaPath} fill="var(--accent-fill)" />}
 
-          {/* Combined EQ response curve */}
-          <path
-            d={totalPath}
-            fill="none"
-            stroke="var(--accent)"
-            strokeWidth={2.2}
-            strokeLinejoin="round"
-            strokeLinecap="round"
-          />
+              {/* Optional raw measured FR curve */}
+              {rawMeasuredPath && (
+                <path
+                  d={rawMeasuredPath}
+                  fill="none"
+                  stroke="var(--text-muted)"
+                  strokeWidth={1.5}
+                  strokeDasharray="5 4"
+                  opacity={0.85}
+                />
+              )}
+
+              {/* Optional target curve */}
+              {targetPath && (
+                <path
+                  d={targetPath}
+                  fill="none"
+                  stroke="var(--warn)"
+                  strokeWidth={1.7}
+                  strokeDasharray="6 4"
+                />
+              )}
+
+              {/* Optional EQ'd measured FR curve */}
+              {eqdMeasuredPath && (
+                <path
+                  d={eqdMeasuredPath}
+                  fill="none"
+                  stroke="var(--ok)"
+                  strokeWidth={2.1}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                />
+              )}
+
+              {/* Combined EQ response curve */}
+              <path
+                d={totalPath}
+                fill="none"
+                stroke="var(--accent)"
+                strokeWidth={2.2}
+                strokeLinejoin="round"
+                strokeLinecap="round"
+              />
+            </>
+          )}
 
           {/* Interactive band control nodes */}
-          {bands.map((b, idx) => {
+          {!showDeviation && bands.map((b, idx) => {
             const cx = freqToX(b.freq);
             const cy = dbToY(b.filterType === 'LP' || b.filterType === 'HP' ? 0 : b.gain);
             const isSel = idx === safeSelectedIdx;
@@ -511,8 +764,9 @@ export function PeqEditor({
               <g
                 key={b.index}
                 data-band-idx={idx}
-                style={{ cursor: draggingIdx === idx ? 'grabbing' : 'grab' }}
+                style={{ cursor: peqDisabled ? 'default' : draggingIdx === idx ? 'grabbing' : 'grab' }}
                 onPointerDown={(e) => {
+                  if (peqDisabled) return;
                   e.currentTarget.setPointerCapture(e.pointerId);
                   setSelectedIdx(idx);
                   draggingRef.current = idx;
@@ -547,7 +801,42 @@ export function PeqEditor({
             );
           })}
         </svg>
-        <div className="peq-svg-hint">{t(lang, 'dragHint')}</div>
+        <div className="peq-svg-footer">
+          <div className="peq-legend">
+            {showDeviation ? (
+              <span className="peq-legend-item">
+                <i className="swatch swatch-ok" />
+                <span>{t(lang, 'legendDeviation')}</span>
+              </span>
+            ) : (
+              <>
+                <span className="peq-legend-item">
+                  <i className="swatch swatch-accent" />
+                  <span>{t(lang, 'legendEq')}</span>
+                </span>
+                {overlay && (
+                  <span className="peq-legend-item">
+                    <i className="swatch swatch-warn dashed" />
+                    <span>{overlay.targetLabel}</span>
+                  </span>
+                )}
+                {overlay?.measuredDb && (
+                  <>
+                    <span className="peq-legend-item">
+                      <i className="swatch swatch-muted dashed" />
+                      <span>{overlay.measuredLabel ?? t(lang, 'legendRaw')}</span>
+                    </span>
+                    <span className="peq-legend-item">
+                      <i className="swatch swatch-ok" />
+                      <span>{t(lang, 'legendEqd')}</span>
+                    </span>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+          <div className="peq-svg-hint">{t(lang, 'dragHint')}</div>
+        </div>
       </div>
 
       {/* Precision band table */}
@@ -646,6 +935,7 @@ export function PeqEditor({
           ))}
         </tbody>
       </table>
+      </div>
     </section>
   );
 }

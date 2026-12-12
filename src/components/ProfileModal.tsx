@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { BookmarkPlus, Pencil } from 'lucide-react';
 import { t, type Lang } from '../i18n';
-import { formatAudioFormat } from '../lib/hardware';
+import { formatAudioFormat, formatGainMode } from '../lib/hardware';
 import type { HardwareState, SceneProfile, UnifiedDevice } from '../types';
 import { Modal } from './Modal';
 import { ScrollArea } from './ScrollArea';
@@ -68,7 +68,7 @@ export function ProfileModal({
   }
   if (includeHardware && draftHw) {
     if (draftHw.gainMode) {
-      previewChips.push(draftHw.gainMode === 'High' ? t(lang, 'highGain') : t(lang, 'lowGain'));
+      previewChips.push(formatGainMode(draftHw.gainMode, lang));
     }
     if (draftHw.dacWorkMode) {
       previewChips.push(draftHw.dacWorkMode === 'ClassH' ? 'Class H' : 'Class AB');

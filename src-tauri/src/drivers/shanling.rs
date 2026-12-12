@@ -350,6 +350,8 @@ impl DacDriver for ShanlingDriver {
             has_mic_gain: false,
             has_led_switch: true,
             is_software_eq: false,
+            write_only: false,
+            instant_commit: true,
         })
     }
 
@@ -542,16 +544,9 @@ pub fn sys_check_sum(bytes: &[u8]) -> u8 {
 
 /// Builds a 41-byte Shanling binary parameter command frame (`P1UsbController.sendCommand`, §2.10).
 /// Checksum covers `buf[1..40]` (Report ID `0x03` is written to `buf[0]` after computing checksum).
+/// P1 / EH50 变体的参数帧（保持原签名，等价于 `build_param_frame_variant(.., P1)`）。
 pub fn build_param_frame(cmd: u8, value: u8) -> [u8; PARAM_FRAME_LEN] {
-    let mut buf = [0u8; PARAM_FRAME_LEN];
-    buf[1] = PACKET_HEAD0; // 0xAA
-    buf[2] = PACKET_HEAD1; // 0x55 (reversed vs text frame 55 AA)
-    buf[3] = PARAM_FRAME_TYPE; // 0x10
-    buf[4] = cmd;
-    buf[5] = value;
-    buf[40] = sys_check_sum(&buf[1..40]);
-    buf[0] = REPORT_ID_PARAM; // 0x03
-    buf
+    build_param_frame_variant(cmd, value, ParamVariant::P1)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -641,6 +636,113 @@ pub fn decode_shanling_filter(raw: u8, is_eh50: bool) -> DacFilter {
     } else {
         DacFilter::FastLL
     }
+}
+
+/// B 代（UA6 / EH3 / H0 / H7）的 7/8 字节二进制包 —— 与 C 代的 64 字节文本帧**完全无关**。
+///
+/// 来源：`EH3Manager.setInfoType`（写）与 `UA6Manager.getParameterInfo`（读），
+/// 两者都直接 `bulkTransfer` 到 OUT 端点，**没有校验和**（A 代的 `C7 A5` 才有）。
+///
+/// ```text
+/// 读: C7 A3 FF <infoType> 00 00 00                  (7 字节)
+/// 写: C7 A3 <cmd> <infoType> <value> 00 00 00 00    (8 字节)
+/// ```
+///
+/// `<cmd>` 由 `packed-switch(infoType)` 逐项给出：1..4、6..11 就是 infoType 本身，
+/// 唯独 **infoType 5 → cmd 11**。该字段的真实语义 `[未实机验证]`。
+// 下面这组编解码尚未接入 `probe()`（B 代能力集要实机测绘），因此在本 crate 内暂时没有调用点。
+#[allow(dead_code)]
+pub const BGEN_HEAD0: u8 = 0xC7;
+#[allow(dead_code)]
+pub const BGEN_HEAD1: u8 = 0xA3;
+#[allow(dead_code)]
+pub const BGEN_READ_MARKER: u8 = 0xFF;
+
+/// `packed-switch` 抽出的 infoType → cmd 映射（§1.7）。
+#[allow(dead_code)]
+pub fn bgen_write_cmd(info_type: u8) -> u8 {
+    match info_type {
+        5 => 11,
+        other => other,
+    }
+}
+
+#[allow(dead_code)]
+pub fn build_bgen_read(info_type: u8) -> [u8; 7] {
+    [BGEN_HEAD0, BGEN_HEAD1, BGEN_READ_MARKER, info_type, 0, 0, 0]
+}
+
+#[allow(dead_code)]
+pub fn build_bgen_write(info_type: u8, value: u8) -> [u8; 8] {
+    [
+        BGEN_HEAD0,
+        BGEN_HEAD1,
+        bgen_write_cmd(info_type),
+        info_type,
+        value,
+        0,
+        0,
+        0,
+    ]
+}
+
+/// 读回包：`sendCommandToDevice` 读 9 字节，原代码把 `reply[3]` 打进日志，
+/// 推测它就是 infoType 的当前值；其余字节语义 `[未实机验证]`。
+#[allow(dead_code)]
+pub fn parse_bgen_reply(reply: &[u8]) -> Option<u8> {
+    if reply.len() < 9 || reply[0] != BGEN_HEAD0 || reply[1] != BGEN_HEAD1 {
+        return None;
+    }
+    Some(reply[3])
+}
+
+/// 41 字节参数帧的两个变体。骨架与校验完全相同，只有两个常量不同：
+///
+/// | 变体 | `[0]` 报告 ID | `[6]` 标志 | 使用方 |
+/// |---|---|---|---|
+/// | `P1` | `0x03` | `0x00` | `P1UsbController` / EH50 |
+/// | `Legacy41` | `0x01` | `0x01` | `UA6Activity` / `Xi2Activity` / `Eh1Activity` / `Eh2Activity` / `UA1SecActivity` |
+///
+/// 来源：五类的 `sys_control_command` 反编译 —— 结构逐条相同
+/// （`allocate(41)` / `put(0)` / HEAD0 / HEAD1 / `put(16)` / cmd / value / flag /
+/// 33×0 / `sys_check_sum(buf,40)` / `put(0, report_id)`），差异仅在末两个常量。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(dead_code)] // Legacy41 待 UA6 / Xi2 / Eh1 / Eh2 接入后才会有调用点
+pub enum ParamVariant {
+    #[default]
+    P1,
+    Legacy41,
+}
+
+impl ParamVariant {
+    pub fn report_id(self) -> u8 {
+        match self {
+            ParamVariant::P1 => REPORT_ID_PARAM,
+            ParamVariant::Legacy41 => REPORT_ID_OUT,
+        }
+    }
+
+    pub fn flag(self) -> u8 {
+        match self {
+            ParamVariant::P1 => 0x00,
+            ParamVariant::Legacy41 => 0x01,
+        }
+    }
+}
+
+pub fn build_param_frame_variant(cmd: u8, value: u8, variant: ParamVariant) -> [u8; PARAM_FRAME_LEN] {
+    let mut f = [0u8; PARAM_FRAME_LEN];
+    f[1] = PACKET_HEAD0;
+    f[2] = PACKET_HEAD1;
+    f[3] = PARAM_FRAME_TYPE;
+    f[4] = cmd;
+    f[5] = value;
+    f[6] = variant.flag();
+    // 原代码顺序：先在 [0] 仍为 0 时算校验，之后才写入报告 ID ——
+    // 等价于校验只覆盖 [1..39]（报告 ID 不参与）。
+    f[PARAM_FRAME_LEN - 1] = sys_check_sum(&f[1..PARAM_FRAME_LEN - 1]);
+    f[0] = variant.report_id();
+    f
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1456,6 +1558,7 @@ mod tests {
         let drv = ShanlingDriver::new();
         let make_hid = |vid, pid, product: Option<&str>, usage_page, out_len| HidDeviceInfo {
             path: "hid://test".into(),
+            transport: crate::drivers::TransportKind::Hid,
             vid,
             pid,
             version: 0,
@@ -1463,6 +1566,7 @@ mod tests {
             product: product.map(String::from),
             serial: None,
             container_id: None,
+            bt_service_uuid: None,
             usage_page,
             usage: 1,
             input_report_len: out_len,
@@ -1558,6 +1662,59 @@ mod tests {
         assert_eq!(parsed.gain_mode, GainMode::Medium);
         assert_eq!(parsed.dac_filter, DacFilter::FastPC);
         assert_eq!(parsed.dac_balance, -5);
+    }
+
+    #[test]
+    fn param_frame_variants_differ_only_in_report_id_and_flag() {
+        let p1 = build_param_frame_variant(PARAM_CMD_GAIN, 2, ParamVariant::P1);
+        let legacy = build_param_frame_variant(PARAM_CMD_GAIN, 2, ParamVariant::Legacy41);
+        // 骨架完全一致
+        assert_eq!(p1[1..6], legacy[1..6]);
+        assert_eq!(p1[7..40], legacy[7..40]);
+        // 只差两个常量
+        assert_eq!(p1[0], 0x03);
+        assert_eq!(p1[6], 0x00);
+        assert_eq!(legacy[0], 0x01);
+        assert_eq!(legacy[6], 0x01);
+        // 校验覆盖 [1..39]，即报告 ID 不参与、但标志位 [6] 参与
+        assert_eq!(p1[40], sys_check_sum(&p1[1..40]));
+        assert_eq!(legacy[40], sys_check_sum(&legacy[1..40]));
+        assert_ne!(
+            p1[40], legacy[40],
+            "标志位 [6] 参与校验，因此两个变体的校验值必然不同"
+        );
+        // 旧签名等价于 P1 变体
+        assert_eq!(build_param_frame(PARAM_CMD_GAIN, 2), p1);
+    }
+
+    #[test]
+    fn bgen_packets_match_eh3_and_ua6_bytecode() {
+        // 读：UA6Manager.getParameterInfo 造 7 字节 C7 A3 FF <infoType> 00 00 00
+        assert_eq!(
+            build_bgen_read(6),
+            [0xC7, 0xA3, 0xFF, 0x06, 0x00, 0x00, 0x00]
+        );
+        // 写：EH3Manager.setInfoType 造 8 字节 C7 A3 <cmd> <infoType> <value> 0 0 0
+        assert_eq!(
+            build_bgen_write(3, 2),
+            [0xC7, 0xA3, 0x03, 0x03, 0x02, 0x00, 0x00, 0x00]
+        );
+        // 唯一不一致项：infoType 5 的 cmd 是 11（packed-switch case5）
+        assert_eq!(bgen_write_cmd(5), 11);
+        for it in [1u8, 2, 3, 4, 6, 7, 8, 9, 10, 11] {
+            assert_eq!(bgen_write_cmd(it), it, "infoType {it} 应原样作为 cmd");
+        }
+        assert_eq!(build_bgen_write(5, 1)[2], 11);
+
+        // 9 字节回包，值在 reply[3]；头和长度不符则丢弃
+        let mut reply = [0u8; 9];
+        reply[0] = 0xC7;
+        reply[1] = 0xA3;
+        reply[3] = 42;
+        assert_eq!(parse_bgen_reply(&reply), Some(42));
+        assert_eq!(parse_bgen_reply(&reply[..7]), None);
+        reply[1] = 0x00;
+        assert_eq!(parse_bgen_reply(&reply), None);
     }
 
     #[test]

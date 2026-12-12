@@ -231,6 +231,27 @@ export function SettingsPage({
     }
   };
 
+  const renderSwitchRow = (
+    titleKey: I18nKey,
+    descKey: I18nKey,
+    checked: boolean,
+    onChange: (checked: boolean) => void,
+  ) => (
+    <label className="setting-row is-clickable">
+      <div className="setting-text">
+        <div className="setting-title">{t(lang, titleKey)}</div>
+        <div className="setting-desc">{t(lang, descKey)}</div>
+      </div>
+      <input
+        type="checkbox"
+        role="switch"
+        className="af-switch"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+    </label>
+  );
+
   const searchableItems: SearchableSettingItem[] = [
     // Appearance
     {
@@ -291,21 +312,10 @@ export function SettingsPage({
       titleKey: 'showSysBadgeLabel',
       descKey: 'showSysBadgeDesc',
       keywords: 'system audio badge tag sidebar 系统音频 标签 侧边栏',
-      render: () => (
-        <label className="setting-row is-clickable">
-          <div className="setting-text">
-            <div className="setting-title">{t(lang, 'showSysBadgeLabel')}</div>
-            <div className="setting-desc">{t(lang, 'showSysBadgeDesc')}</div>
-          </div>
-          <input
-            type="checkbox"
-            role="switch"
-            className="af-switch"
-            checked={settings.showSystemAudioBadge}
-            onChange={(e) => onUpdateSettings({ showSystemAudioBadge: e.target.checked })}
-          />
-        </label>
-      ),
+      render: () =>
+        renderSwitchRow('showSysBadgeLabel', 'showSysBadgeDesc', settings.showSystemAudioBadge, (v) =>
+          onUpdateSettings({ showSystemAudioBadge: v }),
+        ),
     },
     {
       id: 'hide-non-hw',
@@ -314,21 +324,10 @@ export function SettingsPage({
       titleKey: 'hideNonHwLabel',
       descKey: 'hideNonHwDesc',
       keywords: 'hide filter hardware dac only sidebar 仅显示 隐藏 声卡 解码耳放',
-      render: () => (
-        <label className="setting-row is-clickable">
-          <div className="setting-text">
-            <div className="setting-title">{t(lang, 'hideNonHwLabel')}</div>
-            <div className="setting-desc">{t(lang, 'hideNonHwDesc')}</div>
-          </div>
-          <input
-            type="checkbox"
-            role="switch"
-            className="af-switch"
-            checked={settings.hideNonHardwareDevices}
-            onChange={(e) => onUpdateSettings({ hideNonHardwareDevices: e.target.checked })}
-          />
-        </label>
-      ),
+      render: () =>
+        renderSwitchRow('hideNonHwLabel', 'hideNonHwDesc', settings.hideNonHardwareDevices, (v) =>
+          onUpdateSettings({ hideNonHardwareDevices: v }),
+        ),
     },
     {
       id: 'remember-bounds',
@@ -337,21 +336,10 @@ export function SettingsPage({
       titleKey: 'rememberBoundsLabel',
       descKey: 'rememberBoundsDesc',
       keywords: 'window size position bounds memory 窗口 大小 位置 记住',
-      render: () => (
-        <label className="setting-row is-clickable">
-          <div className="setting-text">
-            <div className="setting-title">{t(lang, 'rememberBoundsLabel')}</div>
-            <div className="setting-desc">{t(lang, 'rememberBoundsDesc')}</div>
-          </div>
-          <input
-            type="checkbox"
-            role="switch"
-            className="af-switch"
-            checked={settings.rememberWindowBounds}
-            onChange={(e) => onUpdateSettings({ rememberWindowBounds: e.target.checked })}
-          />
-        </label>
-      ),
+      render: () =>
+        renderSwitchRow('rememberBoundsLabel', 'rememberBoundsDesc', settings.rememberWindowBounds, (v) =>
+          onUpdateSettings({ rememberWindowBounds: v }),
+        ),
     },
     {
       id: 'start-pin',
@@ -360,21 +348,10 @@ export function SettingsPage({
       titleKey: 'startPinLabel',
       descKey: 'startPinDesc',
       keywords: 'always on top pin window startup 置顶 窗口',
-      render: () => (
-        <label className="setting-row is-clickable">
-          <div className="setting-text">
-            <div className="setting-title">{t(lang, 'startPinLabel')}</div>
-            <div className="setting-desc">{t(lang, 'startPinDesc')}</div>
-          </div>
-          <input
-            type="checkbox"
-            role="switch"
-            className="af-switch"
-            checked={settings.startAlwaysOnTop}
-            onChange={(e) => onUpdateSettings({ startAlwaysOnTop: e.target.checked })}
-          />
-        </label>
-      ),
+      render: () =>
+        renderSwitchRow('startPinLabel', 'startPinDesc', settings.startAlwaysOnTop, (v) =>
+          onUpdateSettings({ startAlwaysOnTop: v }),
+        ),
     },
 
     // General & Tray
@@ -385,21 +362,10 @@ export function SettingsPage({
       titleKey: 'autostartLabel',
       descKey: 'autostartDesc',
       keywords: 'autostart startup boot windows login 开机 自启 启动',
-      render: () => (
-        <label className="setting-row is-clickable">
-          <div className="setting-text">
-            <div className="setting-title">{t(lang, 'autostartLabel')}</div>
-            <div className="setting-desc">{t(lang, 'autostartDesc')}</div>
-          </div>
-          <input
-            type="checkbox"
-            role="switch"
-            className="af-switch"
-            checked={settings.autostart}
-            onChange={(e) => onUpdateSettings({ autostart: e.target.checked })}
-          />
-        </label>
-      ),
+      render: () =>
+        renderSwitchRow('autostartLabel', 'autostartDesc', settings.autostart, (v) =>
+          onUpdateSettings({ autostart: v }),
+        ),
     },
     {
       id: 'start-to-tray',
@@ -408,21 +374,10 @@ export function SettingsPage({
       titleKey: 'startToTrayLabel',
       descKey: 'startToTrayDesc',
       keywords: 'silent minimized tray launch 静默 最小化 托盘 启动',
-      render: () => (
-        <label className="setting-row is-clickable">
-          <div className="setting-text">
-            <div className="setting-title">{t(lang, 'startToTrayLabel')}</div>
-            <div className="setting-desc">{t(lang, 'startToTrayDesc')}</div>
-          </div>
-          <input
-            type="checkbox"
-            role="switch"
-            className="af-switch"
-            checked={settings.startToTray}
-            onChange={(e) => onUpdateSettings({ startToTray: e.target.checked })}
-          />
-        </label>
-      ),
+      render: () =>
+        renderSwitchRow('startToTrayLabel', 'startToTrayDesc', settings.startToTray, (v) =>
+          onUpdateSettings({ startToTray: v }),
+        ),
     },
     {
       id: 'close-action',
@@ -456,21 +411,10 @@ export function SettingsPage({
       titleKey: 'trayProfilesLabel',
       descKey: 'trayProfilesDesc',
       keywords: 'tray menu profiles 托盘 菜单 预设',
-      render: () => (
-        <label className="setting-row is-clickable">
-          <div className="setting-text">
-            <div className="setting-title">{t(lang, 'trayProfilesLabel')}</div>
-            <div className="setting-desc">{t(lang, 'trayProfilesDesc')}</div>
-          </div>
-          <input
-            type="checkbox"
-            role="switch"
-            className="af-switch"
-            checked={settings.trayShowProfiles}
-            onChange={(e) => onUpdateSettings({ trayShowProfiles: e.target.checked })}
-          />
-        </label>
-      ),
+      render: () =>
+        renderSwitchRow('trayProfilesLabel', 'trayProfilesDesc', settings.trayShowProfiles, (v) =>
+          onUpdateSettings({ trayShowProfiles: v }),
+        ),
     },
     {
       id: 'tray-gain',
@@ -479,21 +423,10 @@ export function SettingsPage({
       titleKey: 'trayGainLabel',
       descKey: 'trayGainDesc',
       keywords: 'tray menu gain high low 托盘 菜单 增益 推力',
-      render: () => (
-        <label className="setting-row is-clickable">
-          <div className="setting-text">
-            <div className="setting-title">{t(lang, 'trayGainLabel')}</div>
-            <div className="setting-desc">{t(lang, 'trayGainDesc')}</div>
-          </div>
-          <input
-            type="checkbox"
-            role="switch"
-            className="af-switch"
-            checked={settings.trayShowGain}
-            onChange={(e) => onUpdateSettings({ trayShowGain: e.target.checked })}
-          />
-        </label>
-      ),
+      render: () =>
+        renderSwitchRow('trayGainLabel', 'trayGainDesc', settings.trayShowGain, (v) =>
+          onUpdateSettings({ trayShowGain: v }),
+        ),
     },
     {
       id: 'tray-led',
@@ -502,21 +435,10 @@ export function SettingsPage({
       titleKey: 'trayLedLabel',
       descKey: 'trayLedDesc',
       keywords: 'tray menu led indicator light 托盘 菜单 指示灯 灯光',
-      render: () => (
-        <label className="setting-row is-clickable">
-          <div className="setting-text">
-            <div className="setting-title">{t(lang, 'trayLedLabel')}</div>
-            <div className="setting-desc">{t(lang, 'trayLedDesc')}</div>
-          </div>
-          <input
-            type="checkbox"
-            role="switch"
-            className="af-switch"
-            checked={settings.trayShowLed}
-            onChange={(e) => onUpdateSettings({ trayShowLed: e.target.checked })}
-          />
-        </label>
-      ),
+      render: () =>
+        renderSwitchRow('trayLedLabel', 'trayLedDesc', settings.trayShowLed, (v) =>
+          onUpdateSettings({ trayShowLed: v }),
+        ),
     },
     {
       id: 'tray-formats',
@@ -525,21 +447,10 @@ export function SettingsPage({
       titleKey: 'trayFormatsLabel',
       descKey: 'trayFormatsDesc',
       keywords: 'tray menu sample rate bit depth pcm 托盘 菜单 采样率 位深',
-      render: () => (
-        <label className="setting-row is-clickable">
-          <div className="setting-text">
-            <div className="setting-title">{t(lang, 'trayFormatsLabel')}</div>
-            <div className="setting-desc">{t(lang, 'trayFormatsDesc')}</div>
-          </div>
-          <input
-            type="checkbox"
-            role="switch"
-            className="af-switch"
-            checked={settings.trayShowFormats}
-            onChange={(e) => onUpdateSettings({ trayShowFormats: e.target.checked })}
-          />
-        </label>
-      ),
+      render: () =>
+        renderSwitchRow('trayFormatsLabel', 'trayFormatsDesc', settings.trayShowFormats, (v) =>
+          onUpdateSettings({ trayShowFormats: v }),
+        ),
     },
 
     // Audio & Hardware
@@ -550,21 +461,10 @@ export function SettingsPage({
       titleKey: 'autoApplyLabel',
       descKey: 'autoApplyDesc',
       keywords: 'plug hotplug auto apply profile preset 插入 自动 应用 预设',
-      render: () => (
-        <label className="setting-row is-clickable">
-          <div className="setting-text">
-            <div className="setting-title">{t(lang, 'autoApplyLabel')}</div>
-            <div className="setting-desc">{t(lang, 'autoApplyDesc')}</div>
-          </div>
-          <input
-            type="checkbox"
-            role="switch"
-            className="af-switch"
-            checked={settings.autoApplyOnConnect}
-            onChange={(e) => onUpdateSettings({ autoApplyOnConnect: e.target.checked })}
-          />
-        </label>
-      ),
+      render: () =>
+        renderSwitchRow('autoApplyLabel', 'autoApplyDesc', settings.autoApplyOnConnect, (v) =>
+          onUpdateSettings({ autoApplyOnConnect: v }),
+        ),
     },
     {
       id: 'auto-default-dac',
@@ -573,21 +473,13 @@ export function SettingsPage({
       titleKey: 'autoDefaultDacLabel',
       descKey: 'autoDefaultDacDesc',
       keywords: 'plug default output device dac switch 自动 切换 输出设备 小尾巴',
-      render: () => (
-        <label className="setting-row is-clickable">
-          <div className="setting-text">
-            <div className="setting-title">{t(lang, 'autoDefaultDacLabel')}</div>
-            <div className="setting-desc">{t(lang, 'autoDefaultDacDesc')}</div>
-          </div>
-          <input
-            type="checkbox"
-            role="switch"
-            className="af-switch"
-            checked={settings.autoSwitchDefaultOnDacConnect}
-            onChange={(e) => onUpdateSettings({ autoSwitchDefaultOnDacConnect: e.target.checked })}
-          />
-        </label>
-      ),
+      render: () =>
+        renderSwitchRow(
+          'autoDefaultDacLabel',
+          'autoDefaultDacDesc',
+          settings.autoSwitchDefaultOnDacConnect,
+          (v) => onUpdateSettings({ autoSwitchDefaultOnDacConnect: v }),
+        ),
     },
     {
       id: 'auto-preamp',
@@ -596,21 +488,10 @@ export function SettingsPage({
       titleKey: 'autoPreampDefLabel',
       descKey: 'autoPreampDefDesc',
       keywords: 'preamp clipping eq auto 前级 防削波 均衡器',
-      render: () => (
-        <label className="setting-row is-clickable">
-          <div className="setting-text">
-            <div className="setting-title">{t(lang, 'autoPreampDefLabel')}</div>
-            <div className="setting-desc">{t(lang, 'autoPreampDefDesc')}</div>
-          </div>
-          <input
-            type="checkbox"
-            role="switch"
-            className="af-switch"
-            checked={settings.autoPreampDefault}
-            onChange={(e) => onUpdateSettings({ autoPreampDefault: e.target.checked })}
-          />
-        </label>
-      ),
+      render: () =>
+        renderSwitchRow('autoPreampDefLabel', 'autoPreampDefDesc', settings.autoPreampDefault, (v) =>
+          onUpdateSettings({ autoPreampDefault: v }),
+        ),
     },
     {
       id: 'peq-live-preview',
@@ -619,21 +500,13 @@ export function SettingsPage({
       titleKey: 'peqLivePreviewLabel',
       descKey: 'peqLivePreviewDesc',
       keywords: 'peq eq ram live preview drag 实时 预览 拖动 均衡器',
-      render: () => (
-        <label className="setting-row is-clickable">
-          <div className="setting-text">
-            <div className="setting-title">{t(lang, 'peqLivePreviewLabel')}</div>
-            <div className="setting-desc">{t(lang, 'peqLivePreviewDesc')}</div>
-          </div>
-          <input
-            type="checkbox"
-            role="switch"
-            className="af-switch"
-            checked={settings.peqLiveRamPreview}
-            onChange={(e) => onUpdateSettings({ peqLiveRamPreview: e.target.checked })}
-          />
-        </label>
-      ),
+      render: () =>
+        renderSwitchRow(
+          'peqLivePreviewLabel',
+          'peqLivePreviewDesc',
+          settings.peqLiveRamPreview,
+          (v) => onUpdateSettings({ peqLiveRamPreview: v }),
+        ),
     },
     {
       id: 'safe-volume',
@@ -900,21 +773,10 @@ export function SettingsPage({
       titleKey: 'aboutAutoCheckLabel',
       descKey: 'aboutAutoCheckDesc',
       keywords: 'update auto check version github 自动 检查 更新 版本',
-      render: () => (
-        <label className="setting-row is-clickable">
-          <div className="setting-text">
-            <div className="setting-title">{t(lang, 'aboutAutoCheckLabel')}</div>
-            <div className="setting-desc">{t(lang, 'aboutAutoCheckDesc')}</div>
-          </div>
-          <input
-            type="checkbox"
-            role="switch"
-            className="af-switch"
-            checked={settings.autoCheckUpdates}
-            onChange={(e) => onUpdateSettings({ autoCheckUpdates: e.target.checked })}
-          />
-        </label>
-      ),
+      render: () =>
+        renderSwitchRow('aboutAutoCheckLabel', 'aboutAutoCheckDesc', settings.autoCheckUpdates, (v) =>
+          onUpdateSettings({ autoCheckUpdates: v }),
+        ),
     },
     {
       id: 'update-channel',
@@ -1279,7 +1141,7 @@ export function SettingsPage({
                 )}
 
                 {activeSection === 'about' && (() => {
-                  const versionText = diagnostics?.appVersion ?? '0.1.0';
+                  const versionText = diagnostics?.appVersion ?? '0.3.0';
                   const isDownloadingUpdate =
                     updateProgress !== null &&
                     (updateProgress.stage === 'downloading' || updateProgress.stage === 'launching');

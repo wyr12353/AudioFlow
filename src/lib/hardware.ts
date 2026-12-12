@@ -1,5 +1,9 @@
 import { t, type Lang } from '../i18n';
-import type { AudioFormat, HardwareState, SceneProfile } from '../types';
+import type { AudioFormat, GainMode, HardwareState, SceneProfile } from '../types';
+
+export function formatGainMode(mode: GainMode, lang: Lang): string {
+  return mode === 'High' ? t(lang, 'highGain') : mode === 'Medium' ? t(lang, 'mediumGain') : t(lang, 'lowGain');
+}
 
 export function formatAudioFormat(f: AudioFormat, sep = ' · '): string {
   const khz = f.sampleRate % 1000 === 0 ? String(f.sampleRate / 1000) : (f.sampleRate / 1000).toFixed(1);
@@ -53,12 +57,12 @@ export function deviceMatchesProfile(profile: SceneProfile, deviceKey: string | 
   return !profile.deviceKey || !deviceKey || profile.deviceKey === deviceKey;
 }
 
-export function formatProfileTooltip(p: SceneProfile, lang: Lang): string {
-  const parts: string[] = [p.name];
-  if (p.audioFormat) parts.push(formatAudioFormat(p.audioFormat, ' / '));
+export function formatProfileSummaryParts(p: SceneProfile, lang: Lang): string[] {
+  const parts: string[] = [];
+  if (p.audioFormat) parts.push(formatAudioFormat(p.audioFormat, ' · '));
   if (p.hardware) {
     if (p.hardware.gainMode) {
-      parts.push(p.hardware.gainMode === 'High' ? t(lang, 'highGain') : t(lang, 'lowGain'));
+      parts.push(formatGainMode(p.hardware.gainMode, lang));
     }
     if (p.hardware.dacWorkMode) {
       parts.push(p.hardware.dacWorkMode === 'ClassH' ? 'Class H' : 'Class AB');
@@ -69,6 +73,11 @@ export function formatProfileTooltip(p: SceneProfile, lang: Lang): string {
     }
     parts.push(p.hardware.peqEnabled ? 'PEQ ON' : 'PEQ OFF');
   }
+  return parts;
+}
+
+export function formatProfileTooltip(p: SceneProfile, lang: Lang): string {
+  const parts = [p.name, ...formatProfileSummaryParts(p, lang)];
   if (p.autoApplyOnConnect) parts.push(t(lang, 'bindAutoApply'));
   return parts.join(' · ');
 }

@@ -51,6 +51,7 @@ pub struct AppState {
     pub soft_eq_cancel: AtomicBool,
     pub latest_update: Mutex<Option<UpdateCheckResult>>,
     pub app_updating: AtomicBool,
+    pub autoeq_index: Mutex<Vec<crate::autoeq_online::AutoEqIndexEntry>>,
     pub start_minimized: bool,
     pub single_instance_active: bool,
     pub shown_once: AtomicBool,
@@ -73,6 +74,7 @@ impl AppState {
             soft_eq_cancel: AtomicBool::new(false),
             latest_update: Mutex::new(None),
             app_updating: AtomicBool::new(false),
+            autoeq_index: Mutex::new(crate::autoeq_online::load_cached_index().entries),
             start_minimized,
             single_instance_active,
             shown_once: AtomicBool::new(false),
@@ -84,21 +86,22 @@ impl AppState {
     /// so background Windows audio notifications never clobber an active RAM PEQ preview.
     pub fn refresh_devices_internal(&self, reprobe_hid: bool) -> Result<Vec<UnifiedDevice>, String> {
         let endpoints = audio_win::enumerate_render_endpoints()?;
-        let hids = crate::drivers::enumerate_hid_devices();
+        let hids = crate::drivers::enumerate_all_control_devices();
 
-        let prev_hw_by_path: HashMap<String, HardwareState> = if reprobe_hid {
-            HashMap::new()
-        } else {
-            lock_unpoison(&self.devices)
-                .iter()
-                .filter_map(|d| {
-                    Some((
-                        d.hid_path.as_ref()?.to_ascii_lowercase(),
-                        d.hardware.clone()?,
-                    ))
-                })
-                .collect()
-        };
+        let prev_hw_by_path: HashMap<String, HardwareState> = lock_unpoison(&self.devices)
+            .iter()
+            .filter_map(|d| {
+                let keep = !reprobe_hid
+                    || d.capabilities.as_ref().map(|c| c.write_only).unwrap_or(false);
+                if !keep {
+                    return None;
+                }
+                Some((
+                    d.hid_path.as_ref()?.to_ascii_lowercase(),
+                    d.hardware.clone()?,
+                ))
+            })
+            .collect();
 
         let matched_hids: Vec<_> = hids
             .into_iter()
@@ -124,15 +127,30 @@ impl AppState {
                             && h.container_id.as_deref() == Some(cid)
                     })
                 })
-                // 2. Fallback: product name match if container ID is unavailable
+                // 2. Fallback: product name match if container ID is unavailable (MIDI / Serial / Bluetooth SPP)
                 .or_else(|| {
+                    let ep_norm = clean_endpoint_name(&ep.name).to_ascii_lowercase();
                     let ep_lower = ep.name.to_ascii_lowercase();
                     matched_hids.iter().position(|(h, _, _)| {
-                        !used_hid_paths.contains(&h.path)
-                            && h.product
-                                .as_deref()
-                                .map(|p| !p.is_empty() && ep_lower.contains(&p.to_ascii_lowercase()))
-                                .unwrap_or(false)
+                        if used_hid_paths.contains(&h.path) {
+                            return false;
+                        }
+                        let Some(prod) = h.product.as_deref() else {
+                            return false;
+                        };
+                        let p_lower = prod.trim().to_ascii_lowercase();
+                        if p_lower.len() < 3 {
+                            return false;
+                        }
+                        // Strip trailing serial/instance parens like "ADI-2 DAC (52401234)" -> "adi-2 dac"
+                        let p_base = p_lower
+                            .split('(')
+                            .next()
+                            .unwrap_or(&p_lower)
+                            .trim();
+                        ep_lower.contains(&p_lower)
+                            || (!p_base.is_empty() && p_base.len() >= 4 && ep_lower.contains(p_base))
+                            || (!ep_norm.is_empty() && p_lower.contains(&ep_norm))
                     })
                 });
 
@@ -188,10 +206,18 @@ impl AppState {
                 _ => ep.id.clone(),
             };
 
+            let display_name = simplify_device_name(
+                &ep.name,
+                vid,
+                pid,
+                manufacturer.as_deref(),
+                product.as_deref(),
+            );
+
             unified.push(UnifiedDevice {
                 device_key,
                 endpoint_id: ep.id,
-                name: ep.name,
+                name: display_name,
                 is_default: ep.is_default,
                 volume: ep.volume,
                 muted: ep.muted,
@@ -262,11 +288,12 @@ impl AppState {
         bands: &[PeqBand],
     ) -> Result<(), String> {
         let (device_name, guid, cur_enabled) = self.endpoint_name_and_guid(endpoint_id)?;
-        // Hold the store lock across the file write: `commit_soft_eq` writes under the same
-        // lock, so releasing early let a concurrent commit interleave and leave audioflow.txt
-        // out of sync with soft_eq.json.
-        let mut store = lock_unpoison(&self.soft_eq_store);
-        store.insert(
+        // Hold the committed store lock across the file write so concurrent commits serialize,
+        // without mutating `self.soft_eq_store` — uncommitted live previews must not leak into
+        // `refresh_devices_internal` or `set_soft_eq_enabled` before an explicit save.
+        let store = lock_unpoison(&self.soft_eq_store);
+        let mut preview_store = store.clone();
+        preview_store.insert(
             guid.clone(),
             soft_eq::SoftEqEntry {
                 device_name,
@@ -276,7 +303,7 @@ impl AppState {
                 bands: soft_eq::normalize_bands(bands),
             },
         );
-        soft_eq::write_apo_files(&store, false)
+        soft_eq::write_apo_files(&preview_store, false)
     }
 
     pub fn commit_soft_eq(
@@ -543,17 +570,26 @@ impl AppState {
                 let _g = lock_unpoison(&lock);
                 let patch = HardwareControlsPatch::from(&hw);
                 self.apply_patch_locked(&target_endpoint_id, &resolved, &patch)?;
-                resolved.driver.apply_peq_ram(
-                    &resolved.hid_path,
-                    resolved.peq_slot,
-                    hw.global_gain_db,
-                    &hw.bands,
-                )?;
-                resolved.driver.commit_peq_flash(
-                    &resolved.hid_path,
-                    resolved.peq_slot,
-                    hw.peq_enabled,
-                )?;
+                if resolved.caps.peq_bands > 0 {
+                    resolved.driver.apply_peq_ram(
+                        &resolved.hid_path,
+                        resolved.peq_slot,
+                        hw.global_gain_db,
+                        &hw.bands,
+                    )?;
+                    resolved.driver.commit_peq_flash(
+                        &resolved.hid_path,
+                        resolved.peq_slot,
+                        hw.peq_enabled,
+                    )?;
+                    self.mutate_device(&target_endpoint_id, |d| {
+                        if let Some(cur) = d.hardware.as_mut() {
+                            cur.peq_enabled = hw.peq_enabled;
+                            cur.global_gain_db = hw.global_gain_db;
+                            cur.bands = hw.bands;
+                        }
+                    });
+                }
             }
         }
 
@@ -562,5 +598,268 @@ impl AppState {
             .into_iter()
             .find(|d| d.endpoint_id == target_endpoint_id)
             .ok_or_else(|| "Device disconnected during profile apply".to_string())
+    }
+}
+
+/// Known USB VID:PID -> clean canonical "Brand Model" names for hardware DACs/dongles whose
+/// Windows audio endpoint strings omit the brand or wrap in `耳机 (...)` / `Speakers (...)`.
+fn canonical_hardware_name(vid: u16, pid: u16) -> Option<&'static str> {
+    match (vid, pid) {
+        // EPZ
+        (0x3302, 0x43E6) => Some("EPZ TP35 Pro"),
+        (0x3302, 0x4316) => Some("EPZ TP16"),
+        (0x3302, 0x4383) => Some("EPZ TP55"),
+        (0x3302, 0x4325) => Some("EPZ TP65"),
+        (0x3302, 0x13D4) => Some("EPZ TP13"),
+        // Tanchjim
+        (0x3302, 0x4367) => Some("Tanchjim SPACE PRO"),
+        (0x3302, 0x4381) => Some("Tanchjim SPACE II"),
+        (0x3302, 0x434A) => Some("Tanchjim LUNA II"),
+        // CrinEar
+        (0x3302, 0x43CC) => Some("CrinEar Protocol Max"),
+        (0x3302, 0xC20F) => Some("CrinEar Protocol Micro"),
+        // NICEHCK
+        (0x3302, 0x39C3) => Some("NICEHCK Octave"),
+        (0x3302, 0x4322) => Some("NICEHCK PureAural"),
+        (0x3302, 0x3347) => Some("NICEHCK NK1 Max"),
+        // ddHiFi
+        (0x3302, 0x43DB) => Some("ddHiFi TC44Grip"),
+        (0x3302, 0x4357) => Some("ddHiFi Memory"),
+        (0x3302, 0x3DCA) => Some("ddHiFi GS35"),
+        // TRN / DUNU / AFUL / Truthear / JCally / Moondrop
+        (0x3302, 0x43E8) => Some("TRN Black Pearl"),
+        (0x3302, 0x4382) => Some("DUNU DTC 500 X"),
+        (0x3302, 0x435D) => Some("AFUL SnowyNight Pro"),
+        (0x3302, 0x44D1) | (0x3302, 0x44D3) => Some("Truthear 4493S-2"),
+        (0x3302, 0x43C1) => Some("JCally JM20 Pro"),
+        (0x3302, 0x12DB) => Some("Moondrop Quark 2"),
+        // Shanling C-Gen
+        (0x20B1, 0x301F) => Some("Shanling EH50"),
+        (0x2E3C, 0x5745) | (0x2E3C, 0x5746) => Some("Shanling P1"),
+        // Topping & JDS Labs (shared VID 0x152A)
+        (0x152A, 0x8750) => Some("Topping DX1 II"),
+        (0x152A, 0x88FA) => Some("JDS Labs Element IV"),
+        // iBasso Family A (PEQ) & Family B/C (HW only)
+        (0x0661, 0x0881) | (0x0661, 0x0882) => Some("iBasso Macchiato"),
+        (0x0661, 0x0883) | (0x0661, 0x0884) => Some("iBasso DC04 Ultra"),
+        (0x2FC6, 0xF0B9) => Some("iBasso Nunchaku"),
+        (0x2FC6, 0x6011) => Some("iBasso DC-Tonfa R2R"),
+        (0x2FC6, 0xF0B7) => Some("iBasso DC07 Pro"),
+        (0x2FC6, 0xF0B5) => Some("iBasso DC-Elite"),
+        (0x262A, 0x1A0B) => Some("iBasso Macaron"),
+        (0x262A, 0x187F) => Some("iBasso DC04 Pro"),
+        // Audeze / AKG (Airoha RACE HID)
+        (0x3329, 0x4B18) | (0x3329, 0x4B19) => Some("Audeze Maxwell"),
+        (0x0ECB, 0x20D9) => Some("AKG N9 Hybrid"),
+        // HiBy FC series
+        (0x32BB, 0x0004) => Some("HiBy FC3"),
+        (0x32BB, 0x0005) => Some("HiBy FC4"),
+        (0x32BB, 0x0008) => Some("HiBy FC5"),
+        (0x32BB, 0x000A) => Some("HiBy FC6"),
+        // RME ADI-2 (USB-MIDI)
+        (0x2A39, 0x0071) => Some("RME ADI-2 DAC"),
+        (0x2A39, 0x0072) => Some("RME ADI-2 Pro"),
+        (0x2A39, 0x0073) => Some("RME ADI-2/4 Pro SE"),
+        _ => None,
+    }
+}
+
+fn is_generic_usb_token(s: &str) -> bool {
+    let lc = s.trim().to_ascii_lowercase();
+    lc.is_empty()
+        || matches!(
+            lc.as_str(),
+            "generic"
+                | "ttgk"
+                | "walkplay"
+                | "walkplay audio"
+                | "comtrue"
+                | "xmos"
+                | "c-media"
+                | "realtek"
+                | "microsoft"
+                | "standard"
+                | "usb"
+                | "usb audio"
+                | "hifi audio"
+                | "audio"
+                | "headphones"
+                | "speakers"
+                | "headset"
+        )
+}
+
+fn is_windows_role_prefix(prefix: &str) -> bool {
+    let lc = prefix.trim().to_ascii_lowercase();
+    matches!(
+        lc.as_str(),
+        "耳机"
+            | "扬声器"
+            | "头戴式耳机"
+            | "耳机麦克风"
+            | "数字音频"
+            | "数字音频 (s/pdif)"
+            | "数字输出"
+            | "线路输出"
+            | "headphones"
+            | "headphone"
+            | "speakers"
+            | "speaker"
+            | "headset"
+            | "headset earphone"
+            | "earphone"
+            | "digital audio"
+            | "digital audio (s/pdif)"
+            | "digital output"
+            | "spdif interface"
+            | "line out"
+    )
+}
+
+fn polish_audio_label(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    // Strip Windows USB re-enumeration duplicate numbering such as "2- " or "3- "
+    if let Some((num_part, rest)) = s.split_once("- ") {
+        if !num_part.is_empty() && num_part.len() <= 2 && num_part.chars().all(|c| c.is_ascii_digit()) {
+            s = rest.trim().to_string();
+        }
+    }
+    // Strip trademark clutter
+    for token in ["(R)", "(TM)", "®", "™"] {
+        s = s.replace(token, "");
+    }
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Strips Windows endpoint role wrappers such as `耳机 (TP35Pro)` -> `TP35Pro` or
+/// `扬声器 (Misiom-Aries Pro)` / `扬声器 Misiom-Aries Pro` -> `Misiom-Aries Pro`.
+pub fn clean_endpoint_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "Audio Output".to_string();
+    }
+
+    // Case 1: "<Role> (<Device>)" or "<Role>（<Device>）"
+    let extracted = if let Some((open, close)) = [('(', ')'), ('（', '）')]
+        .into_iter()
+        .find(|&(o, c)| trimmed.ends_with(c) && trimmed.contains(o))
+    {
+        // Walk from the right to find the matching opening paren of the trailing group
+        let mut depth = 0i32;
+        let mut split_at = None;
+        for (idx, ch) in trimmed.char_indices().rev() {
+            if ch == close {
+                depth += 1;
+            } else if ch == open {
+                depth -= 1;
+                if depth == 0 {
+                    split_at = Some(idx);
+                    break;
+                }
+            }
+        }
+        split_at.and_then(|idx| {
+            let prefix = trimmed[..idx].trim();
+            let inner = trimmed[idx + open.len_utf8()..trimmed.len() - close.len_utf8()].trim();
+            if is_windows_role_prefix(prefix) && !inner.is_empty() {
+                Some(inner)
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+
+    if let Some(inner) = extracted {
+        let polished = polish_audio_label(inner);
+        if !polished.is_empty() {
+            return polished;
+        }
+    }
+
+    // Case 2: "<Role> <Device>" without parentheses (e.g. "扬声器 Misiom-Aries Pro")
+    if let Some((first, rest)) = trimmed.split_once(' ') {
+        if is_windows_role_prefix(first) && !rest.trim().is_empty() {
+            let polished = polish_audio_label(rest);
+            if !polished.is_empty() {
+                return polished;
+            }
+        }
+    }
+
+    let polished = polish_audio_label(trimmed);
+    if polished.is_empty() {
+        trimmed.to_string()
+    } else {
+        polished
+    }
+}
+
+pub fn simplify_device_name(
+    raw_endpoint: &str,
+    vid: Option<u16>,
+    pid: Option<u16>,
+    manufacturer: Option<&str>,
+    product: Option<&str>,
+) -> String {
+    if let (Some(v), Some(p)) = (vid, pid) {
+        if let Some(known) = canonical_hardware_name(v, p) {
+            return known.to_string();
+        }
+    }
+
+    if let Some(prod_raw) = product {
+        let prod = polish_audio_label(prod_raw);
+        if !is_generic_usb_token(&prod) {
+            if let Some(mfg_raw) = manufacturer {
+                let mfg = polish_audio_label(mfg_raw);
+                if !is_generic_usb_token(&mfg)
+                    && !prod.to_ascii_lowercase().contains(&mfg.to_ascii_lowercase())
+                {
+                    return format!("{mfg} {prod}");
+                }
+            }
+            return prod;
+        }
+    }
+
+    clean_endpoint_name(raw_endpoint)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simplifies_known_dacs_and_windows_endpoints() {
+        assert_eq!(
+            simplify_device_name("耳机 (TP35Pro)", Some(0x3302), Some(0x43E6), Some("TTGK"), Some("TP35 Pro")),
+            "EPZ TP35 Pro"
+        );
+        assert_eq!(
+            simplify_device_name("扬声器 (Misiom-Aries Pro)", None, None, None, None),
+            "Misiom-Aries Pro"
+        );
+        assert_eq!(
+            simplify_device_name("扬声器 Misiom-Aries Pro", None, None, None, None),
+            "Misiom-Aries Pro"
+        );
+        assert_eq!(
+            simplify_device_name("耳机（TP35Pro）", None, None, None, None),
+            "TP35Pro"
+        );
+        assert_eq!(
+            simplify_device_name("Speakers (2- Realtek(R) Audio)", None, None, None, None),
+            "Realtek Audio"
+        );
+        assert_eq!(
+            simplify_device_name("Headphones (FIIO KA17)", Some(0x2972), Some(0x0081), Some("FIIO"), Some("FIIO KA17")),
+            "FIIO KA17"
+        );
+        assert_eq!(
+            simplify_device_name("耳机 (Unknown DAC)", Some(0x1234), Some(0x5678), Some("Fosi Audio"), Some("DS3")),
+            "Fosi Audio DS3"
+        );
     }
 }

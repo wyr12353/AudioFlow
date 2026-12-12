@@ -1,3 +1,4 @@
+use std::sync::atomic::Ordering;
 use tauri::menu::{Menu, MenuBuilder, MenuItem, PredefinedMenuItem, SubmenuBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager};
@@ -44,6 +45,9 @@ pub fn rebuild_tray_menu(app: &AppHandle) {
 }
 
 pub fn show_main_window(app: &AppHandle) {
+    app.state::<AppState>()
+        .shown_once
+        .store(true, Ordering::SeqCst);
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
         let _ = win.unminimize();

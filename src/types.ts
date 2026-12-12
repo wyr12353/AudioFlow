@@ -40,6 +40,8 @@ export interface DriverCapabilities {
   hasMicGain: boolean;
   hasLedSwitch: boolean;
   isSoftwareEq: boolean;
+  writeOnly?: boolean;
+  instantCommit?: boolean;
 }
 
 export interface SoftEqEngineStatus {
@@ -195,6 +197,40 @@ export interface AppDiagnostics {
   singleInstanceActive: boolean;
   supportedDrivers: DriverBrandInfo[];
   devices: UnifiedDevice[];
+}
+
+export interface AutoEqIndexEntry {
+  name: string;
+  relPath: string;
+  source: string;
+  formFactor: string;
+}
+
+export interface AutoEqSyncResult {
+  count: number;
+  updated: boolean;
+  fromCache: boolean;
+  updatedAt: number;
+}
+
+export interface CurveOverlayData {
+  measuredLabel: string | null;
+  targetLabel: string;
+  measuredDb: number[] | null;
+  targetDb: number[];
+}
+
+export interface EqFitResult {
+  bands: PeqBand[];
+  recommendedPreampDb: number;
+  rmseBeforeDb: number;
+  rmseAfterDb: number;
+  overlay: CurveOverlayData;
+}
+
+export interface PeqSlotSnapshot {
+  bands: PeqBand[];
+  globalGainDb: number;
 }
 
 export interface AutoEqImportResult {

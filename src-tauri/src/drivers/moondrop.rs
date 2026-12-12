@@ -204,6 +204,8 @@ impl DacDriver for MoondropDriver {
                 has_mic_gain: false,
                 has_led_switch: true,
                 is_software_eq: false,
+                write_only: true,
+                instant_commit: false,
             }),
             MoondropVariant::Conexant => Some(DriverCapabilities {
                 driver_id: self.id().to_string(),
@@ -227,6 +229,8 @@ impl DacDriver for MoondropDriver {
                 has_mic_gain: false,
                 has_led_switch: false,
                 is_software_eq: false,
+                write_only: true,
+                instant_commit: false,
             }),
         }
     }
@@ -393,7 +397,7 @@ impl DacDriver for MoondropDriver {
                         ch.send_output_payload(MD_REPORT_ID, &apply, 600)?;
                         thread::sleep(Duration::from_millis(12));
                     }
-                    if !device_handles_pregain && global_gain_db.abs() > 0.01 {
+                    if !device_handles_pregain {
                         let raw = (global_gain_db.clamp(-12.0, 12.0) * 256.0).round() as i16;
                         let [lo, hi] = raw.to_le_bytes();
                         ch.send_output_payload(

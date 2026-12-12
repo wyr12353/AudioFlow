@@ -13,7 +13,7 @@ interface BiquadCoeffs {
 }
 
 function calcCoeffs(freq: number, gainDb: number, q: number, type: FilterType): BiquadCoeffs {
-  if (freq <= 0 || q <= 0) {
+  if (!(freq > 0 && q > 0)) {
     return { b0: 1, b1: 0, b2: 0, a1: 0, a2: 0 };
   }
   const A = Math.pow(10, gainDb / 40);
@@ -147,4 +147,75 @@ export function normXToFreq(x: number): number {
   const t = Math.min(1, Math.max(0, x));
   const f = Math.pow(10, Math.log10(MIN_FREQ) + t * (Math.log10(MAX_FREQ) - Math.log10(MIN_FREQ)));
   return Math.round(f);
+}
+
+/**
+ * IEC 61672 A-weighting power weight at frequency `f` (Hz) for perceptual loudness matching.
+ * Weights the human hearing midband (300 Hz–6 kHz) highest so A/B switches match perceived loudness
+ * rather than simple peak headroom.
+ */
+function aWeightLinear(f: number): number {
+  const f2 = f * f;
+  const num = 12194 * 12194 * f2 * f2;
+  const den =
+    (f2 + 20.6 * 20.6) *
+    Math.sqrt((f2 + 107.7 * 107.7) * (f2 + 737.9 * 737.9)) *
+    (f2 + 12194 * 12194);
+  const ra = num / Math.max(1e-18, den);
+  // Normalize to 1.0 at 1 kHz (ra(1000) ≈ 0.7943)
+  return Math.max(1e-6, (ra / 0.794328) ** 2);
+}
+
+const LOUDNESS_WEIGHTS: readonly number[] = SAMPLE_FREQS.map(aWeightLinear);
+const LOUDNESS_WEIGHT_SUM = LOUDNESS_WEIGHTS.reduce((a, b) => a + b, 0);
+
+/**
+ * Estimates perceived loudness shift (dB) of a PEQ curve + preamp using A-weighted energy integration
+ * over log-spaced bands (equivalent to pink-noise A-weighted SPL delta).
+ */
+export function computePerceptualLoudnessDb(bands: PeqBand[], globalGainDb: number): number {
+  const { totalDb } = computeCombinedCurve(bands, SAMPLE_FREQS);
+  let energy = 0;
+  for (let i = 0; i < totalDb.length; i++) {
+    energy += LOUDNESS_WEIGHTS[i] * Math.pow(10, (totalDb[i] + globalGainDb) / 10);
+  }
+  return 10 * Math.log10(Math.max(1e-12, energy / LOUDNESS_WEIGHT_SUM));
+}
+
+/**
+ * Computes deviation curve (EQ'd - Target, or EQ - Target when no raw measurement is loaded)
+ * centered across 100 Hz–8 kHz plus weighted RMSE in dB.
+ */
+export function computeDeviationCurve(
+  totalEqDb: number[],
+  targetDb: number[],
+  measuredDb: number[] | null,
+): { deviationDb: number[]; eqdDb: number[] | null; rmseDb: number } {
+  const eqdDb = measuredDb ? totalEqDb.map((eq, i) => (measuredDb[i] ?? 0) + eq) : null;
+  const rawDiff = totalEqDb.map((eq, i) => ((eqdDb ? eqdDb[i] : eq) - (targetDb[i] ?? 0)));
+
+  // Mean-align within 100 Hz–8 kHz so global SPL offset doesn't distort deviation reading
+  let sum = 0;
+  let count = 0;
+  for (let i = 0; i < SAMPLE_FREQS.length; i++) {
+    const f = SAMPLE_FREQS[i];
+    if (f >= 100 && f <= 8000) {
+      sum += rawDiff[i];
+      count++;
+    }
+  }
+  const offset = count > 0 ? sum / count : 0;
+  const deviationDb = rawDiff.map((d) => d - offset);
+
+  let sq = 0;
+  let n = 0;
+  for (let i = 0; i < SAMPLE_FREQS.length; i++) {
+    const f = SAMPLE_FREQS[i];
+    if (f >= 20 && f <= 10000) {
+      sq += deviationDb[i] * deviationDb[i];
+      n++;
+    }
+  }
+  const rmseDb = n > 0 ? Math.sqrt(sq / n) : 0;
+  return { deviationDb, eqdDb, rmseDb };
 }

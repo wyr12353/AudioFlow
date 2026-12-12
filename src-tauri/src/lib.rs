@@ -1,6 +1,8 @@
 mod audio_win;
+mod autoeq_online;
 mod commands;
 mod drivers;
+mod eq_fit;
 mod hotplug;
 mod model;
 mod soft_eq;
@@ -227,6 +229,13 @@ pub fn run() {
             commands::get_cached_update,
             commands::download_and_install_update,
             commands::open_external_url,
+            commands::sync_autoeq_index,
+            commands::search_autoeq_index,
+            commands::fetch_autoeq_profile,
+            commands::fit_peq_from_fr,
+            commands::get_target_curve_overlay,
+            commands::read_text_file,
+            commands::save_png_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AudioFlow");

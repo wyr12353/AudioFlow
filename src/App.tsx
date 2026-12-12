@@ -2,7 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
-import { Bookmark, BookmarkPlus, Check, Cpu, Info, Pencil, Sliders, Trash2, Zap } from 'lucide-react';
+import {
+  Bookmark,
+  BookmarkPlus,
+  Check,
+  ChevronDown,
+  Cpu,
+  Info,
+  Pencil,
+  Sliders,
+  Trash2,
+  Zap,
+} from 'lucide-react';
 import { AudioFormatBar } from './components/AudioFormatBar';
 import { AutoEqModal } from './components/AutoEqModal';
 import { ConfirmModal } from './components/ConfirmModal';
@@ -15,10 +26,15 @@ import { Sidebar } from './components/Sidebar';
 import { SoftEqSetupCard } from './components/SoftEqSetupCard';
 import { TitleBar } from './components/TitleBar';
 import { formatDeleteProfileMessage, t, type Lang } from './i18n';
-import { computeCombinedCurve, recommendedPreampDb } from './lib/biquad';
+import {
+  computeCombinedCurve,
+  computePerceptualLoudnessDb,
+  recommendedPreampDb,
+} from './lib/biquad';
+import { renderShareCardPng } from './lib/sharePng';
 import {
   deviceMatchesProfile,
-  formatProfileTooltip,
+  formatProfileSummaryParts,
   isHwControlsDirty,
   isPeqDirty,
   mergeHwControls,
@@ -28,9 +44,13 @@ import type {
   AppUpdateProgress,
   AudioFormat,
   AutoEqImportResult,
+  AutoEqIndexEntry,
   ConfigBackup,
+  CurveOverlayData,
+  EqFitResult,
   HardwareState,
   PeqBand,
+  PeqSlotSnapshot,
   SceneProfile,
   SoftEqInstallProgress,
   UnifiedDevice,
@@ -106,6 +126,17 @@ export function App() {
 
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [editingProfile, setEditingProfile] = useState<SceneProfile | null>(null);
+  const [presetsPopoverOpen, setPresetsPopoverOpen] = useState(false);
+
+  // Target curve overlay, deviation view, A/B loudness-matched compare, and share card label
+  const [curveOverlay, setCurveOverlay] = useState<CurveOverlayData | null>(null);
+  const [targetPresetId, setTargetPresetId] = useState<string>('none');
+  const [chartViewMode, setChartViewMode] = useState<'response' | 'deviation'>('response');
+  const [abSlot, setAbSlot] = useState<'A' | 'B'>('A');
+  const [abOtherSlot, setAbOtherSlot] = useState<PeqSlotSnapshot | null>(null);
+  const [loudnessMatch, setLoudnessMatch] = useState(false);
+  const [shareCurveLabel, setShareCurveLabel] = useState<string | null>(null);
+  const presetsPopoverRef = useRef<HTMLDivElement | null>(null);
   const [view, setView] = useState<'devices' | 'settings'>('devices');
   const [autoEqMode, setAutoEqMode] = useState<'import' | 'export' | null>(null);
   const [autoEqText, setAutoEqText] = useState('');
@@ -168,6 +199,28 @@ export function App() {
     () => profiles.filter((p) => deviceMatchesProfile(p, activeDevice?.deviceKey)),
     [profiles, activeDevice?.deviceKey],
   );
+  const activeProfile = useMemo(
+    () => deviceProfiles.find((p) => p.id === activeProfileId) ?? null,
+    [deviceProfiles, activeProfileId],
+  );
+
+  const hidePresetsPopover = useCallback(() => {
+    const el = presetsPopoverRef.current;
+    if (el && el.matches(':popover-open')) {
+      el.hidePopover();
+    }
+  }, []);
+
+  useEffect(() => {
+    const el = presetsPopoverRef.current;
+    if (!el) return;
+    const onToggle = (e: Event) => {
+      const te = e as ToggleEvent;
+      setPresetsPopoverOpen(te.newState === 'open');
+    };
+    el.addEventListener('toggle', onToggle);
+    return () => el.removeEventListener('toggle', onToggle);
+  }, [activeDevice?.endpointId]);
 
   const clearRamTimer = useCallback(() => {
     if (ramTimerRef.current !== null) {
@@ -375,6 +428,13 @@ export function App() {
       }).catch(() => {});
     }
     setSelectedId(endpointId);
+    setCurveOverlay(null);
+    setTargetPresetId('none');
+    setChartViewMode('response');
+    setAbSlot('A');
+    setAbOtherSlot(null);
+    setLoudnessMatch(false);
+    setShareCurveLabel(null);
     setActiveProfileId(null);
     const target = devices.find((d) => d.endpointId === endpointId) ?? null;
     resetActiveHardware(target);
@@ -480,6 +540,12 @@ export function App() {
     showToast(t(lang, 'toastHwReverted'));
   };
 
+  const updateDeviceHardware = useCallback((endpointId: string, hw: HardwareState) => {
+    setDevices((prev) =>
+      prev.map((d) => (d.endpointId === endpointId ? { ...d, hardware: structuredClone(hw) } : d)),
+    );
+  }, []);
+
   const handleSaveHwControls = async () => {
     if (!activeDevice || !draftHw || !committedHw) return;
     const ledTurnedOn = committedHw.ledEnabled === false && draftHw.ledEnabled === true;
@@ -500,13 +566,7 @@ export function App() {
       const mergedCommitted = mergeHwControls(committedHw, updated);
       setCommittedHw(mergedCommitted);
       setDraftHw((prev) => (prev ? mergeHwControls(prev, updated) : mergedCommitted));
-      setDevices((prev) =>
-        prev.map((d) =>
-          d.endpointId === activeDevice.endpointId
-            ? { ...d, hardware: structuredClone(mergedCommitted) }
-            : d,
-        ),
-      );
+      updateDeviceHardware(activeDevice.endpointId, mergedCommitted);
       showToast(t(lang, ledTurnedOn ? 'toastLedEnabledHint' : 'toastHwSaved'));
     } catch (e) {
       showToast(String(e));
@@ -514,6 +574,41 @@ export function App() {
       setSavingHw(false);
     }
   };
+
+  // Loudness compensation delta (dB <= 0) when A/B Loudness Match is enabled
+  const loudnessCompDb = useMemo(() => {
+    if (!loudnessMatch || !draftHw || !abOtherSlot) return 0;
+    const curL = computePerceptualLoudnessDb(draftHw.bands, draftHw.globalGainDb);
+    const otherL = computePerceptualLoudnessDb(abOtherSlot.bands, abOtherSlot.globalGainDb);
+    const targetL = Math.min(curL, otherL);
+    return Math.round((targetL - curL) * 10) / 10;
+  }, [loudnessMatch, draftHw, abOtherSlot]);
+
+  const effectiveLiveGain = useCallback(
+    (rawGain: number, bands: PeqBand[], other: PeqSlotSnapshot | null, matchOn: boolean): number => {
+      if (!matchOn || !other) return rawGain;
+      const curL = computePerceptualLoudnessDb(bands, rawGain);
+      const otherL = computePerceptualLoudnessDb(other.bands, other.globalGainDb);
+      const delta = Math.min(0, Math.min(curL, otherL) - curL);
+      return Math.max(-12, Math.min(12, Math.round((rawGain + delta) * 10) / 10));
+    },
+    [],
+  );
+
+  const triggerLiveRamPreview = useCallback(
+    (
+      dev: UnifiedDevice,
+      rawGain: number,
+      bands: PeqBand[],
+      other: PeqSlotSnapshot | null,
+      matchOn: boolean,
+    ) => {
+      if (!dev.capabilities?.supportsRamPreview || !settingsRef.current.peqLiveRamPreview) return;
+      const sendGain = effectiveLiveGain(rawGain, bands, other, matchOn);
+      scheduleRamPreview(dev.endpointId, sendGain, bands);
+    },
+    [effectiveLiveGain, scheduleRamPreview],
+  );
 
   // PEQ editing — debounced RAM live preview + true Revert-to-committed + explicit Flash commit
   const applyBandMutation = (nextBands: PeqBand[], explicitGain?: number) => {
@@ -525,18 +620,14 @@ export function App() {
     }
     setDraftHw({ ...draftHw, bands: nextBands, globalGainDb: nextGain });
     setActiveProfileId(null);
-    if (activeDevice.capabilities?.supportsRamPreview && settingsRef.current.peqLiveRamPreview) {
-      scheduleRamPreview(activeDevice.endpointId, nextGain, nextBands);
-    }
+    triggerLiveRamPreview(activeDevice, nextGain, nextBands, abOtherSlot, loudnessMatch);
   };
 
   const handleChangeGlobalGain = (gainDb: number) => {
     if (!activeDevice || !draftHw) return;
     setDraftHw({ ...draftHw, globalGainDb: gainDb });
     setActiveProfileId(null);
-    if (activeDevice.capabilities?.supportsRamPreview && settingsRef.current.peqLiveRamPreview) {
-      scheduleRamPreview(activeDevice.endpointId, gainDb, draftHw.bands);
-    }
+    triggerLiveRamPreview(activeDevice, gainDb, draftHw.bands, abOtherSlot, loudnessMatch);
   };
 
   const handleToggleAutoPreamp = (nextAuto: boolean) => {
@@ -547,10 +638,164 @@ export function App() {
       if (nextGain !== draftHw.globalGainDb) {
         setDraftHw({ ...draftHw, globalGainDb: nextGain });
         setActiveProfileId(null);
-        if (activeDevice.capabilities?.supportsRamPreview && settingsRef.current.peqLiveRamPreview) {
-          scheduleRamPreview(activeDevice.endpointId, nextGain, draftHw.bands);
-        }
+        triggerLiveRamPreview(activeDevice, nextGain, draftHw.bands, abOtherSlot, loudnessMatch);
       }
+    }
+  };
+
+  const makeFlatSnapshot = (bands: PeqBand[]): PeqSlotSnapshot => ({
+    bands: bands.map((b) => ({ ...b, gain: 0, filterType: 'PK' as const, enabled: true })),
+    globalGainDb: 0,
+  });
+
+  const handleSelectAbSlot = (targetSlot: 'A' | 'B') => {
+    if (!activeDevice || !draftHw || targetSlot === abSlot) return;
+    const prevActive: PeqSlotSnapshot = {
+      bands: structuredClone(draftHw.bands),
+      globalGainDb: draftHw.globalGainDb,
+    };
+    const nextActive = abOtherSlot ?? makeFlatSnapshot(draftHw.bands);
+    setAbSlot(targetSlot);
+    setAbOtherSlot(prevActive);
+    setDraftHw({ ...draftHw, bands: nextActive.bands, globalGainDb: nextActive.globalGainDb });
+    triggerLiveRamPreview(
+      activeDevice,
+      nextActive.globalGainDb,
+      nextActive.bands,
+      prevActive,
+      loudnessMatch,
+    );
+  };
+
+  const handleCopyAbToOther = () => {
+    if (!draftHw) return;
+    const snap: PeqSlotSnapshot = {
+      bands: structuredClone(draftHw.bands),
+      globalGainDb: draftHw.globalGainDb,
+    };
+    setAbOtherSlot(snap);
+    showToast(abSlot === 'A' ? 'A → B' : 'B → A');
+  };
+
+  const handleFlatBSlot = () => {
+    if (!activeDevice || !draftHw) return;
+    const flatSnap = makeFlatSnapshot(draftHw.bands);
+    if (abSlot === 'B') {
+      setDraftHw({ ...draftHw, bands: flatSnap.bands, globalGainDb: 0 });
+      triggerLiveRamPreview(activeDevice, 0, flatSnap.bands, abOtherSlot, loudnessMatch);
+    } else {
+      setAbOtherSlot(flatSnap);
+    }
+  };
+
+  const handleToggleLoudnessMatch = (nextOn: boolean) => {
+    setLoudnessMatch(nextOn);
+    if (!activeDevice || !draftHw) return;
+    // Ensure B slot exists (defaults to flat bypass) when turning on loudness matching
+    const other = abOtherSlot ?? makeFlatSnapshot(draftHw.bands);
+    if (!abOtherSlot) setAbOtherSlot(other);
+    triggerLiveRamPreview(activeDevice, draftHw.globalGainDb, draftHw.bands, other, nextOn);
+  };
+
+  const handleSelectTargetPreset = async (presetId: string) => {
+    setTargetPresetId(presetId);
+    if (presetId === 'none') {
+      setCurveOverlay(null);
+      setChartViewMode('response');
+      return;
+    }
+    if (presetId === 'custom') return;
+    try {
+      const ov = await invoke<CurveOverlayData>('get_target_curve_overlay', { presetId });
+      // Keep any existing measured FR curve when user switches reference targets
+      setCurveOverlay((prev) =>
+        prev?.measuredDb
+          ? { ...ov, measuredDb: prev.measuredDb, measuredLabel: prev.measuredLabel }
+          : ov,
+      );
+    } catch (e) {
+      showToast(String(e));
+    }
+  };
+
+  const handleApplyOnlineAutoEq = async (entry: AutoEqIndexEntry): Promise<boolean> => {
+    if (!activeDevice?.capabilities) return false;
+    try {
+      const res = await invoke<AutoEqImportResult>('fetch_autoeq_profile', {
+        relPath: entry.relPath,
+        targetBands: activeDevice.capabilities.peqBands,
+        gainMin: activeDevice.capabilities.peqGainMin,
+        gainMax: activeDevice.capabilities.peqGainMax,
+      });
+      setShareCurveLabel(`${entry.name} (${entry.source})`);
+      await applyImportedResult(res);
+      return true;
+    } catch (e) {
+      showToast(String(e));
+      return false;
+    }
+  };
+
+  const handleApplyFitResult = async (fit: EqFitResult) => {
+    if (!activeDevice || !draftHw) return;
+    const gain = autoPreamp ? fit.recommendedPreampDb : Math.round(fit.recommendedPreampDb);
+    setCurveOverlay(fit.overlay);
+    setTargetPresetId('custom');
+    setShareCurveLabel(
+      fit.overlay.measuredLabel
+        ? `${fit.overlay.measuredLabel} → ${fit.overlay.targetLabel}`
+        : fit.overlay.targetLabel,
+    );
+    const needsEnable = !draftHw.peqEnabled;
+    setDraftHw({ ...draftHw, bands: fit.bands, globalGainDb: gain, peqEnabled: true });
+    setActiveProfileId(null);
+    if (needsEnable) {
+      try {
+        await invoke('set_peq_enabled', { endpointId: activeDevice.endpointId, enabled: true });
+        if (committedHw) {
+          const nextCommitted = { ...committedHw, peqEnabled: true };
+          setCommittedHw(nextCommitted);
+          updateDeviceHardware(activeDevice.endpointId, nextCommitted);
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+    triggerLiveRamPreview(activeDevice, gain, fit.bands, abOtherSlot, loudnessMatch);
+    showToast(t(lang, 'toastAutoFitApplied'));
+  };
+
+  const handleExportSharePng = async () => {
+    if (!activeDevice || !draftHw) return;
+    try {
+      const isDark =
+        settings.theme === 'dark' ||
+        (settings.theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      const activeProf = profiles.find((p) => p.id === activeProfileId);
+      const subtitle =
+        shareCurveLabel ??
+        activeProf?.name ??
+        activeDevice.capabilities?.driverName ??
+        'Parametric EQ';
+      const pngBytes = await renderShareCardPng({
+        deviceName: activeDevice.name,
+        subtitle,
+        preampDb: draftHw.globalGainDb,
+        bands: draftHw.bands,
+        overlay: curveOverlay,
+        viewMode: chartViewMode,
+        theme: isDark ? 'dark' : 'light',
+      });
+      const safeName = activeDevice.name.replace(/[^\w\-\u4e00-\u9fa5]+/g, '_');
+      const picked = await saveFileDialog({
+        defaultPath: `${safeName}_PEQ.png`,
+        filters: [{ name: 'PNG Image', extensions: ['png'] }],
+      });
+      if (!picked) return;
+      await invoke('save_png_file', { filePath: picked, bytes: Array.from(pngBytes) });
+      showToast(t(lang, 'toastPngSaved'));
+    } catch (e) {
+      showToast(String(e));
     }
   };
 
@@ -561,13 +806,7 @@ export function App() {
       await invoke('set_peq_enabled', { endpointId: activeDevice.endpointId, enabled });
       const nextCommitted = { ...committedHw, peqEnabled: enabled };
       setCommittedHw(nextCommitted);
-      setDevices((prev) =>
-        prev.map((d) =>
-          d.endpointId === activeDevice.endpointId
-            ? { ...d, hardware: structuredClone(nextCommitted) }
-            : d,
-        ),
-      );
+      updateDeviceHardware(activeDevice.endpointId, nextCommitted);
     } catch (e) {
       // Roll back optimistic toggle on failure
       setDraftHw((prev) => (prev ? { ...prev, peqEnabled: !enabled } : prev));
@@ -625,13 +864,9 @@ export function App() {
         bands: structuredClone(draftHw.bands),
       };
       setCommittedHw(nextCommitted);
-      setDevices((prev) =>
-        prev.map((d) =>
-          d.endpointId === activeDevice.endpointId
-            ? { ...d, hardware: structuredClone(nextCommitted) }
-            : d,
-        ),
-      );
+      updateDeviceHardware(activeDevice.endpointId, nextCommitted);
+      // Clear temporary A/B loudness compensation so UI matches the exact Flash preamp just committed
+      setLoudnessMatch(false);
       showToast(
         activeDevice.capabilities?.isSoftwareEq
           ? t(lang, 'toastSoftEqSaved')
@@ -655,14 +890,16 @@ export function App() {
     if (needsEnable) {
       try {
         await invoke('set_peq_enabled', { endpointId: activeDevice.endpointId, enabled: true });
-        setCommittedHw((prev) => (prev ? { ...prev, peqEnabled: true } : prev));
+        if (committedHw) {
+          const nextCommitted = { ...committedHw, peqEnabled: true };
+          setCommittedHw(nextCommitted);
+          updateDeviceHardware(activeDevice.endpointId, nextCommitted);
+        }
       } catch {
         // non-fatal; commit_peq_flash will also persist enabled state
       }
     }
-    if (activeDevice.capabilities?.supportsRamPreview && settingsRef.current.peqLiveRamPreview) {
-      scheduleRamPreview(activeDevice.endpointId, gain, res.bands);
-    }
+    triggerLiveRamPreview(activeDevice, gain, res.bands, abOtherSlot, loudnessMatch);
     showToast(t(lang, 'toastImported'));
   };
 
@@ -1176,51 +1413,6 @@ export function App() {
                 </div>
 
                 <div className="header-actions">
-                  {deviceProfiles.length > 0 && (
-                    <div className="header-profiles">
-                      {deviceProfiles.map((p) => {
-                        const isActive = activeProfileId === p.id;
-                        return (
-                          <div
-                            key={p.id}
-                            className={`header-profile-chip ${isActive ? 'is-active' : ''}`}
-                          >
-                            <button
-                              type="button"
-                              className="header-profile-apply"
-                              title={formatProfileTooltip(p, lang)}
-                              disabled={busy}
-                              onClick={() => handleApplyProfile(p.id)}
-                            >
-                              {p.autoApplyOnConnect ? <Zap size={13} /> : <Bookmark size={13} />}
-                              <span>{p.name}</span>
-                            </button>
-                            <button
-                              type="button"
-                              className="header-profile-edit"
-                              title={t(lang, 'edit')}
-                              aria-label={`${t(lang, 'edit')} ${p.name}`}
-                              onClick={() => {
-                                setEditingProfile(p);
-                                setProfileModalOpen(true);
-                              }}
-                            >
-                              <Pencil size={12} />
-                            </button>
-                            <button
-                              type="button"
-                              className="header-profile-del"
-                              title={t(lang, 'delete')}
-                              aria-label={`${t(lang, 'delete')} ${p.name}`}
-                              onClick={() => setPendingDeleteProfile(p)}
-                            >
-                              <Trash2 size={12} />
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
                   {activeDevice.isDefault ? (
                     <span className="header-default-badge">
                       <Check size={15} />
@@ -1231,6 +1423,125 @@ export function App() {
                       {t(lang, 'setAsDefault')}
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    className={`btn header-preset-trigger ${activeProfile ? 'is-active' : ''} ${presetsPopoverOpen ? 'is-open' : ''}`}
+                    popoverTarget="af-presets-popover"
+                    aria-expanded={presetsPopoverOpen}
+                    aria-controls="af-presets-popover"
+                  >
+                    {activeProfile?.autoApplyOnConnect ? (
+                      <Zap size={15} />
+                    ) : (
+                      <Bookmark size={15} />
+                    )}
+                    <span className="header-preset-label">
+                      {activeProfile ? activeProfile.name : t(lang, 'presetListTitle')}
+                    </span>
+                    <ChevronDown size={14} className="header-preset-chevron" aria-hidden="true" />
+                  </button>
+
+                  <div
+                    id="af-presets-popover"
+                    ref={presetsPopoverRef}
+                    popover="auto"
+                    className="presets-popover"
+                  >
+                    <div className="presets-popover-header">
+                      <span className="presets-popover-title">
+                        <Bookmark size={14} />
+                        <span>{t(lang, 'presetListTitle')}</span>
+                      </span>
+                      <span className="badge badge-sys mono">{deviceProfiles.length}</span>
+                    </div>
+
+                    {deviceProfiles.length === 0 ? (
+                      <div className="presets-popover-empty">
+                        <p>{t(lang, 'presetEmptyHint')}</p>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          onClick={() => {
+                            hidePresetsPopover();
+                            setEditingProfile(null);
+                            setProfileModalOpen(true);
+                          }}
+                        >
+                          <BookmarkPlus size={14} />
+                          <span>{t(lang, 'newProfile')}</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="preset-list">
+                        {deviceProfiles.map((p) => {
+                          const isActive = activeProfileId === p.id;
+                          const summaryParts = formatProfileSummaryParts(p, lang);
+                          return (
+                            <div key={p.id} className={`preset-row ${isActive ? 'is-active' : ''}`}>
+                              <div className="preset-row-info">
+                                <div className="preset-row-title-line">
+                                  <span className="preset-row-name">{p.name}</span>
+                                  {isActive && (
+                                    <span className="badge badge-hw">{t(lang, 'presetActive')}</span>
+                                  )}
+                                  {p.autoApplyOnConnect && (
+                                    <span className="badge badge-ok">
+                                      <Zap size={12} />
+                                      <span>{t(lang, 'presetAutoBadge')}</span>
+                                    </span>
+                                  )}
+                                </div>
+                                {summaryParts.length > 0 && (
+                                  <div className="preset-row-meta mono">
+                                    {summaryParts.join(' · ')}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="preset-row-actions">
+                                <button
+                                  type="button"
+                                  className={`btn btn-sm ${isActive ? 'btn-primary' : ''}`}
+                                  disabled={busy}
+                                  onClick={() => {
+                                    hidePresetsPopover();
+                                    handleApplyProfile(p.id);
+                                  }}
+                                >
+                                  <Check size={14} />
+                                  <span>{isActive ? t(lang, 'presetActive') : t(lang, 'presetApply')}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() => {
+                                    hidePresetsPopover();
+                                    setEditingProfile(p);
+                                    setProfileModalOpen(true);
+                                  }}
+                                >
+                                  <Pencil size={13} />
+                                  <span>{t(lang, 'edit')}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm preset-btn-del"
+                                  onClick={() => {
+                                    hidePresetsPopover();
+                                    setPendingDeleteProfile(p);
+                                  }}
+                                >
+                                  <Trash2 size={13} />
+                                  <span>{t(lang, 'delete')}</span>
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
                   <button
                     type="button"
                     className="btn"
@@ -1287,35 +1598,50 @@ export function App() {
                     />
                   )}
 
-                  <PeqEditor
-                    lang={lang}
-                    caps={activeDevice.capabilities}
-                    enabled={draftHw.peqEnabled}
-                    globalGainDb={draftHw.globalGainDb}
-                    bands={draftHw.bands}
-                    autoPreamp={autoPreamp}
-                    liveRamPreview={Boolean(
-                      activeDevice.capabilities.supportsRamPreview && settings.peqLiveRamPreview,
-                    )}
-                    dirty={peqDirty}
-                    saving={savingFlash}
-                    onToggleEnabled={handleTogglePeqEnabled}
-                    onToggleAutoPreamp={handleToggleAutoPreamp}
-                    onChangeGlobalGain={handleChangeGlobalGain}
-                    onChangeBands={(bands) => applyBandMutation(bands)}
-                    onFlat={handleFlatPeq}
-                    onRevert={handleRevertPeq}
-                    onSaveFlash={handleSaveFlash}
-                    onImportAutoEq={() => {
-                      setAutoEqText('');
-                      setAutoEqMode('import');
-                    }}
-                    onExportAutoEq={handleOpenExportModal}
-                    enhancementsDisabled={Boolean(activeDevice.softEqStatus?.enhancementsDisabled)}
-                    onOpenSoftEqSelector={
-                      activeDevice.capabilities.isSoftwareEq ? handleOpenSoftEqSelector : undefined
-                    }
-                  />
+                  {activeDevice.capabilities.peqBands > 0 && (
+                    <PeqEditor
+                      lang={lang}
+                      caps={activeDevice.capabilities}
+                      enabled={draftHw.peqEnabled}
+                      globalGainDb={draftHw.globalGainDb}
+                      bands={draftHw.bands}
+                      autoPreamp={autoPreamp}
+                      liveRamPreview={Boolean(
+                        activeDevice.capabilities.supportsRamPreview && settings.peqLiveRamPreview,
+                      )}
+                      dirty={peqDirty}
+                      saving={savingFlash}
+                      overlay={curveOverlay}
+                      targetPresetId={targetPresetId}
+                      viewMode={chartViewMode}
+                      abSlot={abSlot}
+                      loudnessMatch={loudnessMatch}
+                      loudnessCompDb={loudnessCompDb}
+                      onSelectTargetPreset={handleSelectTargetPreset}
+                      onChangeViewMode={setChartViewMode}
+                      onSelectAbSlot={handleSelectAbSlot}
+                      onCopyAbToOther={handleCopyAbToOther}
+                      onFlatBSlot={handleFlatBSlot}
+                      onToggleLoudnessMatch={handleToggleLoudnessMatch}
+                      onExportSharePng={handleExportSharePng}
+                      onToggleEnabled={handleTogglePeqEnabled}
+                      onToggleAutoPreamp={handleToggleAutoPreamp}
+                      onChangeGlobalGain={handleChangeGlobalGain}
+                      onChangeBands={(bands) => applyBandMutation(bands)}
+                      onFlat={handleFlatPeq}
+                      onRevert={handleRevertPeq}
+                      onSaveFlash={handleSaveFlash}
+                      onImportAutoEq={() => {
+                        setAutoEqText('');
+                        setAutoEqMode('import');
+                      }}
+                      onExportAutoEq={handleOpenExportModal}
+                      enhancementsDisabled={Boolean(activeDevice.softEqStatus?.enhancementsDisabled)}
+                      onOpenSoftEqSelector={
+                        activeDevice.capabilities.isSoftwareEq ? handleOpenSoftEqSelector : undefined
+                      }
+                    />
+                  )}
                 </>
               ) : (
                 <SoftEqSetupCard
@@ -1359,10 +1685,14 @@ export function App() {
         lang={lang}
         mode={autoEqMode}
         initialText={autoEqText}
+        caps={activeDevice?.capabilities ?? null}
         onClose={() => setAutoEqMode(null)}
         onImportText={handleImportAutoEqText}
         onImportFromFile={handleImportAutoEqFromFile}
         onExportToFile={handleExportToFile}
+        onApplyOnlineEntry={handleApplyOnlineAutoEq}
+        onApplyFitResult={handleApplyFitResult}
+        onNotify={showToast}
       />
 
       <ConfirmModal

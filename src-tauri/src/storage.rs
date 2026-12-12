@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::model::{
     default_band_freq, default_peq_band, AppSettings, AutoEqImportResult, ConfigBackup, FilterType,
@@ -17,7 +17,7 @@ pub fn app_data_dir() -> PathBuf {
     fallback
 }
 
-fn write_atomic(path: &PathBuf, content: &str) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create_dir_all failed: {e}"))?;
     }
@@ -25,6 +25,18 @@ fn write_atomic(path: &PathBuf, content: &str) -> Result<(), String> {
     fs::write(&tmp, content).map_err(|e| format!("write temp failed: {e}"))?;
     fs::rename(&tmp, path).map_err(|e| format!("rename failed: {e}"))?;
     Ok(())
+}
+
+pub(crate) fn read_text_file_bounded(path: &str, max_bytes: u64) -> Result<String, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("Failed to inspect file: {e}"))?;
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "File is too large ({} bytes, limit {} MB)",
+            meta.len(),
+            max_bytes / (1024 * 1024)
+        ));
+    }
+    fs::read_to_string(path).map_err(|e| format!("Failed to read file: {e}"))
 }
 
 pub fn load_settings() -> AppSettings {

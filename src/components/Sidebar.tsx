@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { Cpu, PanelLeft, RefreshCw, Settings, Sliders, Volume2 } from 'lucide-react';
 import { t, type Lang } from '../i18n';
 import type { UnifiedDevice } from '../types';
@@ -33,6 +34,27 @@ export function Sidebar({
   onOpenSettings,
 }: SidebarProps) {
   const toggleLabel = collapsed ? t(lang, 'expandSidebar') : t(lang, 'collapseSidebar');
+  const [refreshPulse, setRefreshPulse] = useState(false);
+  const spinTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (spinTimerRef.current !== null) window.clearTimeout(spinTimerRef.current);
+    },
+    [],
+  );
+
+  const handleRefreshClick = () => {
+    setRefreshPulse(true);
+    if (spinTimerRef.current !== null) window.clearTimeout(spinTimerRef.current);
+    spinTimerRef.current = window.setTimeout(() => {
+      spinTimerRef.current = null;
+      setRefreshPulse(false);
+    }, 650);
+    onRefresh();
+  };
+
+  const isSpinning = busy || refreshPulse;
 
   return (
     <aside className={`sidebar ${collapsed ? 'is-collapsed' : ''}`}>
@@ -125,10 +147,14 @@ export function Sidebar({
           title={t(lang, 'refresh')}
           aria-label={t(lang, 'refresh')}
           disabled={busy}
-          onClick={onRefresh}
+          onClick={handleRefreshClick}
         >
           <span className="nav-icon-slot" aria-hidden="true">
-            <RefreshCw size={17} strokeWidth={1.8} />
+            <RefreshCw
+              size={17}
+              strokeWidth={1.8}
+              className={`refresh-icon ${isSpinning ? 'is-spinning' : ''}`}
+            />
           </span>
           <span className="nav-row-label">{t(lang, 'refresh')}</span>
         </button>
