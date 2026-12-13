@@ -169,9 +169,21 @@ export function SettingsPage({
       .catch(() => {});
   };
 
+  // Structural signature so volume/mute ticks never trigger redundant backend diagnostic IPCs
+  const deviceDiagSignature = useMemo(
+    () =>
+      devices
+        .map(
+          (d) =>
+            `${d.endpointId}:${d.capabilities?.driverId ?? ''}:${d.softEqStatus?.endpointEnabled ? 1 : 0}`,
+        )
+        .join('|'),
+    [devices],
+  );
+
   useEffect(() => {
     loadDiagnostics();
-  }, [devices, softEqProgress?.stage]);
+  }, [deviceDiagSignature, softEqProgress?.stage]);
 
   // Global Escape returns to device view (unless user is inside search box or an open modal)
   useEffect(() => {
@@ -1141,7 +1153,7 @@ export function SettingsPage({
                 )}
 
                 {activeSection === 'about' && (() => {
-                  const versionText = diagnostics?.appVersion ?? '0.3.0';
+                  const versionText = diagnostics?.appVersion ?? '0.4.0';
                   const isDownloadingUpdate =
                     updateProgress !== null &&
                     (updateProgress.stage === 'downloading' || updateProgress.stage === 'launching');

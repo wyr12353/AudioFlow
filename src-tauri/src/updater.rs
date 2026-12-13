@@ -288,8 +288,11 @@ pub fn launch_update_installer(installer_path: &Path) -> Result<(), String> {
 }
 
 pub fn open_allowed_url(url: &str) -> Result<(), String> {
-    let allowed = url.starts_with(GITHUB_REPO_URL)
-        || url.starts_with("https://sourceforge.net/projects/equalizerapo");
+    let allowed = url == GITHUB_REPO_URL
+        || url.starts_with(&format!("{GITHUB_REPO_URL}/"))
+        || url == "https://sourceforge.net/projects/equalizerapo"
+        || url.starts_with("https://sourceforge.net/projects/equalizerapo/")
+        || url.starts_with("https://tanchjim.com/");
     if !allowed {
         return Err("Blocked opening untrusted URL".to_string());
     }

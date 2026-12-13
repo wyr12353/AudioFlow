@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 #[cfg(windows)]
 use std::thread;
@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use crate::drivers::{DacDriver, HidDeviceInfo};
 use crate::model::{
-    default_band_freq, default_peq_band, DriverCapabilities, FilterType, HardwareState, PeqBand,
+    default_band_freq, default_peq_band, DacWorkMode, DriverCapabilities, ExtraControlSpec,
+    FilterType, HardwareState, PeqBand, WorkModeLabels,
 };
 use crate::state::lock_unpoison;
 
@@ -27,7 +28,13 @@ pub const NUM_BANDS: u8 = 10;
 pub const CMD_GET_PROTOCOL_VERSION: u32 = 6;
 pub const CMD_SET_PEQ_PARAMS: u32 = 7;
 pub const CMD_GET_PEQ_PARAMS: u32 = 9;
+pub const CMD_GET_POWER_MODE: u32 = 10;
 pub const CMD_GET_FUNCTION_LIST: u32 = 0x1000_000B;
+pub const CMD_SET_POWER_MODE: u32 = 0x1000_000F;
+pub const CMD_SET_LIGHT_SCREEN_AUTO_OFF: u32 = 0x1000_0010;
+pub const CMD_SET_MQA_ENABLE: u32 = 0x1000_0011;
+pub const CMD_SET_SOUND_SPECTRUM_MODE: u32 = 0x1000_0012;
+pub const CMD_SET_FAN_MODE: u32 = 0x1000_0013;
 
 const SUB_PREAMP: u8 = 1;
 const SUB_BAND_PARAM: u8 = 2;
@@ -37,6 +44,10 @@ const GET_IDX_PREAMP: u8 = 10;
 const GET_IDX_PEQ_ENABLE: u8 = 11;
 
 pub const FUNC_BIT_PEQ: u8 = 1;
+pub const FUNC_BIT_POWER_MODE: u8 = 2;
+pub const FUNC_BIT_LIGHT_AND_SCREEN: u8 = 4;
+pub const FUNC_BIT_SOUND_SPECTRUM: u8 = 8;
+pub const FUNC_BIT_MQA_RENDER: u8 = 16;
 
 pub struct HibyDriver {
     proto_v1: Mutex<HashMap<String, bool>>,
@@ -131,11 +142,34 @@ impl DacDriver for HibyDriver {
             has_medium_gain: false,
             has_dac_filter: false,
             dac_filters: Vec::new(),
-            has_dac_work_mode: false,
+            has_dac_work_mode: true,
+            dac_work_mode_labels: Some(WorkModeLabels::new(
+                "正常供电",
+                "Normal",
+                "省电模式",
+                "Power Save",
+            )),
             has_dac_balance: false,
             balance_max: None,
             has_mic_gain: false,
-            has_led_switch: false,
+            has_led_switch: true,
+            has_dre_switch: false,
+            has_depop_switch: false,
+            extra_controls: vec![
+                ExtraControlSpec::toggle("hiby_mqa", "MQA 解码", "MQA Render"),
+                ExtraControlSpec::select(
+                    "hiby_spectrum",
+                    "频谱显示模式",
+                    "Display Mode",
+                    &[(0, "Off"), (1, "VU Meter"), (2, "Spectrum")],
+                ),
+                ExtraControlSpec::select(
+                    "hiby_fan",
+                    "散热风扇",
+                    "Fan Mode",
+                    &[(0, "Off"), (1, "On"), (2, "Auto")],
+                ),
+            ],
             is_software_eq: false,
             write_only: false,
             instant_commit: true,
@@ -151,10 +185,42 @@ impl DacDriver for HibyDriver {
         lock_unpoison(&self.proto_v1).insert(path.to_ascii_lowercase(), is_v1);
         let base = if is_v1 { 0usize } else { 6usize };
 
-        let _has_peq = Self::send_and_read(&ch, CMD_GET_FUNCTION_LIST, &[], 400)
+        let func_mask = Self::send_and_read(&ch, CMD_GET_FUNCTION_LIST, &[], 400)
             .ok()
-            .map(|r| parse_function_list_has_peq(&r, is_v1))
-            .unwrap_or(true);
+            .map(|r| parse_function_list_mask(&r, is_v1))
+            .unwrap_or(FUNC_BIT_PEQ);
+
+        let mut extra_values = BTreeMap::new();
+        let (dac_work_mode, led_enabled) = if (func_mask
+            & (FUNC_BIT_POWER_MODE
+                | FUNC_BIT_LIGHT_AND_SCREEN
+                | FUNC_BIT_SOUND_SPECTRUM
+                | FUNC_BIT_MQA_RENDER))
+            != 0
+        {
+            match Self::send_and_read(&ch, CMD_GET_POWER_MODE, &[], 350) {
+                Ok(r) => {
+                    let (wm, led) = parse_hiby_power_status(&r, is_v1);
+                    let (mqa, spectrum, fan) = parse_hiby_extra_status(&r, is_v1);
+                    if (func_mask & FUNC_BIT_MQA_RENDER) != 0 {
+                        extra_values.insert("hiby_mqa".to_string(), i32::from(mqa));
+                    }
+                    if (func_mask & FUNC_BIT_SOUND_SPECTRUM) != 0 {
+                        extra_values.insert("hiby_spectrum".to_string(), i32::from(spectrum));
+                    }
+                    if let Some(f) = fan {
+                        extra_values.insert("hiby_fan".to_string(), i32::from(f));
+                    }
+                    (
+                        if (func_mask & FUNC_BIT_POWER_MODE) != 0 { Some(wm) } else { None },
+                        if (func_mask & FUNC_BIT_LIGHT_AND_SCREEN) != 0 { Some(led) } else { None },
+                    )
+                }
+                Err(_) => (None, None),
+            }
+        } else {
+            (None, None)
+        };
 
         let preamp_db = Self::send_and_read(&ch, CMD_GET_PEQ_PARAMS, &[GET_IDX_PREAMP], 400)
             .ok()
@@ -191,10 +257,13 @@ impl DacDriver for HibyDriver {
             bands,
             gain_mode: None,
             dac_filter: None,
-            dac_work_mode: None,
+            dac_work_mode,
             dac_balance: None,
             mic_gain_db: None,
-            led_enabled: None,
+            led_enabled,
+            dre_enabled: None,
+            depop_enabled: None,
+            extra_values,
         })
     }
 
@@ -275,6 +344,57 @@ impl DacDriver for HibyDriver {
     #[cfg(not(windows))]
     fn set_peq_enabled(&self, _path: &str, _slot: u8, _enabled: bool) -> Result<(), String> {
         Err("HiBy HID requires Windows".to_string())
+    }
+
+    #[cfg(windows)]
+    fn set_dac_work_mode(&self, path: &str, mode: DacWorkMode) -> Result<(), String> {
+        let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+        let _ = Self::send_and_read(&ch, CMD_SET_POWER_MODE, &[encode_hiby_power_mode(mode)], 500)?;
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    fn set_dac_work_mode(&self, _path: &str, _mode: DacWorkMode) -> Result<(), String> {
+        Err("HiBy HID requires Windows".to_string())
+    }
+
+    #[cfg(windows)]
+    fn set_led_enabled(&self, path: &str, enabled: bool) -> Result<(), String> {
+        let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+        // HiBy SET_LIGHT_SCREEN_AUTO_OFF: 0 = auto-off disabled (LED/screen stays ON), 1 = auto-off enabled
+        let auto_off = u8::from(!enabled);
+        let _ = Self::send_and_read(&ch, CMD_SET_LIGHT_SCREEN_AUTO_OFF, &[auto_off], 500)?;
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    fn set_led_enabled(&self, _path: &str, _enabled: bool) -> Result<(), String> {
+        Err("HiBy HID requires Windows".to_string())
+    }
+
+    #[cfg(windows)]
+    fn set_extra_control(&self, path: &str, key: &str, value: i32) -> Result<(), String> {
+        let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+        match key {
+            "hiby_mqa" => {
+                let _ = Self::send_and_read(&ch, CMD_SET_MQA_ENABLE, &[u8::from(value != 0)], 500)?;
+                Ok(())
+            }
+            "hiby_spectrum" => {
+                let mode = (value.clamp(0, 2)) as u8;
+                let _ = Self::send_and_read(&ch, CMD_SET_SOUND_SPECTRUM_MODE, &[mode], 500)?;
+                Ok(())
+            }
+            "hiby_fan" => {
+                if self.is_v1(path) {
+                    return Err("HiBy fan mode requires protocol V2".to_string());
+                }
+                let mode = (value.clamp(0, 2)) as u8;
+                let _ = Self::send_and_read(&ch, CMD_SET_FAN_MODE, &[mode], 500)?;
+                Ok(())
+            }
+            _ => Err(format!("Unsupported HiBy extra control: {key}")),
+        }
     }
 }
 
@@ -371,17 +491,62 @@ pub fn parse_hiby_band(pkt: &[u8], index: u8, is_v1: bool, fallback_freq: f32) -
     }
 }
 
-pub fn parse_function_list_has_peq(pkt: &[u8], is_v1: bool) -> bool {
+pub fn parse_function_list_mask(pkt: &[u8], is_v1: bool) -> u8 {
     let idx = if is_v1 { 3 } else { 9 };
-    pkt.get(idx).map(|&b| (b & FUNC_BIT_PEQ) != 0).unwrap_or(true)
+    pkt.get(idx).copied().unwrap_or(FUNC_BIT_PEQ)
+}
+
+#[cfg(test)]
+pub fn parse_function_list_has_peq(pkt: &[u8], is_v1: bool) -> bool {
+    (parse_function_list_mask(pkt, is_v1) & FUNC_BIT_PEQ) != 0
+}
+
+/// HiBy `Er` power mode: 0 = NORMAL (`ClassAB`), 1 = POWER_SAVE (`ClassH`).
+pub fn encode_hiby_power_mode(mode: DacWorkMode) -> u8 {
+    match mode {
+        DacWorkMode::ClassAB => 0,
+        DacWorkMode::ClassH => 1,
+    }
+}
+
+/// Parses `GET_POWER_MODE` (`0x0A`) status payload at `base = is_v1 ? 0 : 6`:
+/// `[powerMode, lightScreenAutoOff, mqaEnabled, soundSpectrumMode]`.
+/// Returns `(dac_work_mode, led_enabled)` where `led_enabled = lightScreenAutoOff == 0`.
+pub fn parse_hiby_power_status(pkt: &[u8], is_v1: bool) -> (DacWorkMode, bool) {
+    let base = if is_v1 { 0usize } else { 6usize };
+    let pm = pkt.get(base).copied().unwrap_or(0);
+    let auto_off = pkt.get(base + 1).copied().unwrap_or(0);
+    let work_mode = if pm == 1 {
+        DacWorkMode::ClassH
+    } else {
+        DacWorkMode::ClassAB
+    };
+    (work_mode, auto_off == 0)
+}
+
+/// Parses extra status fields from `GET_POWER_MODE` (`0x0A`):
+/// `[powerMode, lightScreenAutoOff, mqaEnabled, soundSpectrumMode, fanMode?(V2)]`.
+pub fn parse_hiby_extra_status(pkt: &[u8], is_v1: bool) -> (bool, u8, Option<u8>) {
+    let base = if is_v1 { 0usize } else { 6usize };
+    let mqa = pkt.get(base + 2).copied().unwrap_or(0) != 0;
+    let spectrum = pkt.get(base + 3).copied().unwrap_or(0).min(2);
+    let fan = if !is_v1 {
+        pkt.get(base + 4).copied().filter(|&v| v <= 2)
+    } else {
+        None
+    };
+    (mqa, spectrum, fan)
 }
 
 pub fn hiby_band_matches(expected: &PeqBand, actual: &PeqBand) -> bool {
+    let exp_freq = expected.freq.clamp(20.0, 20_000.0).round();
+    let exp_gain = expected.gain.clamp(-12.0, 12.0);
+    let exp_q = expected.q.clamp(0.2, 16.0);
     expected.enabled == actual.enabled
         && encode_hiby_filter_type(expected.filter_type) == encode_hiby_filter_type(actual.filter_type)
-        && (expected.freq.round() - actual.freq.round()).abs() < 1.0
-        && ((expected.gain * 100.0).round() - (actual.gain * 100.0).round()).abs() < 1.0
-        && ((expected.q * 100.0).round() - (actual.q * 100.0).round()).abs() < 1.0
+        && (exp_freq - actual.freq.round()).abs() < 1.0
+        && ((exp_gain * 100.0).round() - (actual.gain * 100.0).round()).abs() < 1.0
+        && ((exp_q * 100.0).round() - (actual.q * 100.0).round()).abs() < 1.0
 }
 
 #[cfg(test)]
@@ -446,11 +611,50 @@ mod tests {
         let caps = drv.probe(&hid).expect("HiBy FC4 should match");
         assert_eq!(caps.peq_bands, 10);
         assert!(caps.has_global_gain);
+        assert!(caps.has_dac_work_mode);
+        assert!(caps.has_led_switch);
 
         let mut fn_pkt = [0u8; REPORT_LEN];
-        fn_pkt[9] = FUNC_BIT_PEQ;
+        fn_pkt[9] = FUNC_BIT_PEQ | FUNC_BIT_POWER_MODE | FUNC_BIT_LIGHT_AND_SCREEN;
         assert!(parse_function_list_has_peq(&fn_pkt, false));
+        assert_eq!(
+            parse_function_list_mask(&fn_pkt, false),
+            FUNC_BIT_PEQ | FUNC_BIT_POWER_MODE | FUNC_BIT_LIGHT_AND_SCREEN
+        );
         fn_pkt[9] = 0;
         assert!(!parse_function_list_has_peq(&fn_pkt, false));
+
+        // Power mode + light/screen auto-off parsing & packet builders
+        let mut pm_rx = [0u8; REPORT_LEN];
+        pm_rx[6] = 1; // POWER_SAVE -> ClassH
+        pm_rx[7] = 1; // auto-off ON -> led_enabled = false
+        assert_eq!(parse_hiby_power_status(&pm_rx, false), (DacWorkMode::ClassH, false));
+        pm_rx[6] = 0; // NORMAL -> ClassAB
+        pm_rx[7] = 0; // auto-off OFF -> led_enabled = true
+        assert_eq!(parse_hiby_power_status(&pm_rx, false), (DacWorkMode::ClassAB, true));
+
+        let set_pm = build_hiby_packet(CMD_SET_POWER_MODE, &[encode_hiby_power_mode(DacWorkMode::ClassH)]);
+        assert!(verify_hiby_checksum(&set_pm));
+        assert_eq!(u32::from_le_bytes([set_pm[0], set_pm[1], set_pm[2], set_pm[3]]), CMD_SET_POWER_MODE);
+        assert_eq!(set_pm[4], 1);
+
+        let set_led = build_hiby_packet(CMD_SET_LIGHT_SCREEN_AUTO_OFF, &[0]);
+        assert!(verify_hiby_checksum(&set_led));
+        assert_eq!(
+            u32::from_le_bytes([set_led[0], set_led[1], set_led[2], set_led[3]]),
+            CMD_SET_LIGHT_SCREEN_AUTO_OFF
+        );
+        assert_eq!(set_led[4], 0);
+
+        // Extra status fields: MQA, sound spectrum, V2 fan mode + contextual work mode labels
+        let wm_lbl = caps.dac_work_mode_labels.expect("HiBy power mode labels");
+        assert_eq!(wm_lbl.ab_en, "Normal");
+        assert_eq!(wm_lbl.h_en, "Power Save");
+        let mut ex_rx = [0u8; REPORT_LEN];
+        ex_rx[8] = 1; // mqaEnabled
+        ex_rx[9] = 2; // SPECTRUM
+        ex_rx[10] = 2; // fanMode = AUTO
+        assert_eq!(parse_hiby_extra_status(&ex_rx, false), (true, 2, Some(2)));
+        assert_eq!(parse_hiby_extra_status(&ex_rx, true), (false, 0, None));
     }
 }

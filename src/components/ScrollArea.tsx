@@ -32,7 +32,7 @@ export function ScrollArea({ children, className, viewportClassName }: ScrollAre
       setMetrics((prev) => (prev.visible ? { visible: false, height: 0, top: 0 } : prev));
       return;
     }
-    const trackH = clientHeight - 10;
+    const trackH = Math.max(1, clientHeight - 12);
     const thumbH = Math.max(36, Math.round((clientHeight / scrollHeight) * trackH));
     const maxScroll = Math.max(1, scrollHeight - clientHeight);
     const maxThumbTop = Math.max(1, trackH - thumbH);
@@ -82,7 +82,7 @@ export function ScrollArea({ children, className, viewportClassName }: ScrollAre
     const vp = viewportRef.current;
     if (!vp) return;
     e.currentTarget.setPointerCapture(e.pointerId);
-    const trackH = vp.clientHeight - 10;
+    const trackH = Math.max(1, vp.clientHeight - 12);
     dragStartRef.current = {
       clientY: e.clientY,
       scrollTop: vp.scrollTop,

@@ -235,7 +235,14 @@ mod win_impl {
             Samples: WAVEFORMATEXTENSIBLE_0 {
                 wValidBitsPerSample: bit_depth,
             },
-            dwChannelMask: if channels == 1 { 0x4 } else { 0x3 },
+            dwChannelMask: match channels {
+                1 => 0x04,    // FC
+                2 => 0x03,    // FL | FR
+                4 => 0x33,    // FL | FR | BL | BR
+                6 => 0x3F,    // 5.1
+                8 => 0x63F,   // 7.1
+                _ => (1u32 << channels.min(18)).saturating_sub(1),
+            },
             SubFormat: KSDATAFORMAT_SUBTYPE_PCM,
         }
     }

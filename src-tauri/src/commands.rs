@@ -729,9 +729,16 @@ pub fn get_diagnostics(app: AppHandle, state: State<'_, AppState>) -> AppDiagnos
         DriverBrandInfo {
             id: "walkplay".into(),
             name: "WalkPlay (19 VIDs / 10 Schemes)".into(),
-            brands_zh: "EPZ (TP35 Pro 等)、天使吉米 (Space Pro / Stargate II)、CrinEar (Protocol Max)、NiceHCK (Octave)、水月雨 (DAWN PRO 2)、Truthear (KEYX)、ddHiFi、JCally、Hi-Max / TTGK".into(),
-            brands_en: "EPZ (TP35 Pro), Tanchjim (Space Pro / Stargate II), CrinEar (Protocol Max), NiceHCK (Octave), Moondrop (DAWN PRO 2), Truthear (KEYX), ddHiFi, JCally, Hi-Max / TTGK".into(),
-            protocol: "USB HID 0x4B · 5–10B PEQ + HW + LED".into(),
+            brands_zh: "EPZ (TP35 Pro 等)、天使吉米 (SPACE II / SPACE PRO / SPACE PRO AT / STARGATE II / OLA II / PINTO / BUNNY Gaming / DSP+ / RITA DSP / DSP M)、CrinEar (Protocol Max)、NiceHCK (Octave)、水月雨 (DAWN PRO 2)、Truthear (KEYX)、ddHiFi、JCally、Hi-Max / TTGK".into(),
+            brands_en: "EPZ (TP35 Pro), Tanchjim (SPACE II / SPACE PRO / SPACE PRO AT / STARGATE II / OLA II / PINTO / BUNNY Gaming / DSP+ / RITA DSP / DSP M), CrinEar (Protocol Max), NiceHCK (Octave), Moondrop (DAWN PRO 2), Truthear (KEYX), ddHiFi, JCally, Hi-Max / TTGK".into(),
+            protocol: "USB HID 0x4B · 5–10B PEQ + HW + DRE + LED".into(),
+        },
+        DriverBrandInfo {
+            id: "tanchjim_luna".into(),
+            name: "Tanchjim LUNA / SPACE (libusb0 EP0)".into(),
+            brands_zh: "天使吉米 LUNA AT「银之剑」 / LUNA / SPACE（被动检测本机 libusb0 过滤驱动，支持滤波 / 增益 / Class AB·H / 平衡 / LED / DRE / DEPOP）".into(),
+            brands_en: "Tanchjim LUNA AT / LUNA / SPACE (passive libusb0 filter detection: Filter / Gain / Class AB·H / Balance / LED / DRE / DEPOP)".into(),
+            protocol: "USB EP0 Vendor Control (libusb0) · HW Only".into(),
         },
         DriverBrandInfo {
             id: "fiio".into(),
@@ -750,15 +757,15 @@ pub fn get_diagnostics(app: AppHandle, state: State<'_, AppState>) -> AppDiagnos
         DriverBrandInfo {
             id: "ktmicro".into(),
             name: "KT Micro (KT02H20)".into(),
-            brands_zh: "水月雨 Chu II DSP / CDSP、天使吉米 ONE / Bunny / Fission DSP、Kiwi Ears Allegro / Chorus / S-Link、JCally JM12".into(),
-            brands_en: "Moondrop Chu II DSP / CDSP, Tanchjim ONE / Bunny / Fission DSP, Kiwi Ears Allegro / Chorus / S-Link, JCally JM12".into(),
+            brands_zh: "水月雨 Chu II DSP / CDSP、天使吉米 ONE / ZERO / ZERO ULTIMA / TANYA / BUNNY / FISSION / FOLA / EA FORCE / NORA / ORIGIN AT / DSP S、Kiwi Ears Allegro / Chorus / S-Link、JCally JM12".into(),
+            brands_en: "Moondrop Chu II DSP / CDSP, Tanchjim ONE / ZERO / ZERO ULTIMA / TANYA / BUNNY / FISSION / FOLA / EA FORCE / NORA / ORIGIN AT / DSP S, Kiwi Ears Allegro / Chorus / S-Link, JCally JM12".into(),
             protocol: "USB HID 0x4B (VID 31B2) · 5B PEQ".into(),
         },
         DriverBrandInfo {
             id: "topping".into(),
             name: "Topping".into(),
-            brands_zh: "拓品 DX1 II (11段 + 高低增益/平衡)、DX5 II (11段)、E50 II (10段)".into(),
-            brands_en: "Topping DX1 II (11B + Gain/Balance), DX5 II (11B), E50 II (10B)".into(),
+            brands_zh: "拓品 DX1 II (11段 + 路由/8滤波/亮度/增益/平衡)、DX5 II (11段)、E50 II / D50 III / D90 III Discrete / Centaurus / DX9 Discrete (10段)".into(),
+            brands_en: "Topping DX1 II (11B + Route/8-Filter/Brightness/Gain/Balance), DX5 II (11B), E50 II / D50 III / D90 III Discrete / Centaurus / DX9 Discrete (10B)".into(),
             protocol: "USB HID 0x00 (VID 152A) · 10–11B PEQ".into(),
         },
         DriverBrandInfo {
@@ -770,10 +777,10 @@ pub fn get_diagnostics(app: AppHandle, state: State<'_, AppState>) -> AppDiagnos
         },
         DriverBrandInfo {
             id: "shanling".into(),
-            name: "Shanling (EH50 / P1 Beta)".into(),
-            brands_zh: "山灵 EH50 / P1 系列（31 段 PEQ + 三档增益 / 滤波 / 平衡 / LED，实验性适配）".into(),
-            brands_en: "Shanling EH50 / P1 series (31B PEQ + 3-level Gain / Filter / Balance / LED, experimental)".into(),
-            protocol: "USB HID 0x01 CBOR + 0x03 Param · 31B PEQ + HW".into(),
+            name: "Shanling / ONIX / YBA (全系适配 Beta)".into(),
+            brands_zh: "C 代 31段PEQ+硬件 (EH50 / YBA P1)；Legacy41 HID 硬件控制 (UA6 / UA6 II / UA7 / ONIX Beta XI2 / UA1 II)；B 代 HID 硬件控制 (EH3 / H0 / H2 / H5 / H7 / ONIX XP1 / XP10)；蓝牙 GAIA 5–10段GEQ+硬件 (UP2 / UP4 / UP4(22) / UP5 / UP6 / MW200 / BA1 / ONIX BT10)；A 代被动 libusb0 硬件控制 (UA1 / UA1 Pro / UA1s / UA1 Plus / UA2 / UA2 Plus / UA3 / UA4 / ONIX Alpha XI1 / UA5 / EarFun UA100)".into(),
+            brands_en: "C-Gen 31B PEQ+HW (EH50 / YBA P1); Legacy41 HID HW (UA6 / UA6 II / UA7 / ONIX Beta XI2 / UA1 II); B-Gen HID HW (EH3 / H0 / H2 / H5 / H7 / ONIX XP1 / XP10); Bluetooth GAIA 5–10B GEQ+HW (UP2 / UP4 / UP4(22) / UP5 / UP6 / MW200 / BA1 / ONIX BT10); A-Gen passive libusb0 HW (UA1 / UA1 Pro / UA1s / UA1 Plus / UA2 / UA2 Plus / UA3 / UA4 / ONIX Alpha XI1 / UA5 / EarFun UA100)".into(),
+            protocol: "USB HID (CBOR/41B/C7A3) · BT GAIA · Passive libusb0".into(),
         },
         DriverBrandInfo {
             id: "ibasso".into(),
@@ -785,9 +792,9 @@ pub fn get_diagnostics(app: AppHandle, state: State<'_, AppState>) -> AppDiagnos
         DriverBrandInfo {
             id: "rme".into(),
             name: "RME ADI-2 (USB-MIDI)".into(),
-            brands_zh: "RME ADI-2 DAC / Pro / 2/4 Pro SE（需设备端开启 MIDI Control = On，即时持久化）".into(),
-            brands_en: "RME ADI-2 DAC / Pro / 2/4 Pro SE (requires MIDI Control = On, instant persist)".into(),
-            protocol: "USB-MIDI SysEx · 5+2B PEQ + Filter/Gain/Balance".into(),
+            brands_zh: "RME ADI-2 DAC / Pro / 2/4 Pro SE（多输出口 / Crossfeed / Loudness / 6档滤波 / 5+2段 PEQ，即时持久化）".into(),
+            brands_en: "RME ADI-2 DAC / Pro / 2/4 Pro SE (Multi-Out / Crossfeed / Loudness / 6-Filter / 5+2B PEQ, instant persist)".into(),
+            protocol: "USB-MIDI SysEx · 5+2B PEQ + Full DSP Controls".into(),
         },
         DriverBrandInfo {
             id: "airoha_hid".into(),
@@ -811,6 +818,13 @@ pub fn get_diagnostics(app: AppHandle, state: State<'_, AppState>) -> AppDiagnos
             protocol: "USB HID 0xFF00 Report 8/9 · 10–20B PEQ".into(),
         },
         DriverBrandInfo {
+            id: "minidsp".into(),
+            name: "miniDSP (2x4 HD / Flex)".into(),
+            brands_zh: "miniDSP 2x4 HD / DDRC-24 / Flex / Flex DL（10段浮点 Biquad + 4预设槽 / 输入源 / Dirac Live / 总静音）".into(),
+            brands_en: "miniDSP 2x4 HD / DDRC-24 / Flex / Flex DL (10B float Biquad + 4 Presets / Source / Dirac Live / Mute)".into(),
+            protocol: "USB HID 0x00 (VID 2752) · 10B Biquad + DSP".into(),
+        },
+        DriverBrandInfo {
             id: "usb_serial".into(),
             name: "USB Serial (JDS Labs / FiiO DSP)".into(),
             brands_zh: "JDS Labs Element IV (10段 JSON RPC)、飞傲 USB DSP 串口小尾巴 (0x1A86:0x55D3)".into(),
@@ -820,9 +834,16 @@ pub fn get_diagnostics(app: AppHandle, state: State<'_, AppState>) -> AppDiagnos
         DriverBrandInfo {
             id: "bluetooth_spp".into(),
             name: "Bluetooth SPP Headphones".into(),
-            brands_zh: "天使吉米 Rita (12段)、水月雨 Edge (5段)、飞傲 EH11/EH13 (10段)、Nothing Headphone (1) (8段槽5)、EarFun Tune Pro (只写10段)、漫步者 W830NB (只写4段)".into(),
-            brands_en: "Tanchjim Rita (12B), Moondrop Edge (5B), FiiO EH11/EH13 (10B), Nothing Headphone (1) (8B Slot 5), EarFun Tune Pro (WO 10B), Edifier W830NB (WO 4B)".into(),
+            brands_zh: "天使吉米 RITA / RITA AT / 初音版 (12段) / SOVA (9段) / REVO (8段) / MINO 系列 (10段) / ECHO (5段 GAIA)、水月雨 Edge (5段)、飞傲 EH11/EH13 (10段)、Nothing Headphone (1) (8段槽5)、EarFun Tune Pro (只写10段)、漫步者 W830NB (只写4段)".into(),
+            brands_en: "Tanchjim RITA / RITA AT / Miku (12B) / SOVA (9B) / REVO (8B) / MINO series (10B) / ECHO (5B GAIA), Moondrop Edge (5B), FiiO EH11/EH13 (10B), Nothing Headphone (1) (8B Slot 5), EarFun Tune Pro (WO 10B), Edifier W830NB (WO 4B)".into(),
             protocol: "Classic Bluetooth SPP · Dynamic COM Lookup".into(),
+        },
+        DriverBrandInfo {
+            id: "bluetooth_ble".into(),
+            name: "Bluetooth LE GATT (WinRT)".into(),
+            brands_zh: "Qudelix 5K / T71 无线 (10–20段)、飞傲 EH11/EH13 BLE (10段)、Audeze Maxwell 蓝牙 (10段)、WalkPlay BLE 小尾巴 (只写8段 + 滤波/增益/ENC)".into(),
+            brands_en: "Qudelix 5K / T71 BLE (10–20B), FiiO EH11/EH13 BLE (10B), Audeze Maxwell BLE (10B), WalkPlay BLE dongles (WO 8B + Filter/Gain/ENC)".into(),
+            protocol: "Windows WinRT BLE GATT · Zero 3rd-Party Driver".into(),
         },
         DriverBrandInfo {
             id: "equalizer_apo".into(),

@@ -77,6 +77,21 @@ export function ProfileModal({
     if (draftHw.ledEnabled !== null) {
       previewChips.push(`LED ${draftHw.ledEnabled ? t(lang, 'ledOn') : t(lang, 'ledOff')}`);
     }
+    if (draftHw.dreEnabled !== null && draftHw.dreEnabled !== undefined) {
+      previewChips.push(`DRE ${draftHw.dreEnabled ? t(lang, 'ledOn') : t(lang, 'ledOff')}`);
+    }
+    if (draftHw.depopEnabled !== null && draftHw.depopEnabled !== undefined) {
+      previewChips.push(`DEPOP ${draftHw.depopEnabled ? t(lang, 'ledOn') : t(lang, 'ledOff')}`);
+    }
+    if (draftHw.dacBalance !== null && draftHw.dacBalance !== 0) {
+      previewChips.push(
+        draftHw.dacBalance < 0 ? `L +${Math.abs(draftHw.dacBalance)}` : `R +${draftHw.dacBalance}`,
+      );
+    }
+    const extraCount = Object.keys(draftHw.extraValues ?? {}).length;
+    if (extraCount > 0) {
+      previewChips.push(`+${extraCount} DSP`);
+    }
     const activeBands = draftHw.bands.filter(
       (b) => b.enabled && (b.filterType === 'LP' || b.filterType === 'HP' || Math.abs(b.gain) > 0.01),
     ).length;

@@ -14,6 +14,7 @@ use super::{HidDeviceInfo, TransportKind};
 
 pub const STANDARD_SPP_UUID: &str = "00001101-0000-1000-8000-00805f9b34fb";
 pub const NOTHING_SPP_UUID: &str = "aeac4a03-dff5-498f-843a-34487cf133eb";
+pub const GAIA_SPP_UUID: &str = "00001107-d102-11e1-9b23-00025b00a5a5";
 
 // ── Pure Instance-ID / Hardware-ID Parsers ────────────────────────────────────
 

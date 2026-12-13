@@ -133,6 +133,7 @@ function NumericInput({
         if (e.key === 'Enter') {
           e.preventDefault();
           commit(draft);
+          cancelRef.current = true;
           e.currentTarget.blur();
         } else if (e.key === 'Escape') {
           e.preventDefault();
@@ -306,7 +307,7 @@ export function PeqEditor({
       if (!Number.isInteger(idx) || !b) return;
       e.preventDefault();
       const delta = e.deltaY < 0 ? 0.1 : -0.1;
-      const nextQ = Math.round(Math.max(0.2, Math.min(Math.min(12.0, qLimit), b.q + delta)) * 100) / 100;
+      const nextQ = Math.round(Math.max(0.1, Math.min(qLimit, b.q + delta)) * 100) / 100;
       applyUpdate(idx, { q: nextQ });
     };
     svg.addEventListener('wheel', onWheel, { passive: false });
@@ -394,7 +395,12 @@ export function PeqEditor({
             <ImageDown size={14} />
             <span>{t(lang, 'sharePngBtn')}</span>
           </button>
-          <button type="button" className="btn btn-sm" disabled={peqDisabled || isAlreadyFlat || saving} onClick={onFlat}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={peqDisabled || (!caps.writeOnly && isAlreadyFlat) || saving}
+            onClick={onFlat}
+          >
             {t(lang, 'flat')}
           </button>
           {!caps.writeOnly && (
@@ -405,8 +411,8 @@ export function PeqEditor({
           )}
           <button
             type="button"
-            className={`btn btn-sm ${dirty && !peqDisabled ? 'btn-primary' : ''}`}
-            disabled={peqDisabled || !dirty || saving}
+            className={`btn btn-sm ${(dirty || caps.writeOnly) && !peqDisabled ? 'btn-primary' : ''}`}
+            disabled={peqDisabled || (!dirty && !caps.writeOnly) || saving}
             onClick={onSaveFlash}
           >
             <Save size={14} />
@@ -465,15 +471,15 @@ export function PeqEditor({
                 id="af-preamp-slider"
                 min={-12}
                 max={12}
-                step={1}
+                step={0.5}
                 value={globalGainDb}
                 disabled={autoPreamp}
-                valueText={`${globalGainDb} dB`}
+                valueText={`${globalGainDb.toFixed(1)} dB`}
                 onChange={onChangeGlobalGain}
               />
             </div>
-            <span className="mono" style={{ fontSize: 13.5, minWidth: 54, lineHeight: 1 }}>
-              {globalGainDb > 0 ? `+${globalGainDb}` : globalGainDb} dB
+            <span className="mono" style={{ fontSize: 13.5, minWidth: 62, lineHeight: 1 }}>
+              {globalGainDb > 0 ? `+${globalGainDb.toFixed(1)}` : globalGainDb.toFixed(1)} dB
             </span>
           </div>
           <label className="toggle-label">

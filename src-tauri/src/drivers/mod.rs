@@ -1,15 +1,21 @@
 pub mod airoha;
+pub mod ble_io;
+pub mod ble_peq;
 pub mod fiio;
 pub mod fosi;
 pub mod hiby;
 pub mod ibasso;
 pub mod ktmicro;
+pub mod minidsp;
 pub mod moondrop;
 pub mod qudelix;
 pub mod rme;
 pub mod serial_io;
 pub mod shanling;
+pub mod shanling_agen;
+pub mod shanling_gaia;
 pub mod spp_peq;
+pub mod tanchjim_luna;
 pub mod topping;
 pub mod usb_serial;
 pub mod walkplay;
@@ -30,6 +36,8 @@ pub enum TransportKind {
     Midi,
     Serial,
     BluetoothSpp,
+    BluetoothBle,
+    LibUsb0,
 }
 
 #[derive(Debug, Clone)]
@@ -94,11 +102,37 @@ pub trait DacDriver: Send + Sync {
     fn set_led_enabled(&self, _path: &str, _enabled: bool) -> Result<(), String> {
         Err("LED indicator control is not supported by this device".to_string())
     }
+    fn set_dre_enabled(&self, _path: &str, _enabled: bool) -> Result<(), String> {
+        Err("DRE control is not supported by this device".to_string())
+    }
+    fn set_depop_enabled(&self, _path: &str, _enabled: bool) -> Result<(), String> {
+        Err("DEPOP control is not supported by this device".to_string())
+    }
+    fn set_extra_control(&self, _path: &str, key: &str, _value: i32) -> Result<(), String> {
+        Err(format!("Extra control '{key}' is not supported by this device"))
+    }
 }
 
 pub struct DriverRegistry {
     drivers: Vec<Arc<dyn DacDriver>>,
     device_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+}
+
+/// Returns true for standard OS input HID collections that must never be claimed as vendor DAC
+/// control pipes:
+/// - Generic Desktop (`0x0001`: keyboard, mouse, joystick, system power)
+/// - Pure Consumer Control (`0x000C`) media/volume keys with no >=8B vendor output/feature pipe.
+///
+/// Note: Many TTGK / WalkPlay / Moondrop / KT02H20 USB DACs (including EPZ TP35 Pro, Tanchjim
+/// SPACE PRO, etc.) expose a SINGLE HID collection on `usage_page = 0x000C` that carries their
+/// 64-byte bidirectional vendor reports (`Report ID 0x4B`) alongside inline media buttons. Those
+/// collections have `output_report_len >= 8` (64 bytes) and must NOT be rejected.
+pub fn is_standard_input_hid(hid: &HidDeviceInfo) -> bool {
+    match hid.usage_page {
+        0x0001 => true,
+        0x000C => hid.output_report_len < 8 && hid.feature_report_len < 8,
+        _ => false,
+    }
 }
 
 impl DriverRegistry {
@@ -118,10 +152,13 @@ impl DriverRegistry {
                 Arc::new(topping::ToppingDriver::new()),
                 Arc::new(fosi::FosiDriver::new()),
                 Arc::new(shanling::ShanlingDriver::new()),
+                Arc::new(shanling::ShanlingLegacy41Driver::new()),
+                Arc::new(shanling::ShanlingBGenDriver::new()),
                 Arc::new(ibasso::IbassoDriver::new()),
                 Arc::new(airoha::AirohaHidDriver::new()),
                 Arc::new(hiby::HibyDriver::new()),
                 Arc::new(qudelix::QudelixDriver::new()),
+                Arc::new(minidsp::MiniDspDriver::new()),
                 Arc::new(walkplay::WalkPlayDriver::new()),
                 // USB-MIDI driver
                 Arc::new(rme::RmeDriver::new()),
@@ -131,16 +168,30 @@ impl DriverRegistry {
                 // Classic Bluetooth SPP drivers
                 Arc::new(spp_peq::NothingHeadphoneDriver::new()),
                 Arc::new(spp_peq::TanchjimRitaDriver::new()),
+                Arc::new(spp_peq::TanchjimMinoDriver::new()),
+                Arc::new(spp_peq::TanchjimEchoDriver::new()),
                 Arc::new(spp_peq::MoondropEdgeDriver::new()),
                 Arc::new(spp_peq::EarFunTuneProDriver::new()),
                 Arc::new(spp_peq::EdifierSppDriver::new()),
                 Arc::new(spp_peq::FiioSppDriver::new()),
+                Arc::new(shanling_gaia::ShanlingGaiaDriver::new()),
+                // Bluetooth Low Energy (BLE GATT) drivers
+                Arc::new(ble_peq::QudelixBleDriver::new()),
+                Arc::new(ble_peq::FiioBleDriver::new()),
+                Arc::new(ble_peq::AirohaBleDriver::new()),
+                Arc::new(ble_peq::WalkPlayBleDriver::new()),
+                // Passive libusb0 filter drivers (EP0 Vendor Control Transfer — zero bundled .sys)
+                Arc::new(tanchjim_luna::TanchjimLunaDriver::new()),
+                Arc::new(shanling_agen::ShanlingAGenDriver::new()),
             ],
             device_locks: Mutex::new(HashMap::new()),
         }
     }
 
     pub fn match_device(&self, hid: &HidDeviceInfo) -> Option<(Arc<dyn DacDriver>, DriverCapabilities)> {
+        if hid.transport == TransportKind::Hid && is_standard_input_hid(hid) {
+            return None;
+        }
         for d in &self.drivers {
             if d.transport() != hid.transport {
                 continue;
@@ -165,22 +216,25 @@ impl DriverRegistry {
     }
 }
 
-/// Shared RBJ Audio EQ Cookbook biquad calculator quantized into 2.30 signed fixed-point `[b0, b1, b2, -a1, -a2]`.
-/// Used by WalkPlay (96 kHz), Moondrop (96 kHz), and Conexant FreeDSP (44.1/48/96/192 kHz).
-pub fn compute_biquad_q30(
+/// Shared RBJ Audio EQ Cookbook biquad calculator returning normalized `[b0/a0, b1/a0, b2/a0, -a1/a0, -a2/a0]`.
+/// Degenerate, NaN/Inf, or >= Nyquist inputs always return unity passthrough `[1, 0, 0, 0, 0]` (never silence).
+pub fn compute_rbj_biquad_f64(
     freq: f64,
     gain_db: f64,
     q: f64,
     ftype: FilterType,
     sample_rate: f64,
-) -> [i32; 5] {
-    const SCALE: f64 = 1_073_741_824.0; // 2^30
-
-    // Degenerate parameters must fall back to a unity passthrough, never to all-zero
-    // coefficients: b0 == 0 makes the filter emit silence and would mute the device.
-    // Written as `!(x > 0.0)` so NaN inputs are caught too.
-    if !(freq > 0.0 && q > 0.0 && sample_rate > 0.0) {
-        return [SCALE as i32, 0, 0, 0, 0];
+) -> [f64; 5] {
+    if !(freq.is_finite()
+        && gain_db.is_finite()
+        && q.is_finite()
+        && sample_rate.is_finite()
+        && freq > 0.0
+        && sample_rate > 0.0
+        && freq < sample_rate * 0.499
+        && q > 0.0)
+    {
+        return [1.0, 0.0, 0.0, 0.0, 0.0];
     }
 
     let a_lin = 10.0_f64.powf(gain_db / 40.0);
@@ -234,13 +288,25 @@ pub fn compute_biquad_q30(
         ),
     };
 
-    [
-        ((b0 / a0) * SCALE).round() as i32,
-        ((b1 / a0) * SCALE).round() as i32,
-        ((b2 / a0) * SCALE).round() as i32,
-        (-((a1 / a0) * SCALE).round()) as i32,
-        (-((a2 / a0) * SCALE).round()) as i32,
-    ]
+    if !a0.is_finite() || a0.abs() < 1e-18 {
+        return [1.0, 0.0, 0.0, 0.0, 0.0];
+    }
+    [b0 / a0, b1 / a0, b2 / a0, -(a1 / a0), -(a2 / a0)]
+}
+
+/// Shared RBJ Audio EQ Cookbook biquad calculator quantized into 2.30 signed fixed-point `[b0, b1, b2, -a1, -a2]`.
+/// Used by WalkPlay (96 kHz), Moondrop (96 kHz), and Conexant FreeDSP (44.1/48/96/192 kHz).
+pub fn compute_biquad_q30(
+    freq: f64,
+    gain_db: f64,
+    q: f64,
+    ftype: FilterType,
+    sample_rate: f64,
+) -> [i32; 5] {
+    const SCALE: f64 = 1_073_741_824.0; // 2^30
+    let c = compute_rbj_biquad_f64(freq, gain_db, q, ftype, sample_rate);
+    let q30 = |v: f64| -> i32 { (v * SCALE).round().clamp(i32::MIN as f64, i32::MAX as f64) as i32 };
+    [q30(c[0]), q30(c[1]), q30(c[2]), q30(c[3]), q30(c[4])]
 }
 
 pub fn encode_biquad_q30_le(coeffs: [i32; 5]) -> [u8; 20] {
@@ -278,11 +344,14 @@ pub fn enumerate_hid_devices() -> Vec<HidDeviceInfo> {
     Vec::new()
 }
 
-/// Enumerate all hardware control interfaces across USB HID, USB-MIDI, USB Serial, and Bluetooth SPP.
+/// Enumerate all hardware control interfaces across USB HID, USB-MIDI, USB Serial,
+/// Bluetooth SPP, Bluetooth LE GATT, and passive libusb0.
 pub fn enumerate_all_control_devices() -> Vec<HidDeviceInfo> {
     let mut all = enumerate_hid_devices();
     all.extend(rme::enumerate_midi_devices());
     all.extend(serial_io::enumerate_serial_and_spp_devices());
+    all.extend(ble_io::enumerate_ble_devices());
+    all.extend(tanchjim_luna::enumerate_libusb0_devices());
     all
 }
 
@@ -313,7 +382,7 @@ pub mod win_hid {
         CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED,
         FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
-    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+    use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
     use windows::Win32::System::IO::{CancelIo, GetOverlappedResult, OVERLAPPED};
 
     pub(crate) fn format_guid(g: &GUID) -> String {
@@ -576,6 +645,7 @@ pub mod win_hid {
 
     pub struct HidChannel {
         handle: HANDLE,
+        io_event: HANDLE,
         pub input_len: usize,
         pub output_len: usize,
         pub feature_len: usize,
@@ -601,6 +671,16 @@ pub mod win_hid {
                 return Err("Invalid HID handle".to_string());
             }
 
+            let io_event = match unsafe { CreateEventW(None, true, false, PCWSTR::null()) } {
+                Ok(e) => e,
+                Err(e) => {
+                    unsafe {
+                        let _ = CloseHandle(handle);
+                    }
+                    return Err(format!("CreateEventW failed: {e}"));
+                }
+            };
+
             let (mut input_len, mut output_len, mut feature_len) = (64usize, 64usize, 64usize);
             unsafe {
                 let mut ppd = PHIDP_PREPARSED_DATA::default();
@@ -623,6 +703,7 @@ pub mod win_hid {
 
             Ok(Self {
                 handle,
+                io_event,
                 input_len,
                 output_len,
                 feature_len,
@@ -634,19 +715,18 @@ pub mod win_hid {
         unsafe fn finish_overlapped(
             &self,
             io_res: windows::core::Result<()>,
-            evt: HANDLE,
             ov: &mut OVERLAPPED,
             transferred: &mut u32,
             timeout_ms: u32,
             op: &str,
         ) -> Result<usize, String> {
-            let result = if io_res.is_ok() {
+            if io_res.is_ok() {
                 Ok(*transferred as usize)
             } else {
                 let err = GetLastError();
                 if err != ERROR_IO_PENDING {
                     Err(format!("HID {op} error: {err:?}"))
-                } else if WaitForSingleObject(evt, timeout_ms) != WAIT_OBJECT_0 {
+                } else if WaitForSingleObject(self.io_event, timeout_ms) != WAIT_OBJECT_0 {
                     let _ = CancelIo(self.handle);
                     // Wait until the kernel finishes cancelling so `ov` and buffer are no longer referenced
                     let _ = GetOverlappedResult(self.handle, ov, transferred, true);
@@ -656,22 +736,19 @@ pub mod win_hid {
                         .map(|()| *transferred as usize)
                         .map_err(|e| format!("HID {op} overlapped error: {e}"))
                 }
-            };
-            let _ = CloseHandle(evt);
-            result
+            }
         }
 
         pub fn write_report(&self, report: &[u8], timeout_ms: u32) -> Result<(), String> {
             unsafe {
-                let evt = CreateEventW(None, true, false, PCWSTR::null())
-                    .map_err(|e| format!("CreateEventW failed: {e}"))?;
+                let _ = ResetEvent(self.io_event);
                 let mut ov = OVERLAPPED {
-                    hEvent: evt,
+                    hEvent: self.io_event,
                     ..Default::default()
                 };
                 let mut written = 0u32;
                 let res = WriteFile(self.handle, Some(report), Some(&mut written), Some(&mut ov));
-                self.finish_overlapped(res, evt, &mut ov, &mut written, timeout_ms, "write")
+                self.finish_overlapped(res, &mut ov, &mut written, timeout_ms, "write")
                     .map(|_| ())
             }
         }
@@ -693,15 +770,14 @@ pub mod win_hid {
 
         pub fn read_report(&self, buf: &mut [u8], timeout_ms: u32) -> Result<usize, String> {
             unsafe {
-                let evt = CreateEventW(None, true, false, PCWSTR::null())
-                    .map_err(|e| format!("CreateEventW failed: {e}"))?;
+                let _ = ResetEvent(self.io_event);
                 let mut ov = OVERLAPPED {
-                    hEvent: evt,
+                    hEvent: self.io_event,
                     ..Default::default()
                 };
                 let mut read_len = 0u32;
                 let res = ReadFile(self.handle, Some(buf), Some(&mut read_len), Some(&mut ov));
-                self.finish_overlapped(res, evt, &mut ov, &mut read_len, timeout_ms, "read")
+                self.finish_overlapped(res, &mut ov, &mut read_len, timeout_ms, "read")
             }
         }
 
@@ -743,6 +819,7 @@ pub mod win_hid {
     impl Drop for HidChannel {
         fn drop(&mut self) {
             unsafe {
+                let _ = CloseHandle(self.io_event);
                 let _ = CloseHandle(self.handle);
             }
         }
@@ -828,6 +905,19 @@ mod registry_tests {
         assert_eq!(c.peq_bands, 9);
         assert!(!c.supports_ram_preview);
 
+        // Moondrop VID 0x35D8 new WebHID models: Old Fashioned -> ktmicro (-12..+3 dB),
+        // Echo-BP -> moondrop Plain4b (32B), ddHiFi BLUE ROSE -> moondrop Hid4b (-15..+12 dB)
+        let (d, c) = reg.match_device(&mock_hid(0x35D8, 0x0122, "Old Fashioned", &[0x4B], &[0x4B], 64)).unwrap();
+        assert_eq!(d.id(), "ktmicro");
+        assert_eq!(c.peq_bands, 5);
+        assert_eq!(c.peq_gain_max, 3.0);
+        let (d, c) = reg.match_device(&mock_hid(0x35D8, 0x0F05, "Echo-BP", &[0x4B], &[0x4B], 64)).unwrap();
+        assert_eq!(d.id(), "moondrop");
+        assert_eq!(c.peq_bands, 32);
+        let (d, c) = reg.match_device(&mock_hid(0x35D8, 0x0131, "ddHiFi BLUE ROSE", &[0x4B], &[0x4B], 64)).unwrap();
+        assert_eq!(d.id(), "moondrop");
+        assert_eq!(c.peq_gain_min, -15.0);
+
         // KT Micro (Chu2 DSP, Tanchjim ONE DSP, Kiwi Ears Chorus) -> KT Micro (5 bands)
         let (d, c) = reg.match_device(&mock_hid(0x31B2, 0x0011, "Chu2 DSP", &[0x4B], &[0x4B], 64)).unwrap();
         assert_eq!(d.id(), "ktmicro");
@@ -845,13 +935,57 @@ mod registry_tests {
         assert_eq!(d.id(), "fosi");
         assert_eq!(c.peq_bands, 8);
 
-        // Shanling C-Gen (EH50 / P1) -> Shanling (31 bands, Q max 10)
+        // Shanling C-Gen (EH50 / YBA P1 / dedicated P1) -> Shanling (31 bands, Q max 10)
         let (d, c) = reg.match_device(&mock_hid(0x20B1, 0x301F, "Shanling EH50", &[1], &[1], 64)).unwrap();
         assert_eq!(d.id(), "shanling");
         assert_eq!(c.peq_bands, 31);
         assert_eq!(c.peq_q_max, Some(10.0));
+        let (d, _) = reg.match_device(&mock_hid(0x20B1, 0x301F, "YBA P1", &[1], &[1], 64)).unwrap();
+        assert_eq!(d.id(), "shanling");
         let (d, _) = reg.match_device(&mock_hid(0x2E3C, 0x5745, "Shanling P1", &[1], &[1], 64)).unwrap();
         assert_eq!(d.id(), "shanling");
+
+        // Shared 20B1:301F collision safety: B-Gen routes to shanling_bgen, OTA-only EH2 & A-Gen UA1s do NOT match HID
+        let (d, c) = reg.match_device(&mock_hid(0x20B1, 0x301F, "Shanling EH3", &[0], &[0], 8)).unwrap();
+        assert_eq!(d.id(), "shanling_bgen");
+        assert_eq!(c.peq_bands, 0);
+        assert!(c.has_medium_gain);
+        let (d, c) = reg.match_device(&mock_hid(0x20B1, 0x301F, "Shanling H2", &[0], &[0], 8)).unwrap();
+        assert_eq!(d.id(), "shanling_bgen");
+        assert!(!c.has_medium_gain);
+        assert!(reg.match_device(&mock_hid(0x20B1, 0x301F, "Shanling EH2", &[1], &[1], 64)).is_none());
+        assert!(reg.match_device(&mock_hid(0x20B1, 0x301F, "Shanling UA1s", &[1], &[1], 64)).is_none());
+
+        // Shanling Legacy41 HID (UA6 / UA6 II / UA7 / ONIX Beta XI2 / UA1 II)
+        let (d, c) = reg.match_device(&mock_hid(0x20B1, 0x303A, "Shanling UA6", &[1], &[1], 41)).unwrap();
+        assert_eq!(d.id(), "shanling_legacy41");
+        assert_eq!(c.peq_bands, 0);
+        assert!(c.has_dac_work_mode && !c.has_dre_switch);
+        let (d, c) = reg.match_device(&mock_hid(0x26B6, 0x60C1, "ONIX XI2", &[1], &[1], 41)).unwrap();
+        assert_eq!(d.id(), "shanling_legacy41");
+        assert!(c.has_dac_work_mode && c.has_dre_switch);
+
+        // Shanling Bluetooth Classic GAIA (UP4 5B, UP6 10B)
+        let mut up6 = mock_hid(0, 0, "Shanling UP6", &[], &[], 0);
+        up6.transport = TransportKind::BluetoothSpp;
+        up6.bt_service_uuid = Some(serial_io::GAIA_SPP_UUID.to_string());
+        let (d, c) = reg.match_device(&up6).unwrap();
+        assert_eq!(d.id(), "shanling_gaia");
+        assert_eq!(c.peq_bands, 10);
+        assert!(c.has_dac_work_mode && c.has_dac_balance);
+        assert_eq!(c.balance_max, Some(6));
+
+        // Shanling A-Gen passive libusb0 (UA4, UA1s, EarFun UA100) without colliding with Tanchjim LUNA
+        let mut ua4 = mock_hid(0x20B1, 0x3026, "Shanling UA4", &[], &[], 0);
+        ua4.transport = TransportKind::LibUsb0;
+        let (d, c) = reg.match_device(&ua4).unwrap();
+        assert_eq!(d.id(), "shanling_agen");
+        assert_eq!(c.peq_bands, 0);
+        assert!(!c.write_only);
+        let mut ua100 = mock_hid(0x2FC6, 0xF0C0, "EarFun UA100", &[], &[], 0);
+        ua100.transport = TransportKind::LibUsb0;
+        let (d, _) = reg.match_device(&ua100).unwrap();
+        assert_eq!(d.id(), "shanling_agen");
 
         // iBasso Family A (DC04 Ultra 0x0661:0x0883) -> WalkPlay IBASSO_SCHEME (10 bands, global gain)
         let (d, c) = reg.match_device(&mock_hid(0x0661, 0x0883, "DC04 Ultra", &[0x4B], &[0x4B], 64)).unwrap();
@@ -926,6 +1060,10 @@ mod registry_tests {
         let (d, c) = reg.match_device(&make_spp("Tanchjim Rita", serial_io::STANDARD_SPP_UUID)).unwrap();
         assert_eq!(d.id(), "tanchjim_rita");
         assert_eq!(c.peq_bands, 12);
+        let (d, c) = reg.match_device(&make_spp("TANCHJIM-ECHO", serial_io::STANDARD_SPP_UUID)).unwrap();
+        assert_eq!(d.id(), "tanchjim_echo");
+        assert_eq!(c.peq_bands, 5);
+        assert!(c.has_peq_toggle);
         let (d, c) = reg.match_device(&make_spp("MOONDROP EDGE", serial_io::STANDARD_SPP_UUID)).unwrap();
         assert_eq!(d.id(), "moondrop_edge");
         assert_eq!(c.peq_bands, 5);
@@ -943,5 +1081,121 @@ mod registry_tests {
         let (d, c) = reg.match_device(&make_spp("Nothing Headphone (1)", serial_io::NOTHING_SPP_UUID)).unwrap();
         assert_eq!(d.id(), "nothing_spp");
         assert_eq!(c.peq_bands, 8);
+
+        // Topping Tune desktop models (D50 III / D90 III Discrete / Centaurus) match;
+        // non-PEQ Topping DACs (E70 VELVET / E70 / D90SE) must be rejected even on PID 0x8750.
+        for name in ["D50 III", "D90 III Discrete", "Centaurus", "DX9 Discrete"] {
+            let (d, c) = reg.match_device(&mock_hid(0x152A, 0x8750, name, &[0], &[0], 64)).unwrap();
+            assert_eq!(d.id(), "topping");
+            assert_eq!(c.peq_bands, 10);
+        }
+        assert!(reg.match_device(&mock_hid(0x152A, 0x8750, "E70 VELVET", &[0], &[0], 64)).is_none());
+
+        // miniDSP 2x4 HD & Flex (VID 0x2752, Report ID 0, 64B) -> minidsp
+        let (d, c) = reg.match_device(&mock_hid(0x2752, 0x0011, "miniDSP 2x4HD", &[0], &[0], 64)).unwrap();
+        assert_eq!(d.id(), "minidsp");
+        assert_eq!(c.peq_bands, 10);
+        let (d, c) = reg.match_device(&mock_hid(0x2752, 0x0044, "miniDSP Flex", &[0], &[0], 64)).unwrap();
+        assert_eq!(d.id(), "minidsp");
+        assert_eq!(c.peq_bands, 10);
+
+        // Bluetooth LE GATT devices (Qudelix 5K, FiiO EH13, Audeze Maxwell, WalkPlay BLE)
+        let make_ble = |name: &str| {
+            let mut h = mock_hid(0, 0, name, &[], &[], 0);
+            h.path = format!("ble://BluetoothLE#{name}");
+            h.transport = TransportKind::BluetoothBle;
+            h
+        };
+        let (d, c) = reg.match_device(&make_ble("Qudelix-5K")).unwrap();
+        assert_eq!(d.id(), "qudelix_ble");
+        assert_eq!(c.peq_bands, 10);
+        let (d, c) = reg.match_device(&make_ble("FIIO EH13")).unwrap();
+        assert_eq!(d.id(), "fiio_ble");
+        assert_eq!(c.peq_bands, 10);
+        let (d, c) = reg.match_device(&make_ble("Audeze Maxwell")).unwrap();
+        assert_eq!(d.id(), "airoha_ble");
+        assert_eq!(c.peq_bands, 10);
+        let (d, c) = reg.match_device(&make_ble("Audio_BLE")).unwrap();
+        assert_eq!(d.id(), "walkplay_ble");
+        assert_eq!(c.peq_bands, 8);
+        assert!(c.write_only);
+    }
+
+    #[test]
+    fn all_hid_drivers_reject_keyboard_and_consumer_media_keys() {
+        let reg = DriverRegistry::new();
+        let samples = [
+            mock_hid(0x3302, 0x43E6, "TP35 Pro", &[0x4B], &[0x4B], 64),
+            mock_hid(0x2972, 0x0081, "FIIO KA17", &[1], &[1], 64),
+            mock_hid(0x3302, 0x1234, "FreeDSP Pro", &[0x4B], &[0x4B], 64),
+            mock_hid(0x31B2, 0x0011, "Chu2 DSP", &[0x4B], &[0x4B], 64),
+            mock_hid(0x152A, 0x8750, "DX1 II", &[0], &[0], 64),
+            mock_hid(0x152A, 0x8751, "Fosi Audio DS3", &[1], &[1], 64),
+            mock_hid(0x20B1, 0x301F, "Shanling EH50", &[1], &[1], 64),
+            mock_hid(0x20B1, 0x303A, "Shanling UA6", &[1], &[1], 41),
+            mock_hid(0x20B1, 0x301F, "Shanling EH3", &[0], &[0], 8),
+            mock_hid(0x2FC6, 0xF0B7, "DC07PRO", &[0], &[0], 8),
+            mock_hid(0x3329, 0x4B18, "Audeze Maxwell", &[7], &[6], 62),
+            mock_hid(0x32BB, 0x0005, "HiBy FC4", &[5], &[5], 61),
+            mock_hid(0x0A12, 0x4005, "Qudelix-5K USB DAC", &[9], &[8], 64),
+            mock_hid(0x2752, 0x0011, "miniDSP 2x4HD", &[0], &[0], 64),
+        ];
+
+        for base in samples {
+            // 1. Generic Desktop (0x0001: keyboard/mouse) is unconditionally rejected
+            let mut kbd = base.clone();
+            kbd.usage_page = 0x0001;
+            assert!(
+                reg.match_device(&kbd).is_none(),
+                "registry must reject {:?} on usage_page 0x0001",
+                kbd.product
+            );
+            for drv in &reg.drivers {
+                if drv.transport() == TransportKind::Hid {
+                    assert!(
+                        drv.probe(&kbd).is_none(),
+                        "driver {} must reject {:?} on usage_page 0x0001",
+                        drv.id(),
+                        kbd.product
+                    );
+                }
+            }
+
+            // 2. Pure Consumer Control (0x000C input-only media/volume keys: no >=8B output/feature)
+            let mut media = base.clone();
+            media.usage_page = 0x000C;
+            media.input_report_len = 2;
+            media.output_report_len = 0;
+            media.feature_report_len = 0;
+            media.input_report_ids = vec![1];
+            media.output_report_ids = Vec::new();
+            assert!(
+                reg.match_device(&media).is_none(),
+                "registry must reject {:?} pure consumer media-key collection",
+                media.product
+            );
+            for drv in &reg.drivers {
+                if drv.transport() == TransportKind::Hid {
+                    assert!(
+                        drv.probe(&media).is_none(),
+                        "driver {} must reject {:?} pure consumer media-key collection",
+                        drv.id(),
+                        media.product
+                    );
+                }
+            }
+        }
+
+        // 3. Real EPZ TP35 Pro / TTGK composite HID collection: UsagePage 0x000C WITH 64-byte
+        //    bidirectional vendor report 0x4B/0x54 MUST match WalkPlay Scheme 16!
+        let mut tp35_real = mock_hid(0x3302, 0x43E6, "TP35 Pro", &[0x4B, 0x54], &[0x4B, 0x54], 64);
+        tp35_real.usage_page = 0x000C;
+        tp35_real.usage = 0x0001;
+        let (drv, caps) = reg
+            .match_device(&tp35_real)
+            .expect("TP35 Pro composite 0x000C+0x4B HID must match WalkPlay");
+        assert_eq!(drv.id(), "walkplay");
+        assert_eq!(caps.peq_bands, 10);
+        assert_eq!(caps.scheme_label.as_deref(), Some("WalkPlay Scheme 16"));
     }
 }

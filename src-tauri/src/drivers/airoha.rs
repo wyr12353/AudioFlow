@@ -167,10 +167,14 @@ impl DacDriver for AirohaHidDriver {
             has_dac_filter: false,
             dac_filters: Vec::new(),
             has_dac_work_mode: false,
+            dac_work_mode_labels: None,
             has_dac_balance: false,
             balance_max: None,
             has_mic_gain: false,
             has_led_switch: false,
+            has_dre_switch: false,
+            has_depop_switch: false,
+            extra_controls: Vec::new(),
             is_software_eq: false,
             write_only: false,
             instant_commit: true,
@@ -200,6 +204,9 @@ impl DacDriver for AirohaHidDriver {
             dac_balance: None,
             mic_gain_db: None,
             led_enabled: None,
+            dre_enabled: None,
+            depop_enabled: None,
+            extra_values: Default::default(),
         })
     }
 

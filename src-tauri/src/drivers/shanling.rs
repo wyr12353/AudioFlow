@@ -10,8 +10,8 @@ use serde_json::{Map, Number, Value};
 
 use crate::drivers::{DacDriver, HidDeviceInfo};
 use crate::model::{
-    default_band_freq, default_peq_band, DacFilter, DriverCapabilities, FilterType, GainMode,
-    HardwareState, PeqBand,
+    default_band_freq, default_peq_band, DacFilter, DacWorkMode, DriverCapabilities, FilterType,
+    GainMode, HardwareState, PeqBand, WorkModeLabels,
 };
 use crate::state::lock_unpoison;
 
@@ -54,12 +54,16 @@ const CODE_BUSY_RETRY: i64 = 7;
 #[cfg(windows)]
 const MAX_BUSY_RETRIES: usize = 3;
 
-/// P1UsbController.scanTargetDevice known VID:PID pairs (§3.1).
-const KNOWN_P1_VID_PIDS: &[(u16, u16)] = &[
-    (0x20B1, 0x301F),
+/// Dedicated P1-only VID:PIDs (`P1UsbController.scanTargetDevice`).
+/// Note: shared XMOS `20B1:301F` is used by 10+ Shanling/ONIX models (`EH50`, `YBA P1`,
+/// `EH3`, `H0`, `H2`, `H5`, `H7`, `ONIX XP1`, `ONIX XP10`, `EH2`, `UA1s`) and MUST be
+/// gated by USB product name so C-Gen never hijacks B-Gen / A-Gen / OTA-only models.
+const DEDICATED_P1_VID_PIDS: &[(u16, u16)] = &[
     (0x2E3C, 0x5745),
     (0x2E3C, 0x5746),
 ];
+pub const SHANLING_XMOS_VID: u16 = 0x20B1;
+pub const SHANLING_SHARED_PID: u16 = 0x301F;
 
 #[derive(Debug, Clone)]
 struct EqLimits {
@@ -293,9 +297,12 @@ impl DacDriver for ShanlingDriver {
         }
 
         let product_lc = hid.product.as_deref().unwrap_or("").to_ascii_lowercase();
-        let is_eh50 = product_lc.contains("shanling eh50");
-        let is_known_p1 = KNOWN_P1_VID_PIDS.contains(&(hid.vid, hid.pid));
-        if !is_eh50 && !is_known_p1 {
+        let is_eh50 = product_lc.starts_with("shanling eh50");
+        let is_yba_p1 = product_lc.starts_with("yba p1");
+        let is_dedicated_p1 = DEDICATED_P1_VID_PIDS.contains(&(hid.vid, hid.pid));
+        let is_shared_cgen =
+            hid.vid == SHANLING_XMOS_VID && hid.pid == SHANLING_SHARED_PID && (is_eh50 || is_yba_p1);
+        if !is_dedicated_p1 && !is_shared_cgen {
             return None;
         }
 
@@ -345,10 +352,14 @@ impl DacDriver for ShanlingDriver {
             has_dac_filter: true,
             dac_filters,
             has_dac_work_mode: false,
+            dac_work_mode_labels: None,
             has_dac_balance: true,
             balance_max: Some(12),
             has_mic_gain: false,
             has_led_switch: true,
+            has_dre_switch: false,
+            has_depop_switch: false,
+            extra_controls: Vec::new(),
             is_software_eq: false,
             write_only: false,
             instant_commit: true,
@@ -638,62 +649,641 @@ pub fn decode_shanling_filter(raw: u8, is_eh50: bool) -> DacFilter {
     }
 }
 
-/// B 代（UA6 / EH3 / H0 / H7）的 7/8 字节二进制包 —— 与 C 代的 64 字节文本帧**完全无关**。
+/// B-Gen (`EH3` / `H0` / `H2` / `H5` / `H7` / `ONIX XP1` / `ONIX XP10`) 8-byte `C7 A3` protocol.
 ///
-/// 来源：`EH3Manager.setInfoType`（写）与 `UA6Manager.getParameterInfo`（读），
-/// 两者都直接 `bulkTransfer` 到 OUT 端点，**没有校验和**（A 代的 `C7 A5` 才有）。
-///
+/// Verified from `EH3Manager` / `H0Manager` / `H7Manager` (`setInfoType`, `getInfoType`, `usbCallBack`):
 /// ```text
-/// 读: C7 A3 FF <infoType> 00 00 00                  (7 字节)
-/// 写: C7 A3 <cmd> <infoType> <value> 00 00 00 00    (8 字节)
+/// Query group 1: C7 A3 F0 00 00 00 00 00  -> 8B reply: C7 F0 <vol> <filter> <gain> <bal_l> <bal_r> <extra>
+/// Query version: C7 A3 05 00 00 00 00 00  -> 8B reply
+/// Write param:   C7 A3 <cmd> <val> 00 00 00 00
+/// Write balance: C7 A3 04 <left_steps> <right_steps> 00 00 00
 /// ```
-///
-/// `<cmd>` 由 `packed-switch(infoType)` 逐项给出：1..4、6..11 就是 infoType 本身，
-/// 唯独 **infoType 5 → cmd 11**。该字段的真实语义 `[未实机验证]`。
-// 下面这组编解码尚未接入 `probe()`（B 代能力集要实机测绘），因此在本 crate 内暂时没有调用点。
-#[allow(dead_code)]
+/// Write commands: `1`=volume, `2`=filter, `3`=gain, `4`=balance.
 pub const BGEN_HEAD0: u8 = 0xC7;
-#[allow(dead_code)]
 pub const BGEN_HEAD1: u8 = 0xA3;
-#[allow(dead_code)]
-pub const BGEN_READ_MARKER: u8 = 0xFF;
+pub const BGEN_CMD_FILTER: u8 = 0x02;
+pub const BGEN_CMD_GAIN: u8 = 0x03;
+pub const BGEN_CMD_BALANCE: u8 = 0x04;
+pub const BGEN_CMD_QUERY_G1: u8 = 0xF0;
 
-/// `packed-switch` 抽出的 infoType → cmd 映射（§1.7）。
-#[allow(dead_code)]
-pub fn bgen_write_cmd(info_type: u8) -> u8 {
-    match info_type {
-        5 => 11,
-        other => other,
+pub fn build_bgen_query(cmd: u8) -> [u8; 8] {
+    [BGEN_HEAD0, BGEN_HEAD1, cmd, 0, 0, 0, 0, 0]
+}
+
+pub fn build_bgen_write(cmd: u8, value: u8) -> [u8; 8] {
+    [BGEN_HEAD0, BGEN_HEAD1, cmd, value, 0, 0, 0, 0]
+}
+
+/// Encodes AudioFlow signed balance (`-12..=12`, negative = favor left, positive = favor right)
+/// into `C7 A3 04 <left> <right> 00 00 00` (`EH3Manager`/`H7Manager` `setInfoType(4, ...)`).
+pub fn build_bgen_balance(balance: i8) -> [u8; 8] {
+    let b = balance.clamp(-12, 12);
+    let (left, right) = if b < 0 {
+        (b.unsigned_abs(), 0)
+    } else {
+        (0, b as u8)
+    };
+    [BGEN_HEAD0, BGEN_HEAD1, BGEN_CMD_BALANCE, left, right, 0, 0, 0]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BGenGroup1 {
+    pub volume: u8,
+    pub filter_idx: u8,
+    pub gain_raw: u8,
+    pub balance: i8,
+}
+
+/// Parses an 8-byte `C7 F0` reply (accepting either raw 8B or Windows HID 9B with leading Report ID `0x00`).
+pub fn parse_bgen_group1(pkt: &[u8]) -> Option<BGenGroup1> {
+    let payload = if pkt.len() >= 8 && pkt[0] == BGEN_HEAD0 && pkt[1] == BGEN_CMD_QUERY_G1 {
+        &pkt[..8]
+    } else if pkt.len() >= 9 && pkt[0] == 0x00 && pkt[1] == BGEN_HEAD0 && pkt[2] == BGEN_CMD_QUERY_G1 {
+        &pkt[1..9]
+    } else {
+        return None;
+    };
+    let bal_l = payload[5] as i16;
+    let bal_r = payload[6] as i16;
+    let balance = (bal_r - bal_l).clamp(-12, 12) as i8;
+    Some(BGenGroup1 {
+        volume: payload[2],
+        filter_idx: payload[3],
+        gain_raw: payload[4],
+        balance,
+    })
+}
+
+/// Maps standard 5-filter CS/AKM/ESS index (`0..=4`) to `DacFilter`.
+pub fn encode_standard_5filter(filter: DacFilter) -> u8 {
+    match filter {
+        DacFilter::FastLL => 0,
+        DacFilter::SlowLL => 1,
+        DacFilter::FastPC => 2,
+        DacFilter::SlowPC => 3,
+        DacFilter::NonOS => 4,
     }
 }
 
-#[allow(dead_code)]
-pub fn build_bgen_read(info_type: u8) -> [u8; 7] {
-    [BGEN_HEAD0, BGEN_HEAD1, BGEN_READ_MARKER, info_type, 0, 0, 0]
+pub fn decode_standard_5filter(idx: u8) -> DacFilter {
+    match idx {
+        0 => DacFilter::FastLL,
+        1 => DacFilter::SlowLL,
+        2 => DacFilter::FastPC,
+        3 => DacFilter::SlowPC,
+        _ => DacFilter::NonOS,
+    }
 }
 
-#[allow(dead_code)]
-pub fn build_bgen_write(info_type: u8, value: u8) -> [u8; 8] {
-    [
-        BGEN_HEAD0,
-        BGEN_HEAD1,
-        bgen_write_cmd(info_type),
-        info_type,
-        value,
-        0,
-        0,
-        0,
+fn standard_5filters() -> Vec<DacFilter> {
+    vec![
+        DacFilter::FastLL,
+        DacFilter::SlowLL,
+        DacFilter::FastPC,
+        DacFilter::SlowPC,
+        DacFilter::NonOS,
     ]
 }
 
-/// 读回包：`sendCommandToDevice` 读 9 字节，原代码把 `reply[3]` 打进日志，
-/// 推测它就是 infoType 的当前值；其余字节语义 `[未实机验证]`。
-#[allow(dead_code)]
-pub fn parse_bgen_reply(reply: &[u8]) -> Option<u8> {
-    if reply.len() < 9 || reply[0] != BGEN_HEAD0 || reply[1] != BGEN_HEAD1 {
+// ── Shanling Legacy41 HID Driver (UA6 / UA6 II / UA7 / ONIX Beta XI2 / UA1 II) ───────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Legacy41Model {
+    Ua6,
+    Ua6II,
+    Ua7,
+    OnixXi2,
+    Ua1II,
+}
+
+impl Legacy41Model {
+    pub fn from_vid_pid(vid: u16, pid: u16) -> Option<Self> {
+        match (vid, pid) {
+            (0x20B1, 0x303A) => Some(Self::Ua6),
+            (0x20B1, 0x3039) => Some(Self::Ua6II),
+            (0x20B1, 0x3021) => Some(Self::Ua7),
+            (0x26B6, 0x60C1) => Some(Self::OnixXi2),
+            (0x20B1, 0x3033) => Some(Self::Ua1II),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ua6 => "Shanling UA6 (HID 41B · HW · Beta)",
+            Self::Ua6II => "Shanling UA6 II (HID 41B · HW · Beta)",
+            Self::Ua7 => "Shanling UA7 (HID 41B · HW · Beta)",
+            Self::OnixXi2 => "ONIX Beta XI2 (HID 41B · HW · Beta)",
+            Self::Ua1II => "Shanling UA1 II (HID 41B · HW · Beta)",
+        }
+    }
+
+    /// True if model supports `cmd=10` (UA6/UA6 II Dual/Single DAC) or `cmd=11` (UA7/XI2 Tube/Transistor).
+    pub fn has_work_mode(self) -> bool {
+        !matches!(self, Self::Ua1II)
+    }
+
+    /// Command byte for `dac_work_mode` (`10` = Dual/Single DAC on UA6/II; `11` = Transistor/Tube on UA7/XI2).
+    pub fn work_mode_cmd(self) -> Option<u8> {
+        match self {
+            Self::Ua6 | Self::Ua6II => Some(10),
+            Self::Ua7 | Self::OnixXi2 => Some(11),
+            Self::Ua1II => None,
+        }
+    }
+
+    pub fn has_dre(self) -> bool {
+        matches!(self, Self::Ua7 | Self::OnixXi2)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Legacy41Group3 {
+    pub work_mode: Option<DacWorkMode>,
+    pub dre_enabled: Option<bool>,
+}
+
+/// Parses Legacy41 `sendCommand(255, 3)` reply (`pkt[3] == 0x23`):
+/// - UA6: `pkt[5] > 0` => Dual DAC (`ClassH`), else Single (`ClassAB`)
+/// - UA6 II: `pkt[4] > 0` => Dual DAC (`ClassH`), else Single (`ClassAB`)
+/// - UA7 / ONIX XI2: `pkt[6] == 1` => Transistor (`ClassH`), `0` => Tube (`ClassAB`); `pkt[7] == 1` => DRE ON
+pub fn parse_legacy41_group3(pkt: &[u8], model: Legacy41Model) -> Option<Legacy41Group3> {
+    if !matches!(demux_in_packet(pkt), Some(ShanlingInPacket::ParamGroup { group: 3 })) {
         return None;
     }
-    Some(reply[3])
+    match model {
+        Legacy41Model::Ua6 => Some(Legacy41Group3 {
+            work_mode: Some(if pkt[5] > 0 { DacWorkMode::ClassH } else { DacWorkMode::ClassAB }),
+            dre_enabled: None,
+        }),
+        Legacy41Model::Ua6II => Some(Legacy41Group3 {
+            work_mode: Some(if pkt[4] > 0 { DacWorkMode::ClassH } else { DacWorkMode::ClassAB }),
+            dre_enabled: None,
+        }),
+        Legacy41Model::Ua7 | Legacy41Model::OnixXi2 => Some(Legacy41Group3 {
+            work_mode: Some(if pkt[6] == 1 { DacWorkMode::ClassH } else { DacWorkMode::ClassAB }),
+            dre_enabled: Some(pkt[7] == 1),
+        }),
+        Legacy41Model::Ua1II => Some(Legacy41Group3 {
+            work_mode: None,
+            dre_enabled: None,
+        }),
+    }
+}
+
+pub struct ShanlingLegacy41Driver {
+    models: Mutex<HashMap<String, Legacy41Model>>,
+}
+
+impl ShanlingLegacy41Driver {
+    pub fn new() -> Self {
+        Self {
+            models: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn model_for(&self, path: &str) -> Legacy41Model {
+        lock_unpoison(&self.models)
+            .get(&path.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(Legacy41Model::Ua6)
+    }
+
+    #[cfg(windows)]
+    fn write_cmd(ch: &crate::drivers::win_hid::HidChannel, cmd: u8, val: u8) -> Result<(), String> {
+        let frame = build_param_frame_variant(cmd, val, ParamVariant::Legacy41);
+        let len = ch.output_len.max(PARAM_FRAME_LEN);
+        let mut buf = vec![0u8; len];
+        buf[..PARAM_FRAME_LEN].copy_from_slice(&frame);
+        ch.write_report(&buf, 300)
+    }
+
+    #[cfg(windows)]
+    fn query_group(
+        ch: &crate::drivers::win_hid::HidChannel,
+        group: u8,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, String> {
+        Self::write_cmd(ch, PARAM_CMD_READ, group)?;
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            let rem = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .clamp(15, 80) as u32;
+            match ch.read_input_vec(rem) {
+                Ok(pkt) => {
+                    if matches!(demux_in_packet(&pkt), Some(ShanlingInPacket::ParamGroup { group: g }) if g == group)
+                    {
+                        return Ok(pkt);
+                    }
+                }
+                Err(_) => continue,
+            }
+        }
+        Err(format!("Timeout waiting for Shanling Legacy41 group {group}"))
+    }
+}
+
+impl Default for ShanlingLegacy41Driver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DacDriver for ShanlingLegacy41Driver {
+    fn id(&self) -> &'static str {
+        "shanling_legacy41"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Shanling / ONIX (HID 41B)"
+    }
+
+    fn probe(&self, hid: &HidDeviceInfo) -> Option<DriverCapabilities> {
+        if matches!(hid.usage_page, 0x0001 | 0x000C) {
+            return None;
+        }
+        let model = Legacy41Model::from_vid_pid(hid.vid, hid.pid)?;
+        if hid.output_report_len > 0 && hid.output_report_len < PARAM_FRAME_LEN as u16 {
+            return None;
+        }
+        if !hid.output_report_ids.is_empty() && !hid.output_report_ids.contains(&REPORT_ID_OUT) {
+            return None;
+        }
+
+        lock_unpoison(&self.models).insert(hid.path.to_ascii_lowercase(), model);
+
+        Some(DriverCapabilities {
+            driver_id: self.id().to_string(),
+            driver_name: self.display_name().to_string(),
+            scheme_label: Some(model.label().to_string()),
+            peq_bands: 0,
+            peq_gain_min: 0.0,
+            peq_gain_max: 0.0,
+            peq_q_max: None,
+            filter_types: Vec::new(),
+            supports_ram_preview: false,
+            has_peq_toggle: false,
+            has_global_gain: false,
+            has_gain_mode: true,
+            has_medium_gain: false,
+            has_dac_filter: true,
+            dac_filters: standard_5filters(),
+            has_dac_work_mode: model.has_work_mode(),
+            dac_work_mode_labels: match model {
+                Legacy41Model::Ua6 | Legacy41Model::Ua6II => {
+                    Some(WorkModeLabels::new("单 DAC", "Single DAC", "双 DAC", "Dual DAC"))
+                }
+                Legacy41Model::Ua7 | Legacy41Model::OnixXi2 => Some(WorkModeLabels::new(
+                    "电子管 (Tube)",
+                    "Tube",
+                    "晶体管 (Transistor)",
+                    "Transistor",
+                )),
+                Legacy41Model::Ua1II => None,
+            },
+            has_dac_balance: true,
+            balance_max: Some(12),
+            has_mic_gain: false,
+            has_led_switch: false,
+            has_dre_switch: model.has_dre(),
+            has_depop_switch: false,
+            extra_controls: Vec::new(),
+            is_software_eq: false,
+            write_only: false,
+            instant_commit: true,
+        })
+    }
+
+    #[cfg(windows)]
+    fn read_state(&self, path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
+        let model = self.model_for(path);
+        let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+
+        let firmware_version = Self::query_group(&ch, 0, Duration::from_millis(300))
+            .ok()
+            .filter(|p| p.len() >= 7)
+            .map(|p| format!("V{}.{}.{}", p[4], p[5], p[6]));
+
+        let g1 = Self::query_group(&ch, 1, Duration::from_millis(400))?;
+        let gain_mode = Some(if g1[5] > 0 { GainMode::High } else { GainMode::Low });
+        let dac_filter = Some(decode_standard_5filter(g1[6]));
+        let dac_balance = Some((g1[7] as i8).clamp(-12, 12));
+
+        let (dac_work_mode, dre_enabled) = if model.has_work_mode() || model.has_dre() {
+            Self::query_group(&ch, 3, Duration::from_millis(300))
+                .ok()
+                .and_then(|p| parse_legacy41_group3(&p, model))
+                .map(|g3| (g3.work_mode, g3.dre_enabled))
+                .unwrap_or((None, None))
+        } else {
+            (None, None)
+        };
+
+        Ok(HardwareState {
+            firmware_version,
+            peq_slot: 0,
+            peq_enabled: false,
+            global_gain_db: 0.0,
+            bands: Vec::new(),
+            gain_mode,
+            dac_filter,
+            dac_work_mode,
+            dac_balance,
+            mic_gain_db: None,
+            led_enabled: None,
+            dre_enabled,
+            depop_enabled: None,
+            extra_values: Default::default(),
+        })
+    }
+
+    #[cfg(not(windows))]
+    fn read_state(&self, _path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
+        Err("Shanling Legacy41 HID requires Windows".to_string())
+    }
+
+    fn apply_peq_ram(&self, _path: &str, _slot: u8, _g: f32, _b: &[PeqBand]) -> Result<(), String> {
+        Err("This Shanling DAC does not support hardware PEQ".to_string())
+    }
+
+    fn commit_peq_flash(&self, _path: &str, _slot: u8, _enabled: bool) -> Result<(), String> {
+        Err("This Shanling DAC does not support hardware PEQ".to_string())
+    }
+
+    fn set_peq_enabled(&self, _path: &str, _slot: u8, _enabled: bool) -> Result<(), String> {
+        Err("This Shanling DAC does not support hardware PEQ".to_string())
+    }
+
+    #[cfg(windows)]
+    fn set_gain_mode(&self, path: &str, mode: GainMode) -> Result<(), String> {
+        let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+        Self::write_cmd(&ch, PARAM_CMD_GAIN, if mode == GainMode::High { 1 } else { 0 })
+    }
+
+    #[cfg(windows)]
+    fn set_dac_filter(&self, path: &str, filter: DacFilter) -> Result<(), String> {
+        let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+        Self::write_cmd(&ch, PARAM_CMD_FILTER, encode_standard_5filter(filter))
+    }
+
+    #[cfg(windows)]
+    fn set_dac_work_mode(&self, path: &str, mode: DacWorkMode) -> Result<(), String> {
+        let model = self.model_for(path);
+        let cmd = model
+            .work_mode_cmd()
+            .ok_or_else(|| "DAC work mode not supported by this model".to_string())?;
+        let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+        Self::write_cmd(&ch, cmd, if mode == DacWorkMode::ClassH { 1 } else { 0 })
+    }
+
+    #[cfg(windows)]
+    fn set_dac_balance(&self, path: &str, balance: i8) -> Result<(), String> {
+        let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+        Self::write_cmd(&ch, PARAM_CMD_BALANCE, balance.clamp(-12, 12) as u8)
+    }
+
+    #[cfg(windows)]
+    fn set_dre_enabled(&self, path: &str, enabled: bool) -> Result<(), String> {
+        let model = self.model_for(path);
+        if !model.has_dre() {
+            return Err("DRE switch is not supported by this model".to_string());
+        }
+        let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+        Self::write_cmd(&ch, 21, if enabled { 1 } else { 0 })
+    }
+}
+
+// ── Shanling B-Gen HID Driver (EH3 / H0 / H2 / H5 / H7 / ONIX XP1 / XP10) ────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BGenModel {
+    Eh3,
+    H0,
+    H2,
+    H5,
+    H7,
+    OnixXp1,
+    OnixXp10,
+}
+
+impl BGenModel {
+    pub fn from_vid_pid_product(vid: u16, pid: u16, product: &str) -> Option<Self> {
+        if vid != SHANLING_XMOS_VID || pid != SHANLING_SHARED_PID {
+            return None;
+        }
+        let lc = product.trim().to_ascii_lowercase();
+        if lc.starts_with("shanling eh3") {
+            Some(Self::Eh3)
+        } else if lc.starts_with("shanling h0") {
+            Some(Self::H0)
+        } else if lc.starts_with("shanling h2") {
+            Some(Self::H2)
+        } else if lc.starts_with("shanling h5") {
+            Some(Self::H5)
+        } else if lc.starts_with("shanling h7") {
+            Some(Self::H7)
+        } else if lc.starts_with("onix xp10") {
+            Some(Self::OnixXp10)
+        } else if lc.starts_with("onix xp1") {
+            Some(Self::OnixXp1)
+        } else {
+            None
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Eh3 => "Shanling EH3 (C7 A3 HID · HW · Beta)",
+            Self::H0 => "Shanling H0 (C7 A3 HID · HW · Beta)",
+            Self::H2 => "Shanling H2 (C7 A3 HID · HW · Beta)",
+            Self::H5 => "Shanling H5 (C7 A3 HID · HW · Beta)",
+            Self::H7 => "Shanling H7 (C7 A3 HID · HW · Beta)",
+            Self::OnixXp1 => "ONIX XP1 (C7 A3 HID · HW · Beta)",
+            Self::OnixXp10 => "ONIX XP10 (C7 A3 HID · HW · Beta)",
+        }
+    }
+
+    pub fn has_medium_gain(self) -> bool {
+        !matches!(self, Self::H2)
+    }
+}
+
+pub struct ShanlingBGenDriver {
+    models: Mutex<HashMap<String, BGenModel>>,
+}
+
+impl ShanlingBGenDriver {
+    pub fn new() -> Self {
+        Self {
+            models: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn model_for(&self, path: &str) -> BGenModel {
+        lock_unpoison(&self.models)
+            .get(&path.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(BGenModel::Eh3)
+    }
+
+    #[cfg(windows)]
+    fn write_bgen(ch: &crate::drivers::win_hid::HidChannel, frame: [u8; 8]) -> Result<(), String> {
+        ch.send_output_payload(0x00, &frame, 300)
+    }
+}
+
+impl Default for ShanlingBGenDriver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DacDriver for ShanlingBGenDriver {
+    fn id(&self) -> &'static str {
+        "shanling_bgen"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Shanling / ONIX B-Gen (HID C7 A3)"
+    }
+
+    fn probe(&self, hid: &HidDeviceInfo) -> Option<DriverCapabilities> {
+        if matches!(hid.usage_page, 0x0001 | 0x000C) {
+            return None;
+        }
+        let product = hid.product.as_deref()?;
+        let model = BGenModel::from_vid_pid_product(hid.vid, hid.pid, product)?;
+        if hid.output_report_len > 0 && hid.output_report_len < 8 {
+            return None;
+        }
+
+        lock_unpoison(&self.models).insert(hid.path.to_ascii_lowercase(), model);
+
+        Some(DriverCapabilities {
+            driver_id: self.id().to_string(),
+            driver_name: self.display_name().to_string(),
+            scheme_label: Some(model.label().to_string()),
+            peq_bands: 0,
+            peq_gain_min: 0.0,
+            peq_gain_max: 0.0,
+            peq_q_max: None,
+            filter_types: Vec::new(),
+            supports_ram_preview: false,
+            has_peq_toggle: false,
+            has_global_gain: false,
+            has_gain_mode: true,
+            has_medium_gain: model.has_medium_gain(),
+            has_dac_filter: true,
+            dac_filters: standard_5filters(),
+            has_dac_work_mode: false,
+            dac_work_mode_labels: None,
+            has_dac_balance: true,
+            balance_max: Some(12),
+            has_mic_gain: false,
+            has_led_switch: false,
+            has_dre_switch: false,
+            has_depop_switch: false,
+            extra_controls: Vec::new(),
+            is_software_eq: false,
+            write_only: false,
+            instant_commit: true,
+        })
+    }
+
+    #[cfg(windows)]
+    fn read_state(&self, path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
+        let model = self.model_for(path);
+        let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+
+        Self::write_bgen(&ch, build_bgen_query(BGEN_CMD_QUERY_G1))?;
+        let deadline = Instant::now() + Duration::from_millis(400);
+        let mut g1 = None;
+        while Instant::now() < deadline {
+            let rem = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .clamp(15, 80) as u32;
+            match ch.read_input_vec(rem) {
+                Ok(pkt) => {
+                    if let Some(parsed) = parse_bgen_group1(&pkt) {
+                        g1 = Some(parsed);
+                        break;
+                    }
+                }
+                Err(_) => continue,
+            }
+        }
+        let g1 = g1.ok_or_else(|| "Timeout waiting for Shanling B-Gen C7 F0 reply".to_string())?;
+        let gain_mode = if model.has_medium_gain() {
+            decode_shanling_gain(g1.gain_raw)
+        } else if g1.gain_raw > 0 {
+            GainMode::High
+        } else {
+            GainMode::Low
+        };
+
+        Ok(HardwareState {
+            firmware_version: None,
+            peq_slot: 0,
+            peq_enabled: false,
+            global_gain_db: 0.0,
+            bands: Vec::new(),
+            gain_mode: Some(gain_mode),
+            dac_filter: Some(decode_standard_5filter(g1.filter_idx)),
+            dac_work_mode: None,
+            dac_balance: Some(g1.balance),
+            mic_gain_db: None,
+            led_enabled: None,
+            dre_enabled: None,
+            depop_enabled: None,
+            extra_values: Default::default(),
+        })
+    }
+
+    #[cfg(not(windows))]
+    fn read_state(&self, _path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
+        Err("Shanling B-Gen HID requires Windows".to_string())
+    }
+
+    fn apply_peq_ram(&self, _path: &str, _slot: u8, _g: f32, _b: &[PeqBand]) -> Result<(), String> {
+        Err("This Shanling B-Gen DAC does not support hardware PEQ".to_string())
+    }
+
+    fn commit_peq_flash(&self, _path: &str, _slot: u8, _enabled: bool) -> Result<(), String> {
+        Err("This Shanling B-Gen DAC does not support hardware PEQ".to_string())
+    }
+
+    fn set_peq_enabled(&self, _path: &str, _slot: u8, _enabled: bool) -> Result<(), String> {
+        Err("This Shanling B-Gen DAC does not support hardware PEQ".to_string())
+    }
+
+    #[cfg(windows)]
+    fn set_gain_mode(&self, path: &str, mode: GainMode) -> Result<(), String> {
+        let model = self.model_for(path);
+        let val = if model.has_medium_gain() {
+            encode_shanling_gain(mode)
+        } else if mode == GainMode::High {
+            1
+        } else {
+            0
+        };
+        let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+        Self::write_bgen(&ch, build_bgen_write(BGEN_CMD_GAIN, val))
+    }
+
+    #[cfg(windows)]
+    fn set_dac_filter(&self, path: &str, filter: DacFilter) -> Result<(), String> {
+        let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+        Self::write_bgen(&ch, build_bgen_write(BGEN_CMD_FILTER, encode_standard_5filter(filter)))
+    }
+
+    #[cfg(windows)]
+    fn set_dac_balance(&self, path: &str, balance: i8) -> Result<(), String> {
+        let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+        Self::write_bgen(&ch, build_bgen_balance(balance))
+    }
 }
 
 /// 41 字节参数帧的两个变体。骨架与校验完全相同，只有两个常量不同：
@@ -939,9 +1529,14 @@ pub fn parse_filter_type_value(v: &Value) -> FilterType {
 }
 
 fn format_set_band_command(band: &PeqBand, limits: &EqLimits) -> String {
-    let ftype = filter_type_to_hid(band.filter_type);
+    let eff_type = if band.enabled {
+        band.filter_type
+    } else {
+        FilterType::PK
+    };
+    let ftype = filter_type_to_hid(eff_type);
     let freq = freq_to_hid(band.freq, limits.freq_min, limits.freq_max);
-    let effective_gain = if !band.enabled || matches!(band.filter_type, FilterType::LP | FilterType::HP) {
+    let effective_gain = if !band.enabled || matches!(eff_type, FilterType::LP | FilterType::HP) {
         0.0
     } else {
         band.gain
@@ -1153,6 +1748,9 @@ fn parse_graph_snapshot(snapshot: &Value, fallback_band_count: usize) -> (Hardwa
             dac_balance: None,
             mic_gain_db: None,
             led_enabled: None,
+            dre_enabled: None,
+            depop_enabled: None,
+            extra_values: Default::default(),
         },
         limits,
     )
@@ -1688,33 +2286,63 @@ mod tests {
     }
 
     #[test]
-    fn bgen_packets_match_eh3_and_ua6_bytecode() {
-        // 读：UA6Manager.getParameterInfo 造 7 字节 C7 A3 FF <infoType> 00 00 00
+    fn bgen_packets_and_legacy41_dispatch_match_eddict_bytecode() {
+        // B-Gen 8-byte C7 A3 frames (EH3Manager / H0Manager / H7Manager)
         assert_eq!(
-            build_bgen_read(6),
-            [0xC7, 0xA3, 0xFF, 0x06, 0x00, 0x00, 0x00]
+            build_bgen_query(BGEN_CMD_QUERY_G1),
+            [0xC7, 0xA3, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00]
         );
-        // 写：EH3Manager.setInfoType 造 8 字节 C7 A3 <cmd> <infoType> <value> 0 0 0
         assert_eq!(
-            build_bgen_write(3, 2),
-            [0xC7, 0xA3, 0x03, 0x03, 0x02, 0x00, 0x00, 0x00]
+            build_bgen_write(BGEN_CMD_GAIN, 2),
+            [0xC7, 0xA3, 0x03, 0x02, 0x00, 0x00, 0x00, 0x00]
         );
-        // 唯一不一致项：infoType 5 的 cmd 是 11（packed-switch case5）
-        assert_eq!(bgen_write_cmd(5), 11);
-        for it in [1u8, 2, 3, 4, 6, 7, 8, 9, 10, 11] {
-            assert_eq!(bgen_write_cmd(it), it, "infoType {it} 应原样作为 cmd");
-        }
-        assert_eq!(build_bgen_write(5, 1)[2], 11);
+        assert_eq!(
+            build_bgen_balance(-5),
+            [0xC7, 0xA3, 0x04, 5, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            build_bgen_balance(7),
+            [0xC7, 0xA3, 0x04, 0, 7, 0, 0, 0]
+        );
 
-        // 9 字节回包，值在 reply[3]；头和长度不符则丢弃
-        let mut reply = [0u8; 9];
-        reply[0] = 0xC7;
-        reply[1] = 0xA3;
-        reply[3] = 42;
-        assert_eq!(parse_bgen_reply(&reply), Some(42));
-        assert_eq!(parse_bgen_reply(&reply[..7]), None);
-        reply[1] = 0x00;
-        assert_eq!(parse_bgen_reply(&reply), None);
+        // Parse raw 8-byte and HID Report-0 9-byte C7 F0 replies
+        let raw_g1 = [0xC7, 0xF0, 48, 2, 1, 0, 4, 0];
+        let parsed = parse_bgen_group1(&raw_g1).expect("raw C7 F0");
+        assert_eq!(parsed.volume, 48);
+        assert_eq!(parsed.filter_idx, 2);
+        assert_eq!(parsed.gain_raw, 1);
+        assert_eq!(parsed.balance, 4);
+
+        let hid_g1 = [0x00, 0xC7, 0xF0, 60, 4, 2, 6, 0, 0];
+        let parsed_hid = parse_bgen_group1(&hid_g1).expect("hid report-0 C7 F0");
+        assert_eq!(parsed_hid.balance, -6);
+        assert_eq!(parse_bgen_group1(&[0xC7, 0xF1, 0, 0, 0, 0, 0, 0]), None);
+
+        // Legacy41 group 3 parsing across UA6 / UA6 II / UA7 / ONIX XI2
+        let ua6_g3 = [0x01, 0xAA, 0x55, 35, 0, 1, 0, 0, 0];
+        assert_eq!(
+            parse_legacy41_group3(&ua6_g3, Legacy41Model::Ua6),
+            Some(Legacy41Group3 { work_mode: Some(DacWorkMode::ClassH), dre_enabled: None })
+        );
+        let ua6ii_g3 = [0x01, 0xAA, 0x55, 35, 1, 0, 0, 0, 0];
+        assert_eq!(
+            parse_legacy41_group3(&ua6ii_g3, Legacy41Model::Ua6II),
+            Some(Legacy41Group3 { work_mode: Some(DacWorkMode::ClassH), dre_enabled: None })
+        );
+        let xi2_g3 = [0x01, 0xAA, 0x55, 35, 0, 0, 1, 1, 0];
+        assert_eq!(
+            parse_legacy41_group3(&xi2_g3, Legacy41Model::OnixXi2),
+            Some(Legacy41Group3 { work_mode: Some(DacWorkMode::ClassH), dre_enabled: Some(true) })
+        );
+
+        // Shared 20B1:301F strict disambiguation (no collisions!)
+        assert_eq!(BGenModel::from_vid_pid_product(0x20B1, 0x301F, "Shanling EH3"), Some(BGenModel::Eh3));
+        assert_eq!(BGenModel::from_vid_pid_product(0x20B1, 0x301F, "Shanling H2"), Some(BGenModel::H2));
+        assert_eq!(BGenModel::from_vid_pid_product(0x20B1, 0x301F, "ONIX XP10"), Some(BGenModel::OnixXp10));
+        assert_eq!(BGenModel::from_vid_pid_product(0x20B1, 0x301F, "ONIX XP1"), Some(BGenModel::OnixXp1));
+        assert_eq!(BGenModel::from_vid_pid_product(0x20B1, 0x301F, "Shanling EH50"), None);
+        assert_eq!(BGenModel::from_vid_pid_product(0x20B1, 0x301F, "Shanling EH2"), None);
+        assert_eq!(BGenModel::from_vid_pid_product(0x20B1, 0x301F, "Shanling UA1s"), None);
     }
 
     #[test]

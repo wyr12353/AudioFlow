@@ -21,10 +21,10 @@ pub const REPORT_ID_TX_FALLBACK: u8 = 7;
 pub const REPORT_ID_RX_PRIMARY: u8 = 9;
 pub const REPORT_ID_RX_LEGACY: u8 = 1;
 
-const CMD_REQ_INIT_DATA: u16 = 0x0100;
-const CMD_REQ_DEV_STATUS: u16 = 0x0110;
-const CMD_REQ_DEV_CONFIG: u16 = 0x0120;
-const CMD_REQ_EQ_PRESET: u16 = 0x0123;
+pub(crate) const CMD_REQ_INIT_DATA: u16 = 0x0100;
+pub(crate) const CMD_REQ_DEV_STATUS: u16 = 0x0110;
+pub(crate) const CMD_REQ_DEV_CONFIG: u16 = 0x0120;
+pub(crate) const CMD_REQ_EQ_PRESET: u16 = 0x0123;
 pub const CMD_RSP_EQ_PRESET: u16 = 0x0128;
 
 pub const CMD_SET_EQ_ENABLE: u16 = 0x0700;
@@ -34,9 +34,9 @@ pub const CMD_SAVE_EQ_PRESET: u16 = 0x0708;
 pub const CMD_LOAD_EQ_PRESET: u16 = 0x0709;
 pub const CMD_SET_EQ_BAND_PARAM: u16 = 0x070F;
 
-const GROUP_USR: u8 = 0;
-const CH_MASK_BOTH: u8 = 0x03;
-const GAIN_SCALE: f32 = 10.0;
+pub(crate) const GROUP_USR: u8 = 0;
+pub(crate) const CH_MASK_BOTH: u8 = 0x03;
+pub(crate) const GAIN_SCALE: f32 = 10.0;
 const Q_SCALE: f32 = 1024.0;
 
 #[derive(Debug, Clone, Copy)]
@@ -156,10 +156,14 @@ impl DacDriver for QudelixDriver {
             has_dac_filter: false,
             dac_filters: Vec::new(),
             has_dac_work_mode: false,
+            dac_work_mode_labels: None,
             has_dac_balance: false,
             balance_max: None,
             has_mic_gain: false,
             has_led_switch: false,
+            has_dre_switch: false,
+            has_depop_switch: false,
+            extra_controls: Vec::new(),
             is_software_eq: false,
             write_only: false,
             instant_commit: false,
@@ -220,6 +224,9 @@ impl DacDriver for QudelixDriver {
             dac_balance: None,
             mic_gain_db: None,
             led_enabled: None,
+            dre_enabled: None,
+            depop_enabled: None,
+            extra_values: Default::default(),
         })
     }
 
@@ -347,7 +354,8 @@ pub fn encode_qudelix_band_param(band: &PeqBand) -> [u8; 10] {
     let filter = encode_qudelix_filter(band.filter_type, band.enabled);
     let freq = band.freq.clamp(20.0, 20_000.0).round() as u16;
     let gain = (band.gain.clamp(-12.0, 12.0) * GAIN_SCALE).round() as i16;
-    let q = (band.q.clamp(0.1, 16.0) * Q_SCALE).round() as i16;
+    // Qudelix V3 preset bitstream stores Q in 14 bits (max 16383 = 15.999); clamping at 15.99 avoids 14-bit wrap at 16.0.
+    let q = (band.q.clamp(0.1, 15.99) * Q_SCALE).round() as i16;
     let [f_hi, f_lo] = freq.to_be_bytes();
     let [g_hi, g_lo] = gain.to_be_bytes();
     let [q_hi, q_lo] = q.to_be_bytes();

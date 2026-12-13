@@ -16,6 +16,9 @@ interface HardwarePanelProps {
   onSetBalance: (balance: number) => void;
   onSetMicGain: (db: number) => void;
   onSetLedEnabled: (enabled: boolean) => void;
+  onSetDreEnabled: (enabled: boolean) => void;
+  onSetDepopEnabled: (enabled: boolean) => void;
+  onSetExtraControl: (key: string, value: number) => void;
   onRevert: () => void;
   onSave: () => void;
 }
@@ -44,6 +47,9 @@ export function HardwarePanel({
   onSetBalance,
   onSetMicGain,
   onSetLedEnabled,
+  onSetDreEnabled,
+  onSetDepopEnabled,
+  onSetExtraControl,
   onRevert,
   onSave,
 }: HardwarePanelProps) {
@@ -65,6 +71,26 @@ export function HardwarePanel({
         { value: 'Low', label: t(lang, 'lowGain') },
         { value: 'High', label: t(lang, 'highGain') },
       ];
+
+  const workModeOptions: { value: DacWorkMode; label: string }[] = caps.dacWorkModeLabels
+    ? [
+        {
+          value: 'ClassAB',
+          label: lang === 'zh-CN' ? caps.dacWorkModeLabels.abZh : caps.dacWorkModeLabels.abEn,
+        },
+        {
+          value: 'ClassH',
+          label: lang === 'zh-CN' ? caps.dacWorkModeLabels.hZh : caps.dacWorkModeLabels.hEn,
+        },
+      ]
+    : [
+        { value: 'ClassAB', label: 'Class AB' },
+        { value: 'ClassH', label: 'Class H' },
+      ];
+
+  const visibleExtras = (caps.extraControls ?? []).filter(
+    (spec) => hw.extraValues?.[spec.key] !== undefined,
+  );
 
   const balanceText =
     balanceVal === 0
@@ -130,10 +156,7 @@ export function HardwarePanel({
               ariaLabel={t(lang, 'dacWorkMode')}
               value={hw.dacWorkMode}
               disabled={saving}
-              options={[
-                { value: 'ClassAB', label: 'Class AB' },
-                { value: 'ClassH', label: 'Class H' },
-              ]}
+              options={workModeOptions}
               onChange={onSetWorkMode}
             />
           </div>
@@ -161,7 +184,7 @@ export function HardwarePanel({
         )}
 
         {caps.hasLedSwitch && hw.ledEnabled !== null && (
-          <div className="control-group hw-led-control" title={t(lang, 'ledEnableTooltip')}>
+          <div className="control-group" title={t(lang, 'ledEnableTooltip')}>
             <span className="control-label">{t(lang, 'ledIndicator')}</span>
             <SegmentedControl
               ariaLabel={t(lang, 'ledIndicator')}
@@ -172,6 +195,38 @@ export function HardwarePanel({
                 { value: 'on', label: t(lang, 'ledOn') },
               ]}
               onChange={(v) => onSetLedEnabled(v === 'on')}
+            />
+          </div>
+        )}
+
+        {caps.hasDreSwitch && hw.dreEnabled !== null && hw.dreEnabled !== undefined && (
+          <div className="control-group" title={t(lang, 'dreTooltip')}>
+            <span className="control-label">{t(lang, 'dreSwitch')}</span>
+            <SegmentedControl
+              ariaLabel={t(lang, 'dreSwitch')}
+              value={hw.dreEnabled ? 'on' : 'off'}
+              disabled={saving}
+              options={[
+                { value: 'off', label: t(lang, 'ledOff') },
+                { value: 'on', label: t(lang, 'ledOn') },
+              ]}
+              onChange={(v) => onSetDreEnabled(v === 'on')}
+            />
+          </div>
+        )}
+
+        {caps.hasDepopSwitch && hw.depopEnabled !== null && hw.depopEnabled !== undefined && (
+          <div className="control-group" title={t(lang, 'depopTooltip')}>
+            <span className="control-label">{t(lang, 'depopSwitch')}</span>
+            <SegmentedControl
+              ariaLabel={t(lang, 'depopSwitch')}
+              value={hw.depopEnabled ? 'on' : 'off'}
+              disabled={saving}
+              options={[
+                { value: 'off', label: t(lang, 'ledOff') },
+                { value: 'on', label: t(lang, 'ledOn') },
+              ]}
+              onChange={(v) => onSetDepopEnabled(v === 'on')}
             />
           </div>
         )}
@@ -233,6 +288,70 @@ export function HardwarePanel({
             </div>
           </div>
         )}
+
+        {visibleExtras.map((spec) => {
+          const val = hw.extraValues![spec.key];
+          const label = lang === 'zh-CN' ? spec.labelZh : spec.labelEn;
+          if (spec.kind === 'toggle') {
+            return (
+              <div key={spec.key} className="control-group">
+                <span className="control-label">{label}</span>
+                <SegmentedControl
+                  ariaLabel={label}
+                  value={val !== 0 ? 'on' : 'off'}
+                  disabled={saving}
+                  options={[
+                    { value: 'off', label: t(lang, 'ledOff') },
+                    { value: 'on', label: t(lang, 'ledOn') },
+                  ]}
+                  onChange={(v) => onSetExtraControl(spec.key, v === 'on' ? 1 : 0)}
+                />
+              </div>
+            );
+          }
+          if (spec.kind === 'select') {
+            const wide = spec.options.length >= 5;
+            return (
+              <div key={spec.key} className={`control-group${wide ? ' hw-filter-row' : ''}`}>
+                <span className="control-label">{label}</span>
+                <SegmentedControl
+                  ariaLabel={label}
+                  value={String(val)}
+                  disabled={saving}
+                  mono={wide}
+                  options={spec.options.map((o) => ({ value: String(o.value), label: o.label }))}
+                  onChange={(v) => onSetExtraControl(spec.key, Number(v))}
+                />
+              </div>
+            );
+          }
+          const scaled = val * spec.scale;
+          const display = `${scaled > 0 && spec.unit === 'dB' ? '+' : ''}${scaled.toFixed(
+            spec.scale < 1 ? 1 : 0,
+          )}${spec.unit ? ` ${spec.unit}` : ''}`;
+          return (
+            <div key={spec.key} className="control-group">
+              <label className="control-label" htmlFor={`af-extra-${spec.key}`}>
+                <span>{label}</span>
+                <span className="mono" style={{ fontSize: 12, color: 'var(--text-primary)' }}>
+                  {display}
+                </span>
+              </label>
+              <div className="control-row-36">
+                <RangeSlider
+                  id={`af-extra-${spec.key}`}
+                  min={spec.min}
+                  max={spec.max}
+                  step={spec.step}
+                  value={val}
+                  disabled={saving}
+                  valueText={display}
+                  onChange={(v) => onSetExtraControl(spec.key, v)}
+                />
+              </div>
+            </div>
+          );
+        })}
       </div>
     </section>
   );

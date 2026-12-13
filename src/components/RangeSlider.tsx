@@ -7,12 +7,21 @@ interface RangeSliderProps {
   step?: number;
   value: number;
   disabled?: boolean;
-  ariaLabel?: string;
   valueText?: string;
-  className?: string;
   onChange: (value: number) => void;
   onCommit?: (value: number) => void;
 }
+
+const SLIDER_COMMIT_KEYS = new Set([
+  'ArrowLeft',
+  'ArrowRight',
+  'ArrowUp',
+  'ArrowDown',
+  'Home',
+  'End',
+  'PageUp',
+  'PageDown',
+]);
 
 export function RangeSlider({
   id,
@@ -21,9 +30,7 @@ export function RangeSlider({
   step = 1,
   value,
   disabled,
-  ariaLabel,
   valueText,
-  className,
   onChange,
   onCommit,
 }: RangeSliderProps) {
@@ -37,18 +44,21 @@ export function RangeSlider({
     <input
       id={id}
       type="range"
-      className={className ? `af-slider ${className}` : 'af-slider'}
+      className="af-slider"
       min={min}
       max={max}
       step={step}
       value={value}
       disabled={disabled}
-      aria-label={ariaLabel}
       aria-valuetext={valueText}
       style={style}
       onChange={(e) => onChange(Number(e.target.value))}
       onPointerUp={(e) => onCommit?.(Number(e.currentTarget.value))}
-      onKeyUp={(e) => onCommit?.(Number(e.currentTarget.value))}
+      onKeyUp={(e) => {
+        if (SLIDER_COMMIT_KEYS.has(e.key)) {
+          onCommit?.(Number(e.currentTarget.value));
+        }
+      }}
     />
   );
 }

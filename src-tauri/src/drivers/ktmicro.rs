@@ -10,9 +10,12 @@ use crate::model::{
 use crate::state::lock_unpoison;
 
 /// KT Micro (KT02H20) USB HID driver.
-/// Covers: Moondrop Chu II DSP / CDSP, Tanchjim ONE DSP / Bunny DSP / Fission DSP,
+/// Covers: Moondrop Chu II DSP / CDSP / Old Fashioned (`0x35D8:0x0122`),
+/// Tanchjim ONE DSP / Bunny DSP / Fission DSP,
 /// Kiwi Ears Allegro Mini / Allegro PRO / Chorus / S-Link, JCally JM12 (KT02H20 HIFI Audio).
 const KTMICRO_VID: u16 = 0x31B2;
+const MOONDROP_VID: u16 = 0x35D8;
+const MOONDROP_OLD_FASHIONED_PID: u16 = 0x0122;
 const REPORT_ID: u8 = 0x4B;
 
 const CMD_READ: u8 = 0x52;
@@ -37,6 +40,7 @@ struct KtModelSpec {
     supports_shelves: bool,
     /// Only write reg 0x66 when explicitly supported — avoids volume lockouts on devices like Kiwi Ears Allegro Mini.
     write_pregain: bool,
+    gain_max: f32,
 }
 
 const REGS_CONSECUTIVE_26: [KtBandRegs; 5] = [
@@ -66,12 +70,26 @@ const REGS_KT_3016L: [KtBandRegs; 5] = [
 ];
 
 fn match_kt_spec(hid: &HidDeviceInfo) -> KtModelSpec {
+    let p = hid.product.as_deref().unwrap_or("").to_ascii_uppercase();
+    if (hid.vid == MOONDROP_VID && hid.pid == MOONDROP_OLD_FASHIONED_PID)
+        || p.contains("OLD FASHIONED")
+    {
+        // Moondrop Old Fashioned (0x35D8:0x0122): KT Micro sd protocol, 5B, -12..+3 dB
+        return KtModelSpec {
+            band_regs: REGS_CONSECUTIVE_26,
+            compensate_2x: false,
+            supports_shelves: true,
+            write_pregain: false,
+            gain_max: 3.0,
+        };
+    }
     if hid.pid == 0x1132 || hid.pid == 0x3006 {
         return KtModelSpec {
             band_regs: REGS_KT_1132L,
             compensate_2x: false,
             supports_shelves: true,
             write_pregain: false,
+            gain_max: 12.0,
         };
     }
     if hid.pid == 0x3016 {
@@ -80,16 +98,31 @@ fn match_kt_spec(hid: &HidDeviceInfo) -> KtModelSpec {
             compensate_2x: false,
             supports_shelves: true,
             write_pregain: false,
+            gain_max: 12.0,
         };
     }
 
-    let p = hid.product.as_deref().unwrap_or("").to_ascii_uppercase();
-    if p.contains("CHU2") || p.contains("CDSP") || p.contains("ALLEGRO") || p.contains("ONE DSP") {
+    if p.contains("ONE DSP")
+        || (p.contains("TANCHJIM") && p.contains("ONE"))
+        || (p.contains("ZERO") && !p.contains("ULTIMA"))
+        || p.contains("TANYA")
+    {
+        // Tanchjim ONE DSP / ZERO DSP / TANYA DSP (APK `DSPProductType`):
+        // hardware runs at half clock (write freq / 2, read freq * 2); ZERO ULTIMA is excluded.
+        KtModelSpec {
+            band_regs: REGS_CONSECUTIVE_26,
+            compensate_2x: true,
+            supports_shelves: true,
+            write_pregain: false,
+            gain_max: 12.0,
+        }
+    } else if p.contains("CHU2") || p.contains("CDSP") || p.contains("ALLEGRO") {
         KtModelSpec {
             band_regs: REGS_CONSECUTIVE_26,
             compensate_2x: false,
             supports_shelves: true,
             write_pregain: false,
+            gain_max: 12.0,
         }
     } else if p.contains("BUNNY") || p.contains("FISSION") {
         KtModelSpec {
@@ -97,6 +130,7 @@ fn match_kt_spec(hid: &HidDeviceInfo) -> KtModelSpec {
             compensate_2x: false,
             supports_shelves: true,
             write_pregain: true,
+            gain_max: 12.0,
         }
     } else if p.contains("KT02H20") {
         // JCally JM12 / generic KT02H20: legacy 2x clock frequency compensation, PK-only
@@ -105,6 +139,7 @@ fn match_kt_spec(hid: &HidDeviceInfo) -> KtModelSpec {
             compensate_2x: true,
             supports_shelves: false,
             write_pregain: false,
+            gain_max: 12.0,
         }
     } else {
         KtModelSpec {
@@ -112,6 +147,7 @@ fn match_kt_spec(hid: &HidDeviceInfo) -> KtModelSpec {
             compensate_2x: false,
             supports_shelves: true,
             write_pregain: false,
+            gain_max: 12.0,
         }
     }
 }
@@ -136,6 +172,7 @@ impl KtMicroDriver {
                 compensate_2x: false,
                 supports_shelves: true,
                 write_pregain: false,
+                gain_max: 12.0,
             })
     }
 
@@ -177,7 +214,16 @@ impl DacDriver for KtMicroDriver {
     }
 
     fn probe(&self, hid: &HidDeviceInfo) -> Option<DriverCapabilities> {
-        if hid.vid != KTMICRO_VID {
+        if crate::drivers::is_standard_input_hid(hid) {
+            return None;
+        }
+        let is_old_fashioned = (hid.vid == MOONDROP_VID && hid.pid == MOONDROP_OLD_FASHIONED_PID)
+            || hid
+                .product
+                .as_deref()
+                .map(|p| p.to_ascii_uppercase().contains("OLD FASHIONED"))
+                .unwrap_or(false);
+        if hid.vid != KTMICRO_VID && !is_old_fashioned {
             return None;
         }
         let has_4b = hid.input_report_ids.contains(&REPORT_ID)
@@ -194,7 +240,7 @@ impl DacDriver for KtMicroDriver {
             scheme_label: Some("KT02H20 DSP (5B)".to_string()),
             peq_bands: 5,
             peq_gain_min: -12.0,
-            peq_gain_max: 12.0,
+            peq_gain_max: spec.gain_max,
             peq_q_max: None,
             filter_types: if spec.supports_shelves {
                 vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ]
@@ -210,10 +256,14 @@ impl DacDriver for KtMicroDriver {
             has_dac_filter: false,
             dac_filters: Vec::new(),
             has_dac_work_mode: false,
+            dac_work_mode_labels: None,
             has_dac_balance: false,
             balance_max: None,
             has_mic_gain: false,
             has_led_switch: false,
+            has_dre_switch: false,
+            has_depop_switch: false,
+            extra_controls: Vec::new(),
             is_software_eq: false,
             write_only: false,
             instant_commit: false,
@@ -265,6 +315,9 @@ impl DacDriver for KtMicroDriver {
             dac_balance: None,
             mic_gain_db: None,
             led_enabled: None,
+            dre_enabled: None,
+            depop_enabled: None,
+            extra_values: Default::default(),
         })
     }
 
@@ -287,7 +340,8 @@ impl DacDriver for KtMicroDriver {
 
             for (i, regs) in spec.band_regs.iter().enumerate() {
                 let Some(band) = bands.get(i) else { break };
-                let (pkt_gf, pkt_qt) = build_kt_band_packets(*regs, band, spec.compensate_2x);
+                let (pkt_gf, pkt_qt) =
+                    build_kt_band_packets(*regs, band, spec.compensate_2x, spec.gain_max);
                 ch.send_output_payload(REPORT_ID, &pkt_gf, 600)?;
                 thread::sleep(Duration::from_millis(12));
                 ch.send_output_payload(REPORT_ID, &pkt_qt, 600)?;
@@ -353,11 +407,16 @@ impl DacDriver for KtMicroDriver {
     }
 }
 
-fn build_kt_band_packets(regs: KtBandRegs, band: &PeqBand, compensate_2x: bool) -> ([u8; 10], [u8; 10]) {
+fn build_kt_band_packets(
+    regs: KtBandRegs,
+    band: &PeqBand,
+    compensate_2x: bool,
+    gain_max: f32,
+) -> ([u8; 10], [u8; 10]) {
     let freq_val = if compensate_2x { band.freq / 2.0 } else { band.freq };
     let freq_u16 = freq_val.round().clamp(10.0, 20000.0) as u16;
     let gain_i16 = if band.enabled {
-        (band.gain.clamp(-12.0, 12.0) * 10.0).round() as i16
+        (band.gain.clamp(-12.0, gain_max) * 10.0).round() as i16
     } else {
         0i16
     };
@@ -423,7 +482,7 @@ mod tests {
             gain: -3.2,
             q: 0.71,
         };
-        let (gf, qt) = build_kt_band_packets(REGS_CONSECUTIVE_26[1], &band, true);
+        let (gf, qt) = build_kt_band_packets(REGS_CONSECUTIVE_26[1], &band, true, 12.0);
         assert_eq!(gf[0], 0x28);
         assert_eq!(qt[0], 0x29);
         assert_eq!(qt[8], 3);
@@ -432,5 +491,53 @@ mod tests {
         assert!((decoded.gain + 3.2).abs() < 0.05);
         assert!((decoded.q - 0.71).abs() < 0.01);
         assert_eq!(decoded.filter_type, FilterType::LSQ);
+    }
+
+    #[test]
+    fn tanchjim_kt02h20_2x_compensation_matches_apk_dsp_product_type() {
+        let mk = |pid: u16, product: &str| HidDeviceInfo {
+            path: format!("hid#{pid:04x}"),
+            transport: crate::drivers::TransportKind::Hid,
+            vid: KTMICRO_VID,
+            pid,
+            version: 0,
+            manufacturer: Some("TANCHJIM".to_string()),
+            product: Some(product.to_string()),
+            serial: None,
+            container_id: None,
+            bt_service_uuid: None,
+            usage_page: 0xFF00,
+            usage: 0x01,
+            input_report_len: 11,
+            output_report_len: 11,
+            feature_report_len: 0,
+            input_report_ids: vec![REPORT_ID],
+            output_report_ids: vec![REPORT_ID],
+        };
+
+        // ONE / ZERO / TANYA -> compensate_2x = true
+        assert!(match_kt_spec(&mk(0x0111, "TANCHJIM-ONE")).compensate_2x);
+        assert!(match_kt_spec(&mk(0x0111, "ONE DSP")).compensate_2x);
+        assert!(match_kt_spec(&mk(0x0111, "TANCHJIM-ZERO")).compensate_2x);
+        assert!(match_kt_spec(&mk(0x1113, "TANCHJIM-TANYA")).compensate_2x);
+
+        // ZERO ULTIMA / BUNNY / FISSION / FOLA / ORIGIN AT / DSP S -> compensate_2x = false
+        assert!(!match_kt_spec(&mk(0x0113, "TANCHJIM-ZERO ULTIMA")).compensate_2x);
+        assert!(!match_kt_spec(&mk(0x1113, "TANCHJIM-ZERO ULTIMA")).compensate_2x);
+        assert!(!match_kt_spec(&mk(0x1112, "TANCHJIM-BUNNY")).compensate_2x);
+        assert!(!match_kt_spec(&mk(0x1119, "TANCHJIM-FISSION")).compensate_2x);
+        assert!(!match_kt_spec(&mk(0x1121, "TANCHJIM-FOLA")).compensate_2x);
+        assert!(!match_kt_spec(&mk(0x1124, "TANCHJIM-ORIGIN AT")).compensate_2x);
+        assert!(!match_kt_spec(&mk(0x0111, "TANCHJIM-DSP S")).compensate_2x);
+
+        // Moondrop Old Fashioned (0x35D8:0x0122) uses KT Micro protocol with -12..+3 dB
+        let mut old_f = mk(MOONDROP_OLD_FASHIONED_PID, "Old Fashioned");
+        old_f.vid = MOONDROP_VID;
+        old_f.manufacturer = Some("MOONDROP".to_string());
+        let drv = KtMicroDriver::new();
+        let caps = drv.probe(&old_f).expect("Old Fashioned should match KtMicroDriver");
+        assert_eq!(caps.peq_bands, 5);
+        assert_eq!(caps.peq_gain_min, -12.0);
+        assert_eq!(caps.peq_gain_max, 3.0);
     }
 }

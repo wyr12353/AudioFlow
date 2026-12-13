@@ -18,6 +18,47 @@ export interface AudioFormat {
   sampleRate: number;
 }
 
+export interface WorkModeLabels {
+  abZh: string;
+  abEn: string;
+  hZh: string;
+  hEn: string;
+}
+
+export interface ExtraControlOption {
+  value: number;
+  label: string;
+}
+
+export type ExtraControlSpec =
+  | {
+      key: string;
+      labelZh: string;
+      labelEn: string;
+      reloadsState?: boolean;
+      kind: 'toggle';
+    }
+  | {
+      key: string;
+      labelZh: string;
+      labelEn: string;
+      reloadsState?: boolean;
+      kind: 'select';
+      options: ExtraControlOption[];
+    }
+  | {
+      key: string;
+      labelZh: string;
+      labelEn: string;
+      reloadsState?: boolean;
+      kind: 'slider';
+      min: number;
+      max: number;
+      step: number;
+      scale: number;
+      unit: string;
+    };
+
 export interface DriverCapabilities {
   driverId: string;
   driverName: string;
@@ -35,10 +76,14 @@ export interface DriverCapabilities {
   hasDacFilter: boolean;
   dacFilters?: DacFilter[];
   hasDacWorkMode: boolean;
+  dacWorkModeLabels?: WorkModeLabels | null;
   hasDacBalance: boolean;
   balanceMax?: number | null;
   hasMicGain: boolean;
   hasLedSwitch: boolean;
+  hasDreSwitch?: boolean;
+  hasDepopSwitch?: boolean;
+  extraControls?: ExtraControlSpec[];
   isSoftwareEq: boolean;
   writeOnly?: boolean;
   instantCommit?: boolean;
@@ -80,6 +125,9 @@ export interface HardwareState {
   dacBalance: number | null;
   micGainDb: number | null;
   ledEnabled: boolean | null;
+  dreEnabled?: boolean | null;
+  depopEnabled?: boolean | null;
+  extraValues?: Record<string, number>;
 }
 
 export interface UnifiedDevice {
@@ -112,6 +160,9 @@ export interface HardwareSnapshot {
   dacBalance: number | null;
   micGainDb: number | null;
   ledEnabled: boolean | null;
+  dreEnabled?: boolean | null;
+  depopEnabled?: boolean | null;
+  extraValues?: Record<string, number>;
 }
 
 export interface SceneProfile {

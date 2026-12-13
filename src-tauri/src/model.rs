@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_BAND_FREQS: [f32; 10] = [
@@ -90,6 +92,128 @@ pub struct AudioFormat {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WorkModeLabels {
+    pub ab_zh: String,
+    pub ab_en: String,
+    pub h_zh: String,
+    pub h_en: String,
+}
+
+impl WorkModeLabels {
+    pub fn new(ab_zh: &str, ab_en: &str, h_zh: &str, h_en: &str) -> Self {
+        Self {
+            ab_zh: ab_zh.to_string(),
+            ab_en: ab_en.to_string(),
+            h_zh: h_zh.to_string(),
+            h_en: h_en.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtraControlOption {
+    pub value: i32,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ExtraControlKind {
+    Toggle,
+    Select {
+        options: Vec<ExtraControlOption>,
+    },
+    Slider {
+        min: i32,
+        max: i32,
+        step: i32,
+        scale: f32,
+        unit: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtraControlSpec {
+    pub key: String,
+    pub label_zh: String,
+    pub label_en: String,
+    #[serde(flatten)]
+    pub kind: ExtraControlKind,
+    #[serde(default)]
+    pub reloads_state: bool,
+}
+
+impl ExtraControlSpec {
+    pub fn toggle(key: &str, label_zh: &str, label_en: &str) -> Self {
+        Self {
+            key: key.to_string(),
+            label_zh: label_zh.to_string(),
+            label_en: label_en.to_string(),
+            kind: ExtraControlKind::Toggle,
+            reloads_state: false,
+        }
+    }
+
+    pub fn select(key: &str, label_zh: &str, label_en: &str, options: &[(i32, &str)]) -> Self {
+        Self {
+            key: key.to_string(),
+            label_zh: label_zh.to_string(),
+            label_en: label_en.to_string(),
+            kind: ExtraControlKind::Select {
+                options: options
+                    .iter()
+                    .map(|&(value, label)| ExtraControlOption {
+                        value,
+                        label: label.to_string(),
+                    })
+                    .collect(),
+            },
+            reloads_state: false,
+        }
+    }
+
+    pub fn select_reloading(
+        key: &str,
+        label_zh: &str,
+        label_en: &str,
+        options: &[(i32, &str)],
+    ) -> Self {
+        let mut s = Self::select(key, label_zh, label_en, options);
+        s.reloads_state = true;
+        s
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn slider(
+        key: &str,
+        label_zh: &str,
+        label_en: &str,
+        min: i32,
+        max: i32,
+        step: i32,
+        scale: f32,
+        unit: &str,
+    ) -> Self {
+        Self {
+            key: key.to_string(),
+            label_zh: label_zh.to_string(),
+            label_en: label_en.to_string(),
+            kind: ExtraControlKind::Slider {
+                min,
+                max,
+                step,
+                scale,
+                unit: unit.to_string(),
+            },
+            reloads_state: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DriverCapabilities {
     pub driver_id: String,
     pub driver_name: String,
@@ -110,12 +234,20 @@ pub struct DriverCapabilities {
     #[serde(default)]
     pub dac_filters: Vec<DacFilter>,
     pub has_dac_work_mode: bool,
+    #[serde(default)]
+    pub dac_work_mode_labels: Option<WorkModeLabels>,
     pub has_dac_balance: bool,
     #[serde(default)]
     pub balance_max: Option<i8>,
     pub has_mic_gain: bool,
     #[serde(default)]
     pub has_led_switch: bool,
+    #[serde(default)]
+    pub has_dre_switch: bool,
+    #[serde(default)]
+    pub has_depop_switch: bool,
+    #[serde(default)]
+    pub extra_controls: Vec<ExtraControlSpec>,
     #[serde(default)]
     pub is_software_eq: bool,
     #[serde(default)]
@@ -140,6 +272,12 @@ pub struct HardwareState {
     pub mic_gain_db: Option<f32>,
     #[serde(default)]
     pub led_enabled: Option<bool>,
+    #[serde(default)]
+    pub dre_enabled: Option<bool>,
+    #[serde(default)]
+    pub depop_enabled: Option<bool>,
+    #[serde(default)]
+    pub extra_values: BTreeMap<String, i32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -152,6 +290,12 @@ pub struct HardwareControlsPatch {
     pub mic_gain_db: Option<f32>,
     #[serde(default)]
     pub led_enabled: Option<bool>,
+    #[serde(default)]
+    pub dre_enabled: Option<bool>,
+    #[serde(default)]
+    pub depop_enabled: Option<bool>,
+    #[serde(default)]
+    pub extra_values: BTreeMap<String, i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -238,6 +382,12 @@ pub struct HardwareSnapshot {
     pub mic_gain_db: Option<f32>,
     #[serde(default)]
     pub led_enabled: Option<bool>,
+    #[serde(default)]
+    pub dre_enabled: Option<bool>,
+    #[serde(default)]
+    pub depop_enabled: Option<bool>,
+    #[serde(default)]
+    pub extra_values: BTreeMap<String, i32>,
 }
 
 impl From<&HardwareSnapshot> for HardwareControlsPatch {
@@ -249,6 +399,9 @@ impl From<&HardwareSnapshot> for HardwareControlsPatch {
             dac_balance: s.dac_balance,
             mic_gain_db: s.mic_gain_db,
             led_enabled: s.led_enabled,
+            dre_enabled: s.dre_enabled,
+            depop_enabled: s.depop_enabled,
+            extra_values: s.extra_values.clone(),
         }
     }
 }

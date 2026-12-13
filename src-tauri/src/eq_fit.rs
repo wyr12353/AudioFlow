@@ -200,6 +200,39 @@ impl OptFilter {
     }
 }
 
+type TrigPoint = (f64, f64, f64, f64);
+
+fn cached_grid_trig(grid: &[f64]) -> Option<&'static [TrigPoint]> {
+    static TRIG: std::sync::OnceLock<(Vec<f64>, Vec<TrigPoint>)> = std::sync::OnceLock::new();
+    let (cached_grid, table) = TRIG.get_or_init(|| {
+        let g: Vec<f64> = (0..GRID_POINTS)
+            .map(|i| {
+                let t = (i as f64) / ((GRID_POINTS - 1) as f64);
+                20.0 * (20_000.0_f64 / 20.0).powf(t)
+            })
+            .collect();
+        let tbl = g
+            .iter()
+            .map(|&f| {
+                let w = (TAU * f) / FS;
+                (w.cos(), w.sin(), (2.0 * w).cos(), (2.0 * w).sin())
+            })
+            .collect();
+        (g, tbl)
+    });
+    if grid.len() == cached_grid.len()
+        && grid.first().map(|&x| (x - cached_grid[0]).abs() < 1e-6).unwrap_or(false)
+        && grid
+            .last()
+            .map(|&x| (x - cached_grid[cached_grid.len() - 1]).abs() < 1e-3)
+            .unwrap_or(false)
+    {
+        Some(table.as_slice())
+    } else {
+        None
+    }
+}
+
 fn eval_biquad_mag_grid(f: OptFilter, grid: &[f64], out: &mut [f64]) {
     let freq = f.freq();
     let gain = f.gain;
@@ -209,54 +242,21 @@ fn eval_biquad_mag_grid(f: OptFilter, grid: &[f64], out: &mut [f64]) {
         return;
     }
 
-    let a_lin = 10.0_f64.powf(gain / 40.0);
-    let w0 = (TAU * freq) / FS;
-    let sin_w0 = w0.sin();
-    let cos_w0 = w0.cos();
-    let alpha = sin_w0 / (2.0 * q);
+    let c = crate::drivers::compute_rbj_biquad_f64(freq, gain, q, f.filter_type, FS);
+    let (nb0, nb1, nb2, na1, na2) = (c[0], c[1], c[2], -c[3], -c[4]);
 
-    let (b0, b1, b2, a0, a1, a2) = match f.filter_type {
-        FilterType::LSQ => {
-            let inner = ((a_lin + 1.0 / a_lin) * (1.0 / q - 1.0) + 2.0).max(0.0);
-            let sa = (sin_w0 / 2.0) * inner.sqrt();
-            let t = 2.0 * a_lin.sqrt() * sa;
-            (
-                a_lin * ((a_lin + 1.0) - (a_lin - 1.0) * cos_w0 + t),
-                2.0 * a_lin * ((a_lin - 1.0) - (a_lin + 1.0) * cos_w0),
-                a_lin * ((a_lin + 1.0) - (a_lin - 1.0) * cos_w0 - t),
-                (a_lin + 1.0) + (a_lin - 1.0) * cos_w0 + t,
-                -2.0 * ((a_lin - 1.0) + (a_lin + 1.0) * cos_w0),
-                (a_lin + 1.0) + (a_lin - 1.0) * cos_w0 - t,
-            )
+    if let Some(trig) = cached_grid_trig(grid) {
+        for (i, &(cos1, sin1, cos2, sin2)) in trig.iter().enumerate() {
+            let num_re = nb0 + nb1 * cos1 + nb2 * cos2;
+            let num_im = -(nb1 * sin1 + nb2 * sin2);
+            let den_re = 1.0 + na1 * cos1 + na2 * cos2;
+            let den_im = -(na1 * sin1 + na2 * sin2);
+            let mag_sq = (num_re * num_re + num_im * num_im)
+                / (den_re * den_re + den_im * den_im).max(1e-18);
+            out[i] = 10.0 * mag_sq.max(1e-12).log10();
         }
-        FilterType::HSQ => {
-            let inner = ((a_lin + 1.0 / a_lin) * (1.0 / q - 1.0) + 2.0).max(0.0);
-            let sa = (sin_w0 / 2.0) * inner.sqrt();
-            let t = 2.0 * a_lin.sqrt() * sa;
-            (
-                a_lin * ((a_lin + 1.0) + (a_lin - 1.0) * cos_w0 + t),
-                -2.0 * a_lin * ((a_lin - 1.0) + (a_lin + 1.0) * cos_w0),
-                a_lin * ((a_lin + 1.0) + (a_lin - 1.0) * cos_w0 - t),
-                (a_lin + 1.0) - (a_lin - 1.0) * cos_w0 + t,
-                2.0 * ((a_lin - 1.0) - (a_lin + 1.0) * cos_w0),
-                (a_lin + 1.0) - (a_lin - 1.0) * cos_w0 - t,
-            )
-        }
-        _ => (
-            1.0 + alpha * a_lin,
-            -2.0 * cos_w0,
-            1.0 - alpha * a_lin,
-            1.0 + alpha / a_lin,
-            -2.0 * cos_w0,
-            1.0 - alpha / a_lin,
-        ),
-    };
-
-    let nb0 = b0 / a0;
-    let nb1 = b1 / a0;
-    let nb2 = b2 / a0;
-    let na1 = a1 / a0;
-    let na2 = a2 / a0;
+        return;
+    }
 
     for (i, &eval_f) in grid.iter().enumerate() {
         let w = (TAU * eval_f) / FS;

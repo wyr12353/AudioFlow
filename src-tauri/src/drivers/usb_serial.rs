@@ -6,13 +6,17 @@
 //! Safety guard (§6.2): Generic USB-UART VID `0x1A86` is NEVER matched by VID alone;
 //! FiiO USB Serial strictly requires BOTH `PID == 0x55D3` AND a matching product/vendor string.
 
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
+
 use serde_json::{json, Map, Value};
 
 use crate::drivers::serial_io::SerialChannel;
 use crate::drivers::{DacDriver, HidDeviceInfo, TransportKind};
 use crate::model::{
-    default_band_freq, DriverCapabilities, FilterType, HardwareState, PeqBand,
+    default_band_freq, DriverCapabilities, ExtraControlSpec, FilterType, HardwareState, PeqBand,
 };
+use crate::state::lock_unpoison;
 
 // ── 1. JDS Labs Element IV (0x152A:0x88FA) ────────────────────────────────────
 
@@ -247,7 +251,9 @@ pub fn parse_jds_describe_json(raw: &str, slot: u8) -> Result<(f32, Vec<PeqBand>
     Ok((preamp, bands))
 }
 
-pub struct JdsLabsElementDriver;
+pub struct JdsLabsElementDriver {
+    active_slots: Mutex<HashMap<String, u8>>,
+}
 
 impl Default for JdsLabsElementDriver {
     fn default() -> Self {
@@ -257,7 +263,16 @@ impl Default for JdsLabsElementDriver {
 
 impl JdsLabsElementDriver {
     pub fn new() -> Self {
-        Self
+        Self {
+            active_slots: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn slot_for(&self, path: &str) -> u8 {
+        lock_unpoison(&self.active_slots)
+            .get(&path.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(0)
     }
 }
 
@@ -298,10 +313,19 @@ impl DacDriver for JdsLabsElementDriver {
             has_dac_filter: false,
             dac_filters: Vec::new(),
             has_dac_work_mode: false,
+            dac_work_mode_labels: None,
             has_dac_balance: false,
             balance_max: None,
             has_mic_gain: false,
             has_led_switch: false,
+            has_dre_switch: false,
+            has_depop_switch: false,
+            extra_controls: vec![ExtraControlSpec::select_reloading(
+                "jds_output_slot",
+                "EQ 输出通道",
+                "EQ Output Channel",
+                &[(0, "Headphone"), (1, "RCA")],
+            )],
             is_software_eq: false,
             write_only: false,
             instant_commit: true,
@@ -309,16 +333,19 @@ impl DacDriver for JdsLabsElementDriver {
     }
 
     fn read_state(&self, path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
+        let slot = self.slot_for(path);
         let ch = SerialChannel::open_path(path, JDS_BAUD)?;
         ch.write_all(&build_jds_describe_cmd())?;
         let resp = ch.read_until(0, 3000)?;
         let raw_str = String::from_utf8_lossy(&resp);
-        let (global_gain_db, bands) = parse_jds_describe_json(&raw_str, 0)?;
+        let (global_gain_db, bands) = parse_jds_describe_json(&raw_str, slot)?;
         let peq_enabled =
             bands.iter().any(|b| b.gain.abs() > 0.01) || global_gain_db.abs() > 0.01;
+        let mut extra_values = BTreeMap::new();
+        extra_values.insert("jds_output_slot".to_string(), i32::from(slot));
         Ok(HardwareState {
             firmware_version: None,
-            peq_slot: 0,
+            peq_slot: slot,
             peq_enabled,
             global_gain_db,
             bands,
@@ -328,18 +355,22 @@ impl DacDriver for JdsLabsElementDriver {
             dac_balance: None,
             mic_gain_db: None,
             led_enabled: None,
+            dre_enabled: None,
+            depop_enabled: None,
+            extra_values,
         })
     }
 
     fn apply_peq_ram(
         &self,
         path: &str,
-        slot: u8,
+        _slot: u8,
         global_gain_db: f32,
         bands: &[PeqBand],
     ) -> Result<(), String> {
+        let effective_slot = self.slot_for(path);
         let ch = SerialChannel::open_path(path, JDS_BAUD)?;
-        ch.write_all(&build_jds_update_cmd(slot, bands, global_gain_db))?;
+        ch.write_all(&build_jds_update_cmd(effective_slot, bands, global_gain_db))?;
         let resp = ch.read_until(0, 3000)?;
         let raw_str = String::from_utf8_lossy(&resp);
         let trimmed = raw_str.trim_matches(|c: char| c == '\0' || c.is_whitespace());
@@ -351,11 +382,14 @@ impl DacDriver for JdsLabsElementDriver {
         Ok(())
     }
 
-    fn commit_peq_flash(&self, _path: &str, _slot: u8, _enabled: bool) -> Result<(), String> {
+    fn commit_peq_flash(&self, path: &str, slot: u8, enabled: bool) -> Result<(), String> {
+        if !enabled {
+            return self.set_peq_enabled(path, slot, false);
+        }
         Ok(())
     }
 
-    fn set_peq_enabled(&self, path: &str, slot: u8, enabled: bool) -> Result<(), String> {
+    fn set_peq_enabled(&self, path: &str, _slot: u8, enabled: bool) -> Result<(), String> {
         if !enabled {
             let flat: Vec<PeqBand> = (0..10)
                 .map(|i| PeqBand {
@@ -367,9 +401,20 @@ impl DacDriver for JdsLabsElementDriver {
                     q: 0.707,
                 })
                 .collect();
-            return self.apply_peq_ram(path, slot, 0.0, &flat);
+            return self.apply_peq_ram(path, self.slot_for(path), 0.0, &flat);
         }
         Ok(())
+    }
+
+    fn set_extra_control(&self, path: &str, key: &str, value: i32) -> Result<(), String> {
+        match key {
+            "jds_output_slot" => {
+                let slot = u8::from(value != 0);
+                lock_unpoison(&self.active_slots).insert(path.to_ascii_lowercase(), slot);
+                Ok(())
+            }
+            _ => Err(format!("Unsupported JDS Labs extra control: {key}")),
+        }
     }
 }
 
@@ -536,10 +581,14 @@ impl DacDriver for FiioSerialDriver {
             has_dac_filter: false,
             dac_filters: Vec::new(),
             has_dac_work_mode: false,
+            dac_work_mode_labels: None,
             has_dac_balance: false,
             balance_max: None,
             has_mic_gain: false,
             has_led_switch: false,
+            has_dre_switch: false,
+            has_depop_switch: false,
+            extra_controls: Vec::new(),
             is_software_eq: false,
             write_only: false,
             instant_commit: false,
@@ -601,6 +650,9 @@ impl DacDriver for FiioSerialDriver {
             dac_balance: None,
             mic_gain_db: None,
             led_enabled: None,
+            dre_enabled: None,
+            depop_enabled: None,
+            extra_values: Default::default(),
         })
     }
 

@@ -1,23 +1,28 @@
 //! Classic Bluetooth SPP EQ drivers (P4b + P5):
-//! 1. **Tanchjim Rita** (standard SPP UUID, 9600 baud, 12-band ±15 dB)
-//! 2. **Moondrop Edge ANC** (standard SPP UUID, 115200 baud, 5-band ±12 dB, shifted-gain encoding)
-//! 3. **EarFun Tune Pro** (standard SPP UUID, 115200 baud, 10-band ±12 dB, **WRITE-ONLY**)
-//! 4. **Edifier W830NB** (standard SPP UUID, 115200 baud, 4-band ±6 dB, **WRITE-ONLY**)
-//! 5. **FiiO EH11 / EH13** (standard SPP UUID, 115200 baud, 10-band ±20 dB, `F1 10` framing)
-//! 6. **Nothing Headphone (1)** (private SPP UUID `aeac4a03-dff5-498f-843a-34487cf133eb`,
+//! 1. **Tanchjim Rita / Sova / Revo** (standard SPP UUID, 9600 baud, 12B/9B/8B ±15 dB + DAC preamp)
+//! 2. **Tanchjim Mino / Mino i / Mino AT** (standard SPP UUID, 9600 baud, 10B ±12 dB)
+//! 3. **Tanchjim ECHO** (standard/GAIA SPP UUID, 115200 baud, GAIA v3 `0x001D`, 5B ±10 dB, Q 1..15)
+//! 4. **Moondrop Edge ANC** (standard SPP UUID, 115200 baud, 5-band ±12 dB, shifted-gain encoding)
+//! 5. **EarFun Tune Pro** (standard SPP UUID, 115200 baud, 10-band ±12 dB, **WRITE-ONLY**)
+//! 6. **Edifier W830NB** (standard SPP UUID, 115200 baud, 4-band ±6 dB, **WRITE-ONLY**)
+//! 7. **FiiO EH11 / EH13** (standard SPP UUID, 115200 baud, 10-band ±20 dB, `F1 10` framing)
+//! 8. **Nothing Headphone (1)** (private SPP UUID `aeac4a03-dff5-498f-843a-34487cf133eb`,
 //!    8-band ±12 dB, slots 0–3 read-only, only slot 5 Custom writable)
 //!
 //! All COM ports are resolved dynamically at open time via `serial_io::SerialChannel::open_path`
 //! using `(bt_service_uuid, bluetooth_device_name)` — COM numbers are never persisted.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::drivers::serial_io::{SerialChannel, NOTHING_SPP_UUID, STANDARD_SPP_UUID};
+use crate::drivers::serial_io::{SerialChannel, GAIA_SPP_UUID, NOTHING_SPP_UUID, STANDARD_SPP_UUID};
 use crate::drivers::{DacDriver, HidDeviceInfo, TransportKind};
 use crate::model::{
     default_band_freq, DriverCapabilities, FilterType, HardwareState, PeqBand,
 };
+use crate::state::lock_unpoison;
 
 fn is_standard_spp(hid: &HidDeviceInfo) -> bool {
     hid.transport == TransportKind::BluetoothSpp
@@ -59,23 +64,28 @@ fn spp_caps(
         has_dac_filter: false,
         dac_filters: Vec::new(),
         has_dac_work_mode: false,
+        dac_work_mode_labels: None,
         has_dac_balance: false,
         balance_max: None,
         has_mic_gain: false,
         has_led_switch: false,
+        has_dre_switch: false,
+        has_depop_switch: false,
+        extra_controls: Vec::new(),
         is_software_eq: false,
         write_only,
         instant_commit: true,
     }
 }
 
-// ── 1. Tanchjim Rita (9600 baud, 12-band ±15 dB) ──────────────────────────────
+// ── 1. Tanchjim Rita / Sova / Revo (9600 baud, 12B/9B/8B ±15 dB + DAC Preamp) ─
 
 const RITA_BAUD: u32 = 9_600;
 const RITA_NUM_BANDS: usize = 12;
+const SOVA_NUM_BANDS: usize = 9;
+const REVO_NUM_BANDS: usize = 8;
 const RITA_CMD_GET_ALL_EQ: [u8; 5] = [0xFF, 0xA1, 0x01, 0x0B, 0xAA];
-const RITA_SET_EQ_HEADER: [u8; 5] = [0xFF, 0xA1, 0x56, 0x2B, 0x0C];
-const RITA_EQ_RESPONSE_LEN: usize = 89;
+const RITA_CMD_GET_DAC: [u8; 5] = [0xFF, 0xA1, 0x01, 0x0F, 0xAA];
 
 pub fn encode_rita_band(band: &PeqBand) -> [u8; 7] {
     let eff_gain = if band.enabled {
@@ -108,15 +118,17 @@ pub fn decode_rita_band(index: u8, bytes: &[u8]) -> Option<PeqBand> {
     })
 }
 
-pub fn build_rita_write_packet(bands: &[PeqBand]) -> Vec<u8> {
-    let mut pkt = Vec::with_capacity(90);
-    pkt.extend_from_slice(&RITA_SET_EQ_HEADER);
-    for i in 0..RITA_NUM_BANDS {
+/// Builds a Tanchjim `FF A1` EQ write frame for `num_bands` (RITA=12 → len 0x56, SOVA=9 → 0x41, REVO=8 → 0x3A).
+pub fn build_rita_write_packet_n(bands: &[PeqBand], num_bands: usize) -> Vec<u8> {
+    let len_byte = (2 + num_bands * 7) as u8;
+    let mut pkt = Vec::with_capacity(6 + num_bands * 7);
+    pkt.extend_from_slice(&[0xFF, 0xA1, len_byte, 0x2B, num_bands as u8]);
+    for i in 0..num_bands {
         let b = bands.get(i).cloned().unwrap_or(PeqBand {
             index: i as u8,
             enabled: true,
             filter_type: FilterType::PK,
-            freq: default_band_freq(i, RITA_NUM_BANDS),
+            freq: default_band_freq(i, num_bands),
             gain: 0.0,
             q: 1.0,
         });
@@ -126,9 +138,30 @@ pub fn build_rita_write_packet(bands: &[PeqBand]) -> Vec<u8> {
     pkt
 }
 
-pub fn extract_rita_response(buf: &[u8]) -> Option<&[u8]> {
-    for i in 0..buf.len().saturating_sub(3) {
-        if buf[i] == 0xFF && buf[i + 1] == 0xA2 {
+/// Encodes `RITACommand.setDAC` (`FF A1 04 2F <sign> <int> <frac> AA`).
+/// `sign`: `0x01` = non-negative, `0x02` = negative. Value = `±(int + frac / 10)`.
+pub fn build_rita_dac_gain_packet(gain_db: f32) -> [u8; 8] {
+    let clamped = gain_db.clamp(-15.0, 15.0);
+    let sign = if clamped < 0.0 { 0x02 } else { 0x01 };
+    let tenths = (clamped.abs() * 10.0).round() as u32;
+    let int_part = (tenths / 10) as u8;
+    let frac_part = (tenths % 10) as u8;
+    [0xFF, 0xA1, 0x04, 0x2F, sign, int_part, frac_part, 0xAA]
+}
+
+/// Decodes `FF A2 04 0F <sign> <int> <frac>` response from `RITACommand.getDAC`.
+pub fn parse_rita_dac_gain_response(resp: &[u8]) -> Option<f32> {
+    if resp.len() < 7 || resp[0] != 0xFF || resp[1] != 0xA2 || resp[3] != 0x0F {
+        return None;
+    }
+    let mag = resp[5] as f32 + (resp[6] as f32) / 10.0;
+    let val = if resp[4] == 0x02 { -mag } else { mag };
+    Some(val.clamp(-15.0, 15.0))
+}
+
+fn extract_rita_response_cmd(buf: &[u8], cmd: u8) -> Option<&[u8]> {
+    for i in 0..buf.len().saturating_sub(4) {
+        if buf[i] == 0xFF && buf[i + 1] == 0xA2 && buf[i + 3] == cmd {
             let len = buf[i + 2] as usize;
             let total = 3 + len;
             if buf.len() >= i + total {
@@ -139,28 +172,47 @@ pub fn extract_rita_response(buf: &[u8]) -> Option<&[u8]> {
     None
 }
 
-pub fn parse_rita_eq_response(resp: &[u8]) -> Result<Vec<PeqBand>, String> {
-    if resp.len() < RITA_EQ_RESPONSE_LEN || resp[0] != 0xFF || resp[1] != 0xA2 || resp[3] != 0x0B {
+pub fn parse_rita_eq_response_n(resp: &[u8], expected_bands: usize) -> Result<Vec<PeqBand>, String> {
+    if resp.len() < 5 || resp[0] != 0xFF || resp[1] != 0xA2 || resp[3] != 0x0B {
         return Err(format!(
-            "Tanchjim Rita: invalid EQ response ({} bytes)",
+            "Tanchjim SPP: invalid EQ response ({} bytes)",
             resp.len()
         ));
     }
-    let mut bands = Vec::with_capacity(RITA_NUM_BANDS);
-    for i in 0..RITA_NUM_BANDS {
+    let count = (resp[4] as usize).clamp(1, expected_bands.max(1));
+    let min_len = 5 + count * 7;
+    if resp.len() < min_len {
+        return Err(format!(
+            "Tanchjim SPP: truncated EQ response ({} bytes, need {min_len})",
+            resp.len()
+        ));
+    }
+    let mut bands = Vec::with_capacity(count);
+    for i in 0..count {
         let off = 5 + i * 7;
         let b = decode_rita_band(i as u8, &resp[off..off + 7])
-            .ok_or_else(|| format!("Tanchjim Rita: truncated band {i}"))?;
+            .ok_or_else(|| format!("Tanchjim SPP: truncated band {i}"))?;
         bands.push(b);
     }
     Ok(bands)
 }
 
-pub struct TanchjimRitaDriver;
+pub struct TanchjimRitaDriver {
+    band_counts: Mutex<HashMap<String, usize>>,
+}
 
 impl TanchjimRitaDriver {
     pub fn new() -> Self {
-        Self
+        Self {
+            band_counts: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn band_count_for(&self, path: &str) -> usize {
+        lock_unpoison(&self.band_counts)
+            .get(&path.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(RITA_NUM_BANDS)
     }
 }
 
@@ -176,7 +228,7 @@ impl DacDriver for TanchjimRitaDriver {
     }
 
     fn display_name(&self) -> &'static str {
-        "Tanchjim Rita (Bluetooth SPP)"
+        "Tanchjim Rita / Sova / Revo (Bluetooth SPP)"
     }
 
     fn transport(&self) -> TransportKind {
@@ -188,16 +240,218 @@ impl DacDriver for TanchjimRitaDriver {
             return None;
         }
         let prod = hid.product.as_deref().unwrap_or("").to_ascii_uppercase();
-        if !prod.contains("RITA") {
+        let (name, num_bands, scheme) = if prod.contains("RITA") {
+            ("Tanchjim Rita (Bluetooth SPP)", RITA_NUM_BANDS, "Bluetooth SPP 9600 · 12B PEQ")
+        } else if prod.contains("SOVA") {
+            ("Tanchjim Sova (Bluetooth SPP)", SOVA_NUM_BANDS, "Bluetooth SPP 9600 · 9B PEQ")
+        } else if prod.contains("REVO") {
+            ("Tanchjim Revo (Bluetooth SPP)", REVO_NUM_BANDS, "Bluetooth SPP 9600 · 8B PEQ")
+        } else {
+            return None;
+        };
+        lock_unpoison(&self.band_counts).insert(hid.path.to_ascii_lowercase(), num_bands);
+        Some(spp_caps(
+            self.id(),
+            name,
+            scheme,
+            num_bands as u8,
+            -15.0,
+            15.0,
+            20.0,
+            vec![FilterType::PK],
+            false,
+            true,
+            false,
+        ))
+    }
+
+    fn read_state(&self, path: &str, caps: &DriverCapabilities) -> Result<HardwareState, String> {
+        let ch = SerialChannel::open_path(path, RITA_BAUD)?;
+        ch.write_all(&RITA_CMD_GET_ALL_EQ)?;
+        let raw = ch.read_until_pred(5000, |b| extract_rita_response_cmd(b, 0x0B).is_some())?;
+        let frame = extract_rita_response_cmd(&raw, 0x0B)
+            .ok_or_else(|| "Tanchjim SPP: timed out waiting for EQ response".to_string())?;
+        let bands = parse_rita_eq_response_n(frame, caps.peq_bands as usize)?;
+
+        let global_gain_db = ch
+            .write_all(&RITA_CMD_GET_DAC)
+            .ok()
+            .and_then(|()| {
+                ch.read_until_pred(1500, |b| extract_rita_response_cmd(b, 0x0F).is_some())
+                    .ok()
+            })
+            .and_then(|buf| extract_rita_response_cmd(&buf, 0x0F).and_then(parse_rita_dac_gain_response))
+            .unwrap_or(0.0);
+
+        Ok(HardwareState {
+            firmware_version: None,
+            peq_slot: 0,
+            peq_enabled: true,
+            global_gain_db,
+            bands,
+            gain_mode: None,
+            dac_filter: None,
+            dac_work_mode: None,
+            dac_balance: None,
+            mic_gain_db: None,
+            led_enabled: None,
+            dre_enabled: None,
+            depop_enabled: None,
+            extra_values: Default::default(),
+        })
+    }
+
+    fn apply_peq_ram(
+        &self,
+        path: &str,
+        _slot: u8,
+        global_gain_db: f32,
+        bands: &[PeqBand],
+    ) -> Result<(), String> {
+        let num_bands = self.band_count_for(path);
+        let ch = SerialChannel::open_path(path, RITA_BAUD)?;
+        ch.write_all(&build_rita_write_packet_n(bands, num_bands))?;
+        std::thread::sleep(Duration::from_millis(60));
+        ch.write_all(&build_rita_dac_gain_packet(global_gain_db))
+    }
+
+    fn commit_peq_flash(&self, _path: &str, _slot: u8, _enabled: bool) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn set_peq_enabled(&self, _path: &str, _slot: u8, _enabled: bool) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+// ── 1b. Tanchjim Mino / Mino i / Mino AT (9600 baud, 10-band ±12 dB) ─────────
+
+const MINO_BAUD: u32 = 9_600;
+const MINO_NUM_BANDS: usize = 10;
+const MINO_CMD_GET_EQ: [u8; 9] = [0x11, 0x00, 0x00, 0x54, 0x00, 0x00, 0x00, 0x00, 0x00];
+const MINO_SET_EQ_HEADER: [u8; 9] = [0x11, 0x00, 0x00, 0x53, 0x00, 0x46, 0x00, 0x00, 0x00];
+const MINO_EQ_RESPONSE_LEN: usize = 9 + MINO_NUM_BANDS * 7;
+
+/// Encodes one MINO PEQ band (7B): `[ftype=0x01, (gain+12)*100 BE, freq BE, q*100 BE]`.
+pub fn encode_mino_band(band: &PeqBand) -> [u8; 7] {
+    let eff_gain = if band.enabled {
+        band.gain.clamp(-12.0, 12.0)
+    } else {
+        0.0
+    };
+    let g_bytes = (((eff_gain + 12.0) * 100.0).round().clamp(0.0, 2400.0) as u16).to_be_bytes();
+    let f_bytes = (band.freq.clamp(20.0, 20000.0).round() as u16).to_be_bytes();
+    let q_bytes = ((band.q.clamp(0.1, 20.0) * 100.0).round().max(1.0) as u16).to_be_bytes();
+    [
+        0x01, g_bytes[0], g_bytes[1], f_bytes[0], f_bytes[1], q_bytes[0], q_bytes[1],
+    ]
+}
+
+pub fn decode_mino_band(index: u8, bytes: &[u8]) -> Option<PeqBand> {
+    if bytes.len() < 7 {
+        return None;
+    }
+    let gain = (u16::from_be_bytes([bytes[1], bytes[2]]) as f32 / 100.0 - 12.0).clamp(-12.0, 12.0);
+    let freq = (u16::from_be_bytes([bytes[3], bytes[4]]) as f32).clamp(20.0, 20000.0);
+    let q = (u16::from_be_bytes([bytes[5], bytes[6]]) as f32 / 100.0).max(0.1);
+    Some(PeqBand {
+        index,
+        enabled: true,
+        filter_type: FilterType::PK,
+        freq,
+        gain: (gain * 100.0).round() / 100.0,
+        q: (q * 100.0).round() / 100.0,
+    })
+}
+
+pub fn build_mino_write_packet(bands: &[PeqBand]) -> Vec<u8> {
+    let mut pkt = Vec::with_capacity(MINO_EQ_RESPONSE_LEN);
+    pkt.extend_from_slice(&MINO_SET_EQ_HEADER);
+    for i in 0..MINO_NUM_BANDS {
+        let b = bands.get(i).cloned().unwrap_or(PeqBand {
+            index: i as u8,
+            enabled: true,
+            filter_type: FilterType::PK,
+            freq: default_band_freq(i, MINO_NUM_BANDS),
+            gain: 0.0,
+            q: 1.0,
+        });
+        pkt.extend_from_slice(&encode_mino_band(&b));
+    }
+    pkt
+}
+
+pub fn extract_mino_eq_response(buf: &[u8]) -> Option<&[u8]> {
+    if buf.len() < MINO_EQ_RESPONSE_LEN {
+        return None;
+    }
+    for i in 0..=buf.len() - MINO_EQ_RESPONSE_LEN {
+        if buf[i..i + 5] == [0x01, 0x01, 0x00, 0x54, 0x00] {
+            return Some(&buf[i..i + MINO_EQ_RESPONSE_LEN]);
+        }
+    }
+    None
+}
+
+pub fn parse_mino_eq_response(resp: &[u8]) -> Result<Vec<PeqBand>, String> {
+    if resp.len() < MINO_EQ_RESPONSE_LEN || resp[..5] != [0x01, 0x01, 0x00, 0x54, 0x00] {
+        return Err(format!(
+            "Tanchjim Mino: invalid EQ response ({} bytes)",
+            resp.len()
+        ));
+    }
+    let mut bands = Vec::with_capacity(MINO_NUM_BANDS);
+    for i in 0..MINO_NUM_BANDS {
+        let off = 9 + i * 7;
+        let b = decode_mino_band(i as u8, &resp[off..off + 7])
+            .ok_or_else(|| format!("Tanchjim Mino: truncated band {i}"))?;
+        bands.push(b);
+    }
+    Ok(bands)
+}
+
+pub struct TanchjimMinoDriver;
+
+impl TanchjimMinoDriver {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Default for TanchjimMinoDriver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DacDriver for TanchjimMinoDriver {
+    fn id(&self) -> &'static str {
+        "tanchjim_mino"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Tanchjim Mino (Bluetooth SPP)"
+    }
+
+    fn transport(&self) -> TransportKind {
+        TransportKind::BluetoothSpp
+    }
+
+    fn probe(&self, hid: &HidDeviceInfo) -> Option<DriverCapabilities> {
+        if !is_standard_spp(hid) {
+            return None;
+        }
+        let prod = hid.product.as_deref().unwrap_or("").to_ascii_uppercase();
+        if !prod.contains("MINO") {
             return None;
         }
         Some(spp_caps(
             self.id(),
             self.display_name(),
-            "Bluetooth SPP 9600 · 12B PEQ",
-            RITA_NUM_BANDS as u8,
-            -15.0,
-            15.0,
+            "Bluetooth SPP 9600 · 10B PEQ",
+            MINO_NUM_BANDS as u8,
+            -12.0,
+            12.0,
             20.0,
             vec![FilterType::PK],
             false,
@@ -207,12 +461,12 @@ impl DacDriver for TanchjimRitaDriver {
     }
 
     fn read_state(&self, path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
-        let ch = SerialChannel::open_path(path, RITA_BAUD)?;
-        ch.write_all(&RITA_CMD_GET_ALL_EQ)?;
-        let raw = ch.read_until_pred(5000, |b| extract_rita_response(b).is_some())?;
-        let frame = extract_rita_response(&raw)
-            .ok_or_else(|| "Tanchjim Rita: timed out waiting for EQ response".to_string())?;
-        let bands = parse_rita_eq_response(frame)?;
+        let ch = SerialChannel::open_path(path, MINO_BAUD)?;
+        ch.write_all(&MINO_CMD_GET_EQ)?;
+        let raw = ch.read_until_pred(5000, |b| extract_mino_eq_response(b).is_some())?;
+        let frame = extract_mino_eq_response(&raw)
+            .ok_or_else(|| "Tanchjim Mino: timed out waiting for EQ response".to_string())?;
+        let bands = parse_mino_eq_response(frame)?;
         Ok(HardwareState {
             firmware_version: None,
             peq_slot: 0,
@@ -225,6 +479,9 @@ impl DacDriver for TanchjimRitaDriver {
             dac_balance: None,
             mic_gain_db: None,
             led_enabled: None,
+            dre_enabled: None,
+            depop_enabled: None,
+            extra_values: Default::default(),
         })
     }
 
@@ -235,8 +492,8 @@ impl DacDriver for TanchjimRitaDriver {
         _global_gain_db: f32,
         bands: &[PeqBand],
     ) -> Result<(), String> {
-        let ch = SerialChannel::open_path(path, RITA_BAUD)?;
-        ch.write_all(&build_rita_write_packet(bands))
+        let ch = SerialChannel::open_path(path, MINO_BAUD)?;
+        ch.write_all(&build_mino_write_packet(bands))
     }
 
     fn commit_peq_flash(&self, _path: &str, _slot: u8, _enabled: bool) -> Result<(), String> {
@@ -245,6 +502,246 @@ impl DacDriver for TanchjimRitaDriver {
 
     fn set_peq_enabled(&self, _path: &str, _slot: u8, _enabled: bool) -> Result<(), String> {
         Ok(())
+    }
+}
+
+// ── 1c. Tanchjim ECHO (Bluetooth SPP GAIA v3 Vendor 0x001D, 5B ±10 dB, Q 1..15)
+
+const ECHO_BAUD: u32 = 115_200;
+const ECHO_NUM_BANDS: usize = 5;
+const ECHO_PRESET_DEFAULT: u8 = 0x00;
+const ECHO_PRESET_CUSTOM: u8 = 0x3F;
+const ECHO_CMD_GET_VERSION: [u8; 8] = [0xFF, 0x04, 0x00, 0x00, 0x00, 0x1D, 0x02, 0x10];
+const ECHO_CMD_GET_PRESET: [u8; 9] = [0xFF, 0x04, 0x00, 0x01, 0x00, 0x1D, 0x0A, 0x02, 0x00];
+const ECHO_CMD_GET_BANDS: [u8; 10] = [0xFF, 0x04, 0x00, 0x02, 0x00, 0x1D, 0x0A, 0x05, 0x00, 0x05];
+
+pub fn build_echo_switch_packet(enabled: bool) -> [u8; 9] {
+    let preset = if enabled {
+        ECHO_PRESET_CUSTOM
+    } else {
+        ECHO_PRESET_DEFAULT
+    };
+    [0xFF, 0x04, 0x00, 0x01, 0x00, 0x1D, 0x0A, 0x03, preset]
+}
+
+pub fn build_echo_gain_packet(band_idx: u8, gain_db: f32) -> [u8; 12] {
+    let g = (gain_db.round().clamp(-10.0, 10.0) as i16).to_be_bytes();
+    [
+        0xFF, 0x04, 0x00, 0x04, 0x00, 0x1D, 0x0A, 0x06, band_idx, band_idx, g[0], g[1],
+    ]
+}
+
+pub fn build_echo_q_packet(band_idx: u8, q: f32) -> [u8; 12] {
+    let q_u8 = q.round().clamp(1.0, 15.0) as u8;
+    [
+        0xFF, 0x04, 0x00, 0x04, 0x00, 0x1D, 0x0A, 0x07, band_idx, band_idx, 0x00, q_u8,
+    ]
+}
+
+/// Extracts a Tanchjim ECHO GAIA v3 response frame (`FF 03|04 <len:u16 BE> 00 1D <dir> <cmd> <payload>`).
+pub fn extract_echo_frame(buf: &[u8], expect_dir: u8, expect_cmd: u8) -> Option<&[u8]> {
+    for i in 0..buf.len().saturating_sub(7) {
+        if buf[i] == 0xFF
+            && (buf[i + 1] == 0x03 || buf[i + 1] == 0x04)
+            && buf[i + 4] == 0x00
+            && buf[i + 5] == 0x1D
+            && buf[i + 6] == expect_dir
+            && buf[i + 7] == expect_cmd
+        {
+            let plen = u16::from_be_bytes([buf[i + 2], buf[i + 3]]) as usize;
+            let total = 8 + plen;
+            if buf.len() >= i + total {
+                return Some(&buf[i..i + total]);
+            }
+        }
+    }
+    None
+}
+
+pub fn parse_echo_version_frame(frame: &[u8]) -> Option<String> {
+    if frame.len() <= 8 {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&frame[8..])
+        .trim_matches(|c: char| c == '\0' || c.is_whitespace())
+        .to_string();
+    if s.is_empty() { None } else { Some(s) }
+}
+
+pub fn parse_echo_bands_frame(frame: &[u8]) -> Result<Vec<PeqBand>, String> {
+    // Expected: [FF, 03|04, 00, 25, 00, 1D, 0B, 05, 00, 04, <5 * 7B>]
+    if frame.len() < 10 + ECHO_NUM_BANDS * 7 || frame[6] != 0x0B || frame[7] != 0x05 {
+        return Err(format!(
+            "Tanchjim ECHO: invalid band response ({} bytes)",
+            frame.len()
+        ));
+    }
+    let mut bands = Vec::with_capacity(ECHO_NUM_BANDS);
+    for i in 0..ECHO_NUM_BANDS {
+        let off = 10 + i * 7;
+        let freq = u16::from_be_bytes([frame[off], frame[off + 1]]) as f32;
+        let q = u16::from_be_bytes([frame[off + 2], frame[off + 3]]).clamp(1, 15) as f32;
+        let gain = i16::from_be_bytes([frame[off + 5], frame[off + 6]]).clamp(-10, 10) as f32;
+        bands.push(PeqBand {
+            index: i as u8,
+            enabled: true,
+            filter_type: FilterType::PK,
+            freq: if freq >= 20.0 {
+                freq.clamp(20.0, 20000.0)
+            } else {
+                default_band_freq(i, ECHO_NUM_BANDS)
+            },
+            gain,
+            q,
+        });
+    }
+    Ok(bands)
+}
+
+pub struct TanchjimEchoDriver;
+
+impl TanchjimEchoDriver {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Default for TanchjimEchoDriver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DacDriver for TanchjimEchoDriver {
+    fn id(&self) -> &'static str {
+        "tanchjim_echo"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Tanchjim ECHO (Bluetooth GAIA)"
+    }
+
+    fn transport(&self) -> TransportKind {
+        TransportKind::BluetoothSpp
+    }
+
+    fn probe(&self, hid: &HidDeviceInfo) -> Option<DriverCapabilities> {
+        if hid.transport != TransportKind::BluetoothSpp {
+            return None;
+        }
+        let uuid_ok = hid
+            .bt_service_uuid
+            .as_deref()
+            .map(|u| {
+                u.eq_ignore_ascii_case(STANDARD_SPP_UUID) || u.eq_ignore_ascii_case(GAIA_SPP_UUID)
+            })
+            .unwrap_or(false);
+        if !uuid_ok {
+            return None;
+        }
+        let prod = hid.product.as_deref().unwrap_or("").to_ascii_uppercase();
+        if !(prod.contains("TANCHJIM") && prod.contains("ECHO")) {
+            return None;
+        }
+        Some(spp_caps(
+            self.id(),
+            self.display_name(),
+            "Bluetooth GAIA v3 · 5B PEQ",
+            ECHO_NUM_BANDS as u8,
+            -10.0,
+            10.0,
+            15.0,
+            vec![FilterType::PK],
+            true,
+            false,
+            false,
+        ))
+    }
+
+    fn read_state(&self, path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
+        let ch = SerialChannel::open_path(path, ECHO_BAUD)?;
+
+        let firmware_version = ch
+            .write_all(&ECHO_CMD_GET_VERSION)
+            .ok()
+            .and_then(|()| {
+                ch.read_until_pred(1500, |b| extract_echo_frame(b, 0x03, 0x10).is_some())
+                    .ok()
+            })
+            .and_then(|buf| extract_echo_frame(&buf, 0x03, 0x10).and_then(parse_echo_version_frame));
+
+        let peq_enabled = ch
+            .write_all(&ECHO_CMD_GET_PRESET)
+            .ok()
+            .and_then(|()| {
+                ch.read_until_pred(1500, |b| extract_echo_frame(b, 0x0B, 0x02).is_some())
+                    .ok()
+            })
+            .and_then(|buf| {
+                extract_echo_frame(&buf, 0x0B, 0x02)
+                    .and_then(|f| f.get(8).copied())
+                    .map(|p| p == ECHO_PRESET_CUSTOM)
+            })
+            .unwrap_or(true);
+
+        ch.write_all(&ECHO_CMD_GET_BANDS)?;
+        let raw = ch.read_until_pred(4000, |b| extract_echo_frame(b, 0x0B, 0x05).is_some())?;
+        let frame = extract_echo_frame(&raw, 0x0B, 0x05)
+            .ok_or_else(|| "Tanchjim ECHO: timed out waiting for EQ bands".to_string())?;
+        let bands = parse_echo_bands_frame(frame)?;
+
+        Ok(HardwareState {
+            firmware_version,
+            peq_slot: if peq_enabled {
+                ECHO_PRESET_CUSTOM
+            } else {
+                ECHO_PRESET_DEFAULT
+            },
+            peq_enabled,
+            global_gain_db: 0.0,
+            bands,
+            gain_mode: None,
+            dac_filter: None,
+            dac_work_mode: None,
+            dac_balance: None,
+            mic_gain_db: None,
+            led_enabled: None,
+            dre_enabled: None,
+            depop_enabled: None,
+            extra_values: Default::default(),
+        })
+    }
+
+    fn apply_peq_ram(
+        &self,
+        path: &str,
+        _slot: u8,
+        _global_gain_db: f32,
+        bands: &[PeqBand],
+    ) -> Result<(), String> {
+        let ch = SerialChannel::open_path(path, ECHO_BAUD)?;
+        ch.write_all(&build_echo_switch_packet(true))?;
+        std::thread::sleep(Duration::from_millis(30));
+        for (i, band) in bands.iter().take(ECHO_NUM_BANDS).enumerate() {
+            let eff_gain = if band.enabled { band.gain } else { 0.0 };
+            ch.write_all(&build_echo_gain_packet(i as u8, eff_gain))?;
+            std::thread::sleep(Duration::from_millis(30));
+            ch.write_all(&build_echo_q_packet(i as u8, band.q))?;
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        Ok(())
+    }
+
+    fn commit_peq_flash(&self, path: &str, slot: u8, enabled: bool) -> Result<(), String> {
+        if !enabled {
+            return self.set_peq_enabled(path, slot, false);
+        }
+        Ok(())
+    }
+
+    fn set_peq_enabled(&self, path: &str, _slot: u8, enabled: bool) -> Result<(), String> {
+        let ch = SerialChannel::open_path(path, ECHO_BAUD)?;
+        ch.write_all(&build_echo_switch_packet(enabled))
     }
 }
 
@@ -451,6 +948,9 @@ impl DacDriver for MoondropEdgeDriver {
             dac_balance: None,
             mic_gain_db: None,
             led_enabled: None,
+            dre_enabled: None,
+            depop_enabled: None,
+            extra_values: Default::default(),
         })
     }
 
@@ -466,7 +966,10 @@ impl DacDriver for MoondropEdgeDriver {
         ch.write_all(&build_edge_packet(EDGE_CMD_SET, &payload))
     }
 
-    fn commit_peq_flash(&self, _path: &str, _slot: u8, _enabled: bool) -> Result<(), String> {
+    fn commit_peq_flash(&self, path: &str, slot: u8, enabled: bool) -> Result<(), String> {
+        if !enabled {
+            return self.set_peq_enabled(path, slot, false);
+        }
         Ok(())
     }
 
@@ -588,6 +1091,9 @@ impl DacDriver for EarFunTuneProDriver {
             dac_balance: None,
             mic_gain_db: None,
             led_enabled: None,
+            dre_enabled: None,
+            depop_enabled: None,
+            extra_values: Default::default(),
         })
     }
 
@@ -752,6 +1258,9 @@ impl DacDriver for EdifierSppDriver {
             dac_balance: None,
             mic_gain_db: None,
             led_enabled: None,
+            dre_enabled: None,
+            depop_enabled: None,
+            extra_values: Default::default(),
         })
     }
 
@@ -937,6 +1446,9 @@ impl DacDriver for FiioSppDriver {
             dac_balance: None,
             mic_gain_db: None,
             led_enabled: None,
+            dre_enabled: None,
+            depop_enabled: None,
+            extra_values: Default::default(),
         })
     }
 
@@ -1211,6 +1723,9 @@ impl DacDriver for NothingHeadphoneDriver {
             dac_balance: None,
             mic_gain_db: None,
             led_enabled: None,
+            dre_enabled: None,
+            depop_enabled: None,
+            extra_values: Default::default(),
         })
     }
 
@@ -1256,20 +1771,82 @@ mod tests {
                 q: 0.7 + i as f32 * 0.25,
             })
             .collect();
-        let tx = build_rita_write_packet(&bands);
+        let tx = build_rita_write_packet_n(&bands, RITA_NUM_BANDS);
         assert_eq!(tx.len(), 90);
         assert_eq!(&tx[0..5], &[0xFF, 0xA1, 0x56, 0x2B, 0x0C]);
         assert_eq!(tx[89], 0xAA);
 
         let mut rx = vec![0xFF, 0xA2, 0x56, 0x0B, 0x0C];
         rx.extend_from_slice(&tx[5..89]);
-        let extracted = extract_rita_response(&rx).unwrap();
-        let decoded = parse_rita_eq_response(extracted).unwrap();
+        let extracted = extract_rita_response_cmd(&rx, 0x0B).unwrap();
+        let decoded = parse_rita_eq_response_n(extracted, RITA_NUM_BANDS).unwrap();
         assert_eq!(decoded.len(), 12);
         for i in 0..12 {
             assert!((decoded[i].freq - bands[i].freq).abs() < 1.0);
             assert!((decoded[i].gain - bands[i].gain).abs() < 0.02);
             assert!((decoded[i].q - bands[i].q).abs() < 0.02);
+        }
+    }
+
+    #[test]
+    fn tanchjim_sova_revo_preamp_and_mino_roundtrip() {
+        // SOVA (9B): FF A1 41 2B 09 ... AA
+        let sova_bands: Vec<PeqBand> = (0..9)
+            .map(|i| PeqBand {
+                index: i as u8,
+                enabled: true,
+                filter_type: FilterType::PK,
+                freq: 100.0 * (i as f32 + 1.0),
+                gain: (i as f32 - 4.0) * 1.5,
+                q: 1.0 + i as f32 * 0.2,
+            })
+            .collect();
+        let sova_tx = build_rita_write_packet_n(&sova_bands, SOVA_NUM_BANDS);
+        assert_eq!(sova_tx.len(), 6 + 9 * 7);
+        assert_eq!(&sova_tx[0..5], &[0xFF, 0xA1, 0x41, 0x2B, 0x09]);
+        let mut sova_rx = vec![0xFF, 0xA2, 0x41, 0x0B, 0x09];
+        sova_rx.extend_from_slice(&sova_tx[5..5 + 9 * 7]);
+        let sova_dec = parse_rita_eq_response_n(&sova_rx, SOVA_NUM_BANDS).unwrap();
+        assert_eq!(sova_dec.len(), 9);
+        assert!((sova_dec[8].gain - 6.0).abs() < 0.02);
+
+        // REVO (8B): FF A1 3A 2B 08 ... AA
+        let revo_tx = build_rita_write_packet_n(&sova_bands[..8], REVO_NUM_BANDS);
+        assert_eq!(revo_tx.len(), 6 + 8 * 7);
+        assert_eq!(&revo_tx[0..5], &[0xFF, 0xA1, 0x3A, 0x2B, 0x08]);
+
+        // RITA / SOVA / REVO DAC Preamp: FF A1 04 2F <sign> <int> <frac> AA
+        assert_eq!(build_rita_dac_gain_packet(-3.5), [0xFF, 0xA1, 0x04, 0x2F, 0x02, 0x03, 0x05, 0xAA]);
+        assert_eq!(build_rita_dac_gain_packet(2.0), [0xFF, 0xA1, 0x04, 0x2F, 0x01, 0x02, 0x00, 0xAA]);
+        assert_eq!(parse_rita_dac_gain_response(&[0xFF, 0xA2, 0x04, 0x0F, 0x02, 0x04, 0x05]), Some(-4.5));
+        assert_eq!(parse_rita_dac_gain_response(&[0xFF, 0xA2, 0x04, 0x0F, 0x01, 0x01, 0x02]), Some(1.2));
+
+        // MINO / MINO i / MINO AT (10B, +12 dB shifted BE, 9-byte header)
+        let mino_bands: Vec<PeqBand> = (0..10)
+            .map(|i| PeqBand {
+                index: i as u8,
+                enabled: true,
+                filter_type: FilterType::PK,
+                freq: 60.0 * (i as f32 + 1.0),
+                gain: (i as f32 - 5.0) * 2.0,
+                q: 0.75 + i as f32 * 0.25,
+            })
+            .collect();
+        let mino_tx = build_mino_write_packet(&mino_bands);
+        assert_eq!(mino_tx.len(), 79);
+        assert_eq!(&mino_tx[0..9], &[0x11, 0x00, 0x00, 0x53, 0x00, 0x46, 0x00, 0x00, 0x00]);
+        // Band 0: gain = -10.0 -> (-10 + 12) * 100 = 200 = 0x00C8
+        assert_eq!(&mino_tx[9..12], &[0x01, 0x00, 0xC8]);
+
+        let mut mino_rx = vec![0x01, 0x01, 0x00, 0x54, 0x00, 0x46, 0x00, 0x00, 0x00];
+        mino_rx.extend_from_slice(&mino_tx[9..]);
+        let extracted = extract_mino_eq_response(&mino_rx).unwrap();
+        let decoded = parse_mino_eq_response(extracted).unwrap();
+        assert_eq!(decoded.len(), 10);
+        for i in 0..10 {
+            assert!((decoded[i].freq - mino_bands[i].freq).abs() < 1.0);
+            assert!((decoded[i].gain - mino_bands[i].gain).abs() < 0.02);
+            assert!((decoded[i].q - mino_bands[i].q).abs() < 0.02);
         }
     }
 
@@ -1378,5 +1955,55 @@ mod tests {
         assert_eq!(decoded[1].filter_type, FilterType::PK);
         assert!((decoded[1].gain - (-2.25)).abs() < 0.02);
         assert_eq!(decoded[2].filter_type, FilterType::HSQ);
+    }
+
+    #[test]
+    fn tanchjim_echo_gaia_v3_frames_match_apk() {
+        assert_eq!(
+            build_echo_switch_packet(true),
+            [0xFF, 0x04, 0x00, 0x01, 0x00, 0x1D, 0x0A, 0x03, 0x3F]
+        );
+        assert_eq!(
+            build_echo_switch_packet(false),
+            [0xFF, 0x04, 0x00, 0x01, 0x00, 0x1D, 0x0A, 0x03, 0x00]
+        );
+        // Band 2, -3 dB (0xFFFD), Q=7
+        assert_eq!(
+            build_echo_gain_packet(2, -3.0),
+            [0xFF, 0x04, 0x00, 0x04, 0x00, 0x1D, 0x0A, 0x06, 0x02, 0x02, 0xFF, 0xFD]
+        );
+        assert_eq!(
+            build_echo_q_packet(2, 7.0),
+            [0xFF, 0x04, 0x00, 0x04, 0x00, 0x1D, 0x0A, 0x07, 0x02, 0x02, 0x00, 0x07]
+        );
+
+        let fw_rx = [0xFF, 0x03, 0x00, 0x04, 0x00, 0x1D, 0x03, 0x10, b'1', b'.', b'0', b'2'];
+        let fw_f = extract_echo_frame(&fw_rx, 0x03, 0x10).unwrap();
+        assert_eq!(parse_echo_version_frame(fw_f).as_deref(), Some("1.02"));
+
+        // 5-band GET_BAND_INFO reply: FF 03 00 25 00 1D 0B 05 00 04 + 5 * 7B
+        let mut rx = vec![0xFF, 0x03, 0x00, 0x25, 0x00, 0x1D, 0x0B, 0x05, 0x00, 0x04];
+        let spec: [(u16, u16, i16); 5] = [
+            (60, 2, 4),
+            (250, 3, -2),
+            (1000, 5, 0),
+            (4000, 8, -5),
+            (10000, 4, 3),
+        ];
+        for (f, q, g) in spec {
+            rx.extend_from_slice(&f.to_be_bytes());
+            rx.extend_from_slice(&q.to_be_bytes());
+            rx.push(0x01);
+            rx.extend_from_slice(&g.to_be_bytes());
+        }
+        let frame = extract_echo_frame(&rx, 0x0B, 0x05).unwrap();
+        let bands = parse_echo_bands_frame(frame).unwrap();
+        assert_eq!(bands.len(), 5);
+        assert_eq!(bands[0].freq, 60.0);
+        assert_eq!(bands[0].q, 2.0);
+        assert_eq!(bands[0].gain, 4.0);
+        assert_eq!(bands[3].freq, 4000.0);
+        assert_eq!(bands[3].q, 8.0);
+        assert_eq!(bands[3].gain, -5.0);
     }
 }

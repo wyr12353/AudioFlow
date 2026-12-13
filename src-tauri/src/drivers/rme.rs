@@ -6,12 +6,13 @@
 //! - SysEx: `F0 00 20 0D <dev_id> <cmd> <3-byte containers...> F7` (`dac=0x71`, `pro=0x72`, `pro24=0x73`).
 //! - EQ edits apply and persist immediately (`instant_commit = true`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
 use crate::drivers::{DacDriver, HidDeviceInfo, TransportKind};
 use crate::model::{
-    default_band_freq, DacFilter, DriverCapabilities, FilterType, GainMode, HardwareState, PeqBand,
+    default_band_freq, DacFilter, DriverCapabilities, ExtraControlSpec, FilterType, GainMode,
+    HardwareState, PeqBand,
 };
 use crate::state::lock_unpoison;
 
@@ -38,9 +39,19 @@ pub const ADDR_PHONES34_EQ_R: u8 = 11;
 pub const ADDR_DEVICE: u8 = 12;
 
 const CH_IDX_REF_LEVEL: u8 = 2; // Phones: 0=Lo-Power, 1=Hi-Power
+const CH_IDX_AUTO_REF: u8 = 3; // 0=Off, 1=On
+const CH_IDX_MONO: u8 = 4; // 0=Off, 1=On, 2=To Left
+const CH_IDX_POLARITY: u8 = 7; // 0=Off, 1=Both, 2=Left, 3=Right
+const CH_IDX_CROSSFEED: u8 = 8; // 0=Off, 1..5
 const CH_IDX_DA_FILTER: u8 = 9; // 0=SD Sharp, 1=SD Slow, 2=Sharp, 3=Slow, 4=NOS, 5=SD LD
 const CH_IDX_DUAL_EQ: u8 = 11;
 const CH_IDX_BALANCE: u8 = 14; // -100..100 (0.01 steps)
+const CH_IDX_DIM: u8 = 16; // 0=Off, 1=On (-20 dB)
+const CH_IDX_LOUDNESS: u8 = 20; // 0=Off, 1=On
+const CH_IDX_LOUDNESS_BASS: u8 = 21; // 2..20 (0.5 dB steps -> 1.0..10.0 dB)
+const CH_IDX_LOUDNESS_TREBLE: u8 = 22; // 2..20 (0.5 dB steps -> 1.0..10.0 dB)
+const CH_IDX_LOUDNESS_REF: u8 = 23; // -180..-40 (0.5 dB steps -> -90.0..-20.0 dB)
+const DEV_IDX_AUTO_DARK: u8 = 35; // ADDR_DEVICE: 0=Off, 1=On
 
 const EQ_IDX_ENABLE: u8 = 2;
 const EQ_IDX_BT_ENABLE: u8 = 20;
@@ -177,6 +188,17 @@ pub fn decode_device_param(b: &[u8]) -> Result<(u8, u16), String> {
     let index = ((b[0] & 0x07) << 3) | ((b[1] >> 4) & 0x07);
     let raw = (((b[1] & 0x0F) as u16) << 7) | ((b[2] & 0x7F) as u16);
     Ok((index, raw))
+}
+
+pub fn encode_device_param(index: u8, raw: u16) -> Result<[u8; 3], String> {
+    if index > 63 || raw > 2047 {
+        return Err(format!("RME device param out of range (idx={index}, raw={raw})"));
+    }
+    Ok([
+        (ADDR_DEVICE << 3) | ((index >> 3) & 0x07),
+        ((index & 0x07) << 4) | (((raw >> 7) & 0x0F) as u8),
+        (raw & 0x7F) as u8,
+    ])
 }
 
 pub fn build_sysex(device_id: u8, command: u8, payload: &[u8]) -> Vec<u8> {
@@ -380,10 +402,15 @@ pub fn encode_eq_channel_containers(
     for (i, &(band_no, type_idx, gain_idx, freq_idx, q_idx)) in EQ_BAND_MAP.iter().enumerate() {
         let Some(band) = bands.get(i) else { break };
         if let Some(ti) = type_idx {
-            let raw_t = if band_no == 1 {
-                encode_band1_type(band.filter_type)
+            let eff_type = if band.enabled {
+                band.filter_type
             } else {
-                encode_band5_type(band.filter_type)
+                FilterType::PK
+            };
+            let raw_t = if band_no == 1 {
+                encode_band1_type(eff_type)
+            } else {
+                encode_band5_type(eff_type)
             };
             out.push(encode_param(eq_addr, ti, raw_t)?);
         }
@@ -748,6 +775,7 @@ pub fn enumerate_midi_devices() -> Vec<HidDeviceInfo> {
 pub struct RmeDriver {
     dual_eq_by_path: Mutex<HashMap<String, bool>>,
     device_id_by_path: Mutex<HashMap<String, u8>>,
+    slot_by_path: Mutex<HashMap<String, u8>>,
 }
 
 impl Default for RmeDriver {
@@ -761,7 +789,15 @@ impl RmeDriver {
         Self {
             dual_eq_by_path: Mutex::new(HashMap::new()),
             device_id_by_path: Mutex::new(HashMap::new()),
+            slot_by_path: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn slot_for(&self, path: &str) -> u8 {
+        lock_unpoison(&self.slot_by_path)
+            .get(&path.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(0)
     }
 
     fn port_name(path: &str) -> &str {
@@ -840,6 +876,93 @@ impl DacDriver for RmeDriver {
             DEV_ID_PRO => "ADI-2 Pro · USB-MIDI SysEx",
             _ => "ADI-2 DAC · USB-MIDI SysEx",
         };
+        let is_pro = dev_id == DEV_ID_PRO || dev_id == DEV_ID_PRO24;
+        let output_opts: &[(i32, &str)] = if is_pro {
+            &[(0, "Phones 1/2"), (1, "Line Out"), (2, "Phones 3/4")]
+        } else {
+            &[(0, "Phones"), (1, "Line Out")]
+        };
+        let extra_controls = vec![
+            ExtraControlSpec::select_reloading(
+                "rme_output",
+                "输出通道",
+                "Output Channel",
+                output_opts,
+            ),
+            ExtraControlSpec::select(
+                "rme_da_filter",
+                "DA 数字滤波 (6 档)",
+                "DA Filter (6 Modes)",
+                &[
+                    (0, "SD Sharp"),
+                    (1, "SD Slow"),
+                    (2, "Sharp"),
+                    (3, "Slow"),
+                    (4, "NOS"),
+                    (5, "SD LD"),
+                ],
+            ),
+            ExtraControlSpec::select(
+                "rme_crossfeed",
+                "Crossfeed 交叉馈送",
+                "Crossfeed",
+                &[
+                    (0, "Off"),
+                    (1, "1"),
+                    (2, "2"),
+                    (3, "3"),
+                    (4, "4"),
+                    (5, "5"),
+                ],
+            ),
+            ExtraControlSpec::toggle("rme_loudness", "动态等响度 (Loudness)", "Loudness"),
+            ExtraControlSpec::slider(
+                "rme_loudness_bass",
+                "等响度低频补偿",
+                "Loudness Bass",
+                2,
+                20,
+                1,
+                0.5,
+                "dB",
+            ),
+            ExtraControlSpec::slider(
+                "rme_loudness_treble",
+                "等响度高频补偿",
+                "Loudness Treble",
+                2,
+                20,
+                1,
+                0.5,
+                "dB",
+            ),
+            ExtraControlSpec::slider(
+                "rme_loudness_ref",
+                "等响度低音量基准",
+                "Loudness Low Vol Ref",
+                -180,
+                -40,
+                1,
+                0.5,
+                "dB",
+            ),
+            ExtraControlSpec::toggle("rme_auto_ref", "自动参考电平", "Auto Ref Level"),
+            ExtraControlSpec::select(
+                "rme_mono",
+                "单声道监听 (Mono)",
+                "Mono",
+                &[(0, "Off"), (1, "On"), (2, "To Left")],
+            ),
+            ExtraControlSpec::select(
+                "rme_polarity",
+                "相位反转 (Polarity)",
+                "Polarity",
+                &[(0, "Off"), (1, "Both"), (2, "Left"), (3, "Right")],
+            ),
+            ExtraControlSpec::toggle("rme_dim", "Dim 瞬时衰减 (-20 dB)", "Dim (-20 dB)"),
+            ExtraControlSpec::toggle("rme_auto_dark", "AutoDark 自动息屏", "AutoDark Mode"),
+        ];
+
         Some(DriverCapabilities {
             driver_id: self.id().to_string(),
             driver_name: self.display_name().to_string(),
@@ -860,19 +983,18 @@ impl DacDriver for RmeDriver {
             has_global_gain: false,
             has_gain_mode: true,
             has_medium_gain: false,
-            has_dac_filter: true,
-            dac_filters: vec![
-                DacFilter::FastLL,
-                DacFilter::SlowLL,
-                DacFilter::FastPC,
-                DacFilter::SlowPC,
-                DacFilter::NonOS,
-            ],
+            // Full 6-mode DA Filter (incl. SD LD / Brickwall) is exposed via `extra_controls` (`rme_da_filter`).
+            has_dac_filter: false,
+            dac_filters: Vec::new(),
             has_dac_work_mode: false,
+            dac_work_mode_labels: None,
             has_dac_balance: true,
             balance_max: Some(100),
             has_mic_gain: false,
             has_led_switch: false,
+            has_dre_switch: false,
+            has_depop_switch: false,
+            extra_controls,
             is_software_eq: false,
             write_only: false,
             instant_commit: true,
@@ -881,15 +1003,14 @@ impl DacDriver for RmeDriver {
 
     fn read_state(&self, path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
         let (_dev_id, map) = self.request_state_dump(path)?;
-        let addrs = output_addrs_for_slot(0); // Default: Phones 1/2
+        let slot = self.slot_for(path);
+        let addrs = output_addrs_for_slot(slot);
         let (peq_enabled, bands) = decode_eq_bands_from_map(&map, addrs.eq_l);
         let dual = map.get(&(addrs.ch, CH_IDX_DUAL_EQ)).copied().unwrap_or(0) != 0;
         lock_unpoison(&self.dual_eq_by_path).insert(path.to_ascii_lowercase(), dual);
 
-        let dac_filter = map
-            .get(&(addrs.ch, CH_IDX_DA_FILTER))
-            .copied()
-            .map(rme_filter_to_dac);
+        let da_filter_raw = map.get(&(addrs.ch, CH_IDX_DA_FILTER)).copied().unwrap_or(0).clamp(0, 5);
+        let dac_filter = Some(rme_filter_to_dac(da_filter_raw));
         let gain_mode = map.get(&(addrs.ch, CH_IDX_REF_LEVEL)).copied().map(|v| {
             if v > 0 {
                 GainMode::High
@@ -902,9 +1023,53 @@ impl DacDriver for RmeDriver {
             .copied()
             .map(|v| v.clamp(-100, 100) as i8);
 
+        let mut extra_values = BTreeMap::new();
+        extra_values.insert("rme_output".to_string(), i32::from(slot));
+        extra_values.insert("rme_da_filter".to_string(), da_filter_raw);
+        extra_values.insert(
+            "rme_crossfeed".to_string(),
+            map.get(&(addrs.ch, CH_IDX_CROSSFEED)).copied().unwrap_or(0).clamp(0, 5),
+        );
+        extra_values.insert(
+            "rme_loudness".to_string(),
+            i32::from(map.get(&(addrs.ch, CH_IDX_LOUDNESS)).copied().unwrap_or(0) != 0),
+        );
+        extra_values.insert(
+            "rme_loudness_bass".to_string(),
+            map.get(&(addrs.ch, CH_IDX_LOUDNESS_BASS)).copied().unwrap_or(14).clamp(2, 20),
+        );
+        extra_values.insert(
+            "rme_loudness_treble".to_string(),
+            map.get(&(addrs.ch, CH_IDX_LOUDNESS_TREBLE)).copied().unwrap_or(14).clamp(2, 20),
+        );
+        extra_values.insert(
+            "rme_loudness_ref".to_string(),
+            map.get(&(addrs.ch, CH_IDX_LOUDNESS_REF)).copied().unwrap_or(-60).clamp(-180, -40),
+        );
+        extra_values.insert(
+            "rme_auto_ref".to_string(),
+            i32::from(map.get(&(addrs.ch, CH_IDX_AUTO_REF)).copied().unwrap_or(1) != 0),
+        );
+        extra_values.insert(
+            "rme_mono".to_string(),
+            map.get(&(addrs.ch, CH_IDX_MONO)).copied().unwrap_or(0).clamp(0, 2),
+        );
+        extra_values.insert(
+            "rme_polarity".to_string(),
+            map.get(&(addrs.ch, CH_IDX_POLARITY)).copied().unwrap_or(0).clamp(0, 3),
+        );
+        extra_values.insert(
+            "rme_dim".to_string(),
+            i32::from(map.get(&(addrs.ch, CH_IDX_DIM)).copied().unwrap_or(0) != 0),
+        );
+        extra_values.insert(
+            "rme_auto_dark".to_string(),
+            i32::from(map.get(&(ADDR_DEVICE, DEV_IDX_AUTO_DARK)).copied().unwrap_or(0) != 0),
+        );
+
         Ok(HardwareState {
             firmware_version: None,
-            peq_slot: 0,
+            peq_slot: slot,
             peq_enabled,
             global_gain_db: 0.0,
             bands,
@@ -914,18 +1079,21 @@ impl DacDriver for RmeDriver {
             dac_balance,
             mic_gain_db: None,
             led_enabled: None,
+            dre_enabled: None,
+            depop_enabled: None,
+            extra_values,
         })
     }
 
     fn apply_peq_ram(
         &self,
         path: &str,
-        slot: u8,
+        _slot: u8,
         _global_gain_db: f32,
         bands: &[PeqBand],
     ) -> Result<(), String> {
         let dev_id = self.cached_dev_id(path);
-        let addrs = output_addrs_for_slot(slot);
+        let addrs = output_addrs_for_slot(self.slot_for(path));
         let dual = lock_unpoison(&self.dual_eq_by_path)
             .get(&path.to_ascii_lowercase())
             .copied()
@@ -939,14 +1107,18 @@ impl DacDriver for RmeDriver {
         win_midi::send_sysex(Self::port_name(path), &msg)
     }
 
-    fn commit_peq_flash(&self, _path: &str, _slot: u8, _enabled: bool) -> Result<(), String> {
+    fn commit_peq_flash(&self, path: &str, slot: u8, enabled: bool) -> Result<(), String> {
         // RME ADI-2 applies and persists immediately upon CMD_TO_DEVICE (instant_commit = true).
+        // Still apply `enabled == false` when saving/applying a profile with EQ disabled.
+        if !enabled {
+            return self.set_peq_enabled(path, slot, false);
+        }
         Ok(())
     }
 
-    fn set_peq_enabled(&self, path: &str, slot: u8, enabled: bool) -> Result<(), String> {
+    fn set_peq_enabled(&self, path: &str, _slot: u8, enabled: bool) -> Result<(), String> {
         let dev_id = self.cached_dev_id(path);
-        let addrs = output_addrs_for_slot(slot);
+        let addrs = output_addrs_for_slot(self.slot_for(path));
         let dual = lock_unpoison(&self.dual_eq_by_path)
             .get(&path.to_ascii_lowercase())
             .copied()
@@ -961,7 +1133,7 @@ impl DacDriver for RmeDriver {
 
     fn set_dac_filter(&self, path: &str, filter: DacFilter) -> Result<(), String> {
         let dev_id = self.cached_dev_id(path);
-        let addrs = output_addrs_for_slot(0);
+        let addrs = output_addrs_for_slot(self.slot_for(path));
         let msg = build_params_message(
             dev_id,
             &[encode_param(addrs.ch, CH_IDX_DA_FILTER, dac_filter_to_rme(filter))?],
@@ -971,7 +1143,7 @@ impl DacDriver for RmeDriver {
 
     fn set_gain_mode(&self, path: &str, mode: GainMode) -> Result<(), String> {
         let dev_id = self.cached_dev_id(path);
-        let addrs = output_addrs_for_slot(0);
+        let addrs = output_addrs_for_slot(self.slot_for(path));
         let raw = match mode {
             GainMode::Low => 0,
             GainMode::Medium | GainMode::High => 1,
@@ -982,9 +1154,39 @@ impl DacDriver for RmeDriver {
 
     fn set_dac_balance(&self, path: &str, balance: i8) -> Result<(), String> {
         let dev_id = self.cached_dev_id(path);
-        let addrs = output_addrs_for_slot(0);
+        let addrs = output_addrs_for_slot(self.slot_for(path));
         let raw = (balance as i32).clamp(-100, 100);
         let msg = build_params_message(dev_id, &[encode_param(addrs.ch, CH_IDX_BALANCE, raw)?]);
+        win_midi::send_sysex(Self::port_name(path), &msg)
+    }
+
+    fn set_extra_control(&self, path: &str, key: &str, value: i32) -> Result<(), String> {
+        if key == "rme_output" {
+            let slot = (value.clamp(0, 2)) as u8;
+            lock_unpoison(&self.slot_by_path).insert(path.to_ascii_lowercase(), slot);
+            return Ok(());
+        }
+        let dev_id = self.cached_dev_id(path);
+        let addrs = output_addrs_for_slot(self.slot_for(path));
+        let container = match key {
+            "rme_da_filter" => encode_param(addrs.ch, CH_IDX_DA_FILTER, value.clamp(0, 5))?,
+            "rme_crossfeed" => encode_param(addrs.ch, CH_IDX_CROSSFEED, value.clamp(0, 5))?,
+            "rme_loudness" => encode_param(addrs.ch, CH_IDX_LOUDNESS, i32::from(value != 0))?,
+            "rme_loudness_bass" => encode_param(addrs.ch, CH_IDX_LOUDNESS_BASS, value.clamp(2, 20))?,
+            "rme_loudness_treble" => {
+                encode_param(addrs.ch, CH_IDX_LOUDNESS_TREBLE, value.clamp(2, 20))?
+            }
+            "rme_loudness_ref" => {
+                encode_param(addrs.ch, CH_IDX_LOUDNESS_REF, value.clamp(-180, -40))?
+            }
+            "rme_auto_ref" => encode_param(addrs.ch, CH_IDX_AUTO_REF, i32::from(value != 0))?,
+            "rme_mono" => encode_param(addrs.ch, CH_IDX_MONO, value.clamp(0, 2))?,
+            "rme_polarity" => encode_param(addrs.ch, CH_IDX_POLARITY, value.clamp(0, 3))?,
+            "rme_dim" => encode_param(addrs.ch, CH_IDX_DIM, i32::from(value != 0))?,
+            "rme_auto_dark" => encode_device_param(DEV_IDX_AUTO_DARK, u16::from(value != 0))?,
+            _ => return Err(format!("Unsupported RME extra control: {key}")),
+        };
+        let msg = build_params_message(dev_id, &[container]);
         win_midi::send_sysex(Self::port_name(path), &msg)
     }
 }
@@ -1086,5 +1288,14 @@ mod tests {
         assert_eq!(map.get(&(ADDR_PHONES_CH, CH_IDX_DUAL_EQ)), Some(&1));
         assert_eq!(map.get(&(ADDR_PHONES_EQ_L, 4)), Some(&8));
         assert_eq!(map.get(&(ADDR_PHONES_EQ_R, 4)), Some(&-8));
+    }
+
+    #[test]
+    fn device_param_roundtrip_for_auto_dark() {
+        let c = encode_device_param(DEV_IDX_AUTO_DARK, 1).unwrap();
+        assert!(c.iter().all(|&b| b < 0x80));
+        assert_eq!(decode_device_param(&c).unwrap(), (DEV_IDX_AUTO_DARK, 1));
+        let c0 = encode_device_param(DEV_IDX_AUTO_DARK, 0).unwrap();
+        assert_eq!(decode_device_param(&c0).unwrap(), (DEV_IDX_AUTO_DARK, 0));
     }
 }

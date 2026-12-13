@@ -267,24 +267,44 @@ pub fn search_entries(entries: &[AutoEqIndexEntry], query: &str, limit: usize) -
     }
 
     let joined = tokens.join(" ");
+    let contains_ascii_ci = |haystack: &str, needle_lc: &str| -> bool {
+        let nb = needle_lc.as_bytes();
+        let hb = haystack.as_bytes();
+        if nb.is_empty() {
+            return true;
+        }
+        if nb.len() > hb.len() {
+            return false;
+        }
+        hb.windows(nb.len())
+            .any(|w| w.iter().zip(nb).all(|(&a, &b)| a.to_ascii_lowercase() == b))
+    };
+
     let mut scored: Vec<(i32, &AutoEqIndexEntry)> = Vec::new();
     for entry in entries {
-        let name_lc = entry.name.to_ascii_lowercase();
-        let src_lc = entry.source.to_ascii_lowercase();
-        let haystack = format!("{name_lc} {src_lc} {}", entry.form_factor);
-        if !tokens.iter().all(|tok| haystack.contains(tok.as_str())) {
+        // Zero-allocation ASCII case-insensitive token prefilter across name / source / form_factor
+        if !tokens.iter().all(|tok| {
+            contains_ascii_ci(&entry.name, tok)
+                || contains_ascii_ci(&entry.source, tok)
+                || contains_ascii_ci(&entry.form_factor, tok)
+        }) {
             continue;
         }
         let mut score = source_priority(&entry.source);
-        if name_lc == joined {
+        if entry.name.eq_ignore_ascii_case(&joined) {
             score += 500;
-        } else if name_lc.starts_with(&joined) {
+        } else if entry.name.len() >= joined.len()
+            && entry.name.as_bytes()[..joined.len()]
+                .iter()
+                .zip(joined.as_bytes())
+                .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+        {
             score += 250;
-        } else if name_lc.contains(&joined) {
+        } else if contains_ascii_ci(&entry.name, &joined) {
             score += 140;
         }
         // Prefer matches where every token hits the model name itself
-        if tokens.iter().all(|tok| name_lc.contains(tok.as_str())) {
+        if tokens.iter().all(|tok| contains_ascii_ci(&entry.name, tok)) {
             score += 80;
         }
         // Shorter names win ties (e.g. "Sennheiser HD 600" before "Sennheiser HD 600 (worn earpads)")

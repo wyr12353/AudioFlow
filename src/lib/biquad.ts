@@ -77,13 +77,13 @@ function calcCoeffs(freq: number, gainDb: number, q: number, type: FilterType): 
   };
 }
 
-function magDbAtFreq(c: BiquadCoeffs, freq: number): number {
-  const w = (2 * Math.PI * freq) / FS;
-  const cos1 = Math.cos(w);
-  const sin1 = Math.sin(w);
-  const cos2 = Math.cos(2 * w);
-  const sin2 = Math.sin(2 * w);
-
+function magDbFromTrig(
+  c: BiquadCoeffs,
+  cos1: number,
+  sin1: number,
+  cos2: number,
+  sin2: number,
+): number {
   const numRe = c.b0 + c.b1 * cos1 + c.b2 * cos2;
   const numIm = -(c.b1 * sin1 + c.b2 * sin2);
   const denRe = 1 + c.a1 * cos1 + c.a2 * cos2;
@@ -93,7 +93,12 @@ function magDbAtFreq(c: BiquadCoeffs, freq: number): number {
   return 10 * Math.log10(Math.max(1e-12, magSq));
 }
 
-export function generateLogFreqs(points = 220): number[] {
+function magDbAtFreq(c: BiquadCoeffs, freq: number): number {
+  const w = (2 * Math.PI * freq) / FS;
+  return magDbFromTrig(c, Math.cos(w), Math.sin(w), Math.cos(2 * w), Math.sin(2 * w));
+}
+
+function generateLogFreqs(points = 220): number[] {
   const out: number[] = [];
   const logMin = Math.log10(MIN_FREQ);
   const logMax = Math.log10(MAX_FREQ);
@@ -106,6 +111,19 @@ export function generateLogFreqs(points = 220): number[] {
 
 export const SAMPLE_FREQS: readonly number[] = generateLogFreqs(220);
 
+// Precompute trig LUT for the 220 constant SAMPLE_FREQS (~0 trig calls during 60fps PEQ dragging)
+const SAMPLE_COS1 = new Float64Array(SAMPLE_FREQS.length);
+const SAMPLE_SIN1 = new Float64Array(SAMPLE_FREQS.length);
+const SAMPLE_COS2 = new Float64Array(SAMPLE_FREQS.length);
+const SAMPLE_SIN2 = new Float64Array(SAMPLE_FREQS.length);
+for (let i = 0; i < SAMPLE_FREQS.length; i++) {
+  const w = (2 * Math.PI * SAMPLE_FREQS[i]) / FS;
+  SAMPLE_COS1[i] = Math.cos(w);
+  SAMPLE_SIN1[i] = Math.sin(w);
+  SAMPLE_COS2[i] = Math.cos(2 * w);
+  SAMPLE_SIN2[i] = Math.sin(2 * w);
+}
+
 export function computeCombinedCurve(bands: PeqBand[], freqs: readonly number[] = SAMPLE_FREQS): {
   totalDb: number[];
   maxPositiveDb: number;
@@ -114,22 +132,42 @@ export function computeCombinedCurve(bands: PeqBand[], freqs: readonly number[] 
     .filter((b) => b.enabled && (b.filterType === 'LP' || b.filterType === 'HP' || Math.abs(b.gain) > 0.001))
     .map((b) => calcCoeffs(b.freq, b.gain, b.q, b.filterType));
 
+  const useLut = freqs === SAMPLE_FREQS;
   let maxPositiveDb = 0;
-  const totalDb = freqs.map((f) => {
+  const totalDb = new Array<number>(freqs.length);
+  for (let i = 0; i < freqs.length; i++) {
     let sum = 0;
-    for (const c of activeCoeffs) {
-      sum += magDbAtFreq(c, f);
+    if (useLut) {
+      const c1 = SAMPLE_COS1[i];
+      const s1 = SAMPLE_SIN1[i];
+      const c2 = SAMPLE_COS2[i];
+      const s2 = SAMPLE_SIN2[i];
+      for (let j = 0; j < activeCoeffs.length; j++) {
+        sum += magDbFromTrig(activeCoeffs[j], c1, s1, c2, s2);
+      }
+    } else {
+      const f = freqs[i];
+      for (let j = 0; j < activeCoeffs.length; j++) {
+        sum += magDbAtFreq(activeCoeffs[j], f);
+      }
     }
     if (sum > maxPositiveDb) maxPositiveDb = sum;
-    return sum;
-  });
+    totalDb[i] = sum;
+  }
 
   return { totalDb, maxPositiveDb };
 }
 
 export function computeSingleBandCurve(band: PeqBand, freqs: readonly number[] = SAMPLE_FREQS): number[] {
-  if (!band.enabled) return freqs.map(() => 0);
+  if (!band.enabled) return new Array<number>(freqs.length).fill(0);
   const c = calcCoeffs(band.freq, band.gain, band.q, band.filterType);
+  if (freqs === SAMPLE_FREQS) {
+    const out = new Array<number>(freqs.length);
+    for (let i = 0; i < freqs.length; i++) {
+      out[i] = magDbFromTrig(c, SAMPLE_COS1[i], SAMPLE_SIN1[i], SAMPLE_COS2[i], SAMPLE_SIN2[i]);
+    }
+    return out;
+  }
   return freqs.map((f) => magDbAtFreq(c, f));
 }
 

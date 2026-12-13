@@ -103,13 +103,16 @@ impl AppState {
             })
             .collect();
 
-        let matched_hids: Vec<_> = hids
+        let mut matched_hids: Vec<_> = hids
             .into_iter()
             .filter_map(|h| {
                 let (drv, caps) = self.registry.match_device(&h)?;
                 Some((h, drv, caps))
             })
             .collect();
+        // Prefer dedicated Vendor-Defined HID usage pages (0xFF00..=0xFFFF) over shared
+        // Consumer+Vendor collections (0x000C) when a single physical DAC exposes both.
+        matched_hids.sort_by_key(|(h, _, _)| !(h.usage_page >= 0xFF00));
 
         let engine = soft_eq::detect_engine_status();
         let soft_store = lock_unpoison(&self.soft_eq_store).clone();
@@ -127,12 +130,16 @@ impl AppState {
                             && h.container_id.as_deref() == Some(cid)
                     })
                 })
-                // 2. Fallback: product name match if container ID is unavailable (MIDI / Serial / Bluetooth SPP)
+                // 2. Fallback: product name match only when at least one side lacks a ContainerId
+                //    (MIDI / Serial / Bluetooth SPP / BLE) so two distinct physical USB devices never cross-pair.
                 .or_else(|| {
                     let ep_norm = clean_endpoint_name(&ep.name).to_ascii_lowercase();
                     let ep_lower = ep.name.to_ascii_lowercase();
                     matched_hids.iter().position(|(h, _, _)| {
                         if used_hid_paths.contains(&h.path) {
+                            return false;
+                        }
+                        if ep.container_id.is_some() && h.container_id.is_some() {
                             return false;
                         }
                         let Some(prod) = h.product.as_deref() else {
@@ -150,7 +157,7 @@ impl AppState {
                             .trim();
                         ep_lower.contains(&p_lower)
                             || (!p_base.is_empty() && p_base.len() >= 4 && ep_lower.contains(p_base))
-                            || (!ep_norm.is_empty() && p_lower.contains(&ep_norm))
+                            || (ep_norm.len() >= 4 && p_lower.contains(&ep_norm))
                     })
                 });
 
@@ -389,7 +396,7 @@ impl AppState {
             .registry
             .by_id(&caps.driver_id)
             .ok_or_else(|| format!("Driver {} unavailable", caps.driver_id))?;
-        let peq_slot = dev.hardware.as_ref().map(|h| h.peq_slot).unwrap_or(1);
+        let peq_slot = dev.hardware.as_ref().map(|h| h.peq_slot).unwrap_or(0);
         Ok(ResolvedDriver {
             driver,
             hid_path,
@@ -492,6 +499,55 @@ impl AppState {
                 }
             }
         }
+        if write_res.is_ok() {
+            if let Some(dre) = patch.dre_enabled {
+                if next.dre_enabled != Some(dre) {
+                    match resolved.driver.set_dre_enabled(&resolved.hid_path, dre) {
+                        Ok(()) => next.dre_enabled = Some(dre),
+                        Err(e) => write_res = Err(e),
+                    }
+                }
+            }
+        }
+        if write_res.is_ok() {
+            if let Some(depop) = patch.depop_enabled {
+                if next.depop_enabled != Some(depop) {
+                    match resolved.driver.set_depop_enabled(&resolved.hid_path, depop) {
+                        Ok(()) => next.depop_enabled = Some(depop),
+                        Err(e) => write_res = Err(e),
+                    }
+                }
+            }
+        }
+        let mut needs_reload = false;
+        if write_res.is_ok() {
+            for (k, &v) in &patch.extra_values {
+                if next.extra_values.get(k) != Some(&v) {
+                    match resolved.driver.set_extra_control(&resolved.hid_path, k, v) {
+                        Ok(()) => {
+                            next.extra_values.insert(k.clone(), v);
+                            if resolved
+                                .caps
+                                .extra_controls
+                                .iter()
+                                .any(|c| c.key == *k && c.reloads_state)
+                            {
+                                needs_reload = true;
+                            }
+                        }
+                        Err(e) => {
+                            write_res = Err(e);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if write_res.is_ok() && needs_reload {
+            if let Ok(reloaded) = resolved.driver.read_state(&resolved.hid_path, &resolved.caps) {
+                next = reloaded;
+            }
+        }
 
         // Always persist whichever registers succeeded into the device cache
         self.mutate_device(endpoint_id, |d| d.hardware = Some(next.clone()));
@@ -569,17 +625,18 @@ impl AppState {
                 let lock = self.registry.device_lock(&resolved.hid_path);
                 let _g = lock_unpoison(&lock);
                 let patch = HardwareControlsPatch::from(&hw);
-                self.apply_patch_locked(&target_endpoint_id, &resolved, &patch)?;
+                let updated_hw = self.apply_patch_locked(&target_endpoint_id, &resolved, &patch)?;
+                let active_slot = updated_hw.peq_slot;
                 if resolved.caps.peq_bands > 0 {
                     resolved.driver.apply_peq_ram(
                         &resolved.hid_path,
-                        resolved.peq_slot,
+                        active_slot,
                         hw.global_gain_db,
                         &hw.bands,
                     )?;
                     resolved.driver.commit_peq_flash(
                         &resolved.hid_path,
-                        resolved.peq_slot,
+                        active_slot,
                         hw.peq_enabled,
                     )?;
                     self.mutate_device(&target_endpoint_id, |d| {
@@ -611,10 +668,30 @@ fn canonical_hardware_name(vid: u16, pid: u16) -> Option<&'static str> {
         (0x3302, 0x4383) => Some("EPZ TP55"),
         (0x3302, 0x4325) => Some("EPZ TP65"),
         (0x3302, 0x13D4) => Some("EPZ TP13"),
-        // Tanchjim
+        // Tanchjim — TTGK / WalkPlay (VID 0x3302)
+        (0x3302, 0x4307) => Some("Tanchjim SPACE PRO AT"),
         (0x3302, 0x4367) => Some("Tanchjim SPACE PRO"),
         (0x3302, 0x4381) => Some("Tanchjim SPACE II"),
         (0x3302, 0x434A) => Some("Tanchjim LUNA II"),
+        (0x3302, 0x43D4) | (0x3302, 0xF3D4) => Some("Tanchjim STARGATE II"),
+        (0x3302, 0x129D) => Some("Tanchjim DSP M"),
+        (0x3302, 0xC20C) => Some("Tanchjim OLA II DSP"),
+        (0x3302, 0xC222) => Some("Tanchjim PINTO DSP"),
+        (0x3302, 0xC226) => Some("Tanchjim BUNNY FOR GAMING"),
+        (0x3302, 0xC23C) => Some("Tanchjim BUNNY DSP+"),
+        (0x3302, 0xC22A) => Some("Tanchjim RITA DSP"),
+        (0x3302, 0xC235) => Some("Tanchjim RITA AT DSP"),
+        // Tanchjim — ComTrue EP0 (VID 0x2FC6)
+        (0x2FC6, 0xF070) => Some("Tanchjim SPACE"),
+        (0x2FC6, 0xF072) => Some("Tanchjim LUNA"),
+        (0x2FC6, 0xF0F0) => Some("Tanchjim LUNA AT"),
+        // Tanchjim — KT02H20 (VID 0x31B2)
+        (0x31B2, 0x1112) => Some("Tanchjim BUNNY DSP"),
+        (0x31B2, 0x0113) => Some("Tanchjim ZERO ULTIMA"),
+        (0x31B2, 0x1119) => Some("Tanchjim FISSION DSP"),
+        (0x31B2, 0x1121) => Some("Tanchjim FOLA"),
+        (0x31B2, 0x1124) => Some("Tanchjim ORIGIN AT"),
+        (0x31B2, 0x0101) => Some("Tanchjim FISSION Rational HiFi"),
         // CrinEar
         (0x3302, 0x43CC) => Some("CrinEar Protocol Max"),
         (0x3302, 0xC20F) => Some("CrinEar Protocol Micro"),

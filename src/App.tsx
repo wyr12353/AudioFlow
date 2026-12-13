@@ -8,8 +8,10 @@ import {
   Check,
   ChevronDown,
   Cpu,
+  ExternalLink,
   Info,
   Pencil,
+  RefreshCw,
   Sliders,
   Trash2,
   Zap,
@@ -38,6 +40,7 @@ import {
   isHwControlsDirty,
   isPeqDirty,
   mergeHwControls,
+  needsTanchjimLibusb0Guide,
 } from './lib/hardware';
 import type {
   AppSettings,
@@ -166,6 +169,7 @@ export function App() {
   const busyRef = useRef(false);
   const checkingUpdateRef = useRef(false);
   const lastFocusSyncRef = useRef(0);
+  const syncSeqRef = useRef(0);
 
   const lang: Lang = settings.language;
 
@@ -220,7 +224,7 @@ export function App() {
     };
     el.addEventListener('toggle', onToggle);
     return () => el.removeEventListener('toggle', onToggle);
-  }, [activeDevice?.endpointId]);
+  }, [activeDevice?.endpointId, view]);
 
   const clearRamTimer = useCallback(() => {
     if (ramTimerRef.current !== null) {
@@ -262,6 +266,7 @@ export function App() {
   const syncFromBackend = useCallback(
     async (opts: { forceRefresh?: boolean; isInitial?: boolean } = {}) => {
       const { forceRefresh = false, isInitial = false } = opts;
+      const seq = ++syncSeqRef.current;
       if (forceRefresh || isInitial) setBusy(true);
       try {
         const [devs, profs, sets] = await Promise.all([
@@ -269,16 +274,21 @@ export function App() {
           invoke<SceneProfile[]>('list_profiles'),
           isInitial ? invoke<AppSettings>('get_settings') : Promise.resolve(null),
         ]);
+        if (seq !== syncSeqRef.current) return;
         setDevices(devs);
         setProfiles(profs);
+        const effSettings = sets ?? settingsRef.current;
         if (sets) {
           setSettings(sets);
           setAutoPreamp(sets.autoPreampDefault);
           applyThemeToDocument(sets.theme);
         }
 
+        const filtered = effSettings.hideNonHardwareDevices
+          ? devs.filter((d) => d.capabilities !== null && !d.capabilities.isSoftwareEq)
+          : devs;
         const prevId = selectedIdRef.current;
-        const nextDev = devs.find((d) => d.endpointId === prevId) ?? devs[0] ?? null;
+        const nextDev = filtered.find((d) => d.endpointId === prevId) ?? filtered[0] ?? null;
         const nextId = nextDev?.endpointId ?? null;
         setSelectedId(nextId);
 
@@ -296,13 +306,29 @@ export function App() {
           }
         }
       } catch (e) {
-        showToast(String(e));
+        if (seq === syncSeqRef.current) showToast(String(e));
       } finally {
-        if (forceRefresh || isInitial) setBusy(false);
+        if ((forceRefresh || isInitial) && seq === syncSeqRef.current) setBusy(false);
       }
     },
     [resetActiveHardware, showToast],
   );
+
+  // Re-sync draft hardware if toggling `hideNonHardwareDevices` changes which device is visible
+  useEffect(() => {
+    if (!activeDevice) {
+      if (selectedId !== null) {
+        setSelectedId(null);
+        resetActiveHardware(null);
+      }
+      return;
+    }
+    if (selectedId !== activeDevice.endpointId) {
+      setSelectedId(activeDevice.endpointId);
+      resetActiveHardware(activeDevice);
+      setActiveProfileId(null);
+    }
+  }, [activeDevice, selectedId, resetActiveHardware]);
 
   useEffect(() => {
     syncFromBackend({ isInitial: true });
@@ -354,11 +380,17 @@ export function App() {
       if (now - lastFocusSyncRef.current < 1500) return;
       if (dirtyRef.current || busyRef.current) return;
       lastFocusSyncRef.current = now;
+      const seq = ++syncSeqRef.current;
       invoke<UnifiedDevice[]>('refresh_devices')
         .then((devs) => {
+          if (seq !== syncSeqRef.current) return;
           setDevices(devs);
-          if (!dirtyRef.current) {
-            const cur = devs.find((d) => d.endpointId === selectedIdRef.current) ?? devs[0] ?? null;
+          if (!dirtyRef.current && !busyRef.current) {
+            const filtered = settingsRef.current.hideNonHardwareDevices
+              ? devs.filter((d) => d.capabilities !== null && !d.capabilities.isSoftwareEq)
+              : devs;
+            const cur =
+              filtered.find((d) => d.endpointId === selectedIdRef.current) ?? filtered[0] ?? null;
             if (cur) {
               setLocalVol(cur.volume);
               const snap = cur.hardware ? structuredClone(cur.hardware) : null;
@@ -394,7 +426,7 @@ export function App() {
   };
 
   const scheduleRamPreview = useCallback(
-    (endpointId: string, gainDb: number, bands: PeqBand[]) => {
+    (endpointId: string, gainDb: number, bands: PeqBand[], instantCommit = false) => {
       clearRamTimer();
       ramTimerRef.current = window.setTimeout(async () => {
         ramTimerRef.current = null;
@@ -404,6 +436,14 @@ export function App() {
             globalGainDb: gainDb,
             bands,
           });
+          // Instant-commit devices (RME / miniDSP / JDS / Shanling / BLE·SPP) persist on write:
+          // keep committed baseline synced so UI does not falsely show "unsaved" or nag on switch.
+          if (instantCommit && selectedIdRef.current === endpointId) {
+            const committedBands = structuredClone(bands);
+            setCommittedHw((prev) =>
+              prev ? { ...prev, globalGainDb: gainDb, bands: committedBands } : prev,
+            );
+          }
         } catch (e) {
           showToast(String(e));
         }
@@ -414,12 +454,17 @@ export function App() {
 
   const performSelectDevice = async (endpointId: string, revertUnsavedRam: boolean) => {
     clearRamTimer();
+    if (volTimerRef.current !== null) {
+      window.clearTimeout(volTimerRef.current);
+      volTimerRef.current = null;
+    }
     if (
       revertUnsavedRam &&
       activeDevice &&
       committedHw &&
       peqDirty &&
-      activeDevice.capabilities?.supportsRamPreview
+      activeDevice.capabilities?.supportsRamPreview &&
+      !activeDevice.capabilities?.writeOnly
     ) {
       invoke('apply_peq_ram', {
         endpointId: activeDevice.endpointId,
@@ -547,12 +592,21 @@ export function App() {
   }, []);
 
   const handleSaveHwControls = async () => {
-    if (!activeDevice || !draftHw || !committedHw) return;
+    if (!activeDevice || !draftHw || !committedHw || savingHw || savingFlash) return;
+    const ep = activeDevice.endpointId;
     const ledTurnedOn = committedHw.ledEnabled === false && draftHw.ledEnabled === true;
+    const reloadsAll = (activeDevice.capabilities?.extraControls ?? []).some(
+      (c) =>
+        c.reloadsState &&
+        (committedHw.extraValues?.[c.key] ?? null) !== (draftHw.extraValues?.[c.key] ?? null),
+    );
+    if (reloadsAll) {
+      clearRamTimer();
+    }
     setSavingHw(true);
     try {
       const updated = await invoke<HardwareState>('apply_hardware_controls', {
-        endpointId: activeDevice.endpointId,
+        endpointId: ep,
         patch: {
           gainMode: draftHw.gainMode,
           dacWorkMode: draftHw.dacWorkMode,
@@ -560,13 +614,33 @@ export function App() {
           dacBalance: draftHw.dacBalance,
           micGainDb: draftHw.micGainDb,
           ledEnabled: draftHw.ledEnabled,
+          dreEnabled: draftHw.dreEnabled ?? null,
+          depopEnabled: draftHw.depopEnabled ?? null,
+          extraValues: draftHw.extraValues ?? {},
         },
       });
-      // Merge ONLY hardware register fields so any unsaved PEQ draft stays intact
-      const mergedCommitted = mergeHwControls(committedHw, updated);
-      setCommittedHw(mergedCommitted);
-      setDraftHw((prev) => (prev ? mergeHwControls(prev, updated) : mergedCommitted));
-      updateDeviceHardware(activeDevice.endpointId, mergedCommitted);
+      if (selectedIdRef.current !== ep) {
+        updateDeviceHardware(ep, updated);
+        return;
+      }
+      if (reloadsAll) {
+        clearRamTimer();
+        setAbSlot('A');
+        setAbOtherSlot(null);
+        setLoudnessMatch(false);
+        const fresh = structuredClone(updated);
+        setCommittedHw(fresh);
+        setDraftHw(structuredClone(fresh));
+        updateDeviceHardware(ep, fresh);
+      } else {
+        // Merge ONLY hardware register fields so any unsaved PEQ draft stays intact
+        setCommittedHw((prev) => {
+          const merged = prev ? mergeHwControls(prev, updated) : updated;
+          updateDeviceHardware(ep, merged);
+          return merged;
+        });
+        setDraftHw((prev) => (prev ? mergeHwControls(prev, updated) : updated));
+      }
       showToast(t(lang, ledTurnedOn ? 'toastLedEnabledHint' : 'toastHwSaved'));
     } catch (e) {
       showToast(String(e));
@@ -605,7 +679,12 @@ export function App() {
     ) => {
       if (!dev.capabilities?.supportsRamPreview || !settingsRef.current.peqLiveRamPreview) return;
       const sendGain = effectiveLiveGain(rawGain, bands, other, matchOn);
-      scheduleRamPreview(dev.endpointId, sendGain, bands);
+      scheduleRamPreview(
+        dev.endpointId,
+        sendGain,
+        bands,
+        Boolean(dev.capabilities.instantCommit && !matchOn),
+      );
     },
     [effectiveLiveGain, scheduleRamPreview],
   );
@@ -801,15 +880,22 @@ export function App() {
 
   const handleTogglePeqEnabled = async (enabled: boolean) => {
     if (!activeDevice || !draftHw || !committedHw) return;
+    const ep = activeDevice.endpointId;
     setDraftHw((prev) => (prev ? { ...prev, peqEnabled: enabled } : prev));
     try {
-      await invoke('set_peq_enabled', { endpointId: activeDevice.endpointId, enabled });
-      const nextCommitted = { ...committedHw, peqEnabled: enabled };
-      setCommittedHw(nextCommitted);
-      updateDeviceHardware(activeDevice.endpointId, nextCommitted);
+      await invoke('set_peq_enabled', { endpointId: ep, enabled });
+      if (selectedIdRef.current !== ep) return;
+      setCommittedHw((prev) => {
+        if (!prev) return prev;
+        const nextCommitted = { ...prev, peqEnabled: enabled };
+        updateDeviceHardware(ep, nextCommitted);
+        return nextCommitted;
+      });
     } catch (e) {
-      // Roll back optimistic toggle on failure
-      setDraftHw((prev) => (prev ? { ...prev, peqEnabled: !enabled } : prev));
+      // Roll back optimistic toggle on failure only if still viewing the same endpoint
+      if (selectedIdRef.current === ep) {
+        setDraftHw((prev) => (prev ? { ...prev, peqEnabled: !enabled } : prev));
+      }
       showToast(String(e));
     }
   };
@@ -823,14 +909,19 @@ export function App() {
   const handleRevertPeq = async () => {
     if (!activeDevice || !committedHw || !draftHw) return;
     clearRamTimer();
+    setLoudnessMatch(false);
     const restoredBands = structuredClone(committedHw.bands);
     const restoredGain = committedHw.globalGainDb;
-    setDraftHw({
-      ...draftHw,
-      peqEnabled: committedHw.peqEnabled,
-      globalGainDb: restoredGain,
-      bands: restoredBands,
-    });
+    setDraftHw((prev) =>
+      prev
+        ? {
+            ...prev,
+            peqEnabled: committedHw.peqEnabled,
+            globalGainDb: restoredGain,
+            bands: restoredBands,
+          }
+        : prev,
+    );
     try {
       if (activeDevice.capabilities?.supportsRamPreview) {
         await invoke('apply_peq_ram', {
@@ -846,32 +937,37 @@ export function App() {
   };
 
   const handleSaveFlash = async () => {
-    if (!activeDevice || !draftHw || !committedHw) return;
+    if (!activeDevice || !draftHw || !committedHw || savingFlash || savingHw) return;
+    const ep = activeDevice.endpointId;
+    const isSoftEq = Boolean(activeDevice.capabilities?.isSoftwareEq);
+    const snapEnabled = draftHw.peqEnabled;
+    const snapGain = draftHw.globalGainDb;
+    const snapBands = structuredClone(draftHw.bands);
     clearRamTimer();
     setSavingFlash(true);
     try {
       await invoke('commit_peq_flash', {
-        endpointId: activeDevice.endpointId,
-        enabled: draftHw.peqEnabled,
-        globalGainDb: draftHw.globalGainDb,
-        bands: draftHw.bands,
+        endpointId: ep,
+        enabled: snapEnabled,
+        globalGainDb: snapGain,
+        bands: snapBands,
       });
+      if (selectedIdRef.current !== ep) return;
       // Update ONLY PEQ baseline fields so any unsaved Hardware Controls draft stays intact
-      const nextCommitted: HardwareState = {
-        ...committedHw,
-        peqEnabled: draftHw.peqEnabled,
-        globalGainDb: draftHw.globalGainDb,
-        bands: structuredClone(draftHw.bands),
-      };
-      setCommittedHw(nextCommitted);
-      updateDeviceHardware(activeDevice.endpointId, nextCommitted);
+      setCommittedHw((prev) => {
+        if (!prev) return prev;
+        const nextCommitted: HardwareState = {
+          ...prev,
+          peqEnabled: snapEnabled,
+          globalGainDb: snapGain,
+          bands: snapBands,
+        };
+        updateDeviceHardware(ep, nextCommitted);
+        return nextCommitted;
+      });
       // Clear temporary A/B loudness compensation so UI matches the exact Flash preamp just committed
       setLoudnessMatch(false);
-      showToast(
-        activeDevice.capabilities?.isSoftwareEq
-          ? t(lang, 'toastSoftEqSaved')
-          : t(lang, 'toastSavedFlash'),
-      );
+      showToast(isSoftEq ? t(lang, 'toastSoftEqSaved') : t(lang, 'toastSavedFlash'));
     } catch (e) {
       showToast(String(e));
     } finally {
@@ -994,19 +1090,23 @@ export function App() {
     autoApplyOnConnect: boolean;
     refreshSnapshot: boolean;
   }) => {
-    if (!activeDevice) return;
     const prev = opts.id ? profiles.find((p) => p.id === opts.id) : undefined;
+    if (!prev && !activeDevice) return;
+    const canSnapshotActive =
+      Boolean(activeDevice) &&
+      (!prev || !prev.deviceKey || prev.deviceKey === activeDevice?.deviceKey);
+    const shouldRefresh = opts.refreshSnapshot && canSnapshotActive;
     const profile: SceneProfile = {
       id: opts.id ?? newProfileId(),
       name: opts.name,
-      deviceKey: prev?.deviceKey ?? activeDevice.deviceKey,
+      deviceKey: prev?.deviceKey ?? activeDevice?.deviceKey ?? null,
       autoApplyOnConnect: opts.autoApplyOnConnect,
-      audioFormat: opts.refreshSnapshot
+      audioFormat: shouldRefresh
         ? opts.includeFormat
-          ? activeDevice.currentFormat
+          ? (activeDevice?.currentFormat ?? null)
           : null
         : (prev?.audioFormat ?? null),
-      hardware: opts.refreshSnapshot
+      hardware: shouldRefresh
         ? opts.includeHardware && draftHw
           ? {
               peqEnabled: draftHw.peqEnabled,
@@ -1018,6 +1118,9 @@ export function App() {
               dacBalance: draftHw.dacBalance,
               micGainDb: draftHw.micGainDb,
               ledEnabled: draftHw.ledEnabled,
+              dreEnabled: draftHw.dreEnabled ?? null,
+              depopEnabled: draftHw.depopEnabled ?? null,
+              extraValues: { ...(draftHw.extraValues ?? {}) },
             }
           : null
         : (prev?.hardware ?? null),
@@ -1025,7 +1128,7 @@ export function App() {
     try {
       const updated = await invoke<SceneProfile[]>('save_profile', { profile });
       setProfiles(updated);
-      setActiveProfileId(profile.id);
+      if (canSnapshotActive) setActiveProfileId(profile.id);
       showToast(t(lang, 'toastProfileSaved'));
     } catch (e) {
       showToast(String(e));
@@ -1044,10 +1147,10 @@ export function App() {
       setDevices((prev) =>
         prev.map((d) => (d.endpointId === updatedDev.endpointId ? updatedDev : d)),
       );
-      if (updatedDev.endpointId === activeDevice?.endpointId) {
+      if (updatedDev.endpointId === selectedIdRef.current) {
         resetActiveHardware(updatedDev);
+        setActiveProfileId(profileId);
       }
-      setActiveProfileId(profileId);
       showToast(`${t(lang, 'toastProfileApplied')}: ${prof?.name ?? ''}`);
     } catch (e) {
       showToast(String(e));
@@ -1573,6 +1676,43 @@ export function App() {
                 onToggleMute={handleToggleMute}
               />
 
+              {needsTanchjimLibusb0Guide(activeDevice) && (
+                <section className="card soft-eq-card">
+                  <div className="soft-eq-card-head">
+                    <div className="soft-eq-icon" aria-hidden="true">
+                      <Cpu size={18} />
+                    </div>
+                    <div className="soft-eq-copy">
+                      <h2 className="soft-eq-title">{t(lang, 'lunaGuideTitle')}</h2>
+                      <p className="soft-eq-desc">{t(lang, 'lunaGuideDesc')}</p>
+                    </div>
+                  </div>
+                  <div className="soft-eq-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() =>
+                        invoke('open_external_url', {
+                          url: 'https://tanchjim.com/app-download/',
+                        }).catch((e) => showToast(String(e)))
+                      }
+                    >
+                      <ExternalLink size={14} aria-hidden="true" />
+                      <span>{t(lang, 'lunaGuideDownloadBtn')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={busy}
+                      onClick={() => syncFromBackend({ forceRefresh: true })}
+                    >
+                      <RefreshCw size={14} aria-hidden="true" />
+                      <span>{t(lang, 'softEqRecheckBtn')}</span>
+                    </button>
+                  </div>
+                </section>
+              )}
+
               {activeDevice.capabilities && draftHw ? (
                 <>
                   {((activeDevice.capabilities.hasGainMode && draftHw.gainMode !== null) ||
@@ -1580,7 +1720,16 @@ export function App() {
                     (activeDevice.capabilities.hasDacFilter && draftHw.dacFilter !== null) ||
                     (activeDevice.capabilities.hasDacBalance && draftHw.dacBalance !== null) ||
                     (activeDevice.capabilities.hasMicGain && draftHw.micGainDb !== null) ||
-                    (activeDevice.capabilities.hasLedSwitch && draftHw.ledEnabled !== null)) && (
+                    (activeDevice.capabilities.hasLedSwitch && draftHw.ledEnabled !== null) ||
+                    (activeDevice.capabilities.hasDreSwitch &&
+                      draftHw.dreEnabled !== null &&
+                      draftHw.dreEnabled !== undefined) ||
+                    (activeDevice.capabilities.hasDepopSwitch &&
+                      draftHw.depopEnabled !== null &&
+                      draftHw.depopEnabled !== undefined) ||
+                    (activeDevice.capabilities.extraControls ?? []).some(
+                      (c) => draftHw.extraValues?.[c.key] !== undefined,
+                    )) && (
                     <HardwarePanel
                       lang={lang}
                       caps={activeDevice.capabilities}
@@ -1593,6 +1742,19 @@ export function App() {
                       onSetBalance={(dacBalance) => stageHwPatch({ dacBalance })}
                       onSetMicGain={(micGainDb) => stageHwPatch({ micGainDb })}
                       onSetLedEnabled={(ledEnabled) => stageHwPatch({ ledEnabled })}
+                      onSetDreEnabled={(dreEnabled) => stageHwPatch({ dreEnabled })}
+                      onSetDepopEnabled={(depopEnabled) => stageHwPatch({ depopEnabled })}
+                      onSetExtraControl={(key, value) => {
+                        setDraftHw((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                extraValues: { ...(prev.extraValues ?? {}), [key]: value },
+                              }
+                            : prev,
+                        );
+                        setActiveProfileId(null);
+                      }}
                       onRevert={handleRevertHwControls}
                       onSave={handleSaveHwControls}
                     />

@@ -77,6 +77,15 @@ export function AutoEqModal({
   const [fitting, setFitting] = useState(false);
   const [fitError, setFitError] = useState<string | null>(null);
   const [fitResult, setFitResult] = useState<EqFitResult | null>(null);
+  const fitSeqRef = useRef(0);
+  const skipNextSearchRef = useRef(false);
+
+  // Invalidate stale Auto-Fit result whenever target device capabilities change
+  useEffect(() => {
+    fitSeqRef.current++;
+    setFitResult(null);
+    setFitError(null);
+  }, [caps?.driverId, caps?.peqBands, caps?.peqGainMin, caps?.peqGainMax, caps?.peqQMax]);
 
   const runSearch = useCallback(async (q: string) => {
     const seq = ++searchSeqRef.current;
@@ -118,6 +127,7 @@ export function AutoEqModal({
     if (mode === 'import') {
       setFitError(null);
       setSyncError(null);
+      skipNextSearchRef.current = true;
       // Load cached index immediately (or sync once if empty / stale > 7 days)
       syncOnlineIndex(false);
     }
@@ -125,6 +135,10 @@ export function AutoEqModal({
 
   useEffect(() => {
     if (mode !== 'import' || activeTab !== 'online') return;
+    if (skipNextSearchRef.current) {
+      skipNextSearchRef.current = false;
+      return;
+    }
     const timer = window.setTimeout(() => {
       runSearch(query);
     }, 80);
@@ -177,6 +191,7 @@ export function AutoEqModal({
 
   const handleRunAutoFit = async () => {
     if (!caps || !measuredCsv.trim()) return;
+    const seq = ++fitSeqRef.current;
     setFitting(true);
     setFitError(null);
     try {
@@ -198,12 +213,14 @@ export function AutoEqModal({
           fitMaxHz,
         },
       });
-      setFitResult(res);
+      if (seq === fitSeqRef.current) setFitResult(res);
     } catch (e) {
-      setFitError(String(e));
-      setFitResult(null);
+      if (seq === fitSeqRef.current) {
+        setFitError(String(e));
+        setFitResult(null);
+      }
     } finally {
-      setFitting(false);
+      if (seq === fitSeqRef.current) setFitting(false);
     }
   };
 
@@ -275,7 +292,7 @@ export function AutoEqModal({
                   <Search size={14} className="autoeq-search-icon" aria-hidden="true" />
                   <input
                     type="search"
-                    className="af-input autoeq-search-input"
+                    className="text-input autoeq-search-input"
                     placeholder={t(lang, 'autoEqSearchPlaceholder')}
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}

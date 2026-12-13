@@ -14,12 +14,79 @@ pub fn start_device_watcher(app: AppHandle) {
     // Debounce & refresh worker thread
     let app_worker = app.clone();
     thread::spawn(move || {
-        let mut known_keys: HashSet<String> = lock_unpoison(&app_worker.state::<AppState>().devices)
-            .iter()
-            .map(|d| d.device_key.clone())
-            .collect();
+        // Track by endpoint_id (stable across HID settle) rather than device_key, because a newly
+        // plugged USB composite DAC first enumerates with device_key = endpoint_id and transitions
+        // to vid:pid[:serial] ~400ms later once its HID collection finishes enumerating.
+        let mut known_endpoints: HashSet<String> =
+            lock_unpoison(&app_worker.state::<AppState>().devices)
+                .iter()
+                .map(|d| d.endpoint_id.clone())
+                .collect();
 
-        while rx.recv().is_ok() {
+        let apply_connect_actions = |state: &AppState,
+                                     settled: &[crate::model::UnifiedDevice],
+                                     ep_ids: &[String],
+                                     handled: &mut HashSet<String>| {
+            let cfg = lock_unpoison(&state.settings).clone();
+            let safe_cap = (cfg.safe_volume_limit_percent.clamp(20, 100) as f32) / 100.0;
+
+            for ep_id in ep_ids {
+                if handled.contains(ep_id) {
+                    continue;
+                }
+                let Some(dev) = settled.iter().find(|d| &d.endpoint_id == ep_id) else {
+                    continue;
+                };
+                let is_hw_dac = dev.is_hardware_dac();
+                let hw_ready = is_hw_dac && dev.hardware.is_some();
+
+                // 1. Ear-safety volume clamp on newly plugged hardware DACs
+                if is_hw_dac
+                    && cfg.safe_volume_limit_enabled
+                    && dev.volume > safe_cap
+                    && crate::audio_win::set_endpoint_volume(&dev.endpoint_id, safe_cap).is_ok()
+                {
+                    state.mutate_device(&dev.endpoint_id, |d| d.volume = safe_cap);
+                }
+
+                // 2. Auto-switch active output to newly plugged hardware DAC
+                if is_hw_dac
+                    && cfg.auto_switch_default_on_dac_connect
+                    && !dev.is_default
+                    && crate::audio_win::set_default_endpoint(&dev.endpoint_id).is_ok()
+                {
+                    for d in lock_unpoison(&state.devices).iter_mut() {
+                        d.is_default = d.endpoint_id == dev.endpoint_id;
+                    }
+                }
+
+                // 3. Auto-apply bound default profile using the settled device_key
+                if cfg.auto_apply_on_connect && (hw_ready || dev.is_software_eq()) {
+                    let settled_key = dev.device_key.as_str();
+                    let matched_profile = lock_unpoison(&state.profiles)
+                        .iter()
+                        .find(|p| {
+                            p.auto_apply_on_connect
+                                && p.device_key.as_deref() == Some(settled_key)
+                        })
+                        .cloned();
+                    if let Some(profile) = matched_profile {
+                        let _ = state.apply_profile_internal(&profile.id, Some(settled_key));
+                    }
+                }
+
+                if hw_ready || dev.is_software_eq() {
+                    handled.insert(ep_id.clone());
+                }
+            }
+        };
+
+        let mut pending_event = false;
+        loop {
+            if !pending_event && rx.recv().is_err() {
+                break;
+            }
+            pending_event = false;
             // Coalesce bursts of Windows audio/PnP notifications
             let deadline = Instant::now() + Duration::from_millis(450);
             while rx
@@ -30,63 +97,69 @@ pub fn start_device_watcher(app: AppHandle) {
             let state = app_worker.state::<AppState>();
             // reprobe_hid = false preserves already-connected DAC cache & active RAM PEQ previews
             if let Ok(devices) = state.refresh_devices_internal(false) {
-                let current_keys: HashSet<String> =
-                    devices.iter().map(|d| d.device_key.clone()).collect();
-                let added: Vec<String> = current_keys.difference(&known_keys).cloned().collect();
-                known_keys = current_keys;
+                let current_eps: HashSet<String> =
+                    devices.iter().map(|d| d.endpoint_id.clone()).collect();
+                let added_eps: Vec<String> =
+                    current_eps.difference(&known_endpoints).cloned().collect();
+                known_endpoints = current_eps;
 
-                if !added.is_empty() {
+                let mut handled: HashSet<String> = HashSet::new();
+                let mut settled = devices;
+
+                if !added_eps.is_empty() {
                     // Give newly plugged USB composite HID interfaces time to settle, then pair them
                     thread::sleep(Duration::from_millis(400));
-                    let settled = state.refresh_devices_internal(false).unwrap_or(devices);
-
-                    let cfg = lock_unpoison(&state.settings).clone();
-                    let safe_cap = (cfg.safe_volume_limit_percent.clamp(20, 100) as f32) / 100.0;
-
-                    for dev_key in &added {
-                        if let Some(dev) = settled.iter().find(|d| &d.device_key == dev_key) {
-                            let is_hw_dac = dev.is_hardware_dac();
-
-                            // 1. Ear-safety volume clamp on newly plugged hardware DACs
-                            if is_hw_dac
-                                && cfg.safe_volume_limit_enabled
-                                && dev.volume > safe_cap
-                                && crate::audio_win::set_endpoint_volume(&dev.endpoint_id, safe_cap)
-                                    .is_ok()
-                            {
-                                state.mutate_device(&dev.endpoint_id, |d| d.volume = safe_cap);
-                            }
-
-                            // 2. Auto-switch active output to newly plugged hardware DAC
-                            if is_hw_dac
-                                && cfg.auto_switch_default_on_dac_connect
-                                && !dev.is_default
-                                && crate::audio_win::set_default_endpoint(&dev.endpoint_id).is_ok()
-                            {
-                                for d in lock_unpoison(&state.devices).iter_mut() {
-                                    d.is_default = d.endpoint_id == dev.endpoint_id;
-                                }
-                            }
-                        }
-
-                        // 3. Auto-apply bound default profile
-                        if cfg.auto_apply_on_connect {
-                            let matched_profile = lock_unpoison(&state.profiles)
-                                .iter()
-                                .find(|p| {
-                                    p.auto_apply_on_connect
-                                        && p.device_key.as_deref() == Some(dev_key.as_str())
-                                })
-                                .cloned();
-                            if let Some(profile) = matched_profile {
-                                let _ = state.apply_profile_internal(&profile.id, Some(dev_key));
-                            }
-                        }
-                    }
+                    settled = state.refresh_devices_internal(false).unwrap_or(settled);
+                    known_endpoints = settled.iter().map(|d| d.endpoint_id.clone()).collect();
+                    apply_connect_actions(&state, &settled, &added_eps, &mut handled);
                 }
 
                 tray::rebuild_tray_menu(&app_worker);
                 let _ = app_worker.emit("devices-changed", ());
+
+                // Slow-enumerating USB composite DACs or cold-booting dongles can bring up their
+                // HID control collection 1-2s AFTER the Windows AudioEndpoint activates (and emit
+                // no further IMMNotificationClient event). Perform up to 2 interruptible follow-up
+                // probes if any newly added endpoint is still unpaired or missing hardware state.
+                if !added_eps.is_empty() {
+                    for delay_ms in [900u64, 1500u64] {
+                        let needs_followup = added_eps.iter().any(|ep_id| {
+                            settled.iter().find(|d| &d.endpoint_id == ep_id).is_some_and(|d| {
+                                !d.is_hardware_dac() || d.hardware.is_none()
+                            })
+                        });
+                        if !needs_followup {
+                            break;
+                        }
+                        // Abort follow-up wait immediately if another PnP notification arrives,
+                        // preserving it for the next loop iteration.
+                        if rx.recv_timeout(Duration::from_millis(delay_ms)).is_ok() {
+                            pending_event = true;
+                            break;
+                        }
+                        let Ok(next) = state.refresh_devices_internal(false) else {
+                            break;
+                        };
+                        let upgraded = added_eps.iter().any(|ep_id| {
+                            let prev = settled.iter().find(|d| &d.endpoint_id == ep_id);
+                            let curr = next.iter().find(|d| &d.endpoint_id == ep_id);
+                            match (prev, curr) {
+                                (Some(p), Some(c)) => {
+                                    (!p.is_hardware_dac() && c.is_hardware_dac())
+                                        || (p.hardware.is_none() && c.hardware.is_some())
+                                }
+                                _ => false,
+                            }
+                        });
+                        settled = next;
+                        known_endpoints = settled.iter().map(|d| d.endpoint_id.clone()).collect();
+                        if upgraded {
+                            apply_connect_actions(&state, &settled, &added_eps, &mut handled);
+                            tray::rebuild_tray_menu(&app_worker);
+                            let _ = app_worker.emit("devices-changed", ());
+                        }
+                    }
+                }
             }
         }
     });

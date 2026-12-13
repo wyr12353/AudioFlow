@@ -56,10 +56,14 @@ pub fn soft_eq_capabilities() -> DriverCapabilities {
         has_dac_filter: false,
         dac_filters: Vec::new(),
         has_dac_work_mode: false,
+        dac_work_mode_labels: None,
         has_dac_balance: false,
         balance_max: None,
         has_mic_gain: false,
         has_led_switch: false,
+        has_dre_switch: false,
+        has_depop_switch: false,
+        extra_controls: Vec::new(),
         is_software_eq: true,
         write_only: false,
         instant_commit: true,
@@ -124,6 +128,9 @@ pub fn entry_to_hardware_state(entry: &SoftEqEntry) -> HardwareState {
         dac_balance: None,
         mic_gain_db: None,
         led_enabled: None,
+        dre_enabled: None,
+        depop_enabled: None,
+        extra_values: Default::default(),
     }
 }
 
@@ -140,6 +147,9 @@ pub fn default_hardware_state() -> HardwareState {
         dac_balance: None,
         mic_gain_db: None,
         led_enabled: None,
+        dre_enabled: None,
+        depop_enabled: None,
+        extra_values: Default::default(),
     }
 }
 
@@ -646,10 +656,10 @@ mod win_apo {
         // Enumerate FxProperties string values to check for Equalizer APO LFX/GFX CLSIDs
         let mut index = 0u32;
         let mut name_buf = vec![0u16; 256];
-        let mut data_buf = vec![0u8; 2048];
+        let mut data_buf = vec![0u16; 1024];
         loop {
             let mut name_len = name_buf.len() as u32;
-            let mut data_len = data_buf.len() as u32;
+            let mut data_len = (data_buf.len() * 2) as u32;
             let mut vtype: u32 = 0;
             let status = unsafe {
                 RegEnumValueW(
@@ -659,21 +669,21 @@ mod win_apo {
                     &mut name_len,
                     None,
                     Some(&mut vtype),
-                    Some(data_buf.as_mut_ptr()),
+                    Some(data_buf.as_mut_ptr() as *mut u8),
                     Some(&mut data_len),
                 )
             };
+            index += 1;
+            if status == windows::Win32::Foundation::ERROR_MORE_DATA {
+                continue;
+            }
             if status.is_err() {
                 break;
             }
-            index += 1;
 
             if vtype == REG_SZ.0 || vtype == REG_MULTI_SZ.0 {
-                let u16_count = (data_len as usize) / 2;
-                let wide = unsafe {
-                    std::slice::from_raw_parts(data_buf.as_ptr() as *const u16, u16_count)
-                };
-                let text = String::from_utf16_lossy(wide).to_ascii_lowercase();
+                let u16_count = ((data_len as usize) / 2).min(data_buf.len());
+                let text = String::from_utf16_lossy(&data_buf[..u16_count]).to_ascii_lowercase();
                 if text.contains(EAPO_CLSID_LFX) || text.contains(EAPO_CLSID_GFX) {
                     endpoint_enabled = true;
                     break;

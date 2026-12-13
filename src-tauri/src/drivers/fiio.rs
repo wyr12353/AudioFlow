@@ -7,7 +7,8 @@ use crate::drivers::{
     compensate_q_rbj_write, decompensate_q_rbj_read, DacDriver, HidDeviceInfo,
 };
 use crate::model::{
-    default_band_freq, default_peq_band, DriverCapabilities, FilterType, HardwareState, PeqBand,
+    default_band_freq, default_peq_band, DacFilter, DriverCapabilities, FilterType, HardwareState,
+    PeqBand,
 };
 use crate::state::lock_unpoison;
 
@@ -19,12 +20,18 @@ const GET_H1: u8 = 0xBB;
 const GET_H2: u8 = 0x0B;
 const END_BYTE: u8 = 0xEE;
 
+const CMD_FILTER_MODE: u8 = 0x04;
+const CMD_LED_LIGHT: u8 = 0x06;
+const CMD_VOL_BALANCE: u8 = 0x07;
+const CMD_FW_VERSION: u8 = 0x0B;
 const CMD_FILTER_PARAMS: u8 = 0x15;
 const CMD_PRESET_SWITCH: u8 = 0x16;
 const CMD_GLOBAL_GAIN: u8 = 0x17;
 const CMD_FILTER_COUNT: u8 = 0x18;
 const CMD_SAVE_V1: u8 = 0x19;
 const CMD_SAVE_V2: u8 = 0x21;
+
+const FIIO_BALANCE_MAX: i8 = 12;
 
 #[derive(Debug, Clone, Copy)]
 struct FiioModelSpec {
@@ -35,6 +42,9 @@ struct FiioModelSpec {
     save_cmd: u8,
     gain_min: f32,
     gain_max: f32,
+    q_max: f32,
+    has_global_gain: bool,
+    supports_lp_hp: bool,
     rbj_q_comp: bool,
 }
 
@@ -49,6 +59,9 @@ fn match_fiio_spec(product: Option<&str>, hid: &HidDeviceInfo) -> Option<FiioMod
             save_cmd: CMD_SAVE_V1,
             gain_min: -12.0,
             gain_max: 12.0,
+            q_max: 8.0,
+            has_global_gain: true,
+            supports_lp_hp: false,
             rbj_q_comp: false,
         }
     } else if p.contains("JIEZI") {
@@ -60,86 +73,12 @@ fn match_fiio_spec(product: Option<&str>, hid: &HidDeviceInfo) -> Option<FiioMod
             save_cmd: CMD_SAVE_V1,
             gain_min: -12.0,
             gain_max: 12.0,
+            q_max: 8.0,
+            has_global_gain: true,
+            supports_lp_hp: true,
             rbj_q_comp: false,
         }
-    } else if p.contains("KA17") {
-        FiioModelSpec {
-            report_id: 1,
-            max_bands: 10,
-            writable_slot: 7,
-            disabled_slot: 10,
-            save_cmd: CMD_SAVE_V1,
-            gain_min: -12.0,
-            gain_max: 12.0,
-            rbj_q_comp: true,
-        }
-    } else if p.contains("KA15") {
-        FiioModelSpec {
-            report_id: 7,
-            max_bands: 10,
-            writable_slot: 7,
-            disabled_slot: 10,
-            save_cmd: CMD_SAVE_V1,
-            gain_min: -12.0,
-            gain_max: 12.0,
-            rbj_q_comp: false,
-        }
-    } else if p.contains("BTR13") {
-        FiioModelSpec {
-            report_id: 7,
-            max_bands: 10,
-            writable_slot: 7,
-            disabled_slot: 11,
-            save_cmd: CMD_SAVE_V1,
-            gain_min: -12.0,
-            gain_max: 12.0,
-            rbj_q_comp: false,
-        }
-    } else if p.contains("BTR17") {
-        FiioModelSpec {
-            report_id: 7,
-            max_bands: 10,
-            writable_slot: 160,
-            disabled_slot: 240,
-            save_cmd: CMD_SAVE_V2,
-            gain_min: -12.0,
-            gain_max: 12.0,
-            rbj_q_comp: false,
-        }
-    } else if p.contains("K19") || p.contains("K17") {
-        FiioModelSpec {
-            report_id: 7,
-            max_bands: 31,
-            writable_slot: 7,
-            disabled_slot: 17,
-            save_cmd: CMD_SAVE_V2,
-            gain_min: -12.0,
-            gain_max: 12.0,
-            rbj_q_comp: false,
-        }
-    } else if p.contains("K15") {
-        FiioModelSpec {
-            report_id: 7,
-            max_bands: 10,
-            writable_slot: 7,
-            disabled_slot: 240,
-            save_cmd: CMD_SAVE_V1,
-            gain_min: -12.0,
-            gain_max: 12.0,
-            rbj_q_comp: false,
-        }
-    } else if p.contains("QX13") {
-        FiioModelSpec {
-            report_id: 7,
-            max_bands: 10,
-            writable_slot: 160,
-            disabled_slot: 240,
-            save_cmd: CMD_SAVE_V1,
-            gain_min: -12.0,
-            gain_max: 12.0,
-            rbj_q_comp: true,
-        }
-    } else if p.contains("TINY A") || p.contains("TINY B") || p.contains("LS-TC2") {
+    } else if p.contains("ROO") || p.contains("KORA") {
         FiioModelSpec {
             report_id: 7,
             max_bands: 5,
@@ -148,9 +87,42 @@ fn match_fiio_spec(product: Option<&str>, hid: &HidDeviceInfo) -> Option<FiioMod
             save_cmd: CMD_SAVE_V1,
             gain_min: -12.0,
             gain_max: 12.0,
+            q_max: 8.0,
+            has_global_gain: true,
+            supports_lp_hp: false,
             rbj_q_comp: false,
         }
-    } else if p.contains("BT11") || p.contains("AIR LINK") {
+    } else if p.contains("KA17") {
+        // fiiocontrol.fiio.com: USER1=4, USER2=8, USER3=9, BYPASS=10
+        FiioModelSpec {
+            report_id: 1,
+            max_bands: 10,
+            writable_slot: 4,
+            disabled_slot: 10,
+            save_cmd: CMD_SAVE_V1,
+            gain_min: -12.0,
+            gain_max: 12.0,
+            q_max: 8.0,
+            has_global_gain: true,
+            supports_lp_hp: true,
+            rbj_q_comp: true,
+        }
+    } else if p.contains("KA15") {
+        // fiiocontrol.fiio.com: USER1=160..162, closeEq=10
+        FiioModelSpec {
+            report_id: 7,
+            max_bands: 10,
+            writable_slot: 160,
+            disabled_slot: 10,
+            save_cmd: CMD_SAVE_V1,
+            gain_min: -12.0,
+            gain_max: 12.0,
+            q_max: 8.0,
+            has_global_gain: true,
+            supports_lp_hp: true,
+            rbj_q_comp: false,
+        }
+    } else if p.contains("BTR13") || p.contains("BTR15") || p.contains("BT11") || p.contains("AIR LINK") {
         FiioModelSpec {
             report_id: 7,
             max_bands: 10,
@@ -159,21 +131,124 @@ fn match_fiio_spec(product: Option<&str>, hid: &HidDeviceInfo) -> Option<FiioMod
             save_cmd: CMD_SAVE_V1,
             gain_min: -12.0,
             gain_max: 12.0,
+            q_max: 8.0,
+            has_global_gain: true,
+            supports_lp_hp: !p.contains("BTR15"),
             rbj_q_comp: false,
         }
-    } else {
-        // Generic FiiO / JadeAudio / Snowsky (Melody, K13 R2R, BR15 R2R, QX11, FP3, FG3, FX17, Oak/Retro Nano)
-        let rid = [7u8, 1u8, 2u8]
-            .into_iter()
-            .find(|id| hid.output_report_ids.contains(id))?;
+    } else if p.contains("BTR17") || p.contains("BTR19") || p.contains("BTR25") || p.contains("MAGE") {
         FiioModelSpec {
-            report_id: rid,
+            report_id: 7,
+            max_bands: 10,
+            writable_slot: 160,
+            disabled_slot: 240,
+            save_cmd: CMD_SAVE_V2,
+            gain_min: -24.0,
+            gain_max: 12.0,
+            q_max: 8.0,
+            has_global_gain: true,
+            supports_lp_hp: true,
+            rbj_q_comp: false,
+        }
+    } else if p.contains("K19") || p.contains("K17") {
+        // K17 / K17 R2R / K19: 31-band, Q up to 128, no global gain (`z3e` in fiiocontrol)
+        FiioModelSpec {
+            report_id: 7,
+            max_bands: 31,
+            writable_slot: 7,
+            disabled_slot: 17,
+            save_cmd: CMD_SAVE_V2,
+            gain_min: -24.0,
+            gain_max: 12.0,
+            q_max: 128.0,
+            has_global_gain: false,
+            supports_lp_hp: false,
+            rbj_q_comp: false,
+        }
+    } else if p.contains("K15") {
+        FiioModelSpec {
+            report_id: 7,
+            max_bands: 10,
+            writable_slot: 160,
+            disabled_slot: 255,
+            save_cmd: CMD_SAVE_V2,
+            gain_min: -24.0,
+            gain_max: 12.0,
+            q_max: 8.0,
+            has_global_gain: true,
+            supports_lp_hp: true,
+            rbj_q_comp: false,
+        }
+    } else if p.contains("QX13") {
+        FiioModelSpec {
+            report_id: 7,
+            max_bands: 10,
+            writable_slot: 160,
+            disabled_slot: 240,
+            save_cmd: CMD_SAVE_V2,
+            gain_min: -24.0,
+            gain_max: 12.0,
+            q_max: 8.0,
+            has_global_gain: true,
+            supports_lp_hp: true,
+            rbj_q_comp: true,
+        }
+    } else if p.contains("TINY A")
+        || p.contains("TINY B")
+        || p.contains("LS-TC2")
+        || p == "FIIO DSP AUDIO"
+    {
+        FiioModelSpec {
+            report_id: 7,
+            max_bands: 5,
+            writable_slot: 160,
+            disabled_slot: 240,
+            save_cmd: CMD_SAVE_V1,
+            gain_min: -12.0,
+            gain_max: 12.0,
+            q_max: 8.0,
+            has_global_gain: true,
+            supports_lp_hp: p.contains("TINY"),
+            rbj_q_comp: false,
+        }
+    } else if p.contains("RETRO NANO")
+        || p.contains("TRUSTBLU")
+        || p.contains("FG3")
+        || p.contains("FX25")
+        || p.contains("JD1 GAMING")
+        || p.contains("KG13")
+    {
+        FiioModelSpec {
+            report_id: 7,
             max_bands: 10,
             writable_slot: 160,
             disabled_slot: 240,
             save_cmd: CMD_SAVE_V1,
             gain_min: -12.0,
             gain_max: 12.0,
+            q_max: 8.0,
+            has_global_gain: true,
+            supports_lp_hp: !p.contains("FX25"),
+            rbj_q_comp: false,
+        }
+    } else {
+        // Generic FiiO / JadeAudio / Snowsky (Melody, K13, K13 R2R, BR15 R2R, QX11, AIR AMP,
+        // OAK NANO, FP3, FX17, JK13, TS13, GAME ENGINE, GAME ENGINE MINI)
+        let rid = [7u8, 1u8, 2u8]
+            .into_iter()
+            .find(|id| hid.output_report_ids.contains(id))?;
+        let supports_lp_hp = !(p.contains("FP3") || p.contains("OAK NANO"));
+        FiioModelSpec {
+            report_id: rid,
+            max_bands: 10,
+            writable_slot: 160,
+            disabled_slot: 240,
+            save_cmd: CMD_SAVE_V1,
+            gain_min: -24.0,
+            gain_max: 12.0,
+            q_max: 8.0,
+            has_global_gain: true,
+            supports_lp_hp,
             rbj_q_comp: false,
         }
     };
@@ -208,8 +283,11 @@ impl FiioDriver {
                 writable_slot: 160,
                 disabled_slot: 240,
                 save_cmd: CMD_SAVE_V1,
-                gain_min: -12.0,
+                gain_min: -24.0,
                 gain_max: 12.0,
+                q_max: 8.0,
+                has_global_gain: true,
+                supports_lp_hp: true,
                 rbj_q_comp: false,
             })
     }
@@ -252,6 +330,9 @@ impl DacDriver for FiioDriver {
     }
 
     fn probe(&self, hid: &HidDeviceInfo) -> Option<DriverCapabilities> {
+        if crate::drivers::is_standard_input_hid(hid) {
+            return None;
+        }
         if !FIIO_VIDS.contains(&hid.vid) {
             return None;
         }
@@ -259,8 +340,42 @@ impl DacDriver for FiioDriver {
         if hid.vid == 0x2972 && hid.pid == 0x0104 {
             return None;
         }
+        // VID 0x0A12 (Qualcomm CSR) is shared with Qudelix 5K and generic CSR Bluetooth/USB dongles.
+        // Never claim 0x0A12 unless the product/manufacturer explicitly identifies FiiO / JadeAudio / Snowsky.
+        if hid.vid == 0x0A12 {
+            let p_up = hid.product.as_deref().unwrap_or("").to_ascii_uppercase();
+            let m_up = hid.manufacturer.as_deref().unwrap_or("").to_ascii_uppercase();
+            if p_up.contains("QUDELIX") || m_up.contains("QUDELIX") {
+                return None;
+            }
+            let is_fiio_csr = p_up.contains("FIIO")
+                || m_up.contains("FIIO")
+                || p_up.contains("JADE")
+                || p_up.contains("SNOWSKY")
+                || p_up.contains("BTR")
+                || p_up.contains("BT11")
+                || p_up.contains("AIR LINK")
+                || p_up.contains("UTWS")
+                || p_up.contains("FW5")
+                || p_up.contains("FW3");
+            if !is_fiio_csr {
+                return None;
+            }
+        }
         let spec = match_fiio_spec(hid.product.as_deref(), hid)?;
         lock_unpoison(&self.specs).insert(hid.path.to_ascii_lowercase(), spec);
+
+        let filter_types = if spec.supports_lp_hp {
+            vec![
+                FilterType::PK,
+                FilterType::LSQ,
+                FilterType::HSQ,
+                FilterType::LP,
+                FilterType::HP,
+            ]
+        } else {
+            vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ]
+        };
 
         Some(DriverCapabilities {
             driver_id: self.id().to_string(),
@@ -269,20 +384,24 @@ impl DacDriver for FiioDriver {
             peq_bands: spec.max_bands,
             peq_gain_min: spec.gain_min,
             peq_gain_max: spec.gain_max,
-            peq_q_max: None,
-            filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
+            peq_q_max: Some(spec.q_max),
+            filter_types,
             supports_ram_preview: true,
             has_peq_toggle: true,
-            has_global_gain: true,
+            has_global_gain: spec.has_global_gain,
             has_gain_mode: false,
             has_medium_gain: false,
-            has_dac_filter: false,
+            has_dac_filter: true,
             dac_filters: Vec::new(),
             has_dac_work_mode: false,
-            has_dac_balance: false,
-            balance_max: None,
+            dac_work_mode_labels: None,
+            has_dac_balance: true,
+            balance_max: Some(FIIO_BALANCE_MAX),
             has_mic_gain: false,
-            has_led_switch: false,
+            has_led_switch: true,
+            has_dre_switch: false,
+            has_depop_switch: false,
+            extra_controls: Vec::new(),
             is_software_eq: false,
             write_only: false,
             instant_commit: false,
@@ -294,6 +413,10 @@ impl DacDriver for FiioDriver {
         let spec = self.spec_for(path);
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
 
+        let firmware_version = Self::query(&ch, spec.report_id, CMD_FW_VERSION, &[], 300)
+            .ok()
+            .and_then(|b| parse_fiio_fw_version(&b));
+
         let preset_id = Self::query(&ch, spec.report_id, CMD_PRESET_SWITCH, &[], 600)
             .ok()
             .and_then(|b| b.get(6).copied())
@@ -301,11 +424,30 @@ impl DacDriver for FiioDriver {
         let peq_enabled = preset_id != spec.disabled_slot;
         let peq_slot = if peq_enabled { preset_id } else { spec.writable_slot };
 
-        let global_gain_db = Self::query(&ch, spec.report_id, CMD_GLOBAL_GAIN, &[], 500)
+        let global_gain_db = if spec.has_global_gain {
+            Self::query(&ch, spec.report_id, CMD_GLOBAL_GAIN, &[], 500)
+                .ok()
+                .filter(|b| b.len() >= 8)
+                .map(|b| decode_fiio_gain(b[6], b[7]))
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+
+        let dac_filter = Self::query(&ch, spec.report_id, CMD_FILTER_MODE, &[], 250)
+            .ok()
+            .and_then(|b| b.get(6).copied())
+            .and_then(decode_fiio_filter);
+
+        let dac_balance = Self::query(&ch, spec.report_id, CMD_VOL_BALANCE, &[], 250)
             .ok()
             .filter(|b| b.len() >= 8)
-            .map(|b| decode_fiio_gain(b[6], b[7]))
-            .unwrap_or(0.0);
+            .map(|b| decode_fiio_balance(b[6], b[7]));
+
+        let led_enabled = Self::query(&ch, spec.report_id, CMD_LED_LIGHT, &[], 250)
+            .ok()
+            .and_then(|b| b.get(6).copied())
+            .map(|v| v != 0);
 
         let count = Self::query(&ch, spec.report_id, CMD_FILTER_COUNT, &[], 500)
             .ok()
@@ -319,7 +461,7 @@ impl DacDriver for FiioDriver {
             if i < count {
                 match Self::query(&ch, spec.report_id, CMD_FILTER_PARAMS, &[i], 500) {
                     Ok(body) if body.len() >= 14 => {
-                        bands.push(parse_fiio_band(i, &body, spec.rbj_q_comp, fallback));
+                        bands.push(parse_fiio_band_with_spec(i, &body, &spec, fallback));
                         continue;
                     }
                     _ => {}
@@ -329,17 +471,20 @@ impl DacDriver for FiioDriver {
         }
 
         Ok(HardwareState {
-            firmware_version: None,
+            firmware_version,
             peq_slot,
             peq_enabled,
             global_gain_db,
             bands,
             gain_mode: None,
-            dac_filter: None,
+            dac_filter,
             dac_work_mode: None,
-            dac_balance: None,
+            dac_balance,
             mic_gain_db: None,
-            led_enabled: None,
+            led_enabled,
+            dre_enabled: None,
+            depop_enabled: None,
+            extra_values: Default::default(),
         })
     }
 
@@ -360,13 +505,15 @@ impl DacDriver for FiioDriver {
             let spec = self.spec_for(path);
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
 
-            let g = global_gain_db.clamp(spec.gain_min, spec.gain_max);
-            let [g_hi, g_lo] = encode_fiio_gain(g);
-            ch.send_output_payload(
-                spec.report_id,
-                &build_fiio_packet(true, CMD_GLOBAL_GAIN, &[g_hi, g_lo]),
-                600,
-            )?;
+            if spec.has_global_gain {
+                let g = global_gain_db.clamp(spec.gain_min, spec.gain_max);
+                let [g_hi, g_lo] = encode_fiio_gain(g);
+                ch.send_output_payload(
+                    spec.report_id,
+                    &build_fiio_packet(true, CMD_GLOBAL_GAIN, &[g_hi, g_lo]),
+                    600,
+                )?;
+            }
 
             let count = bands.len().min(spec.max_bands as usize) as u8;
             ch.send_output_payload(
@@ -377,7 +524,7 @@ impl DacDriver for FiioDriver {
             thread::sleep(Duration::from_millis(60));
 
             for (idx, band) in bands.iter().take(count as usize).enumerate() {
-                let pkt = build_fiio_band_packet(idx as u8, band, spec.rbj_q_comp);
+                let pkt = build_fiio_band_packet_with_spec(idx as u8, band, &spec);
                 ch.send_output_payload(spec.report_id, &pkt, 600)?;
                 thread::sleep(Duration::from_millis(12));
             }
@@ -442,6 +589,77 @@ impl DacDriver for FiioDriver {
             Err("FiiO HID requires Windows".to_string())
         }
     }
+
+    fn set_dac_filter(&self, path: &str, filter: DacFilter) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let spec = self.spec_for(path);
+            let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+            ch.send_output_payload(
+                spec.report_id,
+                &build_fiio_packet(true, CMD_FILTER_MODE, &[encode_fiio_filter(filter)]),
+                600,
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, filter);
+            Err("FiiO HID requires Windows".to_string())
+        }
+    }
+
+    fn set_dac_balance(&self, path: &str, balance: i8) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let spec = self.spec_for(path);
+            let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+            let [l, r] = encode_fiio_balance(balance);
+            ch.send_output_payload(
+                spec.report_id,
+                &build_fiio_packet(true, CMD_VOL_BALANCE, &[l, r]),
+                600,
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, balance);
+            Err("FiiO HID requires Windows".to_string())
+        }
+    }
+
+    fn set_led_enabled(&self, path: &str, enabled: bool) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let spec = self.spec_for(path);
+            let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+            ch.send_output_payload(
+                spec.report_id,
+                &build_fiio_packet(true, CMD_LED_LIGHT, &[u8::from(enabled)]),
+                600,
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, enabled);
+            Err("FiiO HID requires Windows".to_string())
+        }
+    }
+}
+
+/// Dallas/Maxim CRC-8 (reflected polynomial 0x8C), identical to `Z4e` / `IN` on `fiiocontrol.fiio.com`.
+pub fn fiio_crc8(data: &[u8]) -> u8 {
+    let mut crc = 0u8;
+    for &byte in data {
+        crc ^= byte;
+        for _ in 0..8 {
+            crc = if (crc & 1) != 0 {
+                (crc >> 1) ^ 0x8C
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    crc
 }
 
 pub fn build_fiio_packet(is_set: bool, cmd: u8, payload: &[u8]) -> Vec<u8> {
@@ -452,8 +670,76 @@ pub fn build_fiio_packet(is_set: bool, cmd: u8, payload: &[u8]) -> Vec<u8> {
         pkt.extend_from_slice(&[GET_H1, GET_H2, 0, 0, cmd, payload.len() as u8]);
     }
     pkt.extend_from_slice(payload);
-    pkt.extend_from_slice(&[0, END_BYTE]);
+    let crc = fiio_crc8(&pkt);
+    pkt.extend_from_slice(&[crc, END_BYTE]);
     pkt
+}
+
+/// `pQ` enum from `fiiocontrol.fiio.com`: 0=SD_SHARP, 1=SHARP, 2=SD_SLOW, 3=SLOW, 4=NO_OVERSAMPLING.
+pub fn encode_fiio_filter(filter: DacFilter) -> u8 {
+    match filter {
+        DacFilter::FastLL => 0,
+        DacFilter::FastPC => 1,
+        DacFilter::SlowLL => 2,
+        DacFilter::SlowPC => 3,
+        DacFilter::NonOS => 4,
+    }
+}
+
+pub fn decode_fiio_filter(raw: u8) -> Option<DacFilter> {
+    match raw {
+        0 => Some(DacFilter::FastLL),
+        1 => Some(DacFilter::FastPC),
+        2 => Some(DacFilter::SlowLL),
+        3 => Some(DacFilter::SlowPC),
+        4 => Some(DacFilter::NonOS),
+        _ => None,
+    }
+}
+
+pub fn encode_fiio_balance(balance: i8) -> [u8; 2] {
+    let clamped = balance.clamp(-FIIO_BALANCE_MAX, FIIO_BALANCE_MAX);
+    if clamped > 0 {
+        [0, clamped as u8]
+    } else if clamped < 0 {
+        [clamped.unsigned_abs(), 0]
+    } else {
+        [0, 0]
+    }
+}
+
+pub fn decode_fiio_balance(left: u8, right: u8) -> i8 {
+    if left == 0 && right > 0 {
+        (right.min(FIIO_BALANCE_MAX as u8)) as i8
+    } else if left > 0 && right == 0 {
+        -((left.min(FIIO_BALANCE_MAX as u8)) as i8)
+    } else {
+        0
+    }
+}
+
+pub fn parse_fiio_fw_version(body: &[u8]) -> Option<String> {
+    if body.len() < 8 {
+        return None;
+    }
+    let len = body[5] as usize;
+    if len == 0 || body.len() < 6 + len {
+        return None;
+    }
+    let slice = &body[6..6 + len];
+    if slice.iter().all(|&b| b == 0 || (0x20..=0x7E).contains(&b)) {
+        let s = String::from_utf8_lossy(slice)
+            .trim_matches(|c: char| c == '\0' || c.is_whitespace())
+            .to_string();
+        if !s.is_empty() {
+            return Some(s);
+        }
+    }
+    match slice {
+        [maj, min] => Some(format!("V{maj}.{min}")),
+        [maj, min, patch, ..] => Some(format!("V{maj}.{min}.{patch}")),
+        _ => None,
+    }
 }
 
 pub fn encode_fiio_gain(gain_db: f32) -> [u8; 2] {
@@ -466,23 +752,29 @@ pub fn decode_fiio_gain(hi: u8, lo: u8) -> f32 {
     (raw as f32) / 10.0
 }
 
-pub fn build_fiio_band_packet(index: u8, band: &PeqBand, rbj_q_comp: bool) -> Vec<u8> {
+fn build_fiio_band_packet_with_spec(index: u8, band: &PeqBand, spec: &FiioModelSpec) -> Vec<u8> {
     let gain = if band.enabled {
-        band.gain.clamp(-12.0, 12.0)
+        band.gain.clamp(spec.gain_min, spec.gain_max)
     } else {
         0.0
     };
     let freq = band.freq.round().clamp(20.0, 20000.0) as u16;
-    let q_eff = if rbj_q_comp {
-        compensate_q_rbj_write(band.q, gain, band.filter_type, 0.1, 10.0)
+    let q_eff = if spec.rbj_q_comp {
+        compensate_q_rbj_write(band.q, gain, band.filter_type, 0.1, spec.q_max.min(10.0))
     } else {
-        band.q.clamp(0.1, 16.0)
+        band.q.clamp(0.1, spec.q_max)
     };
     let q_raw = (q_eff * 100.0).round() as u16;
-    let ftype = match band.filter_type {
-        FilterType::LSQ => 1u8,
-        FilterType::HSQ => 2u8,
-        _ => 0u8,
+    let ftype = if !band.enabled {
+        0u8 // Disabled LP/HP must collapse to 0 dB PK so they don't keep filtering audio
+    } else {
+        match band.filter_type {
+            FilterType::LSQ => 1u8,
+            FilterType::HSQ => 2u8,
+            FilterType::LP if spec.supports_lp_hp => 4u8,
+            FilterType::HP if spec.supports_lp_hp => 5u8,
+            _ => 0u8,
+        }
     };
     let [g_hi, g_lo] = encode_fiio_gain(gain);
     let [f_hi, f_lo] = freq.to_be_bytes();
@@ -494,20 +786,45 @@ pub fn build_fiio_band_packet(index: u8, band: &PeqBand, rbj_q_comp: bool) -> Ve
     )
 }
 
-pub fn parse_fiio_band(index: u8, body: &[u8], rbj_q_comp: bool, fallback_freq: f32) -> PeqBand {
+#[cfg(test)]
+pub fn build_fiio_band_packet(index: u8, band: &PeqBand, rbj_q_comp: bool) -> Vec<u8> {
+    let spec = FiioModelSpec {
+        report_id: 7,
+        max_bands: 10,
+        writable_slot: 160,
+        disabled_slot: 240,
+        save_cmd: CMD_SAVE_V1,
+        gain_min: -12.0,
+        gain_max: 12.0,
+        q_max: 16.0,
+        has_global_gain: true,
+        supports_lp_hp: true,
+        rbj_q_comp,
+    };
+    build_fiio_band_packet_with_spec(index, band, &spec)
+}
+
+fn parse_fiio_band_with_spec(
+    index: u8,
+    body: &[u8],
+    spec: &FiioModelSpec,
+    fallback_freq: f32,
+) -> PeqBand {
     let gain = decode_fiio_gain(body[7], body[8]);
     let freq = u16::from_be_bytes([body[9], body[10]]) as f32;
     let q_stored = u16::from_be_bytes([body[11], body[12]]) as f32 / 100.0;
     let filter_type = match body[13] {
         1 => FilterType::LSQ,
         2 => FilterType::HSQ,
+        4 => FilterType::LP,
+        5 => FilterType::HP,
         _ => FilterType::PK,
     };
     if freq < 10.0 && gain.abs() < 0.01 && q_stored < 0.01 {
         return default_peq_band(index, fallback_freq);
     }
     let q_base = if q_stored < 0.1 { 1.0 } else { q_stored };
-    let q = if rbj_q_comp {
+    let q = if spec.rbj_q_comp {
         decompensate_q_rbj_read(q_base, gain, filter_type)
     } else {
         q_base
@@ -517,14 +834,54 @@ pub fn parse_fiio_band(index: u8, body: &[u8], rbj_q_comp: bool, fallback_freq: 
         enabled: true,
         filter_type,
         freq: freq.clamp(20.0, 20000.0),
-        gain: gain.clamp(-12.0, 12.0),
-        q: q.clamp(0.1, 16.0),
+        gain: gain.clamp(spec.gain_min, spec.gain_max),
+        q: q.clamp(0.1, spec.q_max),
     }
+}
+
+#[cfg(test)]
+pub fn parse_fiio_band(index: u8, body: &[u8], rbj_q_comp: bool, fallback_freq: f32) -> PeqBand {
+    let spec = FiioModelSpec {
+        report_id: 7,
+        max_bands: 10,
+        writable_slot: 160,
+        disabled_slot: 240,
+        save_cmd: CMD_SAVE_V1,
+        gain_min: -12.0,
+        gain_max: 12.0,
+        q_max: 16.0,
+        has_global_gain: true,
+        supports_lp_hp: true,
+        rbj_q_comp,
+    };
+    parse_fiio_band_with_spec(index, body, &spec, fallback_freq)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mock_fiio_hid(product: &str, rids: &[u8]) -> HidDeviceInfo {
+        HidDeviceInfo {
+            path: format!("hid://fiio_{product}"),
+            transport: crate::drivers::TransportKind::Hid,
+            vid: 0x2972,
+            pid: 0x0001,
+            version: 0,
+            manufacturer: Some("FiiO".into()),
+            product: Some(product.into()),
+            serial: None,
+            container_id: None,
+            bt_service_uuid: None,
+            usage_page: 0xFF00,
+            usage: 1,
+            input_report_len: 64,
+            output_report_len: 64,
+            feature_report_len: 0,
+            input_report_ids: rids.to_vec(),
+            output_report_ids: rids.to_vec(),
+        }
+    }
 
     #[test]
     fn fiio_gain_and_band_roundtrip() {
@@ -542,6 +899,7 @@ mod tests {
         let pkt = build_fiio_band_packet(2, &band, false);
         assert_eq!(pkt[0], SET_H1);
         assert_eq!(pkt[4], CMD_FILTER_PARAMS);
+        assert_eq!(pkt[pkt.len() - 2], fiio_crc8(&pkt[..pkt.len() - 2]));
         assert_eq!(*pkt.last().unwrap(), END_BYTE);
 
         let parsed = parse_fiio_band(2, &pkt, false, 100.0);
@@ -549,5 +907,76 @@ mod tests {
         assert_eq!(parsed.freq, 105.0);
         assert!((parsed.gain - 3.5).abs() < 0.05);
         assert!((parsed.q - 0.71).abs() < 0.02);
+
+        // LP / HP filter encoding (Ge.LOW_PASS=4, Ge.HIGH_PASS=5)
+        let hp = PeqBand {
+            index: 0,
+            enabled: true,
+            filter_type: FilterType::HP,
+            freq: 35.0,
+            gain: 0.0,
+            q: 0.71,
+        };
+        let hp_pkt = build_fiio_band_packet(0, &hp, false);
+        assert_eq!(hp_pkt[13], 5);
+        assert_eq!(parse_fiio_band(0, &hp_pkt, false, 30.0).filter_type, FilterType::HP);
+    }
+
+    #[test]
+    fn fiio_hw_controls_and_model_specs_match_webhid() {
+        // CRC-8 spot-check against Z4e table (Z4e[1]=94, Z4e[2]=188)
+        assert_eq!(fiio_crc8(&[1]), 94);
+        assert_eq!(fiio_crc8(&[2]), 188);
+
+        for (raw, flt) in [
+            (0, DacFilter::FastLL),
+            (1, DacFilter::FastPC),
+            (2, DacFilter::SlowLL),
+            (3, DacFilter::SlowPC),
+            (4, DacFilter::NonOS),
+        ] {
+            assert_eq!(encode_fiio_filter(flt), raw);
+            assert_eq!(decode_fiio_filter(raw), Some(flt));
+        }
+        assert_eq!(decode_fiio_filter(5), None);
+
+        assert_eq!(encode_fiio_balance(0), [0, 0]);
+        assert_eq!(encode_fiio_balance(6), [0, 6]);
+        assert_eq!(encode_fiio_balance(-8), [8, 0]);
+        assert_eq!(decode_fiio_balance(0, 6), 6);
+        assert_eq!(decode_fiio_balance(8, 0), -8);
+
+        let fw_ascii = build_fiio_packet(false, CMD_FW_VERSION, b"1.2.3");
+        assert_eq!(parse_fiio_fw_version(&fw_ascii).as_deref(), Some("1.2.3"));
+        let fw_bin = build_fiio_packet(false, CMD_FW_VERSION, &[2, 15]);
+        assert_eq!(parse_fiio_fw_version(&fw_bin).as_deref(), Some("V2.15"));
+
+        // Model specs verified from fiiocontrol.fiio.com
+        let ka15 = match_fiio_spec(Some("FIIO KA15"), &mock_fiio_hid("FIIO KA15", &[7])).unwrap();
+        assert_eq!(ka15.writable_slot, 160);
+        assert_eq!(ka15.disabled_slot, 10);
+
+        let ka17 = match_fiio_spec(Some("FIIO KA17"), &mock_fiio_hid("FIIO KA17", &[1])).unwrap();
+        assert_eq!(ka17.writable_slot, 4);
+        assert_eq!(ka17.disabled_slot, 10);
+        assert!(ka17.rbj_q_comp);
+
+        let k17 = match_fiio_spec(Some("FIIO K17 R2R"), &mock_fiio_hid("FIIO K17 R2R", &[7])).unwrap();
+        assert_eq!(k17.max_bands, 31);
+        assert_eq!(k17.q_max, 128.0);
+        assert!(!k17.has_global_gain);
+        assert_eq!(k17.gain_min, -24.0);
+
+        let drv = FiioDriver::new();
+        let caps = drv.probe(&mock_fiio_hid("SNOWSKY Melody", &[7])).unwrap();
+        assert!(caps.has_dac_filter);
+        assert!(caps.has_dac_balance);
+        assert_eq!(caps.balance_max, Some(12));
+        assert!(caps.has_led_switch);
+        assert_eq!(caps.peq_gain_min, -24.0);
+        assert!(caps.filter_types.contains(&FilterType::LP));
+
+        let ls_tc2 = drv.probe(&mock_fiio_hid("FIIO DSP Audio", &[7])).unwrap();
+        assert_eq!(ls_tc2.peq_bands, 5);
     }
 }
