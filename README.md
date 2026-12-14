@@ -10,27 +10,63 @@
     <img src="https://img.shields.io/github/actions/workflow/status/wyr12353/AudioFlow/ci.yml?style=flat-square&label=CI" alt="CI Status" />
   </a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078d4?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/Languages-8%20UI%20Locales-2ea44f?style=flat-square" alt="Languages" />
   <a href="./LICENSE">
     <img src="https://img.shields.io/github/license/wyr12353/AudioFlow?style=flat-square" alt="License" />
   </a>
 </p>
 
 <p align="center">
-  <strong>简体中文</strong> · <a href="./README_EN.md">English</a> · <a href="./SUPPORTED_DEVICES.md">完整支持机型清单 (300+)</a> · <a href="https://github.com/wyr12353/AudioFlow/releases/latest">下载安装包</a>
+  <strong>简体中文</strong> ·
+  <a href="./docs/README_ZH_TW.md">繁體中文</a> ·
+  <a href="./README_EN.md">English</a> ·
+  <a href="./docs/README_JA.md">日本語</a> ·
+  <a href="./docs/README_KO.md">한국어</a> ·
+  <a href="./docs/README_DE.md">Deutsch</a> ·
+  <a href="./docs/README_FR.md">Français</a> ·
+  <a href="./docs/README_ES.md">Español</a>
+</p>
+
+<p align="center">
+  <a href="./SUPPORTED_DEVICES.md">📋 完整支持机型清单 (300+)</a> ·
+  <a href="https://github.com/wyr12353/AudioFlow/releases/latest">📦 下载安装包</a> ·
+  <a href="https://github.com/wyr12353/AudioFlow/issues/new/choose">🐛 反馈与设备适配</a>
 </p>
 
 # AudioFlow
 
-轻量级 **Windows 原生解码耳放 / 小尾巴 / 无线耳机控制中心**（Tauri v2 + Rust + React 19），免装厂商臃肿客户端，一站式管理 **20+ 品牌**的硬件参数均衡器（PEQ）、芯片专属功能开关、蓝牙无线调音、采样率 / 位深、场景预设与系统软 EQ。
+轻量级 **Windows 原生解码耳放 / 小尾巴 / 无线耳机控制中心**（基于 **Tauri v2 + Rust + React 19** 构建）。免装厂商臃肿客户端，一个约 **1.7 MB** 的原生桌面应用即可一站式管理 **20+ 品牌、300+ 型号** 的硬件参数均衡器（PEQ）、芯片专属功能开关、蓝牙无线调音、采样率 / 位深、场景预设与系统软 EQ，并原生支持 **8 种界面语言**。
+
+---
+
+## 📸 界面预览
+
+<p align="center">
+  <img src="./docs/screenshots/dashboard.jpg" alt="AudioFlow 设备控制台与硬件参数" width="100%" />
+</p>
+<p align="center"><em>设备控制台：采样率 / 位深切换、系统音量双向同步、推力增益、功放模式、DAC 数字滤波与 LED 控制</em></p>
+
+<table>
+  <tr>
+    <td width="55%" align="center">
+      <img src="./docs/screenshots/peq-studio.png" alt="AudioFlow 交互式硬件 PEQ 调音台" width="100%" /><br />
+      <em>交互式硬件 PEQ 调音台：对数频响曲线、A/B 等响度盲测、试听信号与分享卡片</em>
+    </td>
+    <td width="45%" align="center">
+      <img src="./docs/screenshots/autoeq-library.png" alt="AudioFlow 在线 AutoEQ 曲库" width="100%" /><br />
+      <em>内置 8,850+ AutoEQ 在线曲库、本地粘贴/导入及实测频响自动拟合</em>
+    </td>
+  </tr>
+</table>
 
 ---
 
 ## ✨ 核心特性
 
 - **交互式硬件 PEQ 调音台**
-  - 对数频响曲线图：拖拽调频点与增益、滚轮微调 Q 值、双击归零、支持 `PK / LSQ / HSQ / LP / HP`
+  - 对数频响曲线图：拖拽调频点与增益、滚轮微调 Q 值、双击归零，支持 `PK / LSQ / HSQ / LP / HP`
   - **撤销 / 重做（`Ctrl+Z` / `Ctrl+Y`）**、一键按频率排序、单段归零与复制到空频段
-  - **机身多槽位切换**：飞傲（`USER 1~3`）、拓品（`Profile 1~3`）、Airoha（`Custom 1~4`）、艾巴索等直接切换读写硬件预设槽
+  - **机身多槽位切换**：飞傲（`USER 1~3`）、拓品（`Profile 1~3`）、Airoha（`Custom 1~4`）、艾巴索 Family A 等直接切换读写硬件预设槽
   - **RAM 实时预览 + Flash 持久化写入**、自动防削波前级（Auto Preamp）
   - **A/B 等响度盲测对比**：一键平直对比并自动补偿响度差，消除「响一点就更好听」的心理偏差
   - **一键导出 PNG 调音分享卡片**：自动排版频响曲线与各段参数，方便社区分享
@@ -38,7 +74,7 @@
   - 无需外部软件，在 PEQ 卡片内即可展开 **正弦波扫频（20 Hz–20 kHz）**、**粉红噪声**、**左右声道测试** 与 **反相极性测试**
   - 扫频时曲线图同步显示垂直频率游标，定位齿音 / 共振峰后可 **一键在当前频点创建 -3 dB 衰减频段**
   - 默认 `-24 dBFS` 软淡入淡出防炸耳保护，切设备或收起工具条自动停声
-- **在线 8800+ AutoEQ 曲库 & 实测曲线自动拟合**
+- **在线 8,850+ AutoEQ 曲库 & 实测曲线自动拟合**
   - 内置 AutoEQ 在线曲库缓存与离线秒搜，一键套用主流耳机调音；完整兼容 `squig.link` / `Equalizer APO` `.txt` 导入导出
   - 支持导入 REW / `squig.link` 实测频响 CSV，自动拟合目标曲线（Harman IE / OE、IEF Neutral、自定义目标），支持响应视图 / 偏差视图切换与 RMSE 误差显示
 - **多品牌芯片专属硬件控制**（按机型能力动态展示）
@@ -50,8 +86,9 @@
   - 免驱切换 PCM 采样率与位深（最高 `32-bit / 384 kHz`）、一键切换默认输出、系统音量 / 静音实时双向同步
   - **解码耳放专属安全音量上限保护**：仅保护硬件解码耳放防炸耳，不影响音箱与显示器
   - **一键接入开源 Equalizer APO 软 EQ**：无硬件 EQ 的入门解码线、纯解码（如 E70 VELVET）、板载声卡与蓝牙耳机同样拥有同款 10 段参量均衡器
-- **轻量原生桌面体验**
+- **轻量原生桌面体验 & 多语言支持**
   - 仅约 **1.7 MB** 安装包、秒开窗口异步扫描、无边框自绘标题栏（支持置顶）、深浅主题自适应（零白屏闪烁）
+  - 内置 **8 种界面语言**（简体中文 / 繁體中文 / English / 日本語 / 한국어 / Deutsch / Français / Español）
   - 系统托盘快捷菜单、单实例保护、场景预设全量备份/恢复、内置安全校验自动更新（支持 `SHA256SUMS.txt` 核验）
 
 ---
@@ -76,9 +113,11 @@
 
 ---
 
-## 📦 安装与使用
+## 📦 安装与快速上手
 
-前往 [Releases](https://github.com/wyr12353/AudioFlow/releases/latest) 下载最新的 Windows 安装包（`AudioFlow_x.x.x_x64-setup.exe`，约 1.7 MB，支持自动更新与 SHA-256 完整性校验）。
+1. 前往 [Releases](https://github.com/wyr12353/AudioFlow/releases/latest) 下载最新的 Windows 安装包（`AudioFlow_x.x.x_x64-setup.exe`，约 1.7 MB，支持自动更新与 SHA-256 完整性校验）。
+2. 插入你的 USB 解码耳放 / 小尾巴或连接蓝牙耳机，启动 AudioFlow 即可自动识别设备并读取当前硬件状态。
+3. 如设备无内置硬件 EQ（如纯解码、板载声卡或普通蓝牙耳机），可在设备卡片内一键接入 **Equalizer APO** 启用同等 10 段参量均衡器。
 
 ---
 
@@ -93,8 +132,9 @@
 # 安装前端依赖
 pnpm install
 
-# 前端类型检查与构建
+# 前端类型检查、单元测试与构建
 pnpm typecheck
+pnpm test
 pnpm build
 
 # Rust 静态检查与单元测试
