@@ -4,15 +4,17 @@
 
 <p align="center">
   <a href="https://github.com/wyr12353/AudioFlow/releases/latest">
-    <img src="https://img.shields.io/github/v/release/wyr12353/AudioFlow?style=flat-square&color=4f7cff" alt="Latest Release" />
+    <img src="https://img.shields.io/github/v/release/wyr12353/AudioFlow?logo=github" alt="Latest Release" />
   </a>
   <a href="https://github.com/wyr12353/AudioFlow/actions/workflows/ci.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/wyr12353/AudioFlow/ci.yml?style=flat-square&label=CI" alt="CI Status" />
+    <img src="https://img.shields.io/github/actions/workflow/status/wyr12353/AudioFlow/ci.yml?logo=githubactions&logoColor=white&label=CI" alt="CI Status" />
   </a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078d4?style=flat-square" alt="Platform" />
-  <img src="https://img.shields.io/badge/Languages-8%20UI%20Locales-2ea44f?style=flat-square" alt="Languages" />
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078d4" alt="Platform" />
+  <img src="https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white" alt="Tauri v2" />
+  <img src="https://img.shields.io/badge/React-19-149eca?logo=react&logoColor=white" alt="React 19" />
+  <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=white" alt="Rust 2021" />
   <a href="../LICENSE">
-    <img src="https://img.shields.io/github/license/wyr12353/AudioFlow?style=flat-square" alt="License" />
+    <img src="https://img.shields.io/badge/License-GPL--3.0-97ca00" alt="License" />
   </a>
 </p>
 
