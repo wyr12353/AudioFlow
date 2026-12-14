@@ -14,10 +14,13 @@ pub struct WinAudioEndpoint {
 
 #[cfg(windows)]
 pub use win_impl::{
-    enumerate_render_endpoints, set_default_endpoint, set_device_format, set_endpoint_mute,
-    set_endpoint_volume, AUDIOFLOW_EVENT_CONTEXT, PKEY_AUDIO_ENGINE_DEVICE_FORMAT,
-    PKEY_DEVICE_FRIENDLY_NAME,
+    enumerate_render_endpoints, invalidate_format_cache, play_volume_chime, set_default_endpoint,
+    set_device_format, set_endpoint_mute, set_endpoint_volume, AUDIOFLOW_EVENT_CONTEXT,
+    PKEY_AUDIO_ENGINE_DEVICE_FORMAT, PKEY_DEVICE_FRIENDLY_NAME,
 };
+
+#[cfg(not(windows))]
+pub fn invalidate_format_cache(_endpoint_id: Option<&str>) {}
 
 #[cfg(not(windows))]
 pub fn enumerate_render_endpoints() -> Result<Vec<WinAudioEndpoint>, String> {
@@ -39,21 +42,29 @@ pub fn set_endpoint_volume(_endpoint_id: &str, _volume: f32) -> Result<(), Strin
 pub fn set_endpoint_mute(_endpoint_id: &str, _muted: bool) -> Result<(), String> {
     Err("Windows Core Audio required".to_string())
 }
+#[cfg(not(windows))]
+pub fn play_volume_chime(_endpoint_id: &str) {}
 
 #[cfg(windows)]
 mod win_impl {
     use super::WinAudioEndpoint;
     use crate::drivers::win_hid::{format_guid, utf16_z};
     use crate::model::AudioFormat;
+    use std::collections::HashMap;
     use std::ffi::c_void;
     use std::ptr::null_mut;
-    use windows::core::{GUID, HRESULT, PCWSTR};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Duration;
+    use windows::core::{w, GUID, HRESULT, PCWSTR};
     use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{
-        eCommunications, eConsole, eMultimedia, eRender, ERole, IAudioClient, IMMDevice,
-        IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_SHAREMODE_EXCLUSIVE, DEVICE_STATE_ACTIVE,
-        WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0,
+        eCommunications, eConsole, eMultimedia, eRender, ERole, IAudioClient, IAudioRenderClient,
+        IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, PlaySoundW,
+        AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_SHAREMODE_SHARED, DEVICE_STATE_ACTIVE, SND_ALIAS,
+        SND_ASYNC, SND_NODEFAULT, SND_SYSTEM, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+        WAVEFORMATEXTENSIBLE_0,
     };
     use windows::Win32::Media::KernelStreaming::WAVE_FORMAT_EXTENSIBLE;
     use windows::Win32::System::Com::{
@@ -76,6 +87,8 @@ mod win_impl {
         pid: 0,
     };
     const KSDATAFORMAT_SUBTYPE_PCM: GUID = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
+    const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: GUID =
+        GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
     const CLSID_POLICY_CONFIG: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
     const IID_POLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
     /// Identifies volume/mute changes initiated by AudioFlow itself so our OS callback ignores self-echoes.
@@ -86,6 +99,24 @@ mod win_impl {
         44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000,
     ];
     const BIT_DEPTHS: &[u16] = &[16, 24, 32];
+
+    type FormatCacheMap = HashMap<(String, u16), Vec<AudioFormat>>;
+
+    fn format_cache() -> &'static Mutex<FormatCacheMap> {
+        static CACHE: OnceLock<Mutex<FormatCacheMap>> = OnceLock::new();
+        CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    /// Invalidates cached `supported_formats` for one endpoint (e.g. on format change / unplug)
+    /// or all endpoints (`None`, e.g. on explicit user refresh).
+    pub fn invalidate_format_cache(endpoint_id: Option<&str>) {
+        if let Ok(mut map) = format_cache().lock() {
+            match endpoint_id {
+                Some(id) => map.retain(|(k, _), _| !k.eq_ignore_ascii_case(id)),
+                None => map.clear(),
+            }
+        }
+    }
 
     #[repr(C)]
     struct IPolicyConfigRaw {
@@ -270,9 +301,8 @@ mod win_impl {
                 .ok()
                 .and_then(|d| {
                     let p = d.GetId().ok()?;
-                    let s = p.to_string().ok();
-                    CoTaskMemFree(Some(p.as_ptr() as *const _));
-                    s
+                    let _guard = CoTaskMemGuard(p.as_ptr());
+                    p.to_string().ok()
                 })
                 .unwrap_or_default();
 
@@ -284,8 +314,8 @@ mod win_impl {
             for i in 0..count {
                 let Ok(dev) = collection.Item(i) else { continue };
                 let Ok(id_pwstr) = dev.GetId() else { continue };
+                let _id_guard = CoTaskMemGuard(id_pwstr.as_ptr());
                 let id = id_pwstr.to_string().unwrap_or_default();
-                CoTaskMemFree(Some(id_pwstr.as_ptr() as *const _));
                 if id.is_empty() {
                     continue;
                 }
@@ -312,36 +342,56 @@ mod win_impl {
                     .unwrap_or((1.0, false));
 
                 let mut supported_formats = Vec::new();
-                if let Ok(client) = dev.Activate::<IAudioClient>(CLSCTX_ALL, None) {
+                let cached_fmts = current_format.and_then(|cf| {
+                    let ch = cf.channels.max(1);
+                    format_cache()
+                        .lock()
+                        .ok()?
+                        .get(&(id.to_ascii_lowercase(), ch))
+                        .cloned()
+                });
+                if let Some(fmts) = cached_fmts {
+                    supported_formats = fmts;
+                } else if let Ok(client) = dev.Activate::<IAudioClient>(CLSCTX_ALL, None) {
                     if current_format.is_none() {
                         if let Ok(mix_ptr) = client.GetMixFormat() {
                             if !mix_ptr.is_null() {
+                                let _mix_guard = CoTaskMemGuard(mix_ptr);
                                 let mf = *mix_ptr;
                                 current_format = Some(AudioFormat {
                                     channels: mf.nChannels,
                                     bit_depth: mf.wBitsPerSample,
                                     sample_rate: mf.nSamplesPerSec,
                                 });
-                                CoTaskMemFree(Some(mix_ptr as *const _));
                             }
                         }
                     }
 
                     let ch = current_format.map(|f| f.channels).unwrap_or(2).max(1);
-                    for &bits in BIT_DEPTHS {
-                        for &rate in SAMPLE_RATES {
-                            let fmt = make_pcm_extensible(ch, bits, rate);
-                            let hr = client.IsFormatSupported(
-                                AUDCLNT_SHAREMODE_EXCLUSIVE,
-                                &fmt.Format as *const WAVEFORMATEX,
-                                None,
-                            );
-                            if hr.is_ok() {
-                                supported_formats.push(AudioFormat {
-                                    channels: ch,
-                                    bit_depth: bits,
-                                    sample_rate: rate,
-                                });
+                    let cache_key = (id.to_ascii_lowercase(), ch);
+                    if let Some(fmts) = format_cache().lock().ok().and_then(|m| m.get(&cache_key).cloned()) {
+                        supported_formats = fmts;
+                    } else {
+                        for &bits in BIT_DEPTHS {
+                            for &rate in SAMPLE_RATES {
+                                let fmt = make_pcm_extensible(ch, bits, rate);
+                                let hr = client.IsFormatSupported(
+                                    AUDCLNT_SHAREMODE_EXCLUSIVE,
+                                    &fmt.Format as *const WAVEFORMATEX,
+                                    None,
+                                );
+                                if hr.is_ok() {
+                                    supported_formats.push(AudioFormat {
+                                        channels: ch,
+                                        bit_depth: bits,
+                                        sample_rate: rate,
+                                    });
+                                }
+                            }
+                        }
+                        if !supported_formats.is_empty() {
+                            if let Ok(mut map) = format_cache().lock() {
+                                map.insert(cache_key, supported_formats.clone());
                             }
                         }
                     }
@@ -456,6 +506,241 @@ mod win_impl {
             vol.SetMute(muted, &AUDIOFLOW_EVENT_CONTEXT)
                 .map_err(|e| format!("SetMute failed: {e}"))
         }
+    }
+
+    static CHIME_GEN: AtomicU64 = AtomicU64::new(0);
+
+    struct CoTaskMemGuard<T>(*mut T);
+    impl<T> Drop for CoTaskMemGuard<T> {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CoTaskMemFree(Some(self.0 as *const c_void)) };
+            }
+        }
+    }
+
+    fn wasapi_chime_lock() -> &'static Mutex<()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+    }
+
+    /// Plays a brief Windows-style volume test chime on the target endpoint without blocking.
+    /// Uses the authentic Windows `SystemDefault` sound when targeting the default output device,
+    /// and falls back to a soft WASAPI chime directly on `endpoint_id` for non-default outputs.
+    pub fn play_volume_chime(endpoint_id: &str) {
+        let gen = CHIME_GEN.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+        let target_id = endpoint_id.to_string();
+        std::thread::spawn(move || {
+            let Ok(com) = ComGuard::init() else {
+                return;
+            };
+            let is_default = unsafe {
+                CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                    .ok()
+                    .and_then(|en| en.GetDefaultAudioEndpoint(eRender, eConsole).ok())
+                    .and_then(|def| {
+                        let pw = def.GetId().ok()?;
+                        let _guard = CoTaskMemGuard(pw.0);
+                        pw.to_string().ok()
+                    })
+                    .map(|def_id| def_id.eq_ignore_ascii_case(&target_id))
+                    .unwrap_or(false)
+            };
+
+            if is_default {
+                let played = unsafe {
+                    PlaySoundW(
+                        w!("SystemDefault"),
+                        None,
+                        SND_ALIAS | SND_ASYNC | SND_NODEFAULT | SND_SYSTEM,
+                    )
+                    .as_bool()
+                };
+                if played {
+                    return;
+                }
+            }
+
+            let _guard = match wasapi_chime_lock().lock() {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+            // If another chime request arrived while waiting for the lock, skip this stale chime
+            if CHIME_GEN.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            let _ = play_wasapi_chime_on_endpoint(&com, &target_id, gen);
+        });
+    }
+
+    fn play_wasapi_chime_on_endpoint(
+        com: &ComGuard,
+        endpoint_id: &str,
+        gen: u64,
+    ) -> Result<(), String> {
+        const WAVE_FORMAT_PCM: u16 = 1;
+        const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
+
+        unsafe {
+            let dev = get_device_by_id(com, endpoint_id)?;
+            let client: IAudioClient = dev
+                .Activate(CLSCTX_ALL, None)
+                .map_err(|e| format!("Activate IAudioClient failed: {e}"))?;
+            let mix_ptr = client
+                .GetMixFormat()
+                .map_err(|e| format!("GetMixFormat failed: {e}"))?;
+            if mix_ptr.is_null() {
+                return Err("GetMixFormat returned null".to_string());
+            }
+            let _mix_guard = CoTaskMemGuard(mix_ptr);
+            let wf = &*mix_ptr;
+
+            let sample_rate = wf.nSamplesPerSec.max(8_000);
+            let channels = wf.nChannels.max(1) as usize;
+            let bits = wf.wBitsPerSample;
+
+            let sub_format = if wf.wFormatTag == WAVE_FORMAT_EXTENSIBLE as u16 && wf.cbSize >= 22 {
+                let ext_ptr = mix_ptr as *const WAVEFORMATEXTENSIBLE;
+                Some(std::ptr::addr_of!((*ext_ptr).SubFormat).read_unaligned())
+            } else {
+                None
+            };
+
+            let is_float = wf.wFormatTag == WAVE_FORMAT_IEEE_FLOAT
+                || sub_format == Some(KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
+            let is_pcm16 = !is_float
+                && bits == 16
+                && (wf.wFormatTag == WAVE_FORMAT_PCM
+                    || sub_format == Some(KSDATAFORMAT_SUBTYPE_PCM));
+
+            if (!is_float || bits != 32) && !is_pcm16 {
+                return Err("Unsupported mix format for chime".to_string());
+            }
+
+            // 260 ms shared-mode buffer (in 100-ns ticks)
+            let duration_ms: u64 = 185;
+            let hns_buf: i64 = 2_600_000;
+            client
+                .Initialize(AUDCLNT_SHAREMODE_SHARED, 0, hns_buf, 0, mix_ptr, None)
+                .map_err(|e| format!("IAudioClient::Initialize failed: {e}"))?;
+
+            let buf_frames = client
+                .GetBufferSize()
+                .map_err(|e| format!("GetBufferSize failed: {e}"))? as usize;
+            let total_frames = ((sample_rate as u64 * duration_ms) / 1000) as usize;
+            let frames = total_frames.min(buf_frames);
+            if frames == 0 {
+                return Ok(());
+            }
+            let total_samples = frames
+                .checked_mul(channels)
+                .ok_or_else(|| "WASAPI buffer size overflow".to_string())?;
+
+            let render: IAudioRenderClient = client
+                .GetService()
+                .map_err(|e| format!("GetService IAudioRenderClient failed: {e}"))?;
+            let dst = render
+                .GetBuffer(frames as u32)
+                .map_err(|e| format!("GetBuffer failed: {e}"))?;
+            if dst.is_null() {
+                return Err("IAudioRenderClient::GetBuffer returned null".to_string());
+            }
+
+            let sr = sample_rate as f32;
+            let attack_s = 0.008_f32;
+            let release_start = (frames as f32 / sr) - 0.025_f32;
+            let total_s = frames as f32 / sr;
+            let two_pi = std::f32::consts::TAU;
+
+            if is_float {
+                let aligned = (dst as usize).is_multiple_of(std::mem::align_of::<f32>());
+                let out_ptr = dst as *mut f32;
+                let mut slice = if aligned {
+                    Some(std::slice::from_raw_parts_mut(out_ptr, total_samples))
+                } else {
+                    None
+                };
+                for i in 0..frames {
+                    let sample = synth_chime_sample(i, sr, attack_s, release_start, total_s, two_pi);
+                    let base = i * channels;
+                    if let Some(ref mut row) = slice {
+                        row[base..base + channels].fill(sample);
+                    } else {
+                        for ch in 0..channels {
+                            out_ptr.add(base + ch).write_unaligned(sample);
+                        }
+                    }
+                }
+            } else {
+                let aligned = (dst as usize).is_multiple_of(std::mem::align_of::<i16>());
+                let out_ptr = dst as *mut i16;
+                let mut slice = if aligned {
+                    Some(std::slice::from_raw_parts_mut(out_ptr, total_samples))
+                } else {
+                    None
+                };
+                for i in 0..frames {
+                    let sample = synth_chime_sample(i, sr, attack_s, release_start, total_s, two_pi);
+                    let s16 = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                    let base = i * channels;
+                    if let Some(ref mut row) = slice {
+                        row[base..base + channels].fill(s16);
+                    } else {
+                        for ch in 0..channels {
+                            out_ptr.add(base + ch).write_unaligned(s16);
+                        }
+                    }
+                }
+            }
+
+            render
+                .ReleaseBuffer(frames as u32, 0)
+                .map_err(|e| format!("ReleaseBuffer failed: {e}"))?;
+            client
+                .Start()
+                .map_err(|e| format!("IAudioClient::Start failed: {e}"))?;
+
+            // Wait for playback to finish unless superseded by a newer chime request
+            let mut waited_ms: u64 = 0;
+            let wait_target = duration_ms + 35;
+            while waited_ms < wait_target {
+                if CHIME_GEN.load(Ordering::SeqCst) != gen {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+                waited_ms += 20;
+            }
+            let _ = client.Stop();
+            Ok(())
+        }
+    }
+
+    #[inline]
+    fn synth_chime_sample(
+        i: usize,
+        sr: f32,
+        attack_s: f32,
+        release_start: f32,
+        total_s: f32,
+        two_pi: f32,
+    ) -> f32 {
+        let t = i as f32 / sr;
+        let atk = if t < attack_s {
+            0.5 * (1.0 - (std::f32::consts::PI * t / attack_s).cos())
+        } else {
+            1.0
+        };
+        let rel = if t > release_start {
+            let u = ((t - release_start) / (total_s - release_start).max(0.001)).clamp(0.0, 1.0);
+            0.5 * (1.0 + (std::f32::consts::PI * u).cos())
+        } else {
+            1.0
+        };
+        let decay = (-t * 16.0).exp();
+        let env = atk * rel * decay * 0.20;
+        // Warm Windows-like soft bell chime (D5 + subtle A5 overtone)
+        env * (0.76 * (two_pi * 587.33 * t).sin()
+            + 0.24 * (two_pi * 880.0 * t).sin() * (-t * 10.0).exp())
     }
 
     #[cfg(test)]

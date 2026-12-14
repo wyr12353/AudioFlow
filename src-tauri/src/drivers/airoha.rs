@@ -174,6 +174,12 @@ impl DacDriver for AirohaHidDriver {
             has_led_switch: false,
             has_dre_switch: false,
             has_depop_switch: false,
+            peq_slots: (0..4)
+                .map(|i| crate::model::ExtraControlOption {
+                    value: i,
+                    label: format!("Custom {}", i + 1),
+                })
+                .collect(),
             extra_controls: Vec::new(),
             is_software_eq: false,
             write_only: false,
@@ -242,6 +248,11 @@ impl DacDriver for AirohaHidDriver {
     }
 
     fn commit_peq_flash(&self, _path: &str, _slot: u8, _enabled: bool) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn select_peq_slot(&self, path: &str, slot: u8) -> Result<(), String> {
+        lock_unpoison(&self.active_slots).insert(path.to_ascii_lowercase(), slot.min(3));
         Ok(())
     }
 

@@ -1,5 +1,4 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import {
   Activity,
   AlertTriangle,
@@ -25,6 +24,7 @@ import {
   Shield,
   Sliders,
   SlidersHorizontal,
+  Star,
   Trash2,
   Upload,
   Wrench,
@@ -32,8 +32,16 @@ import {
   Zap,
 } from 'lucide-react';
 import appIcon from '../assets/icon.png';
-import { t, type I18nKey, type Lang } from '../i18n';
+import {
+  formatSearchResultCount,
+  isChineseLang,
+  LANGUAGE_OPTIONS,
+  t,
+  type I18nKey,
+  type Lang,
+} from '../i18n';
 import { formatAudioFormat, formatProfileTooltip } from '../lib/hardware';
+import { ipc } from '../lib/ipc';
 import type {
   AppDiagnostics,
   AppSettings,
@@ -161,12 +169,8 @@ export function SettingsPage({
   );
 
   const loadDiagnostics = () => {
-    invoke<AppDiagnostics>('get_diagnostics')
-      .then(setDiagnostics)
-      .catch(() => {});
-    invoke<SoftEqEngineStatus>('get_soft_eq_status')
-      .then(setSoftEqEngine)
-      .catch(() => {});
+    ipc.getDiagnostics().then(setDiagnostics).catch(() => {});
+    ipc.getSoftEqStatus().then(setSoftEqEngine).catch(() => {});
   };
 
   // Structural signature so volume/mute ticks never trigger redundant backend diagnostic IPCs
@@ -181,9 +185,17 @@ export function SettingsPage({
     [devices],
   );
 
+  // Only refresh diagnostics on terminal Soft EQ stages (avoid firing IPC on every download tick)
+  const softEqTerminalStage =
+    softEqProgress?.stage === 'done' ||
+    softEqProgress?.stage === 'error' ||
+    softEqProgress?.stage === 'canceled'
+      ? softEqProgress.stage
+      : null;
+
   useEffect(() => {
     loadDiagnostics();
-  }, [deviceDiagSignature, softEqProgress?.stage]);
+  }, [deviceDiagSignature, softEqTerminalStage]);
 
   // Global Escape returns to device view (unless user is inside search box or an open modal)
   useEffect(() => {
@@ -208,8 +220,7 @@ export function SettingsPage({
   }, [devices]);
 
   const handleCopyDiagnostics = async () => {
-    const diag =
-      diagnostics ?? (await invoke<AppDiagnostics>('get_diagnostics').catch(() => null));
+    const diag = diagnostics ?? (await ipc.getDiagnostics().catch(() => null));
     if (!diag) return;
     const lines: string[] = [
       `AudioFlow v${diag.appVersion}`,
@@ -228,6 +239,9 @@ export function SettingsPage({
         const fw = d.hardware?.firmwareVersion ?? '-';
         return `  - ${d.name} | default=${d.isDefault} | drv=${drv} | id=${vidPid} | fw=${fw} | fmt=${fmt}`;
       }),
+      ...(diag.recentLogs && diag.recentLogs.length > 0
+        ? [`Recent Logs (${diag.recentLogs.length}):`, ...diag.recentLogs.map((l) => `  ${l}`)]
+        : []),
     ];
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
@@ -245,14 +259,14 @@ export function SettingsPage({
 
   const renderSwitchRow = (
     titleKey: I18nKey,
-    descKey: I18nKey,
+    descKey: I18nKey | null,
     checked: boolean,
     onChange: (checked: boolean) => void,
   ) => (
     <label className="setting-row is-clickable">
       <div className="setting-text">
         <div className="setting-title">{t(lang, titleKey)}</div>
-        <div className="setting-desc">{t(lang, descKey)}</div>
+        {descKey && <div className="setting-desc">{t(lang, descKey)}</div>}
       </div>
       <input
         type="checkbox"
@@ -277,7 +291,6 @@ export function SettingsPage({
         <div className="setting-row">
           <div className="setting-text">
             <div className="setting-title">{t(lang, 'themeLabel')}</div>
-            <div className="setting-desc">{t(lang, 'themeDesc')}</div>
           </div>
           <SegmentedControl
             ariaLabel={t(lang, 'themeLabel')}
@@ -293,27 +306,81 @@ export function SettingsPage({
       ),
     },
     {
+      id: 'dashboard-layout',
+      section: 'appearance',
+      groupKey: 'groupVisual',
+      titleKey: 'dashboardLayoutLabel',
+      descKey: 'dashboardLayoutDesc',
+      keywords: 'layout style bento card immersive hero 布局 样式 卡片 沉浸 视图',
+      render: () => (
+        <div className="setting-row">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'dashboardLayoutLabel')}</div>
+          </div>
+          <SegmentedControl
+            ariaLabel={t(lang, 'dashboardLayoutLabel')}
+            value={settings.dashboardLayout}
+            options={[
+              { value: 'immersive', label: t(lang, 'dashboardLayoutImmersive') },
+              { value: 'bento', label: t(lang, 'dashboardLayoutBento') },
+            ]}
+            onChange={(dashboardLayout) => onUpdateSettings({ dashboardLayout })}
+          />
+        </div>
+      ),
+    },
+    {
+      id: 'chrome-material',
+      section: 'appearance',
+      groupKey: 'groupVisual',
+      titleKey: 'chromeMaterialLabel',
+      descKey: 'chromeMaterialDesc',
+      keywords: 'mica acrylic tabbed material glass blur titlebar sidebar 材质 云母 亚克力 透明 毛玻璃 标题栏 侧边栏',
+      render: () => (
+        <div className="setting-row">
+          <div className="setting-text">
+            <div className="setting-title">{t(lang, 'chromeMaterialLabel')}</div>
+            <div className="setting-desc">{t(lang, 'chromeMaterialDesc')}</div>
+          </div>
+          <SegmentedControl
+            ariaLabel={t(lang, 'chromeMaterialLabel')}
+            value={settings.chromeMaterial}
+            options={[
+              { value: 'none', label: t(lang, 'chromeMaterialNone') },
+              { value: 'mica', label: t(lang, 'chromeMaterialMica') },
+              { value: 'tabbed', label: t(lang, 'chromeMaterialTabbed') },
+              { value: 'acrylic', label: t(lang, 'chromeMaterialAcrylic') },
+            ]}
+            onChange={(chromeMaterial) => onUpdateSettings({ chromeMaterial })}
+          />
+        </div>
+      ),
+    },
+    {
       id: 'language',
       section: 'appearance',
       groupKey: 'groupVisual',
       titleKey: 'langLabel',
       descKey: 'langDesc',
-      keywords: 'language english chinese 语言 中文 英文',
+      keywords:
+        'language english chinese traditional japanese korean german french spanish 语言 简体 繁体 繁體 英文 日语 韩语 德语 法语 西班牙语 日本語 한국어 deutsch français español',
       render: () => (
         <div className="setting-row">
           <div className="setting-text">
             <div className="setting-title">{t(lang, 'langLabel')}</div>
-            <div className="setting-desc">{t(lang, 'langDesc')}</div>
           </div>
-          <SegmentedControl
-            ariaLabel={t(lang, 'langLabel')}
+          <select
+            className="af-select settings-lang-select"
+            aria-label={t(lang, 'langLabel')}
             value={settings.language}
-            options={[
-              { value: 'zh-CN', label: '中文' },
-              { value: 'en-US', label: 'English' },
-            ]}
-            onChange={(language) => onUpdateSettings({ language })}
-          />
+            onChange={(e) => onUpdateSettings({ language: e.target.value as Lang })}
+          >
+            {LANGUAGE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
         </div>
       ),
     },
@@ -325,7 +392,7 @@ export function SettingsPage({
       descKey: 'showSysBadgeDesc',
       keywords: 'system audio badge tag sidebar 系统音频 标签 侧边栏',
       render: () =>
-        renderSwitchRow('showSysBadgeLabel', 'showSysBadgeDesc', settings.showSystemAudioBadge, (v) =>
+        renderSwitchRow('showSysBadgeLabel', null, settings.showSystemAudioBadge, (v) =>
           onUpdateSettings({ showSystemAudioBadge: v }),
         ),
     },
@@ -337,7 +404,7 @@ export function SettingsPage({
       descKey: 'hideNonHwDesc',
       keywords: 'hide filter hardware dac only sidebar 仅显示 隐藏 声卡 解码耳放',
       render: () =>
-        renderSwitchRow('hideNonHwLabel', 'hideNonHwDesc', settings.hideNonHardwareDevices, (v) =>
+        renderSwitchRow('hideNonHwLabel', null, settings.hideNonHardwareDevices, (v) =>
           onUpdateSettings({ hideNonHardwareDevices: v }),
         ),
     },
@@ -349,7 +416,7 @@ export function SettingsPage({
       descKey: 'rememberBoundsDesc',
       keywords: 'window size position bounds memory 窗口 大小 位置 记住',
       render: () =>
-        renderSwitchRow('rememberBoundsLabel', 'rememberBoundsDesc', settings.rememberWindowBounds, (v) =>
+        renderSwitchRow('rememberBoundsLabel', null, settings.rememberWindowBounds, (v) =>
           onUpdateSettings({ rememberWindowBounds: v }),
         ),
     },
@@ -361,7 +428,7 @@ export function SettingsPage({
       descKey: 'startPinDesc',
       keywords: 'always on top pin window startup 置顶 窗口',
       render: () =>
-        renderSwitchRow('startPinLabel', 'startPinDesc', settings.startAlwaysOnTop, (v) =>
+        renderSwitchRow('startPinLabel', null, settings.startAlwaysOnTop, (v) =>
           onUpdateSettings({ startAlwaysOnTop: v }),
         ),
     },
@@ -375,7 +442,7 @@ export function SettingsPage({
       descKey: 'autostartDesc',
       keywords: 'autostart startup boot windows login 开机 自启 启动',
       render: () =>
-        renderSwitchRow('autostartLabel', 'autostartDesc', settings.autostart, (v) =>
+        renderSwitchRow('autostartLabel', null, settings.autostart, (v) =>
           onUpdateSettings({ autostart: v }),
         ),
     },
@@ -387,7 +454,7 @@ export function SettingsPage({
       descKey: 'startToTrayDesc',
       keywords: 'silent minimized tray launch 静默 最小化 托盘 启动',
       render: () =>
-        renderSwitchRow('startToTrayLabel', 'startToTrayDesc', settings.startToTray, (v) =>
+        renderSwitchRow('startToTrayLabel', null, settings.startToTray, (v) =>
           onUpdateSettings({ startToTray: v }),
         ),
     },
@@ -402,7 +469,6 @@ export function SettingsPage({
         <div className="setting-row">
           <div className="setting-text">
             <div className="setting-title">{t(lang, 'closeActionLabel')}</div>
-            <div className="setting-desc">{t(lang, 'closeActionDesc')}</div>
           </div>
           <SegmentedControl
             ariaLabel={t(lang, 'closeActionLabel')}
@@ -424,7 +490,7 @@ export function SettingsPage({
       descKey: 'trayProfilesDesc',
       keywords: 'tray menu profiles 托盘 菜单 预设',
       render: () =>
-        renderSwitchRow('trayProfilesLabel', 'trayProfilesDesc', settings.trayShowProfiles, (v) =>
+        renderSwitchRow('trayProfilesLabel', null, settings.trayShowProfiles, (v) =>
           onUpdateSettings({ trayShowProfiles: v }),
         ),
     },
@@ -436,7 +502,7 @@ export function SettingsPage({
       descKey: 'trayGainDesc',
       keywords: 'tray menu gain high low 托盘 菜单 增益 推力',
       render: () =>
-        renderSwitchRow('trayGainLabel', 'trayGainDesc', settings.trayShowGain, (v) =>
+        renderSwitchRow('trayGainLabel', null, settings.trayShowGain, (v) =>
           onUpdateSettings({ trayShowGain: v }),
         ),
     },
@@ -448,7 +514,7 @@ export function SettingsPage({
       descKey: 'trayLedDesc',
       keywords: 'tray menu led indicator light 托盘 菜单 指示灯 灯光',
       render: () =>
-        renderSwitchRow('trayLedLabel', 'trayLedDesc', settings.trayShowLed, (v) =>
+        renderSwitchRow('trayLedLabel', null, settings.trayShowLed, (v) =>
           onUpdateSettings({ trayShowLed: v }),
         ),
     },
@@ -460,7 +526,7 @@ export function SettingsPage({
       descKey: 'trayFormatsDesc',
       keywords: 'tray menu sample rate bit depth pcm 托盘 菜单 采样率 位深',
       render: () =>
-        renderSwitchRow('trayFormatsLabel', 'trayFormatsDesc', settings.trayShowFormats, (v) =>
+        renderSwitchRow('trayFormatsLabel', null, settings.trayShowFormats, (v) =>
           onUpdateSettings({ trayShowFormats: v }),
         ),
     },
@@ -474,7 +540,7 @@ export function SettingsPage({
       descKey: 'autoApplyDesc',
       keywords: 'plug hotplug auto apply profile preset 插入 自动 应用 预设',
       render: () =>
-        renderSwitchRow('autoApplyLabel', 'autoApplyDesc', settings.autoApplyOnConnect, (v) =>
+        renderSwitchRow('autoApplyLabel', null, settings.autoApplyOnConnect, (v) =>
           onUpdateSettings({ autoApplyOnConnect: v }),
         ),
     },
@@ -488,7 +554,7 @@ export function SettingsPage({
       render: () =>
         renderSwitchRow(
           'autoDefaultDacLabel',
-          'autoDefaultDacDesc',
+          null,
           settings.autoSwitchDefaultOnDacConnect,
           (v) => onUpdateSettings({ autoSwitchDefaultOnDacConnect: v }),
         ),
@@ -596,74 +662,72 @@ export function SettingsPage({
                 : null;
         return (
           <div className="setting-stack">
-            <div className="setting-row">
-              <div className="setting-text">
-                <div className="setting-title">
-                  <Sliders size={14} aria-hidden="true" style={{ color: 'var(--soft-eq)' }} />
-                  <span>{t(lang, 'softEqEngineLabel')}</span>
-                  <span className={`badge ${installed ? 'badge-ok' : 'badge-sys'}`}>
-                    {installed ? t(lang, 'softEqInstalledBadge') : t(lang, 'softEqNotInstalledBadge')}
-                  </span>
-                </div>
-                <div className="setting-desc">{t(lang, 'softEqEngineDesc')}</div>
-                {installed && softEqEngine?.configPath && (
-                  <div className="setting-path mono">{softEqEngine.configPath}</div>
-                )}
+            <div className="setting-text">
+              <div className="setting-title">
+                <Sliders size={14} aria-hidden="true" style={{ color: 'var(--soft-eq)' }} />
+                <span>{t(lang, 'softEqEngineLabel')}</span>
+                <span className={`badge ${installed ? 'badge-ok' : 'badge-sys'}`}>
+                  {installed ? t(lang, 'softEqInstalledBadge') : t(lang, 'softEqNotInstalledBadge')}
+                </span>
               </div>
-              <div className="soft-eq-settings-actions">
-                {installed ? (
-                  <>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-primary"
-                      disabled={working}
-                      onClick={onOpenSoftEqSelector}
-                    >
-                      <Wrench size={13} aria-hidden="true" />
-                      <span>{t(lang, 'openDeviceSelector')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={working}
-                      onClick={onOpenSoftEqConfigDir}
-                    >
-                      <FolderOpen size={13} aria-hidden="true" />
-                      <span>{t(lang, 'softEqOpenConfigDirBtn')}</span>
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-primary"
-                      disabled={working}
-                      onClick={onInstallSoftEq}
-                    >
-                      <Download size={13} aria-hidden="true" />
-                      <span>{t(lang, 'softEqInstallBtn')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={working}
-                      onClick={onInstallSoftEqFromFile}
-                    >
-                      <FolderOpen size={13} aria-hidden="true" />
-                      <span>{t(lang, 'softEqLocalBtn')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={working}
-                      onClick={onOpenSoftEqDownloadPage}
-                    >
-                      <ExternalLink size={13} aria-hidden="true" />
-                      <span>{t(lang, 'softEqBrowserBtn')}</span>
-                    </button>
-                  </>
-                )}
-              </div>
+              <div className="setting-desc">{t(lang, 'softEqEngineDesc')}</div>
+              {installed && softEqEngine?.configPath && (
+                <div className="setting-path mono">{softEqEngine.configPath}</div>
+              )}
+            </div>
+            <div className="soft-eq-settings-actions">
+              {installed ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    disabled={working}
+                    onClick={onOpenSoftEqSelector}
+                  >
+                    <Wrench size={13} aria-hidden="true" />
+                    <span>{t(lang, 'openDeviceSelector')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={working}
+                    onClick={onOpenSoftEqConfigDir}
+                  >
+                    <FolderOpen size={13} aria-hidden="true" />
+                    <span>{t(lang, 'softEqOpenConfigDirBtn')}</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    disabled={working}
+                    onClick={onInstallSoftEq}
+                  >
+                    <Download size={13} aria-hidden="true" />
+                    <span>{t(lang, 'softEqInstallBtn')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={working}
+                    onClick={onInstallSoftEqFromFile}
+                  >
+                    <FolderOpen size={13} aria-hidden="true" />
+                    <span>{t(lang, 'softEqLocalBtn')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={working}
+                    onClick={onOpenSoftEqDownloadPage}
+                  >
+                    <ExternalLink size={13} aria-hidden="true" />
+                    <span>{t(lang, 'softEqBrowserBtn')}</span>
+                  </button>
+                </>
+              )}
             </div>
             {working && stageText && (
               <div className="soft-eq-progress-box">
@@ -704,10 +768,9 @@ export function SettingsPage({
         <div className="setting-row">
           <div className="setting-text">
             <div className="setting-title">{t(lang, 'exportBackupLabel')}</div>
-            <div className="setting-desc">{t(lang, 'exportBackupDesc')}</div>
           </div>
           <button type="button" className="btn btn-sm" onClick={onExportBackup}>
-            <Download size={14} aria-hidden="true" />
+            <Upload size={14} aria-hidden="true" />
             <span>{t(lang, 'exportBackupBtn')}</span>
           </button>
         </div>
@@ -724,10 +787,9 @@ export function SettingsPage({
         <div className="setting-row">
           <div className="setting-text">
             <div className="setting-title">{t(lang, 'importBackupLabel')}</div>
-            <div className="setting-desc">{t(lang, 'importBackupDesc')}</div>
           </div>
           <button type="button" className="btn btn-sm" onClick={onImportBackup}>
-            <Upload size={14} aria-hidden="true" />
+            <Download size={14} aria-hidden="true" />
             <span>{t(lang, 'importBackupBtn')}</span>
           </button>
         </div>
@@ -744,7 +806,6 @@ export function SettingsPage({
         <div className="setting-row">
           <div className="setting-text">
             <div className="setting-title">{t(lang, 'openDataDirLabel')}</div>
-            <div className="setting-desc">{t(lang, 'openDataDirDesc')}</div>
             {diagnostics?.dataDir && (
               <div className="setting-path mono" title={diagnostics.dataDir}>
                 {diagnostics.dataDir}
@@ -786,7 +847,7 @@ export function SettingsPage({
       descKey: 'aboutAutoCheckDesc',
       keywords: 'update auto check version github 自动 检查 更新 版本',
       render: () =>
-        renderSwitchRow('aboutAutoCheckLabel', 'aboutAutoCheckDesc', settings.autoCheckUpdates, (v) =>
+        renderSwitchRow('aboutAutoCheckLabel', null, settings.autoCheckUpdates, (v) =>
           onUpdateSettings({ autoCheckUpdates: v }),
         ),
     },
@@ -801,7 +862,6 @@ export function SettingsPage({
         <div className="setting-row">
           <div className="setting-text">
             <div className="setting-title">{t(lang, 'aboutChannelLabel')}</div>
-            <div className="setting-desc">{t(lang, 'aboutChannelDesc')}</div>
           </div>
           <select
             className="af-select about-channel-select"
@@ -952,9 +1012,7 @@ export function SettingsPage({
                   <h1 className="settings-page-title">{t(lang, 'settingsSearchResults')}</h1>
                   <p className="settings-page-desc" aria-live="polite">
                     {matchedItems.length > 0
-                      ? lang === 'en-US'
-                        ? `${matchedItems.length} matching setting${matchedItems.length > 1 ? 's' : ''}`
-                        : `共找到 ${matchedItems.length} 项匹配设置`
+                      ? formatSearchResultCount(lang, matchedItems.length)
                       : t(lang, 'settingsSearchEmpty')}
                   </p>
                 </header>
@@ -988,9 +1046,6 @@ export function SettingsPage({
               <>
                 <header className="settings-page-header">
                   <h1 className="settings-page-title">{t(lang, activeMeta.labelKey)}</h1>
-                  {activeSection !== 'about' && (
-                    <p className="settings-page-desc">{t(lang, activeMeta.descKey)}</p>
-                  )}
                 </header>
 
                 {(activeSection === 'appearance' ||
@@ -1143,7 +1198,7 @@ export function SettingsPage({
                             </div>
                             <div className="driver-info-proto mono">{drv.protocol}</div>
                             <div className="driver-info-brands">
-                              {lang === 'en-US' ? drv.brandsEn : drv.brandsZh}
+                              {isChineseLang(lang) ? drv.brandsZh : drv.brandsEn}
                             </div>
                           </div>
                         ))}
@@ -1153,7 +1208,7 @@ export function SettingsPage({
                 )}
 
                 {activeSection === 'about' && (() => {
-                  const versionText = diagnostics?.appVersion ?? '0.4.0';
+                  const versionText = diagnostics?.appVersion ?? __APP_VERSION__;
                   const isDownloadingUpdate =
                     updateProgress !== null &&
                     (updateProgress.stage === 'downloading' || updateProgress.stage === 'launching');
@@ -1319,6 +1374,31 @@ export function SettingsPage({
                       <div className="about-group">
                         <div className="about-section-label">{t(lang, 'aboutGroupMore')}</div>
                         <section className="card about-card">
+                          <button
+                            type="button"
+                            className="about-row about-row-btn"
+                            onClick={() =>
+                              onOpenExternalUrl('https://github.com/wyr12353/AudioFlow')
+                            }
+                          >
+                            <div className="about-row-left">
+                              <span
+                                className="about-row-icon about-row-icon-star"
+                                aria-hidden="true"
+                              >
+                                <Star size={16} />
+                              </span>
+                              <div className="about-row-text">
+                                <div className="about-row-title">{t(lang, 'aboutStarLabel')}</div>
+                                <div className="about-row-sub">{t(lang, 'aboutStarDesc')}</div>
+                              </div>
+                            </div>
+                            <ExternalLink
+                              size={16}
+                              className="about-row-ext"
+                              aria-hidden="true"
+                            />
+                          </button>
                           <button
                             type="button"
                             className="about-row about-row-btn"

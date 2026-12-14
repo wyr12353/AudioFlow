@@ -210,6 +210,10 @@ impl ExtraControlSpec {
             reloads_state: false,
         }
     }
+
+    pub fn hw_volume(min: i32, max: i32, step: i32, scale: f32, unit: &str) -> Self {
+        Self::slider("hw_volume", "硬件音量", "Hardware Volume", min, max, step, scale, unit)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -246,6 +250,8 @@ pub struct DriverCapabilities {
     pub has_dre_switch: bool,
     #[serde(default)]
     pub has_depop_switch: bool,
+    #[serde(default)]
+    pub peq_slots: Vec<ExtraControlOption>,
     #[serde(default)]
     pub extra_controls: Vec<ExtraControlSpec>,
     #[serde(default)]
@@ -429,6 +435,14 @@ fn default_language() -> String {
     "zh-CN".to_string()
 }
 
+fn default_dashboard_layout() -> String {
+    "immersive".to_string()
+}
+
+fn default_chrome_material() -> String {
+    "none".to_string()
+}
+
 fn default_safe_volume_limit() -> u8 {
     60
 }
@@ -454,9 +468,15 @@ pub struct AppSettings {
     /// "system" | "light" | "dark"
     #[serde(default = "default_theme")]
     pub theme: String,
-    /// "zh-CN" | "en-US"
+    /// "zh-CN" | "zh-TW" | "en-US" | "ja-JP" | "ko-KR" | "de-DE" | "fr-FR" | "es-ES"
     #[serde(default = "default_language")]
     pub language: String,
+    /// "bento" | "immersive"
+    #[serde(default = "default_dashboard_layout")]
+    pub dashboard_layout: String,
+    /// "none" | "mica" | "tabbed" | "acrylic"
+    #[serde(default = "default_chrome_material")]
+    pub chrome_material: String,
     #[serde(default = "default_true")]
     pub show_system_audio_badge: bool,
     #[serde(default)]
@@ -511,6 +531,8 @@ impl Default for AppSettings {
         Self {
             theme: default_theme(),
             language: default_language(),
+            dashboard_layout: default_dashboard_layout(),
+            chrome_material: default_chrome_material(),
             show_system_audio_badge: true,
             hide_non_hardware_devices: false,
             remember_window_bounds: true,
@@ -547,6 +569,8 @@ pub struct UpdateCheckResult {
     pub asset_name: Option<String>,
     pub asset_url: Option<String>,
     pub asset_size: u64,
+    #[serde(default)]
+    pub checksum_url: Option<String>,
     pub published_at: Option<String>,
 }
 
@@ -587,6 +611,8 @@ pub struct AppDiagnostics {
     pub single_instance_active: bool,
     pub supported_drivers: Vec<DriverBrandInfo>,
     pub devices: Vec<UnifiedDevice>,
+    #[serde(default)]
+    pub recent_logs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

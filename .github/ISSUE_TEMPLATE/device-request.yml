@@ -1,0 +1,45 @@
+name: 新设备适配申请 / Device Support Request
+description: 申请为 AudioFlow 新增解码耳放、小尾巴或耳机硬件支持 / Request hardware support for a new DAC, dongle, or headphone
+title: "[Device] 品牌 型号"
+labels: ["device-request"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢提交适配申请！请先查看 [SUPPORTED_DEVICES.md](https://github.com/wyr12353/AudioFlow/blob/main/SUPPORTED_DEVICES.md) 确认设备尚未收录，并尽量附上 AudioFlow 导出的诊断报告。
+  - type: input
+    id: model
+    attributes:
+      label: 品牌与型号 / Brand & Model
+      placeholder: 例如：FiiO KA15 / Moondrop DAWN PRO 2
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: 连接方式 / Connection Type
+      options:
+        - USB-C / USB-A 有线直连
+        - 经典蓝牙 (Bluetooth SPP / Classic)
+        - 低功耗蓝牙 (Bluetooth LE / BLE)
+        - USB-MIDI / 串口 / 接收器
+    validations:
+      required: true
+  - type: input
+    id: official_tool
+    attributes:
+      label: 官方调音入口（网页版 / PC 软件 / 手机 App）
+      placeholder: 例如：fiiocontrol.fiio.com / 官方 Android APK 名称
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: AudioFlow 诊断报告 / Diagnostic Report
+      description: 连接设备后，打开 AudioFlow → 设置 → 诊断与驱动 → 点击「复制诊断报告」并粘贴到此处
+      placeholder: 粘贴诊断报告内容…
+    validations:
+      required: true
+  - type: textarea
+    id: features
+    attributes:
+      label: 期望支持的硬件功能 / Expected Hardware Controls
+      placeholder: 例如：10 段 PEQ、高低增益、DAC 滤波、LED 开关等

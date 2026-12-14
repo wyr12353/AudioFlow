@@ -536,12 +536,7 @@ mod win_impl {
         }
 
         pub fn read_until(&self, terminator: u8, timeout_ms: u64) -> Result<Vec<u8>, String> {
-            let out = self.read_until_pred(timeout_ms, |buf| buf.contains(&terminator))?;
-            if out.is_empty() {
-                Err(format!("Serial read timed out after {timeout_ms}ms"))
-            } else {
-                Ok(out)
-            }
+            self.read_until_pred(timeout_ms, |buf| buf.contains(&terminator))
         }
 
         pub fn read_until_pred<F>(&self, timeout_ms: u64, mut predicate: F) -> Result<Vec<u8>, String>
@@ -560,7 +555,10 @@ mod win_impl {
                     }
                 }
             }
-            Ok(out)
+            Err(format!(
+                "Serial read timed out after {timeout_ms}ms ({} bytes received)",
+                out.len()
+            ))
         }
     }
 }

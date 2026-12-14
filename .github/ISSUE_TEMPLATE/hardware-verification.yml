@@ -1,0 +1,39 @@
+name: 实机验证反馈 / Hardware Verification Report
+description: 反馈已协议适配（🟡）机型的真实硬件读写表现，帮助升级为实机验证（✅） / Report real-hardware test results for a protocol-adapted device
+title: "[Verify] 品牌 型号"
+labels: ["hardware-verification"]
+body:
+  - type: input
+    id: model
+    attributes:
+      label: 设备品牌与型号 / Brand & Model
+      placeholder: 例如：FiiO KA17 / Topping DX1 II / Shanling UA6
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: AudioFlow 版本与设备固件版本 / App & Firmware Version
+      placeholder: 例如：AudioFlow v0.5.0 / FW v1.2
+    validations:
+      required: true
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 实测通过的功能 / Verified Working Features
+      options:
+        - label: 插入后自动识别到硬件驱动（非「系统音频」）
+        - label: 读取当前硬件参数 / 固件版本正常
+        - label: PEQ 曲线修改与实时预览 / 保存生效（断电重插仍保留）
+        - label: 硬件控制项（增益 / 滤波 / 工作模式 / 平衡 / LED / 专属开关）生效且与官方一致
+        - label: 中途热插拔识别稳定
+  - type: textarea
+    id: details
+    attributes:
+      label: 异常现象或补充说明 / Issues or Notes
+      placeholder: 若某项功能未生效、开关方向相反或报错，请详细说明…
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 诊断报告 / Diagnostic Report
+      description: 打开 AudioFlow → 设置 → 诊断与驱动 → 点击「复制诊断报告」并粘贴到此处

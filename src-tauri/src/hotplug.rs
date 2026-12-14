@@ -8,6 +8,63 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::state::{lock_unpoison, AppState};
 use crate::tray;
 
+/// Tracks active endpoints and carries unhandled newly-connected endpoints across
+/// interrupted PnP bursts so connect actions (safe volume, auto-default, bound profile)
+/// are never dropped when a follow-up probe is preempted by another PnP notification.
+#[derive(Debug, Default)]
+pub(crate) struct HotplugTracker {
+    known_endpoints: HashSet<String>,
+    pending_connect: HashSet<String>,
+    handled_connect: HashSet<String>,
+}
+
+impl HotplugTracker {
+    pub(crate) fn new(initial_endpoints: HashSet<String>) -> Self {
+        Self {
+            known_endpoints: initial_endpoints,
+            pending_connect: HashSet::new(),
+            handled_connect: HashSet::new(),
+        }
+    }
+
+    /// Reconciles the latest active endpoint snapshot.
+    /// Returns all currently active endpoints still awaiting connect actions.
+    pub(crate) fn reconcile(&mut self, current: HashSet<String>) -> Vec<String> {
+        // Endpoints that disappeared can trigger connect actions again when re-plugged
+        self.pending_connect.retain(|id| current.contains(id));
+        self.handled_connect.retain(|id| current.contains(id));
+
+        for ep_id in current.difference(&self.known_endpoints) {
+            if !self.handled_connect.contains(ep_id) {
+                self.pending_connect.insert(ep_id.clone());
+            }
+        }
+        self.known_endpoints = current;
+
+        let mut pending: Vec<String> = self.pending_connect.iter().cloned().collect();
+        pending.sort();
+        pending
+    }
+
+    pub(crate) fn mark_handled(&mut self, ep_id: &str) {
+        self.pending_connect.remove(ep_id);
+        self.handled_connect.insert(ep_id.to_string());
+    }
+
+    pub(crate) fn retire_unpaired(&mut self, ep_ids: &[String]) {
+        for ep_id in ep_ids {
+            self.pending_connect.remove(ep_id);
+            self.handled_connect.insert(ep_id.clone());
+        }
+    }
+
+    pub(crate) fn pending_ids(&self) -> Vec<String> {
+        let mut pending: Vec<String> = self.pending_connect.iter().cloned().collect();
+        pending.sort();
+        pending
+    }
+}
+
 pub fn start_device_watcher(app: AppHandle) {
     let (tx, rx) = mpsc::channel::<()>();
 
@@ -17,23 +74,20 @@ pub fn start_device_watcher(app: AppHandle) {
         // Track by endpoint_id (stable across HID settle) rather than device_key, because a newly
         // plugged USB composite DAC first enumerates with device_key = endpoint_id and transitions
         // to vid:pid[:serial] ~400ms later once its HID collection finishes enumerating.
-        let mut known_endpoints: HashSet<String> =
-            lock_unpoison(&app_worker.state::<AppState>().devices)
-                .iter()
-                .map(|d| d.endpoint_id.clone())
-                .collect();
+        let initial_eps: HashSet<String> = lock_unpoison(&app_worker.state::<AppState>().devices)
+            .iter()
+            .map(|d| d.endpoint_id.clone())
+            .collect();
+        let mut tracker = HotplugTracker::new(initial_eps);
 
         let apply_connect_actions = |state: &AppState,
                                      settled: &[crate::model::UnifiedDevice],
                                      ep_ids: &[String],
-                                     handled: &mut HashSet<String>| {
+                                     tracker: &mut HotplugTracker| {
             let cfg = lock_unpoison(&state.settings).clone();
             let safe_cap = (cfg.safe_volume_limit_percent.clamp(20, 100) as f32) / 100.0;
 
             for ep_id in ep_ids {
-                if handled.contains(ep_id) {
-                    continue;
-                }
                 let Some(dev) = settled.iter().find(|d| &d.endpoint_id == ep_id) else {
                     continue;
                 };
@@ -76,7 +130,7 @@ pub fn start_device_watcher(app: AppHandle) {
                 }
 
                 if hw_ready || dev.is_software_eq() {
-                    handled.insert(ep_id.clone());
+                    tracker.mark_handled(ep_id);
                 }
             }
         };
@@ -99,19 +153,17 @@ pub fn start_device_watcher(app: AppHandle) {
             if let Ok(devices) = state.refresh_devices_internal(false) {
                 let current_eps: HashSet<String> =
                     devices.iter().map(|d| d.endpoint_id.clone()).collect();
-                let added_eps: Vec<String> =
-                    current_eps.difference(&known_endpoints).cloned().collect();
-                known_endpoints = current_eps;
-
-                let mut handled: HashSet<String> = HashSet::new();
+                let pending_eps = tracker.reconcile(current_eps);
                 let mut settled = devices;
 
-                if !added_eps.is_empty() {
+                if !pending_eps.is_empty() {
                     // Give newly plugged USB composite HID interfaces time to settle, then pair them
                     thread::sleep(Duration::from_millis(400));
                     settled = state.refresh_devices_internal(false).unwrap_or(settled);
-                    known_endpoints = settled.iter().map(|d| d.endpoint_id.clone()).collect();
-                    apply_connect_actions(&state, &settled, &added_eps, &mut handled);
+                    let settled_eps: HashSet<String> =
+                        settled.iter().map(|d| d.endpoint_id.clone()).collect();
+                    let active_pending = tracker.reconcile(settled_eps);
+                    apply_connect_actions(&state, &settled, &active_pending, &mut tracker);
                 }
 
                 tray::rebuild_tray_menu(&app_worker);
@@ -120,27 +172,28 @@ pub fn start_device_watcher(app: AppHandle) {
                 // Slow-enumerating USB composite DACs or cold-booting dongles can bring up their
                 // HID control collection 1-2s AFTER the Windows AudioEndpoint activates (and emit
                 // no further IMMNotificationClient event). Perform up to 2 interruptible follow-up
-                // probes if any newly added endpoint is still unpaired or missing hardware state.
-                if !added_eps.is_empty() {
+                // probes while any newly added endpoint is still unpaired or missing hardware state.
+                if !tracker.pending_ids().is_empty() {
+                    let mut interrupted = false;
                     for delay_ms in [900u64, 1500u64] {
-                        let needs_followup = added_eps.iter().any(|ep_id| {
-                            settled.iter().find(|d| &d.endpoint_id == ep_id).is_some_and(|d| {
-                                !d.is_hardware_dac() || d.hardware.is_none()
-                            })
-                        });
-                        if !needs_followup {
+                        let awaiting = tracker.pending_ids();
+                        if awaiting.is_empty() {
                             break;
                         }
-                        // Abort follow-up wait immediately if another PnP notification arrives,
-                        // preserving it for the next loop iteration.
+                        // Abort follow-up wait immediately if another PnP notification arrives;
+                        // tracker.pending_connect preserves unhandled endpoints for the next pass.
                         if rx.recv_timeout(Duration::from_millis(delay_ms)).is_ok() {
                             pending_event = true;
+                            interrupted = true;
                             break;
                         }
                         let Ok(next) = state.refresh_devices_internal(false) else {
                             break;
                         };
-                        let upgraded = added_eps.iter().any(|ep_id| {
+                        let next_eps: HashSet<String> =
+                            next.iter().map(|d| d.endpoint_id.clone()).collect();
+                        let still_pending = tracker.reconcile(next_eps);
+                        let upgraded = still_pending.iter().any(|ep_id| {
                             let prev = settled.iter().find(|d| &d.endpoint_id == ep_id);
                             let curr = next.iter().find(|d| &d.endpoint_id == ep_id);
                             match (prev, curr) {
@@ -152,12 +205,17 @@ pub fn start_device_watcher(app: AppHandle) {
                             }
                         });
                         settled = next;
-                        known_endpoints = settled.iter().map(|d| d.endpoint_id.clone()).collect();
                         if upgraded {
-                            apply_connect_actions(&state, &settled, &added_eps, &mut handled);
+                            apply_connect_actions(&state, &settled, &still_pending, &mut tracker);
                             tray::rebuild_tray_menu(&app_worker);
                             let _ = app_worker.emit("devices-changed", ());
                         }
+                    }
+                    // Uninterrupted follow-up finished: retire plain non-HID endpoints so unrelated
+                    // future PnP events don't keep re-probing monitors or basic USB speakers.
+                    if !interrupted {
+                        let remaining = tracker.pending_ids();
+                        tracker.retire_unpaired(&remaining);
                     }
                 }
             }
@@ -170,6 +228,57 @@ pub fn start_device_watcher(app: AppHandle) {
         thread::spawn(move || {
             win_watch::run_notification_loop(app_notify, tx);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HotplugTracker;
+    use std::collections::HashSet;
+
+    fn set(items: &[&str]) -> HashSet<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn interrupted_followup_preserves_pending_connect_actions() {
+        let mut tracker = HotplugTracker::new(set(&["ep_builtin"]));
+
+        // Pass 1: DAC endpoint arrives, HID not ready yet -> stays pending
+        let pending1 = tracker.reconcile(set(&["ep_builtin", "ep_dac"]));
+        assert_eq!(pending1, vec!["ep_dac"]);
+
+        // Follow-up wait is interrupted by another PnP notification (e.g. second endpoint or same set)
+        let pending2 = tracker.reconcile(set(&["ep_builtin", "ep_dac", "ep_hdmi"]));
+        assert_eq!(pending2, vec!["ep_dac", "ep_hdmi"]);
+
+        // Once DAC HID pairs and connect actions complete, it is marked handled
+        tracker.mark_handled("ep_dac");
+        assert_eq!(tracker.pending_ids(), vec!["ep_hdmi"]);
+
+        // Uninterrupted follow-up retires plain non-HID HDMI endpoint
+        let rem = tracker.pending_ids();
+        tracker.retire_unpaired(&rem);
+        assert!(tracker.pending_ids().is_empty());
+
+        // Subsequent unrelated PnP event does not re-trigger already handled endpoints
+        assert!(tracker
+            .reconcile(set(&["ep_builtin", "ep_dac", "ep_hdmi"]))
+            .is_empty());
+    }
+
+    #[test]
+    fn unplug_and_replug_rearms_connect_actions() {
+        let mut tracker = HotplugTracker::new(set(&["ep_builtin"]));
+        assert_eq!(tracker.reconcile(set(&["ep_builtin", "ep_dac"])), vec!["ep_dac"]);
+        tracker.mark_handled("ep_dac");
+        assert!(tracker.pending_ids().is_empty());
+
+        // Unplug DAC
+        assert!(tracker.reconcile(set(&["ep_builtin"])).is_empty());
+
+        // Replug DAC -> must be pending again
+        assert_eq!(tracker.reconcile(set(&["ep_builtin", "ep_dac"])), vec!["ep_dac"]);
     }
 }
 
@@ -250,19 +359,28 @@ mod win_watch {
     impl IMMNotificationClient_Impl for AudioNotifyClient_Impl {
         fn OnDeviceStateChanged(
             &self,
-            _pwstrdeviceid: &PCWSTR,
+            pwstrdeviceid: &PCWSTR,
             _dwnewstate: DEVICE_STATE,
         ) -> WinResult<()> {
+            if let Ok(id) = unsafe { pwstrdeviceid.to_string() } {
+                crate::audio_win::invalidate_format_cache(Some(&id));
+            }
             let _ = self.refresh_tx.send(());
             let _ = self.resync_vol_tx.send(());
             Ok(())
         }
-        fn OnDeviceAdded(&self, _pwstrdeviceid: &PCWSTR) -> WinResult<()> {
+        fn OnDeviceAdded(&self, pwstrdeviceid: &PCWSTR) -> WinResult<()> {
+            if let Ok(id) = unsafe { pwstrdeviceid.to_string() } {
+                crate::audio_win::invalidate_format_cache(Some(&id));
+            }
             let _ = self.refresh_tx.send(());
             let _ = self.resync_vol_tx.send(());
             Ok(())
         }
-        fn OnDeviceRemoved(&self, _pwstrdeviceid: &PCWSTR) -> WinResult<()> {
+        fn OnDeviceRemoved(&self, pwstrdeviceid: &PCWSTR) -> WinResult<()> {
+            if let Ok(id) = unsafe { pwstrdeviceid.to_string() } {
+                crate::audio_win::invalidate_format_cache(Some(&id));
+            }
             let _ = self.refresh_tx.send(());
             let _ = self.resync_vol_tx.send(());
             Ok(())
@@ -280,11 +398,16 @@ mod win_watch {
         }
         fn OnPropertyValueChanged(
             &self,
-            _pwstrdeviceid: &PCWSTR,
+            pwstrdeviceid: &PCWSTR,
             key: &PROPERTYKEY,
         ) -> WinResult<()> {
             // Only react to render format or friendly-name changes; volume arrives via IAudioEndpointVolumeCallback
             if *key == PKEY_AUDIO_ENGINE_DEVICE_FORMAT || *key == PKEY_DEVICE_FRIENDLY_NAME {
+                if *key == PKEY_AUDIO_ENGINE_DEVICE_FORMAT {
+                    if let Ok(id) = unsafe { pwstrdeviceid.to_string() } {
+                        crate::audio_win::invalidate_format_cache(Some(&id));
+                    }
+                }
                 let _ = self.refresh_tx.send(());
             }
             Ok(())

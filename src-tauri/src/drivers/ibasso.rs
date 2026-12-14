@@ -227,11 +227,19 @@ impl DacDriver for IbassoDriver {
         let (dac_work_mode_labels, extra_controls) = match (hid.vid, hid.pid) {
             (0x2FC6, 0xF0B9) => (
                 Some(WorkModeLabels::new("Class AB", "Class AB", "电子管模式", "Tube Mode")),
-                vec![ExtraControlSpec::toggle("ibasso_hp_filter", "高通滤波 (HPF)", "HP Filter")],
+                vec![
+                    ExtraControlSpec::hw_volume(0, 100, 1, 1.0, ""),
+                    ExtraControlSpec::toggle("ibasso_hp_filter", "高通滤波 (HPF)", "HP Filter"),
+                ],
+            ),
+            (0x2FC6, 0x6011) => (
+                None,
+                vec![ExtraControlSpec::hw_volume(0, 100, 1, 1.0, "")],
             ),
             (0x2FC6, 0xF0B7) => (
                 None,
                 vec![
+                    ExtraControlSpec::hw_volume(0, 100, 1, 1.0, ""),
                     ExtraControlSpec::toggle("ibasso_hp_filter", "高通滤波 (HPF)", "HP Filter"),
                     ExtraControlSpec::toggle("ibasso_spdif", "SPDIF 同轴输出", "S/PDIF Output"),
                 ],
@@ -277,6 +285,7 @@ impl DacDriver for IbassoDriver {
             has_led_switch: false,
             has_dre_switch: false,
             has_depop_switch: false,
+            peq_slots: Vec::new(),
             extra_controls,
             is_software_eq: false,
             write_only: matches!(family, IbassoFamily::FamilyC { .. }),
@@ -316,6 +325,14 @@ impl DacDriver for IbassoDriver {
                         .map(|r| (r[4], decode_ibasso_filter(r[4]), r[5]))
                         .unwrap_or((0, DacFilter::FastPC, 0));
 
+                let hw_volume = if has_gain_mode || has_balance {
+                    Self::query_family_b(&ch, &build_family_b_read(0x42, 0x11), 0x42, 300)
+                        .ok()
+                        .map(|r| r[4].min(100))
+                } else {
+                    None
+                };
+
                 let (spdif_mode, balance_raw, gain_raw) = if has_gain_mode || has_balance {
                     Self::query_family_b(&ch, &build_family_b_read(0x60, 0x31), 0x60, 300)
                         .ok()
@@ -354,6 +371,11 @@ impl DacDriver for IbassoDriver {
                 let mut extra_values = BTreeMap::new();
                 for spec in &_caps.extra_controls {
                     match spec.key.as_str() {
+                        "hw_volume" => {
+                            if let Some(v) = hw_volume {
+                                extra_values.insert(spec.key.clone(), i32::from(v));
+                            }
+                        }
                         "ibasso_hp_filter" => {
                             extra_values.insert(spec.key.clone(), i32::from(hp_filter != 0));
                         }
@@ -552,8 +574,24 @@ impl DacDriver for IbassoDriver {
             .get(&map_key)
             .cloned()
             .unwrap_or_default();
+        let Some(IbassoFamily::FamilyB {
+            has_gain_mode,
+            has_balance,
+            ..
+        }) = entry.family
+        else {
+            return Err("Extra controls are not supported on this iBasso model".to_string());
+        };
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
         match key {
+            "hw_volume" => {
+                if !has_gain_mode && !has_balance {
+                    return Err("Hardware volume is not supported on this iBasso model".to_string());
+                }
+                let v = value.clamp(0, 100) as u8;
+                let pkt = build_family_b_volume(v);
+                ch.send_output_payload(0x00, &pkt, 500)
+            }
             "ibasso_hp_filter" => {
                 let hp = u8::from(value != 0);
                 let pkt = build_family_b_filter(entry.filter, hp);
@@ -582,6 +620,11 @@ impl DacDriver for IbassoDriver {
 
 pub fn build_family_b_read(cmd: u8, sub: u8) -> [u8; 8] {
     [cmd, sub, 0xFFu8.wrapping_sub(sub), 0, 0, 0, 0, 0]
+}
+
+pub fn build_family_b_volume(volume: u8) -> [u8; 8] {
+    let v = volume.min(100);
+    [1, 16, 239, v, v, 0, 0, 0]
 }
 
 pub fn build_family_b_filter(filter: u8, hp_filter: u8) -> [u8; 8] {
@@ -739,5 +782,12 @@ mod tests {
             assert_eq!(c.peq_bands, 0);
             assert!(c.has_dac_work_mode && c.has_gain_mode && c.has_medium_gain);
         }
+    }
+
+    #[test]
+    fn family_b_volume_packet_clamps_to_100() {
+        assert_eq!(build_family_b_volume(0), [1, 16, 239, 0, 0, 0, 0, 0]);
+        assert_eq!(build_family_b_volume(65), [1, 16, 239, 65, 65, 0, 0, 0]);
+        assert_eq!(build_family_b_volume(180), [1, 16, 239, 100, 100, 0, 0, 0]);
     }
 }

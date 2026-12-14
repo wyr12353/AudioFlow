@@ -477,6 +477,7 @@ impl DacDriver for TanchjimLunaDriver {
             has_led_switch: true,
             has_dre_switch: true,
             has_depop_switch: true,
+            peq_slots: Vec::new(),
             extra_controls: Vec::new(),
             is_software_eq: false,
             write_only: false,

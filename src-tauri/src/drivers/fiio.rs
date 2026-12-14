@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -7,8 +7,8 @@ use crate::drivers::{
     compensate_q_rbj_write, decompensate_q_rbj_read, DacDriver, HidDeviceInfo,
 };
 use crate::model::{
-    default_band_freq, default_peq_band, DacFilter, DriverCapabilities, FilterType, HardwareState,
-    PeqBand,
+    default_band_freq, default_peq_band, DacFilter, DriverCapabilities, ExtraControlSpec,
+    FilterType, HardwareState, PeqBand,
 };
 use crate::state::lock_unpoison;
 
@@ -20,6 +20,7 @@ const GET_H1: u8 = 0xBB;
 const GET_H2: u8 = 0x0B;
 const END_BYTE: u8 = 0xEE;
 
+const CMD_VOL_OUTPUT: u8 = 0x02;
 const CMD_FILTER_MODE: u8 = 0x04;
 const CMD_LED_LIGHT: u8 = 0x06;
 const CMD_VOL_BALANCE: u8 = 0x07;
@@ -46,6 +47,16 @@ struct FiioModelSpec {
     has_global_gain: bool,
     supports_lp_hp: bool,
     rbj_q_comp: bool,
+}
+
+impl FiioModelSpec {
+    fn max_hw_volume(&self) -> u8 {
+        if self.max_bands >= 10 {
+            120
+        } else {
+            60
+        }
+    }
 }
 
 fn match_fiio_spec(product: Option<&str>, hid: &HidDeviceInfo) -> Option<FiioModelSpec> {
@@ -401,7 +412,26 @@ impl DacDriver for FiioDriver {
             has_led_switch: true,
             has_dre_switch: false,
             has_depop_switch: false,
-            extra_controls: Vec::new(),
+            peq_slots: if matches!(spec.writable_slot, 160 | 4 | 7) {
+                (0u8..3)
+                    .map(|i| {
+                        let slot_val = i32::from(spec.writable_slot.saturating_add(i));
+                        crate::model::ExtraControlOption {
+                            value: slot_val,
+                            label: format!("USER {}", i + 1),
+                        }
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            extra_controls: vec![ExtraControlSpec::hw_volume(
+                0,
+                i32::from(spec.max_hw_volume()),
+                1,
+                1.0,
+                "",
+            )],
             is_software_eq: false,
             write_only: false,
             instant_commit: false,
@@ -449,6 +479,15 @@ impl DacDriver for FiioDriver {
             .and_then(|b| b.get(6).copied())
             .map(|v| v != 0);
 
+        let mut extra_values = BTreeMap::new();
+        if let Some(vol) = Self::query(&ch, spec.report_id, CMD_VOL_OUTPUT, &[], 250)
+            .ok()
+            .and_then(|b| b.get(6).copied())
+            .filter(|&v| v <= spec.max_hw_volume())
+        {
+            extra_values.insert("hw_volume".to_string(), i32::from(vol));
+        }
+
         let count = Self::query(&ch, spec.report_id, CMD_FILTER_COUNT, &[], 500)
             .ok()
             .and_then(|b| b.get(6).copied())
@@ -484,7 +523,7 @@ impl DacDriver for FiioDriver {
             led_enabled,
             dre_enabled: None,
             depop_enabled: None,
-            extra_values: Default::default(),
+            extra_values,
         })
     }
 
@@ -590,6 +629,28 @@ impl DacDriver for FiioDriver {
         }
     }
 
+    fn select_peq_slot(&self, path: &str, slot: u8) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let spec = self.spec_for(path);
+            let max_slot = spec.writable_slot.saturating_add(2);
+            let target = slot.clamp(spec.writable_slot, max_slot);
+            let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+            ch.send_output_payload(
+                spec.report_id,
+                &build_fiio_packet(true, CMD_PRESET_SWITCH, &[target]),
+                600,
+            )?;
+            thread::sleep(Duration::from_millis(60));
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, slot);
+            Err("FiiO HID requires Windows".to_string())
+        }
+    }
+
     fn set_dac_filter(&self, path: &str, filter: DacFilter) -> Result<(), String> {
         #[cfg(windows)]
         {
@@ -641,6 +702,28 @@ impl DacDriver for FiioDriver {
         #[cfg(not(windows))]
         {
             let _ = (path, enabled);
+            Err("FiiO HID requires Windows".to_string())
+        }
+    }
+
+    fn set_extra_control(&self, path: &str, key: &str, value: i32) -> Result<(), String> {
+        if key != "hw_volume" {
+            return Err(format!("Unsupported FiiO extra control: {key}"));
+        }
+        #[cfg(windows)]
+        {
+            let spec = self.spec_for(path);
+            let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+            let vol = value.clamp(0, i32::from(spec.max_hw_volume())) as u8;
+            ch.send_output_payload(
+                spec.report_id,
+                &build_fiio_packet(true, CMD_VOL_OUTPUT, &[vol]),
+                600,
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, value);
             Err("FiiO HID requires Windows".to_string())
         }
     }

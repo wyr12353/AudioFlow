@@ -1,6 +1,29 @@
-export type Lang = 'zh-CN' | 'en-US';
+export type Lang =
+  | 'zh-CN'
+  | 'zh-TW'
+  | 'en-US'
+  | 'ja-JP'
+  | 'ko-KR'
+  | 'de-DE'
+  | 'fr-FR'
+  | 'es-ES';
 
-const dict = {
+export const LANGUAGE_OPTIONS: readonly { value: Lang; label: string }[] = [
+  { value: 'zh-CN', label: '简体中文' },
+  { value: 'zh-TW', label: '繁體中文' },
+  { value: 'en-US', label: 'English' },
+  { value: 'ja-JP', label: '日本語' },
+  { value: 'ko-KR', label: '한국어' },
+  { value: 'de-DE', label: 'Deutsch' },
+  { value: 'fr-FR', label: 'Français' },
+  { value: 'es-ES', label: 'Español' },
+];
+
+export function isChineseLang(lang: Lang): boolean {
+  return lang === 'zh-CN' || lang === 'zh-TW';
+}
+
+const baseDict = {
   'zh-CN': {
     newProfile: '保存为预设',
     settings: '设置',
@@ -15,18 +38,16 @@ const dict = {
     unmute: '取消静音',
     pinWindow: '窗口置顶',
     unpinWindow: '取消置顶',
+    switchToLight: '切换至浅色模式',
+    switchToDark: '切换至深色模式',
     minimize: '最小化',
     maximize: '最大化',
     restore: '还原',
     expandSidebar: '展开侧边栏',
     collapseSidebar: '收起侧边栏',
     hardwareTitle: '硬件芯片参数',
-    hwSynced: '已同步硬件',
-    hwUnsaved: '有未保存修改',
     hwSaving: '写入硬件中…',
-    toastHwSaved: '硬件芯片参数已保存生效',
     toastLedEnabledHint: '已开启指示灯（将在下次音频流重启或切换采样率时亮起）',
-    toastHwReverted: '已还原为当前硬件参数',
     gainMode: '推力 / 增益',
     lowGain: '低增益',
     mediumGain: '中增益',
@@ -263,6 +284,34 @@ const dict = {
     loudnessOffsetPrefix: '等响补偿',
     sharePngBtn: '导出分享图',
     toastPngSaved: 'PNG 分享图已保存',
+    shareModalTitle: '调音分享图预览',
+    shareSubtitleLabel: '卡片副标题 / 耳机备注',
+    shareCardThemeLabel: '卡片风格',
+    shareRendering: '正在生成高清预览…',
+    shareCopyImgBtn: '复制图片',
+    shareSavePngBtn: '保存为 PNG',
+    toastPngCopied: '分享图已复制到剪贴板',
+    peqSlotLabel: '硬件槽位',
+    toastSlotSwitched: '已切换硬件 EQ 槽位',
+    undoBtn: '撤销',
+    redoBtn: '重做',
+    sortBandsBtn: '按频排序',
+    resetBandTitle: '归零此频段',
+    copyBandTitle: '复制到空频段',
+    toastBandCopied: '已复制参数至空频段',
+    toastNoFreeBand: '没有可覆盖的 0 dB 空频段',
+    testToneBtn: '试听信号',
+    testTonePlay: '播放',
+    testToneStop: '停止',
+    testToneModeSine: '正弦扫频',
+    testToneModePink: '粉红噪声',
+    testToneModeLeft: '仅左声道',
+    testToneModeRight: '仅右声道',
+    testToneModePhase: '反相测试',
+    testToneVolume: '输出电平',
+    testToneNotchBtn: '在此频点衰减 -3 dB',
+    toastNotchCreated: '已在当前频点创建衰减频段',
+    testToneSafetyHint: '默认 -24 dBFS 软淡入保护，切换设备或收起工具条自动停声',
     softEqBadge: '软 EQ',
     saveSoftEq: '保存软 EQ',
     savedSoftEq: '软 EQ 已生效',
@@ -312,8 +361,35 @@ const dict = {
     aboutChannelStable: '正式版',
     aboutChannelBeta: '测试版',
     aboutGroupMore: '更多',
-    aboutProjectLabel: '项目',
+    aboutProjectLabel: '项目主页',
+    aboutStarLabel: '在 GitHub 上点亮 Star',
+    aboutStarDesc: '如果 AudioFlow 对你有帮助，欢迎前往 GitHub 点赞支持',
     aboutTaglineShort: '轻量级 Windows USB 解码耳放与全设备参量均衡器控制中心，原生免驱，开源无广告。',
+    devicePhotoUpload: '更换照片',
+    devicePhotoReset: '恢复默认图标',
+    toastDevicePhotoUpdated: '设备照片已更新',
+    toastDevicePhotoReset: '已恢复默认设备图标',
+    bentoVolumeBalance: '音量与声道平衡',
+    bentoPowerAmp: '推力与功放',
+    bentoPeqMic: 'PEQ 调音与麦克风',
+    bentoUnsavedShort: '未保存',
+    bentoOpenPeqConsole: '进入 PEQ 控制台',
+    bentoBandsActive: '段激活',
+    bentoPeqBypassed: 'EQ 已关闭',
+    bentoMoreHardware: '更多硬件设置',
+    dashboardLayoutLabel: '主页布局样式',
+    dashboardLayoutDesc: '在模块化多卡片布局与顶部大图沉浸式布局之间自由切换',
+    dashboardLayoutBento: '卡片式',
+    dashboardLayoutImmersive: '沉浸式',
+    chromeMaterialLabel: '窗口框架材质',
+    chromeMaterialDesc: '调用 Windows 11 原生 DWM 材质渲染标题栏与侧边栏（不支持的系统自动回退纯色）',
+    chromeMaterialNone: '默认',
+    chromeMaterialMica: '云母',
+    chromeMaterialTabbed: '云母 Alt',
+    chromeMaterialAcrylic: '亚克力',
+    confirmWriteOnlyTitle: '确认覆盖设备内原有 EQ 曲线？',
+    confirmWriteOnlyMsg: '当前设备协议为只写模式，软件无法读取设备内既有曲线，保存后将使用当前曲线整体覆盖设备原有设置。',
+    confirmWriteOnlyBtn: '确认覆盖保存',
   },
   'en-US': {
     newProfile: 'Save Profile',
@@ -329,18 +405,16 @@ const dict = {
     unmute: 'Unmute',
     pinWindow: 'Always on Top',
     unpinWindow: 'Unpin Window',
+    switchToLight: 'Switch to Light Mode',
+    switchToDark: 'Switch to Dark Mode',
     minimize: 'Minimize',
     maximize: 'Maximize',
     restore: 'Restore',
     expandSidebar: 'Expand Sidebar',
     collapseSidebar: 'Collapse Sidebar',
     hardwareTitle: 'Hardware Controls',
-    hwSynced: 'Synced with Device',
-    hwUnsaved: 'Unsaved Changes',
     hwSaving: 'Applying…',
-    toastHwSaved: 'Hardware controls saved to device',
     toastLedEnabledHint: 'LED enabled (illuminates on next audio stream restart or sample-rate switch)',
-    toastHwReverted: 'Reverted hardware controls',
     gainMode: 'Output Gain',
     lowGain: 'Low Gain',
     mediumGain: 'Medium Gain',
@@ -574,7 +648,9 @@ const dict = {
     aboutChannelStable: 'Stable',
     aboutChannelBeta: 'Prerelease',
     aboutGroupMore: 'More',
-    aboutProjectLabel: 'Project',
+    aboutProjectLabel: 'Project Repository',
+    aboutStarLabel: 'Star on GitHub',
+    aboutStarDesc: 'If AudioFlow helps you, consider supporting the project with a star',
     aboutTaglineShort: 'Lightweight native Windows control center for USB DACs, dongles, and parametric EQ. Open-source and ad-free.',
     confirmSwitchDeviceTitle: 'Discard unsaved changes?',
     presetListTitle: 'Scene Presets',
@@ -628,15 +704,143 @@ const dict = {
     loudnessOffsetPrefix: 'Loudness Comp',
     sharePngBtn: 'Export PNG',
     toastPngSaved: 'PNG share card saved',
+    shareModalTitle: 'Share Card Preview',
+    shareSubtitleLabel: 'Card Subtitle / Headphone Note',
+    shareCardThemeLabel: 'Card Theme',
+    shareRendering: 'Rendering preview…',
+    shareCopyImgBtn: 'Copy Image',
+    shareSavePngBtn: 'Save as PNG',
+    toastPngCopied: 'Share image copied to clipboard',
+    peqSlotLabel: 'HW Slot',
+    toastSlotSwitched: 'Switched hardware EQ slot',
+    undoBtn: 'Undo',
+    redoBtn: 'Redo',
+    sortBandsBtn: 'Sort Freq',
+    resetBandTitle: 'Reset this band',
+    copyBandTitle: 'Copy to unused band',
+    toastBandCopied: 'Copied band to an unused slot',
+    toastNoFreeBand: 'No flat (0 dB) band available to copy into',
+    testToneBtn: 'Test Tone',
+    testTonePlay: 'Play',
+    testToneStop: 'Stop',
+    testToneModeSine: 'Sine Sweep',
+    testToneModePink: 'Pink Noise',
+    testToneModeLeft: 'Left Only',
+    testToneModeRight: 'Right Only',
+    testToneModePhase: 'Out of Phase',
+    testToneVolume: 'Level',
+    testToneNotchBtn: 'Notch -3 dB Here',
+    toastNotchCreated: 'Created -3 dB notch band at current frequency',
+    testToneSafetyHint: 'Starts at safe -24 dBFS with soft ramp; auto-stops on device switch or close',
+    devicePhotoUpload: 'Change Photo',
+    devicePhotoReset: 'Reset Default Artwork',
+    toastDevicePhotoUpdated: 'Device photo updated',
+    toastDevicePhotoReset: 'Restored default device artwork',
+    bentoVolumeBalance: 'Volume & Balance',
+    bentoPowerAmp: 'Power & Amp',
+    bentoPeqMic: 'PEQ Tuning & Mic',
+    bentoUnsavedShort: 'Unsaved',
+    bentoOpenPeqConsole: 'Open PEQ Console',
+    bentoBandsActive: 'bands active',
+    bentoPeqBypassed: 'EQ Bypassed',
+    bentoMoreHardware: 'More Hardware Controls',
+    dashboardLayoutLabel: 'Dashboard Layout',
+    dashboardLayoutDesc: 'Switch between modular Bento cards and full-bleed immersive showcase',
+    dashboardLayoutBento: 'Cards',
+    dashboardLayoutImmersive: 'Immersive',
+    chromeMaterialLabel: 'Window Chrome Material',
+    chromeMaterialDesc: 'Render title bar and sidebar with native Windows 11 DWM backdrop materials',
+    chromeMaterialNone: 'Solid',
+    chromeMaterialMica: 'Mica',
+    chromeMaterialTabbed: 'Mica Alt',
+    chromeMaterialAcrylic: 'Acrylic',
+    confirmWriteOnlyTitle: 'Overwrite Existing Device EQ Curve?',
+    confirmWriteOnlyMsg: 'This device uses a write-only protocol and cannot read back its current EQ curve. Saving will overwrite any curve currently stored on the device.',
+    confirmWriteOnlyBtn: 'Overwrite & Save',
   },
 } as const;
 
-export type I18nKey = keyof (typeof dict)['zh-CN'];
+export type I18nKey = keyof (typeof baseDict)['zh-CN'];
+export type I18nDict = Record<I18nKey, string>;
+
+const dict: Partial<Record<Lang, I18nDict>> = {
+  'zh-CN': baseDict['zh-CN'],
+  'en-US': baseDict['en-US'],
+};
+
+const localeLoaders: Partial<Record<Lang, () => Promise<I18nDict>>> = {
+  'zh-TW': () => import('./locales/zh-TW').then((m) => m.zhTW),
+  'ja-JP': () => import('./locales/ja-JP').then((m) => m.jaJP),
+  'ko-KR': () => import('./locales/ko-KR').then((m) => m.koKR),
+  'de-DE': () => import('./locales/de-DE').then((m) => m.deDE),
+  'fr-FR': () => import('./locales/fr-FR').then((m) => m.frFR),
+  'es-ES': () => import('./locales/es-ES').then((m) => m.esES),
+};
+
+const inflightLocales = new Map<Lang, Promise<boolean>>();
+
+/** Lazily loads non-base locale chunks on demand so the initial bundle stays lean. */
+export function ensureLocaleLoaded(lang: Lang): Promise<boolean> {
+  if (dict[lang]) return Promise.resolve(false);
+  const existing = inflightLocales.get(lang);
+  if (existing) return existing;
+  const loader = localeLoaders[lang];
+  if (!loader) return Promise.resolve(false);
+  const promise = loader()
+    .then((loaded) => {
+      dict[lang] = loaded;
+      return true;
+    })
+    .catch(() => false)
+    .finally(() => {
+      inflightLocales.delete(lang);
+    });
+  inflightLocales.set(lang, promise);
+  return promise;
+}
 
 export function t(lang: Lang, key: I18nKey): string {
-  return dict[lang]?.[key] ?? dict['zh-CN'][key];
+  return dict[lang]?.[key] ?? baseDict['en-US'][key] ?? baseDict['zh-CN'][key];
 }
 
 export function formatDeleteProfileMessage(lang: Lang, name: string): string {
-  return lang === 'en-US' ? `Delete scene profile "${name}"?` : `确定要删除场景预设「${name}」？`;
+  switch (lang) {
+    case 'zh-CN':
+      return `确定要删除场景预设「${name}」？`;
+    case 'zh-TW':
+      return `確定要刪除場景預設「${name}」？`;
+    case 'ja-JP':
+      return `シーンプリセット「${name}」を削除しますか？`;
+    case 'ko-KR':
+      return `장면 프리셋「${name}」을(를) 삭제하시겠습니까?`;
+    case 'de-DE':
+      return `Szenenprofil „${name}“ wirklich löschen?`;
+    case 'fr-FR':
+      return `Supprimer le profil de scène « ${name} » ?`;
+    case 'es-ES':
+      return `¿Eliminar el perfil de escena «${name}»?`;
+    default:
+      return `Delete scene profile "${name}"?`;
+  }
+}
+
+export function formatSearchResultCount(lang: Lang, count: number): string {
+  switch (lang) {
+    case 'zh-CN':
+      return `共找到 ${count} 项匹配设置`;
+    case 'zh-TW':
+      return `共找到 ${count} 項相符設定`;
+    case 'ja-JP':
+      return `${count} 件の一致する設定が見つかりました`;
+    case 'ko-KR':
+      return `일치하는 설정 ${count}개 찾음`;
+    case 'de-DE':
+      return `${count} passende Einstellung${count > 1 ? 'en' : ''} gefunden`;
+    case 'fr-FR':
+      return `${count} paramètre${count > 1 ? 's' : ''} trouvé${count > 1 ? 's' : ''}`;
+    case 'es-ES':
+      return `${count} ajuste${count > 1 ? 's' : ''} encontrado${count > 1 ? 's' : ''}`;
+    default:
+      return `${count} matching setting${count > 1 ? 's' : ''}`;
+  }
 }

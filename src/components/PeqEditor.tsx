@@ -1,13 +1,21 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpDown,
+  AudioWaveform,
+  Check,
   Copy,
+  CopyPlus,
   Download,
   ImageDown,
   Info,
+  Play,
+  Redo2,
   RotateCcw,
   Save,
   Sliders,
+  Square,
+  Undo2,
   Upload,
   Wrench,
 } from 'lucide-react';
@@ -21,12 +29,17 @@ import {
   recommendedPreampDb,
   SAMPLE_FREQS,
 } from '../lib/biquad';
+import { TestToneEngine, type TestToneMode } from '../lib/testTone';
+import { useStatusBadge } from '../lib/useTransientSaved';
 import type { CurveOverlayData, DriverCapabilities, FilterType, PeqBand } from '../types';
 import { RangeSlider } from './RangeSlider';
 
 interface PeqEditorProps {
   lang: Lang;
+  endpointId: string;
   caps: DriverCapabilities;
+  peqSlot: number;
+  switchingSlot?: boolean;
   enabled: boolean;
   globalGainDb: number;
   bands: PeqBand[];
@@ -34,12 +47,17 @@ interface PeqEditorProps {
   liveRamPreview: boolean;
   dirty: boolean;
   saving: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
   overlay: CurveOverlayData | null;
   targetPresetId: string;
   viewMode: 'response' | 'deviation';
   abSlot: 'A' | 'B';
   loudnessMatch: boolean;
   loudnessCompDb: number;
+  onSelectPeqSlot?: (slot: number) => void;
+  onUndo: () => void;
+  onRedo: () => void;
   onSelectTargetPreset: (presetId: string) => void;
   onChangeViewMode: (mode: 'response' | 'deviation') => void;
   onSelectAbSlot: (slot: 'A' | 'B') => void;
@@ -56,6 +74,7 @@ interface PeqEditorProps {
   onSaveFlash: () => void;
   onImportAutoEq: () => void;
   onExportAutoEq: () => void;
+  onNotify?: (msg: string) => void;
   enhancementsDisabled?: boolean;
   onOpenSoftEqSelector?: () => void;
 }
@@ -189,9 +208,12 @@ function buildPath(freqs: readonly number[], dbs: number[]): string {
     .join(' ');
 }
 
-export function PeqEditor({
+export const PeqEditor = memo(function PeqEditor({
   lang,
+  endpointId,
   caps,
+  peqSlot,
+  switchingSlot = false,
   enabled,
   globalGainDb,
   bands,
@@ -199,12 +221,17 @@ export function PeqEditor({
   liveRamPreview,
   dirty,
   saving,
+  canUndo,
+  canRedo,
   overlay,
   targetPresetId,
   viewMode,
   abSlot,
   loudnessMatch,
   loudnessCompDb,
+  onSelectPeqSlot,
+  onUndo,
+  onRedo,
   onSelectTargetPreset,
   onChangeViewMode,
   onSelectAbSlot,
@@ -221,6 +248,7 @@ export function PeqEditor({
   onSaveFlash,
   onImportAutoEq,
   onExportAutoEq,
+  onNotify,
   enhancementsDisabled = false,
   onOpenSoftEqSelector,
 }: PeqEditorProps) {
@@ -228,6 +256,73 @@ export function PeqEditor({
   const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
   const draggingRef = useRef<number | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+
+  // Built-in Web Audio acoustic test tone bar state
+  const [toneOpen, setToneOpen] = useState(false);
+  const [tonePlaying, setTonePlaying] = useState(false);
+  const [toneMode, setToneMode] = useState<TestToneMode>('sine');
+  const [toneFreq, setToneFreq] = useState<number>(6000);
+  const [toneLevelDb, setToneLevelDb] = useState<number>(-24);
+  const toneEngineRef = useRef<TestToneEngine | null>(null);
+
+  const stopTestTone = useCallback(() => {
+    toneEngineRef.current?.stop();
+    setTonePlaying(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      toneEngineRef.current?.dispose();
+      toneEngineRef.current = null;
+    };
+  }, []);
+
+  // Auto-stop test tone when switching active output device; animated unsaved / saving / saved badge
+  const statusBadge = useStatusBadge(endpointId, saving, dirty, {
+    saving: t(lang, 'hwSaving'),
+    dirty: liveRamPreview
+      ? caps.isSoftwareEq
+        ? t(lang, 'unsavedSoftEqLive')
+        : t(lang, 'unsavedRam')
+      : t(lang, 'unsavedPeq'),
+    saved: caps.isSoftwareEq ? t(lang, 'savedSoftEq') : t(lang, 'savedFlash'),
+  });
+
+  useEffect(() => {
+    stopTestTone();
+  }, [endpointId, stopTestTone]);
+
+  // Global Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z keyboard shortcuts for PEQ undo/redo
+  const undoCtxRef = useRef({ canUndo, canRedo, onUndo, onRedo, disabled: caps.hasPeqToggle && !enabled });
+  undoCtxRef.current = { canUndo, canRedo, onUndo, onRedo, disabled: caps.hasPeqToggle && !enabled };
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      const { canUndo: cu, canRedo: cr, onUndo: doUndo, onRedo: doRedo, disabled } = undoCtxRef.current;
+      if (disabled) return;
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        if (cu) {
+          e.preventDefault();
+          doUndo();
+        }
+      } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+        if (cr) {
+          e.preventDefault();
+          doRedo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const safeSelectedIdx = selectedIdx < bands.length ? selectedIdx : 0;
 
@@ -346,6 +441,109 @@ export function PeqEditor({
 
   const suggestedPreamp = recommendedPreampDb(maxPositiveDb);
 
+  const handleToggleTonePanel = () => {
+    setToneOpen((prev) => {
+      if (prev) stopTestTone();
+      return !prev;
+    });
+  };
+
+  const handleToggleTonePlay = async () => {
+    if (tonePlaying) {
+      stopTestTone();
+      return;
+    }
+    try {
+      if (!toneEngineRef.current) toneEngineRef.current = new TestToneEngine();
+      await toneEngineRef.current.start(toneMode, toneFreq, toneLevelDb);
+      setTonePlaying(true);
+    } catch (e) {
+      setTonePlaying(false);
+      onNotify?.(String(e));
+    }
+  };
+
+  const handleChangeToneMode = async (mode: TestToneMode) => {
+    setToneMode(mode);
+    if (tonePlaying && toneEngineRef.current) {
+      try {
+        await toneEngineRef.current.setMode(mode);
+      } catch (e) {
+        stopTestTone();
+        onNotify?.(String(e));
+      }
+    }
+  };
+
+  const handleChangeToneFreqNorm = (norm: number) => {
+    const hz = normXToFreq(norm);
+    setToneFreq(hz);
+    toneEngineRef.current?.setFrequency(hz);
+  };
+
+  const handleChangeToneLevel = (db: number) => {
+    setToneLevelDb(db);
+    toneEngineRef.current?.setLevelDb(db);
+  };
+
+  const handleCreateNotchAtTone = () => {
+    if (peqDisabled || bands.length === 0) return;
+    const freeIdx = bands.findIndex(
+      (b) => Math.abs(b.gain) < 0.01 && b.filterType === 'PK',
+    );
+    const targetIdx = freeIdx >= 0 ? freeIdx : safeSelectedIdx;
+    const notchGain = Math.max(caps.peqGainMin, -3);
+    const notchQ = Math.min(maxQ, 4.0);
+    const next = bands.map((b, i) =>
+      i === targetIdx
+        ? { ...b, enabled: true, filterType: 'PK' as const, freq: Math.round(toneFreq), gain: notchGain, q: notchQ }
+        : b,
+    );
+    setSelectedIdx(targetIdx);
+    onChangeBands(next);
+    onNotify?.(`${t(lang, 'toastNotchCreated')} (${Math.round(toneFreq)} Hz)`);
+  };
+
+  const handleSortBandsByFreq = () => {
+    if (peqDisabled || bands.length < 2) return;
+    const sorted = [...bands]
+      .sort((a, b) => a.freq - b.freq)
+      .map((b, i) => ({ ...b, index: i }));
+    setSelectedIdx(0);
+    onChangeBands(sorted);
+  };
+
+  const handleResetBand = (idx: number) => {
+    if (peqDisabled) return;
+    updateBand(idx, { enabled: true, filterType: 'PK', gain: 0, q: 1.0 });
+  };
+
+  const handleCopyBandToFree = (idx: number) => {
+    if (peqDisabled) return;
+    const src = bands[idx];
+    if (!src) return;
+    const freeIdx = bands.findIndex(
+      (b, i) => i !== idx && Math.abs(b.gain) < 0.01 && b.filterType === 'PK',
+    );
+    if (freeIdx < 0) {
+      onNotify?.(t(lang, 'toastNoFreeBand'));
+      return;
+    }
+    const next = bands.map((b, i) =>
+      i === freeIdx
+        ? { ...b, enabled: src.enabled, filterType: src.filterType, freq: src.freq, gain: src.gain, q: src.q }
+        : b,
+    );
+    setSelectedIdx(freeIdx);
+    onChangeBands(next);
+    onNotify?.(`${t(lang, 'toastBandCopied')} (#${freeIdx + 1})`);
+  };
+
+  const hasMultiSlots = Boolean(caps.peqSlots && caps.peqSlots.length > 1 && onSelectPeqSlot);
+  const toneCursorX = toneOpen && toneMode === 'sine' ? freqToX(toneFreq) : null;
+  const formattedToneFreq =
+    toneFreq >= 1000 ? `${(toneFreq / 1000).toFixed(2)} kHz` : `${Math.round(toneFreq)} Hz`;
+
   return (
     <section className="card">
       <div className="peq-toolbar">
@@ -366,29 +564,72 @@ export function PeqEditor({
               <span>{t(lang, 'peqEnabled')}</span>
             </label>
           )}
-          <span className={`badge ${dirty ? 'badge-warn' : 'badge-ok'}`}>
-            {dirty && <span className="dirty-dot" />}
-            <span>
-              {dirty
-                ? liveRamPreview
-                  ? caps.isSoftwareEq
-                    ? t(lang, 'unsavedSoftEqLive')
-                    : t(lang, 'unsavedRam')
-                  : t(lang, 'unsavedPeq')
-                : caps.isSoftwareEq
-                  ? t(lang, 'savedSoftEq')
-                  : t(lang, 'savedFlash')}
+          {hasMultiSlots && (
+            <select
+              className="af-select af-select-compact mono"
+              aria-label={t(lang, 'peqSlotLabel')}
+              title={t(lang, 'peqSlotLabel')}
+              disabled={switchingSlot || saving}
+              value={
+                caps.peqSlots!.some((s) => s.value === peqSlot)
+                  ? peqSlot
+                  : caps.peqSlots![0].value
+              }
+              onChange={(e) => onSelectPeqSlot!(Number(e.target.value))}
+            >
+              {caps.peqSlots!.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          )}
+          {statusBadge && (
+            <span
+              className={`badge badge-transient ${statusBadge.variant === 'warn' ? 'badge-warn' : 'badge-ok'}${statusBadge.leaving ? ' is-leaving' : ''}`}
+            >
+              <span
+                key={statusBadge.swapSeq}
+                className={`badge-content${statusBadge.swapSeq > 0 ? ' is-swapped' : ''}`}
+              >
+                {statusBadge.variant === 'warn' ? (
+                  <span className="dirty-dot" />
+                ) : (
+                  <Check size={12} aria-hidden="true" />
+                )}
+                <span>{statusBadge.label}</span>
+              </span>
             </span>
-          </span>
+          )}
         </div>
 
         <div className="peq-toolbar-group">
+          <button
+            type="button"
+            className="btn btn-sm btn-icon-sm"
+            title={`${t(lang, 'undoBtn')} (Ctrl+Z)`}
+            aria-label={t(lang, 'undoBtn')}
+            disabled={peqDisabled || !canUndo || saving}
+            onClick={onUndo}
+          >
+            <Undo2 size={14} />
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-icon-sm"
+            title={`${t(lang, 'redoBtn')} (Ctrl+Y)`}
+            aria-label={t(lang, 'redoBtn')}
+            disabled={peqDisabled || !canRedo || saving}
+            onClick={onRedo}
+          >
+            <Redo2 size={14} />
+          </button>
           <button type="button" className="btn btn-sm" disabled={peqDisabled || saving} onClick={onImportAutoEq}>
-            <Upload size={14} />
+            <Download size={14} />
             <span>{t(lang, 'importAutoEq')}</span>
           </button>
           <button type="button" className="btn btn-sm" onClick={onExportAutoEq}>
-            <Download size={14} />
+            <Upload size={14} />
             <span>{t(lang, 'exportAutoEq')}</span>
           </button>
           <button type="button" className="btn btn-sm" onClick={onExportSharePng}>
@@ -463,7 +704,7 @@ export function PeqEditor({
             className={`peq-preamp-manual ${autoPreamp ? 'is-locked' : ''}`}
             title={autoPreamp ? t(lang, 'preampLockedHint') : undefined}
           >
-            <label htmlFor="af-preamp-slider" style={{ fontSize: 13.5, fontWeight: 500, lineHeight: 1 }}>
+            <label htmlFor="af-preamp-slider" style={{ fontSize: 'var(--type-control)', fontWeight: 500, lineHeight: 1 }}>
               {t(lang, 'preamp')}
             </label>
             <div className="peq-preamp-slider">
@@ -478,7 +719,7 @@ export function PeqEditor({
                 onChange={onChangeGlobalGain}
               />
             </div>
-            <span className="mono" style={{ fontSize: 13.5, minWidth: 62, lineHeight: 1 }}>
+            <span className="mono" style={{ fontSize: 'var(--type-control)', minWidth: 62, lineHeight: 1 }}>
               {globalGainDb > 0 ? `+${globalGainDb.toFixed(1)}` : globalGainDb.toFixed(1)} dB
             </span>
           </div>
@@ -496,7 +737,7 @@ export function PeqEditor({
             className="mono"
             style={{
               marginLeft: 'auto',
-              fontSize: 12.5,
+              fontSize: 'var(--type-caption)',
               lineHeight: 1,
               color: maxPositiveDb + globalGainDb > 0.1 ? 'var(--warn)' : 'var(--text-secondary)',
             }}
@@ -559,6 +800,16 @@ export function PeqEditor({
         </div>
 
         <div className="peq-tools-group">
+          <button
+            type="button"
+            className={`btn btn-sm ${toneOpen ? 'btn-primary' : 'btn-ghost-subtle'}`}
+            aria-expanded={toneOpen}
+            onClick={handleToggleTonePanel}
+          >
+            <AudioWaveform size={13} />
+            <span>{t(lang, 'testToneBtn')}</span>
+          </button>
+
           <select
             className="af-select af-select-compact"
             aria-label={t(lang, 'autoFitTargetLabel')}
@@ -608,6 +859,87 @@ export function PeqEditor({
           )}
         </div>
       </div>
+
+      {/* Collapsible Acoustic Test Tone bar */}
+      {toneOpen && (
+        <div className="peq-tone-bar">
+          <div className="peq-tone-row">
+            <button
+              type="button"
+              className={`btn btn-sm ${tonePlaying ? 'btn-danger-soft' : 'btn-primary'}`}
+              onClick={handleToggleTonePlay}
+            >
+              {tonePlaying ? <Square size={12} /> : <Play size={12} />}
+              <span>{tonePlaying ? t(lang, 'testToneStop') : t(lang, 'testTonePlay')}</span>
+            </button>
+
+            <div className="peq-mini-seg" role="group" aria-label={t(lang, 'testToneBtn')}>
+              {(
+                [
+                  ['sine', 'testToneModeSine'],
+                  ['pink', 'testToneModePink'],
+                  ['left', 'testToneModeLeft'],
+                  ['right', 'testToneModeRight'],
+                  ['phase', 'testToneModePhase'],
+                ] as const
+              ).map(([m, key]) => (
+                <button
+                  key={m}
+                  type="button"
+                  className={toneMode === m ? 'active' : ''}
+                  aria-pressed={toneMode === m}
+                  onClick={() => handleChangeToneMode(m)}
+                >
+                  {t(lang, key)}
+                </button>
+              ))}
+            </div>
+
+            <div className="peq-tone-level">
+              <span className="peq-tools-label">{t(lang, 'testToneVolume')}</span>
+              <div style={{ width: 96 }}>
+                <RangeSlider
+                  id="af-tone-level"
+                  min={-48}
+                  max={-6}
+                  step={1}
+                  value={toneLevelDb}
+                  valueText={`${toneLevelDb} dBFS`}
+                  onChange={handleChangeToneLevel}
+                />
+              </div>
+              <span className="mono peq-tone-readout">{toneLevelDb} dB</span>
+            </div>
+          </div>
+
+          {toneMode === 'sine' && (
+            <div className="peq-tone-row peq-tone-sweep-row">
+              <span className="mono peq-tone-freq-badge">{formattedToneFreq}</span>
+              <div className="peq-tone-freq-slider">
+                <RangeSlider
+                  id="af-tone-freq"
+                  min={0}
+                  max={1}
+                  step={0.002}
+                  value={freqToNormX(toneFreq)}
+                  valueText={formattedToneFreq}
+                  onChange={handleChangeToneFreqNorm}
+                />
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={peqDisabled}
+                onClick={handleCreateNotchAtTone}
+              >
+                <span>{t(lang, 'testToneNotchBtn')}</span>
+              </button>
+            </div>
+          )}
+
+          <div className="peq-tone-hint">{t(lang, 'testToneSafetyHint')}</div>
+        </div>
+      )}
 
       <div className="peq-svg-wrap">
         {draggingBand && (
@@ -761,18 +1093,91 @@ export function PeqEditor({
             </>
           )}
 
+          {/* Live Sine Sweep frequency cursor */}
+          {toneCursorX !== null && (
+            <g pointerEvents="none">
+              <line
+                x1={toneCursorX}
+                y1={PAD_T}
+                x2={toneCursorX}
+                y2={SVG_H - PAD_B}
+                stroke={tonePlaying ? 'var(--warn)' : 'var(--text-muted)'}
+                strokeWidth={tonePlaying ? 1.8 : 1.2}
+                strokeDasharray="4 3"
+              />
+              <rect
+                x={Math.min(Math.max(toneCursorX - 34, PAD_L + 2), SVG_W - PAD_R - 70)}
+                y={PAD_T + 2}
+                width={68}
+                height={18}
+                rx={4}
+                fill={tonePlaying ? 'var(--warn)' : 'var(--bg-elevated)'}
+                opacity={0.92}
+              />
+              <text
+                x={Math.min(Math.max(toneCursorX, PAD_L + 36), SVG_W - PAD_R - 36)}
+                y={PAD_T + 11.5}
+                dominantBaseline="central"
+                textAnchor="middle"
+                fontSize="10.5"
+                fontWeight={600}
+                className="mono"
+                fill={tonePlaying ? '#111' : 'var(--text-primary)'}
+              >
+                {toneFreq >= 1000 ? `${(toneFreq / 1000).toFixed(1)}k` : `${Math.round(toneFreq)}`}
+              </text>
+            </g>
+          )}
+
           {/* Interactive band control nodes */}
           {!showDeviation && bands.map((b, idx) => {
             const cx = freqToX(b.freq);
             const cy = dbToY(b.filterType === 'LP' || b.filterType === 'HP' ? 0 : b.gain);
             const isSel = idx === safeSelectedIdx;
+            const hasGain = b.filterType !== 'LP' && b.filterType !== 'HP';
             return (
               <g
                 key={b.index}
                 data-band-idx={idx}
-                style={{ cursor: peqDisabled ? 'default' : draggingIdx === idx ? 'grabbing' : 'grab' }}
+                role="slider"
+                tabIndex={peqDisabled ? -1 : 0}
+                aria-label={`${t(lang, 'band')} ${idx + 1}: ${Math.round(b.freq)} Hz, ${b.gain.toFixed(1)} dB`}
+                aria-valuemin={caps.peqGainMin}
+                aria-valuemax={caps.peqGainMax}
+                aria-valuenow={b.gain}
+                style={{ cursor: peqDisabled ? 'default' : draggingIdx === idx ? 'grabbing' : 'grab', outline: 'none' }}
+                onFocus={() => setSelectedIdx(idx)}
+                onKeyDown={(e) => {
+                  if (peqDisabled) return;
+                  const fine = e.shiftKey;
+                  if (e.key === 'ArrowUp' && hasGain) {
+                    e.preventDefault();
+                    const step = fine ? 0.1 : 0.5;
+                    const nextGain = Math.min(caps.peqGainMax, Math.round((b.gain + step) * 10) / 10);
+                    updateBand(idx, { gain: nextGain });
+                  } else if (e.key === 'ArrowDown' && hasGain) {
+                    e.preventDefault();
+                    const step = fine ? 0.1 : 0.5;
+                    const nextGain = Math.max(caps.peqGainMin, Math.round((b.gain - step) * 10) / 10);
+                    updateBand(idx, { gain: nextGain });
+                  } else if (e.key === 'ArrowRight') {
+                    e.preventDefault();
+                    const factor = fine ? 1.01 : 1.05;
+                    const nextFreq = Math.min(20000, Math.max(b.freq + 1, Math.round(b.freq * factor)));
+                    updateBand(idx, { freq: nextFreq });
+                  } else if (e.key === 'ArrowLeft') {
+                    e.preventDefault();
+                    const factor = fine ? 0.99 : 0.95;
+                    const nextFreq = Math.max(20, Math.min(b.freq - 1, Math.round(b.freq * factor)));
+                    updateBand(idx, { freq: nextFreq });
+                  } else if (e.key === '0' || e.key === 'Delete' || e.key === 'Backspace') {
+                    e.preventDefault();
+                    updateBand(idx, { gain: 0 });
+                  }
+                }}
                 onPointerDown={(e) => {
                   if (peqDisabled) return;
+                  e.preventDefault();
                   e.currentTarget.setPointerCapture(e.pointerId);
                   setSelectedIdx(idx);
                   draggingRef.current = idx;
@@ -852,9 +1257,20 @@ export function PeqEditor({
             <th className="col-center" style={{ width: 64 }}>{t(lang, 'band')}</th>
             <th className="col-center" style={{ width: 64 }}>{t(lang, 'enable')}</th>
             <th style={{ width: 112 }}>{t(lang, 'type')}</th>
-            <th className="col-right">{t(lang, 'freq')}</th>
+            <th className="col-right">
+              <button
+                type="button"
+                className="peq-sort-th-btn"
+                title={t(lang, 'sortBandsBtn')}
+                onClick={handleSortBandsByFreq}
+              >
+                <span>{t(lang, 'freq')}</span>
+                <ArrowUpDown size={11} aria-hidden="true" />
+              </button>
+            </th>
             <th className="col-right">{t(lang, 'gain')}</th>
             <th className="col-right">{t(lang, 'qFactor')}</th>
+            <th className="col-center" style={{ width: 72 }} aria-label="Actions" />
           </tr>
         </thead>
         <tbody>
@@ -937,6 +1353,36 @@ export function PeqEditor({
                   onCommit={(q) => updateBand(idx, { q })}
                 />
               </td>
+              <td className="col-center">
+                <div className="peq-band-row-actions">
+                  <button
+                    type="button"
+                    className="btn-band-act"
+                    title={t(lang, 'resetBandTitle')}
+                    aria-label={t(lang, 'resetBandTitle')}
+                    disabled={peqDisabled || (Math.abs(b.gain) < 0.01 && b.filterType === 'PK' && Math.abs(b.q - 1) < 0.01 && b.enabled)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleResetBand(idx);
+                    }}
+                  >
+                    <RotateCcw size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-band-act"
+                    title={t(lang, 'copyBandTitle')}
+                    aria-label={t(lang, 'copyBandTitle')}
+                    disabled={peqDisabled}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleCopyBandToFree(idx);
+                    }}
+                  >
+                    <CopyPlus size={12} />
+                  </button>
+                </div>
+              </td>
             </tr>
           ))}
         </tbody>
@@ -944,4 +1390,4 @@ export function PeqEditor({
       </div>
     </section>
   );
-}
+});

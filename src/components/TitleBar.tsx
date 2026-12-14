@@ -1,16 +1,29 @@
 import { useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Copy, Minus, Pin, Square, X } from 'lucide-react';
+import { Copy, Minus, Moon, Pin, Square, Sun, X } from 'lucide-react';
 import { t, type Lang } from '../i18n';
+import type { AppSettings } from '../types';
 
 interface TitleBarProps {
   lang: Lang;
+  theme: AppSettings['theme'];
+  onToggleTheme: (next: 'light' | 'dark', origin?: { x: number; y: number }) => void;
 }
 
-export function TitleBar({ lang }: TitleBarProps) {
+export function TitleBar({ lang, theme, onToggleTheme }: TitleBarProps) {
   const [maximized, setMaximized] = useState(false);
   const [pinned, setPinned] = useState(false);
+  const [osDark, setOsDark] = useState(() =>
+    typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches,
+  );
   const resizeRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setOsDark(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   useEffect(() => {
     const win = getCurrentWindow();
@@ -51,6 +64,8 @@ export function TitleBar({ lang }: TitleBarProps) {
     getCurrentWindow().close().catch(() => {});
   };
 
+  const isDark = theme === 'dark' || (theme === 'system' && osDark);
+  const themeLabel = isDark ? t(lang, 'switchToLight') : t(lang, 'switchToDark');
   const pinLabel = pinned ? t(lang, 'unpinWindow') : t(lang, 'pinWindow');
   const maxLabel = maximized ? t(lang, 'restore') : t(lang, 'maximize');
 
@@ -63,6 +78,21 @@ export function TitleBar({ lang }: TitleBarProps) {
       />
 
       <div className="titlebar-controls">
+        <button
+          type="button"
+          className="titlebar-btn"
+          title={themeLabel}
+          aria-label={themeLabel}
+          onClick={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            onToggleTheme(isDark ? 'light' : 'dark', {
+              x: rect.left + rect.width / 2,
+              y: rect.top + rect.height / 2,
+            });
+          }}
+        >
+          {isDark ? <Sun size={14} strokeWidth={1.85} /> : <Moon size={14} strokeWidth={1.85} />}
+        </button>
         <button
           type="button"
           className={`titlebar-btn ${pinned ? 'is-pinned' : ''}`}

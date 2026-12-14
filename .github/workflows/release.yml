@@ -1,0 +1,108 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build and release (e.g. v0.5.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build NSIS Installer & Publish Release
+    runs-on: windows-latest
+    steps:
+      - name: Resolve release tag
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $isPre = $tag.Contains("-")
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "prerelease=$isPre" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify Clippy & Tests
+        shell: pwsh
+        run: |
+          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Tauri NSIS installer
+        run: pnpm tauri build
+
+      - name: Generate SHA256SUMS.txt
+        id: bundle
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path "src-tauri\target\release\bundle\nsis\*-setup.exe" | Select-Object -First 1
+          if (-not $exe) { throw "NSIS installer not found" }
+          $hash = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sumsPath = Join-Path $exe.DirectoryName "SHA256SUMS.txt"
+          [System.IO.File]::WriteAllText($sumsPath, "$hash  $($exe.Name)`n", (New-Object System.Text.UTF8Encoding($false)))
+          "exe=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "sums=$sumsPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Prepared $($exe.Name) ($hash)"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $exe = "${{ steps.bundle.outputs.exe }}"
+          $sums = "${{ steps.bundle.outputs.sums }}"
+          $exists = $true
+          try {
+            gh release view $tag *> $null
+            if ($LASTEXITCODE -ne 0) { $exists = $false }
+          } catch {
+            $exists = $false
+          }
+
+          if ($exists) {
+            gh release upload $tag $exe $sums --clobber
+          } else {
+            $args = @("release", "create", $tag, $exe, $sums, "--title", "AudioFlow $tag", "--generate-notes")
+            if ("${{ steps.meta.outputs.prerelease }}" -eq "True") {
+              $args += "--prerelease"
+            } else {
+              $args += "--latest"
+            }
+            & gh @args
+          }

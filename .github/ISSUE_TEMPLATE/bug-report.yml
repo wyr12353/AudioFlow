@@ -1,0 +1,33 @@
+name: 问题反馈 / Bug Report
+description: 报告程序崩溃、界面异常、识别问题或功能 Bug / Report a crash, UI glitch, or functional bug
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: AudioFlow 版本与 Windows 版本
+      placeholder: 例如：AudioFlow v0.5.0 / Windows 11 24H2
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤 / Steps to Reproduce
+      placeholder: |
+        1. 打开 AudioFlow
+        2. 插入 / 切换设备 ...
+        3. 点击 ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期行为 vs 实际结果 / Expected vs Actual
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 诊断报告（可选） / Diagnostic Report (Optional)
+      description: 如有涉及硬件设备，请在 设置 → 诊断与驱动 中点击「复制诊断报告」粘贴到此处

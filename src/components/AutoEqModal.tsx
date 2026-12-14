@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import {
   Check,
@@ -13,6 +12,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { t, type Lang } from '../i18n';
+import { ipc } from '../lib/ipc';
 import type {
   AutoEqIndexEntry,
   AutoEqSyncResult,
@@ -20,6 +20,7 @@ import type {
   EqFitResult,
 } from '../types';
 import { Modal } from './Modal';
+import { ScrollArea } from './ScrollArea';
 
 interface AutoEqModalProps {
   lang: Lang;
@@ -66,6 +67,12 @@ export function AutoEqModal({
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [applyingPath, setApplyingPath] = useState<string | null>(null);
+  const [importingText, setImportingText] = useState(false);
+  const lastModeRef = useRef<'import' | 'export'>('import');
+  if (mode !== null) {
+    lastModeRef.current = mode;
+  }
+  const displayMode = mode ?? lastModeRef.current;
 
   // Auto-Fit FR state
   const [measuredCsv, setMeasuredCsv] = useState('');
@@ -79,6 +86,58 @@ export function AutoEqModal({
   const [fitResult, setFitResult] = useState<EqFitResult | null>(null);
   const fitSeqRef = useRef(0);
   const skipNextSearchRef = useRef(false);
+  const tablistRef = useRef<HTMLDivElement | null>(null);
+  const [indicator, setIndicator] = useState<{ left: number; width: number; ready: boolean; animated: boolean }>({
+    left: 0,
+    width: 0,
+    ready: false,
+    animated: false,
+  });
+  const indicatorReadyRef = useRef(false);
+
+  const measureTabIndicator = useCallback((animate: boolean) => {
+    const list = tablistRef.current;
+    if (!list) return;
+    const activeEl = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    if (!activeEl) return;
+    const width = Math.max(0, activeEl.offsetWidth - 16);
+    if (width === 0) return;
+    const left = activeEl.offsetLeft + 8;
+    const shouldAnimate = animate && indicatorReadyRef.current;
+    indicatorReadyRef.current = true;
+    setIndicator((prev) =>
+      prev.left === left && prev.width === width && prev.ready
+        ? prev
+        : { left, width, ready: true, animated: shouldAnimate },
+    );
+  }, []);
+
+  useEffect(() => {
+    if (mode !== 'import') {
+      indicatorReadyRef.current = false;
+      setIndicator((prev) => (prev.ready ? { ...prev, ready: false, animated: false } : prev));
+    }
+  }, [mode]);
+
+  useLayoutEffect(() => {
+    if (mode !== 'import') return;
+    measureTabIndicator(true);
+    const raf = indicatorReadyRef.current
+      ? 0
+      : requestAnimationFrame(() => measureTabIndicator(false));
+    const list = tablistRef.current;
+    if (!list || typeof ResizeObserver === 'undefined') {
+      return () => {
+        if (raf) cancelAnimationFrame(raf);
+      };
+    }
+    const ro = new ResizeObserver(() => measureTabIndicator(false));
+    ro.observe(list);
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [mode, activeTab, lang, measureTabIndicator]);
 
   // Invalidate stale Auto-Fit result whenever target device capabilities change
   useEffect(() => {
@@ -90,10 +149,7 @@ export function AutoEqModal({
   const runSearch = useCallback(async (q: string) => {
     const seq = ++searchSeqRef.current;
     try {
-      const items = await invoke<AutoEqIndexEntry[]>('search_autoeq_index', {
-        query: q,
-        limit: 50,
-      });
+      const items = await ipc.searchAutoEqIndex(q, 50);
       if (seq === searchSeqRef.current) setResults(items);
     } catch {
       if (seq === searchSeqRef.current) setResults([]);
@@ -105,7 +161,7 @@ export function AutoEqModal({
       setSyncing(true);
       setSyncError(null);
       try {
-        const res = await invoke<AutoEqSyncResult>('sync_autoeq_index', { force });
+        const res = await ipc.syncAutoEqIndex(force);
         setSyncInfo(res);
         await runSearch(queryRef.current);
         if (force) {
@@ -121,7 +177,11 @@ export function AutoEqModal({
   );
 
   useEffect(() => {
-    if (!mode) return;
+    if (!mode) {
+      setApplyingPath(null);
+      setImportingText(false);
+      return;
+    }
     setText(mode === 'export' ? initialText : '');
     setCopied(false);
     if (mode === 'import') {
@@ -173,7 +233,7 @@ export function AutoEqModal({
         filters: [{ name: 'Frequency Response (CSV / TXT)', extensions: ['csv', 'txt'] }],
       });
       if (!selected || Array.isArray(selected)) return;
-      const content = await invoke<string>('read_text_file', { filePath: selected });
+      const content = await ipc.readTextFile(selected);
       const baseName = selected.split(/[\\/]/).pop()?.replace(/\.(csv|txt)$/i, '') ?? '';
       if (kind === 'measured') {
         setMeasuredCsv(content);
@@ -197,8 +257,7 @@ export function AutoEqModal({
     try {
       const allowShelves =
         caps.filterTypes.includes('LSQ') || caps.filterTypes.includes('HSQ');
-      const res = await invoke<EqFitResult>('fit_peq_from_fr', {
-        req: {
+      const res = await ipc.fitPeqFromFr({
           measuredCsv,
           measuredLabel: measuredLabel.trim() || null,
           targetPreset,
@@ -211,7 +270,6 @@ export function AutoEqModal({
           allowShelves,
           fitMinHz: 20,
           fitMaxHz,
-        },
       });
       if (seq === fitSeqRef.current) setFitResult(res);
     } catch (e) {
@@ -232,15 +290,16 @@ export function AutoEqModal({
     <Modal
       lang={lang}
       open={mode !== null}
-      title={mode === 'export' ? t(lang, 'exportAutoEqTitle') : t(lang, 'importAutoEqTitle')}
-      icon={mode === 'export' ? <Download size={16} /> : <Upload size={16} />}
+      title={displayMode === 'export' ? t(lang, 'exportAutoEqTitle') : t(lang, 'importAutoEqTitle')}
+      icon={displayMode === 'export' ? <Upload size={16} /> : <Download size={16} />}
       size="wide"
       onClose={onClose}
     >
-      {mode === 'import' ? (
+      {displayMode === 'import' ? (
         <>
           {/* Accessible tablist following modern-web-guidance `tabs` pattern */}
           <div
+            ref={tablistRef}
             className="af-tablist"
             role="tablist"
             aria-label={t(lang, 'importAutoEqTitle')}
@@ -282,11 +341,21 @@ export function AutoEqModal({
               <Sparkles size={14} aria-hidden="true" />
               <span>{t(lang, 'autoEqTabFit')}</span>
             </button>
+            {indicator.ready && (
+              <span
+                className={`af-tab-indicator${indicator.animated ? ' is-animated' : ''}`}
+                style={{
+                  transform: `translateX(${indicator.left}px)`,
+                  width: `${indicator.width}px`,
+                }}
+                aria-hidden="true"
+              />
+            )}
           </div>
 
           {/* Tab Panel 1: Online AutoEQ Library */}
           <div role="tabpanel" aria-labelledby={tabIdOnline} hidden={activeTab !== 'online'}>
-            <div className="dialog-body autoeq-online-body">
+            <div className="dialog-body autoeq-tabpanel-body autoeq-online-body">
               <div className="autoeq-search-row">
                 <div className="autoeq-search-wrap">
                   <Search size={14} className="autoeq-search-icon" aria-hidden="true" />
@@ -318,7 +387,7 @@ export function AutoEqModal({
                 {syncError && <span className="autoeq-err-text">{syncError}</span>}
               </div>
 
-              <div className="autoeq-results-list">
+              <ScrollArea className="autoeq-results-list">
                 {results.length === 0 ? (
                   <div className="autoeq-empty">
                     {syncing ? t(lang, 'autoEqSyncing') : t(lang, 'autoEqNoMatches')}
@@ -355,7 +424,7 @@ export function AutoEqModal({
                     );
                   })
                 )}
-              </div>
+              </ScrollArea>
             </div>
 
             <div className="dialog-footer">
@@ -367,7 +436,7 @@ export function AutoEqModal({
 
           {/* Tab Panel 2: Paste / Local File */}
           <div role="tabpanel" aria-labelledby={tabIdPaste} hidden={activeTab !== 'paste'}>
-            <div className="dialog-body">
+            <div className="dialog-body autoeq-tabpanel-body autoeq-paste-body">
               <div className="setting-desc" style={{ marginTop: 0 }}>
                 {t(lang, 'importAutoEqHint')}
               </div>
@@ -403,13 +472,19 @@ export function AutoEqModal({
                 <button
                   type="button"
                   className="btn btn-primary"
-                  disabled={!text.trim()}
+                  disabled={!text.trim() || importingText}
                   onClick={async () => {
-                    const ok = await onImportText(text);
-                    if (ok) onClose();
+                    if (importingText) return;
+                    setImportingText(true);
+                    try {
+                      const ok = await onImportText(text);
+                      if (ok) onClose();
+                    } finally {
+                      setImportingText(false);
+                    }
                   }}
                 >
-                  <Upload size={14} />
+                  <Download size={14} />
                   <span>{t(lang, 'applyImport')}</span>
                 </button>
               </div>
@@ -418,7 +493,10 @@ export function AutoEqModal({
 
           {/* Tab Panel 3: Auto-Fit from Measured FR CSV/TXT */}
           <div role="tabpanel" aria-labelledby={tabIdFit} hidden={activeTab !== 'fit'}>
-            <div className="dialog-body autofit-body">
+            <ScrollArea
+              className="autoeq-tabpanel-body autoeq-fit-scroll"
+              viewportClassName="autofit-body"
+            >
               <div className="autofit-row-head">
                 <span className="setting-title">{t(lang, 'autoFitMeasuredLabel')}</span>
                 <button
@@ -522,7 +600,7 @@ export function AutoEqModal({
                   </div>
                 </div>
               )}
-            </div>
+            </ScrollArea>
 
             <div className="dialog-footer dialog-footer-split">
               <button
@@ -593,7 +671,7 @@ export function AutoEqModal({
                   onExportToFile();
                 }}
               >
-                <Download size={14} />
+                <Upload size={14} />
                 <span>{t(lang, 'saveTxtFile')}</span>
               </button>
             </div>

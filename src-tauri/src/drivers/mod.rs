@@ -82,6 +82,9 @@ pub trait DacDriver: Send + Sync {
     ) -> Result<(), String>;
     fn commit_peq_flash(&self, path: &str, slot: u8, enabled: bool) -> Result<(), String>;
     fn set_peq_enabled(&self, path: &str, slot: u8, enabled: bool) -> Result<(), String>;
+    fn select_peq_slot(&self, _path: &str, _slot: u8) -> Result<(), String> {
+        Err("PEQ slot selection is not supported by this device".to_string())
+    }
 
     // Optional hardware register controls (override when supported by the device protocol)
     fn set_gain_mode(&self, _path: &str, _mode: GainMode) -> Result<(), String> {
@@ -479,7 +482,7 @@ pub mod win_hid {
                     continue;
                 }
 
-                let mut detail_buf = vec![0u8; req_size as usize];
+                let mut detail_buf = vec![0u32; (req_size as usize).div_ceil(4)];
                 let detail_ptr = detail_buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
                 (*detail_ptr).cbSize = detail_min as u32;
 

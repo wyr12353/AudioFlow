@@ -8,7 +8,7 @@ interface ModalProps {
   title: string;
   icon: ReactNode;
   dangerIcon?: boolean;
-  size?: 'sm' | 'md' | 'wide';
+  size?: 'sm' | 'md' | 'wide' | 'xl';
   onClose: () => void;
   children: ReactNode;
 }
@@ -37,7 +37,13 @@ export function Modal({
   }, [open]);
 
   const sizeClass =
-    size === 'wide' ? 'af-dialog af-dialog-wide' : size === 'sm' ? 'af-dialog af-dialog-sm' : 'af-dialog';
+    size === 'xl'
+      ? 'af-dialog af-dialog-xl'
+      : size === 'wide'
+        ? 'af-dialog af-dialog-wide'
+        : size === 'sm'
+          ? 'af-dialog af-dialog-sm'
+          : 'af-dialog';
 
   return (
     <dialog

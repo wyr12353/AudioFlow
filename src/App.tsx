@@ -1,68 +1,86 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
 import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
 import {
+  ArrowLeft,
   Bookmark,
   BookmarkPlus,
   Check,
   ChevronDown,
   Cpu,
-  ExternalLink,
   Info,
   Pencil,
-  RefreshCw,
   Sliders,
   Trash2,
   Zap,
 } from 'lucide-react';
-import { AudioFormatBar } from './components/AudioFormatBar';
-import { AutoEqModal } from './components/AutoEqModal';
 import { ConfirmModal } from './components/ConfirmModal';
-import { HardwarePanel } from './components/HardwarePanel';
-import { PeqEditor } from './components/PeqEditor';
+import { DeviceImmersiveDashboard } from './components/DeviceImmersiveDashboard';
 import { ProfileModal } from './components/ProfileModal';
 import { ScrollArea } from './components/ScrollArea';
-import { SettingsPage } from './components/SettingsPage';
 import { Sidebar } from './components/Sidebar';
-import { SoftEqSetupCard } from './components/SoftEqSetupCard';
+import { toast } from 'sonner';
 import { TitleBar } from './components/TitleBar';
-import { formatDeleteProfileMessage, t, type Lang } from './i18n';
+import { Toaster } from './components/Toaster';
+import { ensureLocaleLoaded, formatDeleteProfileMessage, t, type Lang } from './i18n';
+
+const SettingsPage = lazy(() =>
+  import('./components/SettingsPage').then((m) => ({ default: m.SettingsPage })),
+);
+const PeqEditor = lazy(() =>
+  import('./components/PeqEditor').then((m) => ({ default: m.PeqEditor })),
+);
+const DeviceBentoDashboard = lazy(() =>
+  import('./components/DeviceBentoDashboard').then((m) => ({ default: m.DeviceBentoDashboard })),
+);
+const AutoEqModal = lazy(() =>
+  import('./components/AutoEqModal').then((m) => ({ default: m.AutoEqModal })),
+);
+const ShareCardModal = lazy(() =>
+  import('./components/ShareCardModal').then((m) => ({ default: m.ShareCardModal })),
+);
 import {
   computeCombinedCurve,
-  computePerceptualLoudnessDb,
   recommendedPreampDb,
 } from './lib/biquad';
-import { renderShareCardPng } from './lib/sharePng';
 import {
   deviceMatchesProfile,
   formatProfileSummaryParts,
-  isHwControlsDirty,
   isPeqDirty,
-  mergeHwControls,
   needsTanchjimLibusb0Guide,
 } from './lib/hardware';
+import { formatUserError, ipc } from './lib/ipc';
+import { useHwControls } from './lib/useHwControls';
+import { usePeqDraft } from './lib/usePeqDraft';
 import type {
   AppSettings,
   AppUpdateProgress,
   AudioFormat,
   AutoEqImportResult,
   AutoEqIndexEntry,
-  ConfigBackup,
   CurveOverlayData,
+  DacFilter,
+  DacWorkMode,
+  DeviceImageResult,
   EqFitResult,
+  GainMode,
   HardwareState,
   PeqBand,
-  PeqSlotSnapshot,
   SceneProfile,
   SoftEqInstallProgress,
   UnifiedDevice,
   UpdateCheckResult,
 } from './types';
 
+/** Volume/mute notification echoed from Windows while a local drag commit is in flight. */
+type ExternalVolumeEvent = { endpointId: string; volume: number };
+
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
   language: 'zh-CN',
+  dashboardLayout: 'immersive',
+  chromeMaterial: 'none',
   showSystemAudioBadge: true,
   hideNonHardwareDevices: false,
   rememberWindowBounds: true,
@@ -101,6 +119,26 @@ function applyThemeToDocument(theme: AppSettings['theme']) {
   }
 }
 
+function applyChromeMaterialToDocument(material: AppSettings['chromeMaterial']) {
+  document.documentElement.dataset.chromeMaterial = material;
+  try {
+    if (material === 'none') {
+      localStorage.removeItem('audioflow-chrome-material');
+    } else {
+      localStorage.setItem('audioflow-chrome-material', material);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/** Stable callback wrapper: preserves function identity across re-renders (for React.memo) while always reading the latest closure. */
+function useStableCallback<T extends (...args: never[]) => unknown>(fn: T): T {
+  const ref = useRef(fn);
+  ref.current = fn;
+  return useCallback(((...args: Parameters<T>) => ref.current(...args)) as T, []);
+}
+
 /** Date.now() alone collides when two profiles are saved within the same millisecond. */
 function newProfileId(): string {
   const rand = Math.random().toString(36).slice(2, 8);
@@ -119,35 +157,35 @@ export function App() {
   const [draftHw, setDraftHw] = useState<HardwareState | null>(null);
   const [autoPreamp, setAutoPreamp] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [savingHw, setSavingHw] = useState(false);
-  const [savingFlash, setSavingFlash] = useState(false);
   const [softEqProgress, setSoftEqProgress] = useState<SoftEqInstallProgress | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<AppUpdateProgress | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const showToast = useCallback((msg: string) => {
+    toast(msg);
+  }, []);
 
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [editingProfile, setEditingProfile] = useState<SceneProfile | null>(null);
   const [presetsPopoverOpen, setPresetsPopoverOpen] = useState(false);
 
-  // Target curve overlay, deviation view, A/B loudness-matched compare, and share card label
+  // Target curve overlay, deviation view, and share card label
   const [curveOverlay, setCurveOverlay] = useState<CurveOverlayData | null>(null);
   const [targetPresetId, setTargetPresetId] = useState<string>('none');
   const [chartViewMode, setChartViewMode] = useState<'response' | 'deviation'>('response');
-  const [abSlot, setAbSlot] = useState<'A' | 'B'>('A');
-  const [abOtherSlot, setAbOtherSlot] = useState<PeqSlotSnapshot | null>(null);
-  const [loudnessMatch, setLoudnessMatch] = useState(false);
   const [shareCurveLabel, setShareCurveLabel] = useState<string | null>(null);
   const presetsPopoverRef = useRef<HTMLDivElement | null>(null);
-  const [view, setView] = useState<'devices' | 'settings'>('devices');
+  const [view, setView] = useState<'devices' | 'peq' | 'settings'>('devices');
+  const [deviceImages, setDeviceImages] = useState<Record<string, DeviceImageResult>>({});
   const [autoEqMode, setAutoEqMode] = useState<'import' | 'export' | null>(null);
   const [autoEqText, setAutoEqText] = useState('');
+  const [shareModalOpen, setShareModalOpen] = useState(false);
   const [pendingDeleteProfile, setPendingDeleteProfile] = useState<SceneProfile | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<
     | { type: 'reset' }
     | { type: 'import'; filePath: string }
     | { type: 'switchDevice'; endpointId: string }
+    | { type: 'writeOnlyCommit' }
     | null
   >(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
@@ -158,24 +196,55 @@ export function App() {
     }
   });
 
-  const ramTimerRef = useRef<number | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
+  const draftHwRef = useRef<HardwareState | null>(null);
+  const committedHwRef = useRef<HardwareState | null>(null);
   const volTimerRef = useRef<number | null>(null);
+  const volSettleTimerRef = useRef<number | null>(null);
   const pendingVolRef = useRef<number>(1);
+  const isDraggingVolRef = useRef(false);
+  const deferredExternalVolRef = useRef<ExternalVolumeEvent | null>(null);
   const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
+  const langRef = useRef<Lang>('zh-CN');
   const settingsSeqRef = useRef(0);
   const selectedIdRef = useRef<string | null>(null);
   const dirtyRef = useRef(false);
   const busyRef = useRef(false);
+  const savingHwRef = useRef(false);
   const checkingUpdateRef = useRef(false);
+  const fetchedImageKeysRef = useRef<Set<string>>(new Set());
   const lastFocusSyncRef = useRef(0);
   const syncSeqRef = useRef(0);
+  const themeTransitionSeqRef = useRef(0);
+  const lastDeleteProfileRef = useRef<SceneProfile | null>(null);
+  const lastConfirmRef = useRef<typeof pendingConfirm>(null);
+  const [, setLocaleVersion] = useState(0);
+  const [autoEqMounted, setAutoEqMounted] = useState(false);
+  const [shareMounted, setShareMounted] = useState(false);
+
+  if (pendingDeleteProfile !== null) lastDeleteProfileRef.current = pendingDeleteProfile;
+  if (pendingConfirm !== null) lastConfirmRef.current = pendingConfirm;
 
   const lang: Lang = settings.language;
+  langRef.current = lang;
 
   useEffect(() => {
     document.documentElement.lang = lang;
+    let active = true;
+    void ensureLocaleLoaded(lang).then((loaded) => {
+      if (active && loaded) setLocaleVersion((v) => v + 1);
+    });
+    return () => {
+      active = false;
+    };
   }, [lang]);
+
+  useEffect(() => {
+    if (autoEqMode !== null) setAutoEqMounted(true);
+  }, [autoEqMode]);
+
+  useEffect(() => {
+    if (shareModalOpen) setShareMounted(true);
+  }, [shareModalOpen]);
 
   const visibleDevices = useMemo(
     () =>
@@ -191,13 +260,130 @@ export function App() {
     [visibleDevices, selectedId],
   );
 
-  const hwDirty = useMemo(() => isHwControlsDirty(committedHw, draftHw), [committedHw, draftHw]);
   const peqDirty = useMemo(() => isPeqDirty(committedHw, draftHw), [committedHw, draftHw]);
 
+  const updateDeviceHardware = useCallback((endpointId: string, hw: HardwareState) => {
+    setDevices((prev) =>
+      prev.map((d) => (d.endpointId === endpointId ? { ...d, hardware: structuredClone(hw) } : d)),
+    );
+  }, []);
+
+  const showError = useCallback(
+    (err: unknown) => {
+      showToast(formatUserError(err, langRef.current));
+    },
+    [showToast],
+  );
+
+  const {
+    savingFlash,
+    switchingSlot,
+    peqUndoStack,
+    peqRedoStack,
+    abSlot,
+    abOtherSlot,
+    loudnessMatch,
+    loudnessCompDb,
+    clearRamTimer,
+    recordPeqHistory,
+    resetPeqHistory,
+    resetAbCompare,
+    triggerLiveRamPreview,
+    handleUndoPeq,
+    handleRedoPeq,
+    handleSelectPeqSlot,
+    applyBandMutation,
+    handleChangeGlobalGain,
+    handleToggleAutoPreamp,
+    handleSelectAbSlot,
+    handleCopyAbToOther,
+    handleFlatBSlot,
+    handleToggleLoudnessMatch,
+    handleTogglePeqEnabled,
+    handleFlatPeq,
+    handleRevertPeq,
+    handleSaveFlash,
+    confirmWriteOnlyAndSave,
+  } = usePeqDraft({
+    activeDevice,
+    draftHw,
+    committedHw,
+    peqDirty,
+    autoPreamp,
+    savingHwRef,
+    committedHwRef,
+    selectedIdRef,
+    settingsRef,
+    langRef,
+    setAutoPreamp,
+    setCommittedHw,
+    setDraftHw,
+    setActiveProfileId,
+    updateDeviceHardware,
+    onRequestWriteOnlyConfirm: () => setPendingConfirm({ type: 'writeOnlyCommit' }),
+    showToast,
+  });
+
+  const { savingHw, hasPendingHw, applyHwPatchAuto, flushImmediatelyIfScheduled } = useHwControls({
+    activeDevice,
+    selectedIdRef,
+    draftHwRef,
+    committedHwRef,
+    langRef,
+    setDevices,
+    setCommittedHw,
+    setDraftHw,
+    setActiveProfileId,
+    updateDeviceHardware,
+    clearRamTimer,
+    onFullStateReload: resetAbCompare,
+    showToast,
+  });
+
   selectedIdRef.current = activeDevice?.endpointId ?? null;
-  dirtyRef.current = hwDirty || peqDirty;
+  draftHwRef.current = draftHw;
+  committedHwRef.current = committedHw;
+  dirtyRef.current = peqDirty;
+  savingHwRef.current = savingHw;
   busyRef.current = busy || savingHw || savingFlash;
   settingsRef.current = settings;
+
+  // Auto-return to device overview if current device disappears or has no PEQ while inside PEQ console
+  useEffect(() => {
+    if (view === 'peq' && (!activeDevice || !activeDevice.capabilities || activeDevice.capabilities.peqBands <= 0 || !draftHw)) {
+      setView('devices');
+    }
+  }, [view, activeDevice, draftHw]);
+
+  // Lazily check local custom device photo whenever the active device changes (falls back to built-in SVG artwork)
+  const activeDeviceKey = activeDevice?.deviceKey ?? null;
+  const activeDeviceVid = activeDevice?.vid ?? null;
+  const activeDevicePid = activeDevice?.pid ?? null;
+  const activeDeviceName = activeDevice?.name ?? '';
+  useEffect(() => {
+    if (!activeDeviceKey || fetchedImageKeysRef.current.has(activeDeviceKey)) return;
+    let cancelled = false;
+    ipc
+      .getDeviceImage(activeDeviceVid, activeDevicePid, activeDeviceName)
+      .then((res) => {
+        if (!cancelled) {
+          fetchedImageKeysRef.current.add(activeDeviceKey);
+          setDeviceImages((prev) => ({ ...prev, [activeDeviceKey]: res }));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          fetchedImageKeysRef.current.add(activeDeviceKey);
+          setDeviceImages((prev) => ({
+            ...prev,
+            [activeDeviceKey]: { dataUrl: null, source: 'fallback' },
+          }));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDeviceKey, activeDeviceVid, activeDevicePid, activeDeviceName]);
 
   const deviceProfiles = useMemo(
     () => profiles.filter((p) => deviceMatchesProfile(p, activeDevice?.deviceKey)),
@@ -223,33 +409,32 @@ export function App() {
       setPresetsPopoverOpen(te.newState === 'open');
     };
     el.addEventListener('toggle', onToggle);
-    return () => el.removeEventListener('toggle', onToggle);
-  }, [activeDevice?.endpointId, view]);
-
-  const clearRamTimer = useCallback(() => {
-    if (ramTimerRef.current !== null) {
-      window.clearTimeout(ramTimerRef.current);
-      ramTimerRef.current = null;
-    }
-  }, []);
+    return () => {
+      el.removeEventListener('toggle', onToggle);
+      setPresetsPopoverOpen(false);
+    };
+  }, [activeDevice?.endpointId, view, settings.dashboardLayout]);
 
   useEffect(() => {
     return () => {
-      clearRamTimer();
-      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
       if (volTimerRef.current !== null) window.clearTimeout(volTimerRef.current);
+      if (volSettleTimerRef.current !== null) window.clearTimeout(volSettleTimerRef.current);
     };
-  }, [clearRamTimer]);
-
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
   }, []);
 
   const resetActiveHardware = useCallback(
     (dev: UnifiedDevice | null) => {
-      clearRamTimer();
+      resetPeqHistory();
+      if (volTimerRef.current !== null) {
+        window.clearTimeout(volTimerRef.current);
+        volTimerRef.current = null;
+      }
+      if (volSettleTimerRef.current !== null) {
+        window.clearTimeout(volSettleTimerRef.current);
+        volSettleTimerRef.current = null;
+      }
+      isDraggingVolRef.current = false;
+      deferredExternalVolRef.current = null;
       if (!dev) {
         setCommittedHw(null);
         setDraftHw(null);
@@ -260,7 +445,7 @@ export function App() {
       setCommittedHw(snap);
       setDraftHw(snap ? structuredClone(snap) : null);
     },
-    [clearRamTimer],
+    [resetPeqHistory],
   );
 
   const syncFromBackend = useCallback(
@@ -270,9 +455,9 @@ export function App() {
       if (forceRefresh || isInitial) setBusy(true);
       try {
         const [devs, profs, sets] = await Promise.all([
-          invoke<UnifiedDevice[]>(forceRefresh ? 'refresh_devices' : 'list_devices'),
-          invoke<SceneProfile[]>('list_profiles'),
-          isInitial ? invoke<AppSettings>('get_settings') : Promise.resolve(null),
+          forceRefresh ? ipc.refreshDevices() : ipc.listDevices(),
+          ipc.listProfiles(),
+          isInitial ? ipc.getSettings() : Promise.resolve(null),
         ]);
         if (seq !== syncSeqRef.current) return;
         setDevices(devs);
@@ -282,6 +467,7 @@ export function App() {
           setSettings(sets);
           setAutoPreamp(sets.autoPreampDefault);
           applyThemeToDocument(sets.theme);
+          applyChromeMaterialToDocument(sets.chromeMaterial ?? 'none');
         }
 
         const filtered = effSettings.hideNonHardwareDevices
@@ -298,8 +484,8 @@ export function App() {
           if (endpointChanged) setActiveProfileId(null);
         } else if (nextDev) {
           setLocalVol(nextDev.volume);
-          // Background event (e.g. tray gain toggle): only sync hardware if user has no unsaved edits
-          if (!dirtyRef.current) {
+          // Background event (e.g. tray gain toggle): only sync hardware if user has no unsaved or pending edits
+          if (!dirtyRef.current && !busyRef.current && !hasPendingHw()) {
             const snap = nextDev.hardware ? structuredClone(nextDev.hardware) : null;
             setCommittedHw(snap);
             setDraftHw(snap ? structuredClone(snap) : null);
@@ -311,7 +497,7 @@ export function App() {
         if ((forceRefresh || isInitial) && seq === syncSeqRef.current) setBusy(false);
       }
     },
-    [resetActiveHardware, showToast],
+    [hasPendingHw, resetActiveHardware, showToast],
   );
 
   // Re-sync draft hardware if toggling `hideNonHardwareDevices` changes which device is visible
@@ -345,8 +531,16 @@ export function App() {
               : d,
           ),
         );
-        if (payload.endpointId === selectedIdRef.current && volTimerRef.current === null) {
-          setLocalVol(payload.volume);
+        if (payload.endpointId === selectedIdRef.current) {
+          if (!isDraggingVolRef.current && volTimerRef.current === null) {
+            deferredExternalVolRef.current = null;
+            setLocalVol(payload.volume);
+          } else {
+            deferredExternalVolRef.current = {
+              endpointId: payload.endpointId,
+              volume: payload.volume,
+            };
+          }
         }
       },
     );
@@ -368,7 +562,8 @@ export function App() {
     const unlistenUpdateProgress = listen<AppUpdateProgress>('app-update-progress', ({ payload }) => {
       setUpdateProgress(payload);
     });
-    invoke<UpdateCheckResult | null>('get_cached_update')
+    ipc
+      .getCachedUpdate()
       .then((cached) => {
         if (cached) setUpdateInfo(cached);
       })
@@ -378,14 +573,15 @@ export function App() {
     const onWindowFocus = () => {
       const now = Date.now();
       if (now - lastFocusSyncRef.current < 1500) return;
-      if (dirtyRef.current || busyRef.current) return;
+      if (dirtyRef.current || busyRef.current || hasPendingHw()) return;
       lastFocusSyncRef.current = now;
       const seq = ++syncSeqRef.current;
-      invoke<UnifiedDevice[]>('refresh_devices')
+      ipc
+        .refreshDevices()
         .then((devs) => {
           if (seq !== syncSeqRef.current) return;
           setDevices(devs);
-          if (!dirtyRef.current && !busyRef.current) {
+          if (!dirtyRef.current && !busyRef.current && !hasPendingHw()) {
             const filtered = settingsRef.current.hideNonHardwareDevices
               ? devs.filter((d) => d.capabilities !== null && !d.capabilities.isSoftwareEq)
               : devs;
@@ -411,7 +607,7 @@ export function App() {
       unlistenUpdate.then((fn) => fn());
       unlistenUpdateProgress.then((fn) => fn());
     };
-  }, [syncFromBackend, showToast]);
+  }, [hasPendingHw, syncFromBackend, showToast]);
 
   const handleToggleSidebar = () => {
     setSidebarCollapsed((prev) => {
@@ -425,35 +621,9 @@ export function App() {
     });
   };
 
-  const scheduleRamPreview = useCallback(
-    (endpointId: string, gainDb: number, bands: PeqBand[], instantCommit = false) => {
-      clearRamTimer();
-      ramTimerRef.current = window.setTimeout(async () => {
-        ramTimerRef.current = null;
-        try {
-          await invoke('apply_peq_ram', {
-            endpointId,
-            globalGainDb: gainDb,
-            bands,
-          });
-          // Instant-commit devices (RME / miniDSP / JDS / Shanling / BLE·SPP) persist on write:
-          // keep committed baseline synced so UI does not falsely show "unsaved" or nag on switch.
-          if (instantCommit && selectedIdRef.current === endpointId) {
-            const committedBands = structuredClone(bands);
-            setCommittedHw((prev) =>
-              prev ? { ...prev, globalGainDb: gainDb, bands: committedBands } : prev,
-            );
-          }
-        } catch (e) {
-          showToast(String(e));
-        }
-      }, 160);
-    },
-    [clearRamTimer, showToast],
-  );
-
   const performSelectDevice = async (endpointId: string, revertUnsavedRam: boolean) => {
     clearRamTimer();
+    flushImmediatelyIfScheduled();
     if (volTimerRef.current !== null) {
       window.clearTimeout(volTimerRef.current);
       volTimerRef.current = null;
@@ -466,33 +636,29 @@ export function App() {
       activeDevice.capabilities?.supportsRamPreview &&
       !activeDevice.capabilities?.writeOnly
     ) {
-      invoke('apply_peq_ram', {
-        endpointId: activeDevice.endpointId,
-        globalGainDb: committedHw.globalGainDb,
-        bands: committedHw.bands,
-      }).catch(() => {});
+      ipc
+        .applyPeqRam(activeDevice.endpointId, committedHw.globalGainDb, committedHw.bands)
+        .catch(() => {});
     }
     setSelectedId(endpointId);
     setCurveOverlay(null);
     setTargetPresetId('none');
     setChartViewMode('response');
-    setAbSlot('A');
-    setAbOtherSlot(null);
-    setLoudnessMatch(false);
+    resetAbCompare();
     setShareCurveLabel(null);
     setActiveProfileId(null);
     const target = devices.find((d) => d.endpointId === endpointId) ?? null;
     resetActiveHardware(target);
     try {
-      await invoke('select_device', { endpointId });
+      await ipc.selectDevice(endpointId);
     } catch (e) {
-      showToast(String(e));
+      showError(e);
     }
   };
 
   const handleSelectDevice = async (endpointId: string) => {
     if (endpointId === activeDevice?.endpointId) return;
-    if (hwDirty || peqDirty) {
+    if (peqDirty) {
       setPendingConfirm({ type: 'switchDevice', endpointId });
       return;
     }
@@ -502,7 +668,7 @@ export function App() {
   const handleFormatChange = async (format: AudioFormat) => {
     if (!activeDevice) return;
     try {
-      await invoke('set_audio_format', { endpointId: activeDevice.endpointId, format });
+      await ipc.setAudioFormat(activeDevice.endpointId, format);
       setDevices((prev) =>
         prev.map((d) =>
           d.endpointId === activeDevice.endpointId ? { ...d, currentFormat: format } : d,
@@ -511,37 +677,78 @@ export function App() {
       setActiveProfileId(null);
       showToast(t(lang, 'toastFormatChanged'));
     } catch (e) {
-      showToast(String(e));
+      showError(e);
     }
   };
 
+  /**
+   * Atomically takes the deferred external volume event (if any).
+   * Kept in a callback so reads are not control-flow-narrowed to `null` by the
+   * `deferredExternalVolRef.current = null` assignments that precede each await.
+   */
+  const takeDeferredExternalVol = useCallback((): ExternalVolumeEvent | null => {
+    const pending = deferredExternalVolRef.current;
+    deferredExternalVolRef.current = null;
+    return pending;
+  }, []);
+
   const handleVolumeDrag = (vol: number) => {
-    setLocalVol(vol);
-    pendingVolRef.current = vol;
     if (!activeDevice) return;
     const ep = activeDevice.endpointId;
+    isDraggingVolRef.current = true;
+    setLocalVol(vol);
+    pendingVolRef.current = vol;
+    if (volSettleTimerRef.current !== null) {
+      window.clearTimeout(volSettleTimerRef.current);
+    }
+    // Safety net: if slider drag ends without an explicit commit callback, reconcile any external change
+    volSettleTimerRef.current = window.setTimeout(() => {
+      volSettleTimerRef.current = null;
+      isDraggingVolRef.current = false;
+      const ext = takeDeferredExternalVol();
+      if (ext && ext.endpointId === selectedIdRef.current) {
+        setLocalVol(ext.volume);
+      }
+    }, 350);
+
     if (volTimerRef.current === null) {
       volTimerRef.current = window.setTimeout(() => {
         volTimerRef.current = null;
-        invoke('set_volume', { endpointId: ep, volume: pendingVolRef.current }).catch(() => {});
+        if (selectedIdRef.current !== ep) return;
+        ipc.setVolume(ep, pendingVolRef.current).catch(() => {});
       }, 50);
     }
   };
 
   const handleCommitVolume = async (vol: number) => {
     if (!activeDevice) return;
+    const ep = activeDevice.endpointId;
     if (volTimerRef.current !== null) {
       window.clearTimeout(volTimerRef.current);
       volTimerRef.current = null;
     }
+    if (volSettleTimerRef.current !== null) {
+      window.clearTimeout(volSettleTimerRef.current);
+      volSettleTimerRef.current = null;
+    }
+    isDraggingVolRef.current = false;
+    deferredExternalVolRef.current = null;
     try {
-      const applied = await invoke<number>('set_volume', { endpointId: activeDevice.endpointId, volume: vol });
-      setLocalVol(applied);
-      setDevices((prev) =>
-        prev.map((d) => (d.endpointId === activeDevice.endpointId ? { ...d, volume: applied } : d)),
-      );
+      const applied = await ipc.setVolume(ep, vol);
+      setDevices((prev) => prev.map((d) => (d.endpointId === ep ? { ...d, volume: applied } : d)));
+      if (selectedIdRef.current === ep) {
+        const ext = takeDeferredExternalVol();
+        setLocalVol(ext && ext.endpointId === ep ? ext.volume : applied);
+      }
+      if (!activeDevice.muted && applied > 0.001) {
+        ipc.playVolumeChime(ep).catch(() => {});
+      }
     } catch (e) {
-      showToast(String(e));
+      showError(e);
+      const ext = takeDeferredExternalVol();
+      if (ext && ext.endpointId === selectedIdRef.current) {
+        setLocalVol(ext.volume);
+      }
     }
   };
 
@@ -549,231 +756,60 @@ export function App() {
     if (!activeDevice) return;
     const nextMuted = !activeDevice.muted;
     try {
-      await invoke('set_mute', { endpointId: activeDevice.endpointId, muted: nextMuted });
+      await ipc.setMute(activeDevice.endpointId, nextMuted);
       setDevices((prev) =>
         prev.map((d) =>
           d.endpointId === activeDevice.endpointId ? { ...d, muted: nextMuted } : d,
         ),
       );
     } catch (e) {
-      showToast(String(e));
+      showError(e);
     }
   };
 
   const handleSetDefault = async () => {
     if (!activeDevice) return;
     try {
-      await invoke('set_default_device', { endpointId: activeDevice.endpointId });
+      await ipc.setDefaultDevice(activeDevice.endpointId);
       setDevices((prev) =>
         prev.map((d) => ({ ...d, isDefault: d.endpointId === activeDevice.endpointId })),
       );
       showToast(t(lang, 'toastDefaultSet'));
     } catch (e) {
-      showToast(String(e));
+      showError(e);
     }
   };
 
-  // Hardware controls — stage in draftHw, batch-apply changed registers on Save
-  const stageHwPatch = (patch: Partial<HardwareState>) => {
-    setDraftHw((prev) => (prev ? { ...prev, ...patch } : prev));
-    setActiveProfileId(null);
-  };
-
-  const handleRevertHwControls = () => {
-    if (!committedHw || !draftHw) return;
-    setDraftHw(mergeHwControls(draftHw, committedHw));
-    showToast(t(lang, 'toastHwReverted'));
-  };
-
-  const updateDeviceHardware = useCallback((endpointId: string, hw: HardwareState) => {
-    setDevices((prev) =>
-      prev.map((d) => (d.endpointId === endpointId ? { ...d, hardware: structuredClone(hw) } : d)),
-    );
-  }, []);
-
-  const handleSaveHwControls = async () => {
-    if (!activeDevice || !draftHw || !committedHw || savingHw || savingFlash) return;
-    const ep = activeDevice.endpointId;
-    const ledTurnedOn = committedHw.ledEnabled === false && draftHw.ledEnabled === true;
-    const reloadsAll = (activeDevice.capabilities?.extraControls ?? []).some(
-      (c) =>
-        c.reloadsState &&
-        (committedHw.extraValues?.[c.key] ?? null) !== (draftHw.extraValues?.[c.key] ?? null),
-    );
-    if (reloadsAll) {
-      clearRamTimer();
-    }
-    setSavingHw(true);
+  const handleUploadDeviceImage = async () => {
+    if (!activeDevice) return;
+    const target = activeDevice;
     try {
-      const updated = await invoke<HardwareState>('apply_hardware_controls', {
-        endpointId: ep,
-        patch: {
-          gainMode: draftHw.gainMode,
-          dacWorkMode: draftHw.dacWorkMode,
-          dacFilter: draftHw.dacFilter,
-          dacBalance: draftHw.dacBalance,
-          micGainDb: draftHw.micGainDb,
-          ledEnabled: draftHw.ledEnabled,
-          dreEnabled: draftHw.dreEnabled ?? null,
-          depopEnabled: draftHw.depopEnabled ?? null,
-          extraValues: draftHw.extraValues ?? {},
-        },
+      const selected = await openFileDialog({
+        multiple: false,
+        filters: [{ name: 'Image', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
       });
-      if (selectedIdRef.current !== ep) {
-        updateDeviceHardware(ep, updated);
-        return;
-      }
-      if (reloadsAll) {
-        clearRamTimer();
-        setAbSlot('A');
-        setAbOtherSlot(null);
-        setLoudnessMatch(false);
-        const fresh = structuredClone(updated);
-        setCommittedHw(fresh);
-        setDraftHw(structuredClone(fresh));
-        updateDeviceHardware(ep, fresh);
-      } else {
-        // Merge ONLY hardware register fields so any unsaved PEQ draft stays intact
-        setCommittedHw((prev) => {
-          const merged = prev ? mergeHwControls(prev, updated) : updated;
-          updateDeviceHardware(ep, merged);
-          return merged;
-        });
-        setDraftHw((prev) => (prev ? mergeHwControls(prev, updated) : updated));
-      }
-      showToast(t(lang, ledTurnedOn ? 'toastLedEnabledHint' : 'toastHwSaved'));
+      if (!selected || typeof selected !== 'string') return;
+      const res = await ipc.setCustomDeviceImage(target.vid, target.pid, target.name, selected);
+      setDeviceImages((prev) => ({ ...prev, [target.deviceKey]: res }));
+      showToast(t(langRef.current, 'toastDevicePhotoUpdated'));
     } catch (e) {
-      showToast(String(e));
-    } finally {
-      setSavingHw(false);
+      showError(e);
     }
   };
 
-  // Loudness compensation delta (dB <= 0) when A/B Loudness Match is enabled
-  const loudnessCompDb = useMemo(() => {
-    if (!loudnessMatch || !draftHw || !abOtherSlot) return 0;
-    const curL = computePerceptualLoudnessDb(draftHw.bands, draftHw.globalGainDb);
-    const otherL = computePerceptualLoudnessDb(abOtherSlot.bands, abOtherSlot.globalGainDb);
-    const targetL = Math.min(curL, otherL);
-    return Math.round((targetL - curL) * 10) / 10;
-  }, [loudnessMatch, draftHw, abOtherSlot]);
-
-  const effectiveLiveGain = useCallback(
-    (rawGain: number, bands: PeqBand[], other: PeqSlotSnapshot | null, matchOn: boolean): number => {
-      if (!matchOn || !other) return rawGain;
-      const curL = computePerceptualLoudnessDb(bands, rawGain);
-      const otherL = computePerceptualLoudnessDb(other.bands, other.globalGainDb);
-      const delta = Math.min(0, Math.min(curL, otherL) - curL);
-      return Math.max(-12, Math.min(12, Math.round((rawGain + delta) * 10) / 10));
-    },
-    [],
-  );
-
-  const triggerLiveRamPreview = useCallback(
-    (
-      dev: UnifiedDevice,
-      rawGain: number,
-      bands: PeqBand[],
-      other: PeqSlotSnapshot | null,
-      matchOn: boolean,
-    ) => {
-      if (!dev.capabilities?.supportsRamPreview || !settingsRef.current.peqLiveRamPreview) return;
-      const sendGain = effectiveLiveGain(rawGain, bands, other, matchOn);
-      scheduleRamPreview(
-        dev.endpointId,
-        sendGain,
-        bands,
-        Boolean(dev.capabilities.instantCommit && !matchOn),
+  const handleResetDeviceImage = async () => {
+    if (!activeDevice) return;
+    try {
+      const res = await ipc.clearCustomDeviceImage(
+        activeDevice.vid,
+        activeDevice.pid,
+        activeDevice.name,
       );
-    },
-    [effectiveLiveGain, scheduleRamPreview],
-  );
-
-  // PEQ editing — debounced RAM live preview + true Revert-to-committed + explicit Flash commit
-  const applyBandMutation = (nextBands: PeqBand[], explicitGain?: number) => {
-    if (!activeDevice || !draftHw) return;
-    let nextGain = explicitGain ?? draftHw.globalGainDb;
-    if (autoPreamp && explicitGain === undefined) {
-      const { maxPositiveDb } = computeCombinedCurve(nextBands);
-      nextGain = recommendedPreampDb(maxPositiveDb);
+      setDeviceImages((prev) => ({ ...prev, [activeDevice.deviceKey]: res }));
+      showToast(t(lang, 'toastDevicePhotoReset'));
+    } catch (e) {
+      showError(e);
     }
-    setDraftHw({ ...draftHw, bands: nextBands, globalGainDb: nextGain });
-    setActiveProfileId(null);
-    triggerLiveRamPreview(activeDevice, nextGain, nextBands, abOtherSlot, loudnessMatch);
-  };
-
-  const handleChangeGlobalGain = (gainDb: number) => {
-    if (!activeDevice || !draftHw) return;
-    setDraftHw({ ...draftHw, globalGainDb: gainDb });
-    setActiveProfileId(null);
-    triggerLiveRamPreview(activeDevice, gainDb, draftHw.bands, abOtherSlot, loudnessMatch);
-  };
-
-  const handleToggleAutoPreamp = (nextAuto: boolean) => {
-    setAutoPreamp(nextAuto);
-    if (nextAuto && activeDevice && draftHw) {
-      const { maxPositiveDb } = computeCombinedCurve(draftHw.bands);
-      const nextGain = recommendedPreampDb(maxPositiveDb);
-      if (nextGain !== draftHw.globalGainDb) {
-        setDraftHw({ ...draftHw, globalGainDb: nextGain });
-        setActiveProfileId(null);
-        triggerLiveRamPreview(activeDevice, nextGain, draftHw.bands, abOtherSlot, loudnessMatch);
-      }
-    }
-  };
-
-  const makeFlatSnapshot = (bands: PeqBand[]): PeqSlotSnapshot => ({
-    bands: bands.map((b) => ({ ...b, gain: 0, filterType: 'PK' as const, enabled: true })),
-    globalGainDb: 0,
-  });
-
-  const handleSelectAbSlot = (targetSlot: 'A' | 'B') => {
-    if (!activeDevice || !draftHw || targetSlot === abSlot) return;
-    const prevActive: PeqSlotSnapshot = {
-      bands: structuredClone(draftHw.bands),
-      globalGainDb: draftHw.globalGainDb,
-    };
-    const nextActive = abOtherSlot ?? makeFlatSnapshot(draftHw.bands);
-    setAbSlot(targetSlot);
-    setAbOtherSlot(prevActive);
-    setDraftHw({ ...draftHw, bands: nextActive.bands, globalGainDb: nextActive.globalGainDb });
-    triggerLiveRamPreview(
-      activeDevice,
-      nextActive.globalGainDb,
-      nextActive.bands,
-      prevActive,
-      loudnessMatch,
-    );
-  };
-
-  const handleCopyAbToOther = () => {
-    if (!draftHw) return;
-    const snap: PeqSlotSnapshot = {
-      bands: structuredClone(draftHw.bands),
-      globalGainDb: draftHw.globalGainDb,
-    };
-    setAbOtherSlot(snap);
-    showToast(abSlot === 'A' ? 'A → B' : 'B → A');
-  };
-
-  const handleFlatBSlot = () => {
-    if (!activeDevice || !draftHw) return;
-    const flatSnap = makeFlatSnapshot(draftHw.bands);
-    if (abSlot === 'B') {
-      setDraftHw({ ...draftHw, bands: flatSnap.bands, globalGainDb: 0 });
-      triggerLiveRamPreview(activeDevice, 0, flatSnap.bands, abOtherSlot, loudnessMatch);
-    } else {
-      setAbOtherSlot(flatSnap);
-    }
-  };
-
-  const handleToggleLoudnessMatch = (nextOn: boolean) => {
-    setLoudnessMatch(nextOn);
-    if (!activeDevice || !draftHw) return;
-    // Ensure B slot exists (defaults to flat bypass) when turning on loudness matching
-    const other = abOtherSlot ?? makeFlatSnapshot(draftHw.bands);
-    if (!abOtherSlot) setAbOtherSlot(other);
-    triggerLiveRamPreview(activeDevice, draftHw.globalGainDb, draftHw.bands, other, nextOn);
   };
 
   const handleSelectTargetPreset = async (presetId: string) => {
@@ -785,7 +821,7 @@ export function App() {
     }
     if (presetId === 'custom') return;
     try {
-      const ov = await invoke<CurveOverlayData>('get_target_curve_overlay', { presetId });
+      const ov = await ipc.getTargetCurveOverlay(presetId);
       // Keep any existing measured FR curve when user switches reference targets
       setCurveOverlay((prev) =>
         prev?.measuredDb
@@ -793,30 +829,37 @@ export function App() {
           : ov,
       );
     } catch (e) {
-      showToast(String(e));
+      showError(e);
     }
   };
 
   const handleApplyOnlineAutoEq = async (entry: AutoEqIndexEntry): Promise<boolean> => {
-    if (!activeDevice?.capabilities) return false;
+    const targetDev = activeDevice;
+    const caps = targetDev?.capabilities;
+    if (!targetDev || !caps) return false;
     try {
-      const res = await invoke<AutoEqImportResult>('fetch_autoeq_profile', {
-        relPath: entry.relPath,
-        targetBands: activeDevice.capabilities.peqBands,
-        gainMin: activeDevice.capabilities.peqGainMin,
-        gainMax: activeDevice.capabilities.peqGainMax,
-      });
+      const res = await ipc.fetchAutoEqProfile(
+        entry.relPath,
+        caps.peqBands,
+        caps.peqGainMin,
+        caps.peqGainMax,
+      );
+      if (selectedIdRef.current !== targetDev.endpointId) return false;
       setShareCurveLabel(`${entry.name} (${entry.source})`);
-      await applyImportedResult(res);
+      await applyImportedResult(res, targetDev);
       return true;
     } catch (e) {
-      showToast(String(e));
+      showError(e);
       return false;
     }
   };
 
   const handleApplyFitResult = async (fit: EqFitResult) => {
-    if (!activeDevice || !draftHw) return;
+    const curDraft = draftHwRef.current;
+    if (!activeDevice || !curDraft) return;
+    const targetDev = activeDevice;
+    const ep = targetDev.endpointId;
+    recordPeqHistory(curDraft.bands, curDraft.globalGainDb, false);
     const gain = autoPreamp ? fit.recommendedPreampDb : Math.round(fit.recommendedPreampDb);
     setCurveOverlay(fit.overlay);
     setTargetPresetId('custom');
@@ -825,199 +868,107 @@ export function App() {
         ? `${fit.overlay.measuredLabel} → ${fit.overlay.targetLabel}`
         : fit.overlay.targetLabel,
     );
-    const needsEnable = !draftHw.peqEnabled;
-    setDraftHw({ ...draftHw, bands: fit.bands, globalGainDb: gain, peqEnabled: true });
+    const needsEnable = !curDraft.peqEnabled;
+    const nextDraft = { ...curDraft, bands: fit.bands, globalGainDb: gain, peqEnabled: true };
+    draftHwRef.current = nextDraft;
+    setDraftHw(nextDraft);
     setActiveProfileId(null);
     if (needsEnable) {
       try {
-        await invoke('set_peq_enabled', { endpointId: activeDevice.endpointId, enabled: true });
-        if (committedHw) {
-          const nextCommitted = { ...committedHw, peqEnabled: true };
+        await ipc.setPeqEnabled(ep, true);
+        if (selectedIdRef.current === ep && committedHwRef.current) {
+          const nextCommitted = { ...committedHwRef.current, peqEnabled: true };
+          committedHwRef.current = nextCommitted;
           setCommittedHw(nextCommitted);
-          updateDeviceHardware(activeDevice.endpointId, nextCommitted);
+          updateDeviceHardware(ep, nextCommitted);
         }
       } catch {
         // non-fatal
       }
     }
-    triggerLiveRamPreview(activeDevice, gain, fit.bands, abOtherSlot, loudnessMatch);
-    showToast(t(lang, 'toastAutoFitApplied'));
+    if (selectedIdRef.current !== ep) return;
+    triggerLiveRamPreview(targetDev, gain, fit.bands, abOtherSlot, loudnessMatch);
+    showToast(t(langRef.current, 'toastAutoFitApplied'));
   };
 
-  const handleExportSharePng = async () => {
+  const handleExportSharePng = () => {
     if (!activeDevice || !draftHw) return;
+    setShareModalOpen(true);
+  };
+
+  const handleSaveShareCardPng = async (pngBytes: Uint8Array): Promise<boolean> => {
+    if (!activeDevice) return false;
     try {
-      const isDark =
-        settings.theme === 'dark' ||
-        (settings.theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-      const activeProf = profiles.find((p) => p.id === activeProfileId);
-      const subtitle =
-        shareCurveLabel ??
-        activeProf?.name ??
-        activeDevice.capabilities?.driverName ??
-        'Parametric EQ';
-      const pngBytes = await renderShareCardPng({
-        deviceName: activeDevice.name,
-        subtitle,
-        preampDb: draftHw.globalGainDb,
-        bands: draftHw.bands,
-        overlay: curveOverlay,
-        viewMode: chartViewMode,
-        theme: isDark ? 'dark' : 'light',
-      });
       const safeName = activeDevice.name.replace(/[^\w\-\u4e00-\u9fa5]+/g, '_');
       const picked = await saveFileDialog({
         defaultPath: `${safeName}_PEQ.png`,
         filters: [{ name: 'PNG Image', extensions: ['png'] }],
       });
-      if (!picked) return;
-      await invoke('save_png_file', { filePath: picked, bytes: Array.from(pngBytes) });
+      if (!picked) return false;
+      await ipc.savePngFile(picked, pngBytes);
       showToast(t(lang, 'toastPngSaved'));
+      return true;
     } catch (e) {
-      showToast(String(e));
+      showError(e);
+      return false;
     }
   };
 
-  const handleTogglePeqEnabled = async (enabled: boolean) => {
-    if (!activeDevice || !draftHw || !committedHw) return;
-    const ep = activeDevice.endpointId;
-    setDraftHw((prev) => (prev ? { ...prev, peqEnabled: enabled } : prev));
-    try {
-      await invoke('set_peq_enabled', { endpointId: ep, enabled });
-      if (selectedIdRef.current !== ep) return;
-      setCommittedHw((prev) => {
-        if (!prev) return prev;
-        const nextCommitted = { ...prev, peqEnabled: enabled };
-        updateDeviceHardware(ep, nextCommitted);
-        return nextCommitted;
-      });
-    } catch (e) {
-      // Roll back optimistic toggle on failure only if still viewing the same endpoint
-      if (selectedIdRef.current === ep) {
-        setDraftHw((prev) => (prev ? { ...prev, peqEnabled: !enabled } : prev));
-      }
-      showToast(String(e));
-    }
-  };
-
-  const handleFlatPeq = () => {
-    if (!draftHw) return;
-    const flat = draftHw.bands.map((b) => ({ ...b, gain: 0, filterType: 'PK' as const, enabled: true }));
-    applyBandMutation(flat, 0);
-  };
-
-  const handleRevertPeq = async () => {
-    if (!activeDevice || !committedHw || !draftHw) return;
-    clearRamTimer();
-    setLoudnessMatch(false);
-    const restoredBands = structuredClone(committedHw.bands);
-    const restoredGain = committedHw.globalGainDb;
-    setDraftHw((prev) =>
-      prev
-        ? {
-            ...prev,
-            peqEnabled: committedHw.peqEnabled,
-            globalGainDb: restoredGain,
-            bands: restoredBands,
-          }
-        : prev,
-    );
-    try {
-      if (activeDevice.capabilities?.supportsRamPreview) {
-        await invoke('apply_peq_ram', {
-          endpointId: activeDevice.endpointId,
-          globalGainDb: restoredGain,
-          bands: restoredBands,
-        });
-      }
-      showToast(t(lang, 'toastReverted'));
-    } catch (e) {
-      showToast(String(e));
-    }
-  };
-
-  const handleSaveFlash = async () => {
-    if (!activeDevice || !draftHw || !committedHw || savingFlash || savingHw) return;
-    const ep = activeDevice.endpointId;
-    const isSoftEq = Boolean(activeDevice.capabilities?.isSoftwareEq);
-    const snapEnabled = draftHw.peqEnabled;
-    const snapGain = draftHw.globalGainDb;
-    const snapBands = structuredClone(draftHw.bands);
-    clearRamTimer();
-    setSavingFlash(true);
-    try {
-      await invoke('commit_peq_flash', {
-        endpointId: ep,
-        enabled: snapEnabled,
-        globalGainDb: snapGain,
-        bands: snapBands,
-      });
-      if (selectedIdRef.current !== ep) return;
-      // Update ONLY PEQ baseline fields so any unsaved Hardware Controls draft stays intact
-      setCommittedHw((prev) => {
-        if (!prev) return prev;
-        const nextCommitted: HardwareState = {
-          ...prev,
-          peqEnabled: snapEnabled,
-          globalGainDb: snapGain,
-          bands: snapBands,
-        };
-        updateDeviceHardware(ep, nextCommitted);
-        return nextCommitted;
-      });
-      // Clear temporary A/B loudness compensation so UI matches the exact Flash preamp just committed
-      setLoudnessMatch(false);
-      showToast(isSoftEq ? t(lang, 'toastSoftEqSaved') : t(lang, 'toastSavedFlash'));
-    } catch (e) {
-      showToast(String(e));
-    } finally {
-      setSavingFlash(false);
-    }
-  };
-
-  const applyImportedResult = async (res: AutoEqImportResult) => {
-    if (!activeDevice || !draftHw) return;
+  const applyImportedResult = async (res: AutoEqImportResult, targetDev = activeDevice) => {
+    const curDraft = draftHwRef.current;
+    if (!targetDev || !curDraft || selectedIdRef.current !== targetDev.endpointId) return;
+    const ep = targetDev.endpointId;
+    recordPeqHistory(curDraft.bands, curDraft.globalGainDb, false);
     const gain = autoPreamp
       ? recommendedPreampDb(computeCombinedCurve(res.bands).maxPositiveDb)
       : Math.round(res.preampDb);
-    const needsEnable = !draftHw.peqEnabled;
-    setDraftHw({ ...draftHw, bands: res.bands, globalGainDb: gain, peqEnabled: true });
+    const needsEnable = !curDraft.peqEnabled;
+    const nextDraft = { ...curDraft, bands: res.bands, globalGainDb: gain, peqEnabled: true };
+    draftHwRef.current = nextDraft;
+    setDraftHw(nextDraft);
     setActiveProfileId(null);
     if (needsEnable) {
       try {
-        await invoke('set_peq_enabled', { endpointId: activeDevice.endpointId, enabled: true });
-        if (committedHw) {
-          const nextCommitted = { ...committedHw, peqEnabled: true };
+        await ipc.setPeqEnabled(ep, true);
+        if (selectedIdRef.current === ep && committedHwRef.current) {
+          const nextCommitted = { ...committedHwRef.current, peqEnabled: true };
+          committedHwRef.current = nextCommitted;
           setCommittedHw(nextCommitted);
-          updateDeviceHardware(activeDevice.endpointId, nextCommitted);
+          updateDeviceHardware(ep, nextCommitted);
         }
       } catch {
         // non-fatal; commit_peq_flash will also persist enabled state
       }
     }
-    triggerLiveRamPreview(activeDevice, gain, res.bands, abOtherSlot, loudnessMatch);
-    showToast(t(lang, 'toastImported'));
+    if (selectedIdRef.current !== ep) return;
+    triggerLiveRamPreview(targetDev, gain, res.bands, abOtherSlot, loudnessMatch);
+    showToast(t(langRef.current, 'toastImported'));
   };
 
   const handleImportAutoEqText = async (text: string): Promise<boolean> => {
-    if (!activeDevice?.capabilities) return false;
+    const targetDev = activeDevice;
+    const caps = targetDev?.capabilities;
+    if (!targetDev || !caps) return false;
     try {
-      const res = await invoke<AutoEqImportResult>('parse_autoeq_text', {
+      const res = await ipc.parseAutoEqText(
         text,
-        maxBands: activeDevice.capabilities.peqBands,
-        gainMin: activeDevice.capabilities.peqGainMin,
-        gainMax: activeDevice.capabilities.peqGainMax,
-      });
-      await applyImportedResult(res);
+        caps.peqBands,
+        caps.peqGainMin,
+        caps.peqGainMax,
+      );
+      if (selectedIdRef.current !== targetDev.endpointId) return false;
+      await applyImportedResult(res, targetDev);
       return true;
     } catch (e) {
-      showToast(String(e));
+      showError(e);
       return false;
     }
   };
 
   const handleImportAutoEqFromFile = async () => {
-    if (!activeDevice?.capabilities) return;
+    const targetDev = activeDevice;
+    const caps = targetDev?.capabilities;
+    if (!targetDev || !caps) return;
     let picked: string | null;
     try {
       const result = await openFileDialog({
@@ -1026,34 +977,32 @@ export function App() {
       });
       picked = typeof result === 'string' ? result : null;
     } catch (e) {
-      showToast(String(e));
+      showError(e);
       return;
     }
-    if (!picked) return;
+    if (!picked || selectedIdRef.current !== targetDev.endpointId) return;
     try {
-      const res = await invoke<AutoEqImportResult>('import_autoeq_file', {
-        filePath: picked,
-        maxBands: activeDevice.capabilities.peqBands,
-        gainMin: activeDevice.capabilities.peqGainMin,
-        gainMax: activeDevice.capabilities.peqGainMax,
-      });
-      await applyImportedResult(res);
+      const res = await ipc.importAutoEqFile(
+        picked,
+        caps.peqBands,
+        caps.peqGainMin,
+        caps.peqGainMax,
+      );
+      if (selectedIdRef.current !== targetDev.endpointId) return;
+      await applyImportedResult(res, targetDev);
     } catch (e) {
-      showToast(String(e));
+      showError(e);
     }
   };
 
   const handleOpenExportModal = async () => {
     if (!draftHw) return;
     try {
-      const formatted = await invoke<string>('export_autoeq_text', {
-        preampDb: draftHw.globalGainDb,
-        bands: draftHw.bands,
-      });
+      const formatted = await ipc.exportAutoEqText(draftHw.globalGainDb, draftHw.bands);
       setAutoEqText(formatted);
       setAutoEqMode('export');
     } catch (e) {
-      showToast(String(e));
+      showError(e);
     }
   };
 
@@ -1066,19 +1015,15 @@ export function App() {
         filters: [{ name: 'Equalizer APO', extensions: ['txt'] }],
       });
     } catch (e) {
-      showToast(String(e));
+      showError(e);
       return;
     }
     if (!outPath) return;
     try {
-      await invoke('export_autoeq_file', {
-        filePath: outPath,
-        preampDb: draftHw.globalGainDb,
-        bands: draftHw.bands,
-      });
+      await ipc.exportAutoEqFile(outPath, draftHw.globalGainDb, draftHw.bands);
       showToast(t(lang, 'toastExported'));
     } catch (e) {
-      showToast(String(e));
+      showError(e);
     }
   };
 
@@ -1126,12 +1071,12 @@ export function App() {
         : (prev?.hardware ?? null),
     };
     try {
-      const updated = await invoke<SceneProfile[]>('save_profile', { profile });
+      const updated = await ipc.saveProfile(profile);
       setProfiles(updated);
       if (canSnapshotActive) setActiveProfileId(profile.id);
       showToast(t(lang, 'toastProfileSaved'));
     } catch (e) {
-      showToast(String(e));
+      showError(e);
     }
   };
 
@@ -1140,10 +1085,7 @@ export function App() {
     clearRamTimer();
     setBusy(true);
     try {
-      const updatedDev = await invoke<UnifiedDevice>('apply_profile', {
-        profileId,
-        deviceKey: activeDevice?.deviceKey ?? null,
-      });
+      const updatedDev = await ipc.applyProfile(profileId, activeDevice?.deviceKey ?? null);
       setDevices((prev) =>
         prev.map((d) => (d.endpointId === updatedDev.endpointId ? updatedDev : d)),
       );
@@ -1153,7 +1095,7 @@ export function App() {
       }
       showToast(`${t(lang, 'toastProfileApplied')}: ${prof?.name ?? ''}`);
     } catch (e) {
-      showToast(String(e));
+      showError(e);
     } finally {
       setBusy(false);
     }
@@ -1161,11 +1103,11 @@ export function App() {
 
   const handleDeleteProfile = async (profileId: string) => {
     try {
-      const updated = await invoke<SceneProfile[]>('delete_profile', { profileId });
+      const updated = await ipc.deleteProfile(profileId);
       setProfiles(updated);
       if (activeProfileId === profileId) setActiveProfileId(null);
     } catch (e) {
-      showToast(String(e));
+      showError(e);
     }
   };
 
@@ -1175,16 +1117,99 @@ export function App() {
     settingsRef.current = next;
     setSettings(next);
     if (patch.theme) applyThemeToDocument(patch.theme);
+    if (patch.chromeMaterial) applyChromeMaterialToDocument(patch.chromeMaterial);
     if (patch.autoPreampDefault !== undefined) setAutoPreamp(patch.autoPreampDefault);
     try {
-      const saved = await invoke<AppSettings>('update_settings', { settings: next });
+      const saved = await ipc.updateSettings(next);
       if (seq === settingsSeqRef.current) {
         settingsRef.current = saved;
         setSettings(saved);
       }
     } catch (e) {
-      showToast(String(e));
+      showError(e);
     }
+  };
+
+  const handleAnimatedThemeToggle = (
+    theme: 'light' | 'dark',
+    origin?: { x: number; y: number },
+  ) => {
+    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const doc = document as Document & {
+      startViewTransition?: (cb: () => void) => {
+        ready: Promise<void>;
+        finished: Promise<void>;
+      };
+    };
+
+    if (!origin || prefersReducedMotion || !doc.startViewTransition) {
+      void handleUpdateSettings({ theme });
+      return;
+    }
+
+    const next = { ...settingsRef.current, theme };
+    const seq = ++settingsSeqRef.current;
+    const transSeq = ++themeTransitionSeqRef.current;
+    const endRadius = Math.hypot(
+      Math.max(origin.x, window.innerWidth - origin.x),
+      Math.max(origin.y, window.innerHeight - origin.y),
+    );
+
+    const root = document.documentElement;
+    root.classList.add('is-theme-transitioning');
+
+    const transition = doc.startViewTransition(() => {
+      settingsRef.current = next;
+      applyThemeToDocument(theme);
+      flushSync(() => {
+        setSettings(next);
+      });
+    });
+
+    const persistTheme = () =>
+      ipc
+        .updateSettings(next)
+        .then((saved) => {
+          if (seq === settingsSeqRef.current) {
+            settingsRef.current = saved;
+            setSettings(saved);
+          }
+        })
+        .catch(showError);
+
+    let persistPromise: Promise<void> | null = null;
+
+    transition.ready
+      .then(() => {
+        root.animate(
+          {
+            clipPath: [
+              `circle(0px at ${origin.x}px ${origin.y}px)`,
+              `circle(${endRadius}px at ${origin.x}px ${origin.y}px)`,
+            ],
+          },
+          {
+            duration: 460,
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            pseudoElement: '::view-transition-new(root)',
+          },
+        );
+        // Flip native Win32 DWM backdrop behind the opaque transition snapshots
+        persistPromise = persistTheme();
+      })
+      .catch(() => {
+        // Fallback if transition was skipped (e.g. rapid re-click)
+        persistPromise = persistTheme();
+      });
+
+    transition.finished.finally(() => {
+      const done = persistPromise ?? Promise.resolve();
+      void done.finally(() => {
+        if (transSeq === themeTransitionSeqRef.current) {
+          root.classList.remove('is-theme-transitioning');
+        }
+      });
+    });
   };
 
   const handleExportBackup = async () => {
@@ -1195,15 +1220,15 @@ export function App() {
         filters: [{ name: 'AudioFlow Backup', extensions: ['json'] }],
       });
     } catch (e) {
-      showToast(String(e));
+      showError(e);
       return;
     }
     if (!outPath) return;
     try {
-      await invoke('export_backup_file', { filePath: outPath });
+      await ipc.exportBackupFile(outPath);
       showToast(t(lang, 'toastBackupExported'));
     } catch (e) {
-      showToast(String(e));
+      showError(e);
     }
   };
 
@@ -1216,7 +1241,7 @@ export function App() {
       });
       picked = typeof result === 'string' ? result : null;
     } catch (e) {
-      showToast(String(e));
+      showError(e);
       return;
     }
     if (!picked) return;
@@ -1225,24 +1250,25 @@ export function App() {
 
   const handleConfirmImportBackup = async (filePath: string) => {
     try {
-      const backup = await invoke<ConfigBackup>('import_backup_file', { filePath });
+      const backup = await ipc.importBackupFile(filePath);
       settingsSeqRef.current++;
       settingsRef.current = backup.settings;
       setSettings(backup.settings);
       setProfiles(backup.profiles);
       setAutoPreamp(backup.settings.autoPreampDefault);
       applyThemeToDocument(backup.settings.theme);
+      applyChromeMaterialToDocument(backup.settings.chromeMaterial ?? 'none');
       showToast(t(backup.settings.language, 'toastBackupImported'));
     } catch (e) {
-      showToast(String(e));
+      showError(e);
     }
   };
 
   const handleOpenDataDir = async () => {
     try {
-      await invoke('open_data_dir');
+      await ipc.openDataDir();
     } catch (e) {
-      showToast(String(e));
+      showError(e);
     }
   };
 
@@ -1255,21 +1281,21 @@ export function App() {
       message: null,
     });
     try {
-      await invoke('install_soft_eq');
+      await ipc.installSoftEq();
     } catch (e) {
       setSoftEqProgress({
         stage: 'error',
         downloadedBytes: 0,
         totalBytes: 0,
         percent: null,
-        message: String(e),
+        message: formatUserError(e, langRef.current),
       });
     }
   };
 
   const handleCancelSoftEqInstall = async () => {
     try {
-      await invoke('cancel_soft_eq_install');
+      await ipc.cancelSoftEqInstall();
     } catch {
       // ignore
     }
@@ -1284,7 +1310,7 @@ export function App() {
       });
       picked = typeof result === 'string' ? result : null;
     } catch (e) {
-      showToast(String(e));
+      showError(e);
       return;
     }
     if (!picked) return;
@@ -1296,52 +1322,49 @@ export function App() {
       message: null,
     });
     try {
-      await invoke('install_soft_eq_from_file', { filePath: picked });
+      await ipc.installSoftEqFromFile(picked);
     } catch (e) {
       setSoftEqProgress({
         stage: 'error',
         downloadedBytes: 0,
         totalBytes: 0,
         percent: null,
-        message: String(e),
+        message: formatUserError(e, langRef.current),
       });
     }
   };
 
   const handleOpenSoftEqSelector = async () => {
     try {
-      await invoke('open_soft_eq_selector');
+      await ipc.openSoftEqSelector();
     } catch (e) {
-      showToast(String(e));
+      showError(e);
     }
   };
 
   const handleOpenSoftEqDownloadPage = async () => {
     try {
-      await invoke('open_soft_eq_download_page');
+      await ipc.openSoftEqDownloadPage();
     } catch (e) {
-      showToast(String(e));
+      showError(e);
     }
   };
 
   const handleOpenSoftEqConfigDir = async () => {
     try {
-      await invoke('open_soft_eq_config_dir');
+      await ipc.openSoftEqConfigDir();
     } catch (e) {
-      showToast(String(e));
+      showError(e);
     }
   };
 
   const handleCheckForUpdates = async (channelOverride?: 'stable' | 'prerelease') => {
-    // Ref, not state: `checkingUpdate` is still false within the same tick as a double-click
     if (checkingUpdateRef.current) return;
     checkingUpdateRef.current = true;
     setCheckingUpdate(true);
     setUpdateProgress(null);
     try {
-      const res = await invoke<UpdateCheckResult>('check_for_updates', {
-        channel: channelOverride ?? settingsRef.current.updateChannel,
-      });
+      const res = await ipc.checkForUpdates(channelOverride ?? settingsRef.current.updateChannel);
       setUpdateInfo(res);
       if (res.hasUpdate) {
         showToast(`${t(settingsRef.current.language, 'aboutUpdateAvailable')} v${res.latestVersion}`);
@@ -1349,10 +1372,18 @@ export function App() {
         showToast(`${t(settingsRef.current.language, 'aboutUpToDate')} (v${res.currentVersion})`);
       }
     } catch (e) {
-      showToast(String(e));
+      showError(e);
     } finally {
       checkingUpdateRef.current = false;
       setCheckingUpdate(false);
+    }
+  };
+
+  const handleOpenExternalUrl = async (url: string) => {
+    try {
+      await ipc.openExternalUrl(url);
+    } catch (e) {
+      showError(e);
     }
   };
 
@@ -1371,42 +1402,137 @@ export function App() {
       message: null,
     });
     try {
-      await invoke('download_and_install_update', {
-        assetUrl: updateInfo.assetUrl,
-        assetName: updateInfo.assetName,
-      });
+      await ipc.downloadAndInstallUpdate(updateInfo.assetUrl, updateInfo.assetName);
     } catch (e) {
       setUpdateProgress({
         stage: 'error',
         downloadedBytes: 0,
         totalBytes: 0,
         percent: null,
-        message: String(e),
+        message: formatUserError(e, langRef.current),
       });
-    }
-  };
-
-  const handleOpenExternalUrl = async (url: string) => {
-    try {
-      await invoke('open_external_url', { url });
-    } catch (e) {
-      showToast(String(e));
     }
   };
 
   const handleConfirmResetSettings = async () => {
     try {
-      const defaults = await invoke<AppSettings>('reset_settings');
+      const defaults = await ipc.resetSettings();
       settingsSeqRef.current++;
       settingsRef.current = defaults;
       setSettings(defaults);
       setAutoPreamp(defaults.autoPreampDefault);
       applyThemeToDocument(defaults.theme);
+      applyChromeMaterialToDocument(defaults.chromeMaterial ?? 'none');
       showToast(t(defaults.language, 'toastSettingsReset'));
     } catch (e) {
-      showToast(String(e));
+      showError(e);
     }
   };
+
+  // Memoized stable callbacks so dragging volume (`localVol`) never re-renders Sidebar / dashboards / PeqEditor
+  const onToggleSidebarStable = useStableCallback(handleToggleSidebar);
+  const onSelectDeviceStable = useStableCallback(handleSelectDevice);
+  const onRefreshStable = useStableCallback(() => syncFromBackend({ forceRefresh: true }));
+  const onOpenSettingsStable = useStableCallback(() => setView('settings'));
+
+  const onSetGainModeStable = useStableCallback((gainMode: GainMode) =>
+    applyHwPatchAuto((prev) => ({ ...prev, gainMode }), 40),
+  );
+  const onSetWorkModeStable = useStableCallback((dacWorkMode: DacWorkMode) =>
+    applyHwPatchAuto((prev) => ({ ...prev, dacWorkMode }), 40),
+  );
+  const onSetFilterStable = useStableCallback((dacFilter: DacFilter) =>
+    applyHwPatchAuto((prev) => ({ ...prev, dacFilter }), 40),
+  );
+  const onSetBalanceStable = useStableCallback((dacBalance: number) =>
+    applyHwPatchAuto((prev) => ({ ...prev, dacBalance }), 260),
+  );
+  const onSetMicGainStable = useStableCallback((micGainDb: number) =>
+    applyHwPatchAuto((prev) => ({ ...prev, micGainDb }), 260),
+  );
+  const onSetLedEnabledStable = useStableCallback((ledEnabled: boolean) =>
+    applyHwPatchAuto((prev) => ({ ...prev, ledEnabled }), 40),
+  );
+  const onSetDreEnabledStable = useStableCallback((dreEnabled: boolean) =>
+    applyHwPatchAuto((prev) => ({ ...prev, dreEnabled }), 40),
+  );
+  const onSetDepopEnabledStable = useStableCallback((depopEnabled: boolean) =>
+    applyHwPatchAuto((prev) => ({ ...prev, depopEnabled }), 40),
+  );
+  const onSetExtraControlStable = useStableCallback((key: string, value: number) => {
+    const spec = activeDevice?.capabilities?.extraControls?.find((c) => c.key === key);
+    const debounceMs = key === 'hw_volume' ? 90 : spec?.kind === 'slider' ? 260 : 40;
+    applyHwPatchAuto(
+      (prev) => ({
+        ...prev,
+        extraValues: { ...(prev.extraValues ?? {}), [key]: value },
+      }),
+      debounceMs,
+      Boolean(spec?.reloadsState),
+    );
+  });
+  const onCommitExtraControlStable = useStableCallback((key: string, value: number) => {
+    const dev = activeDevice;
+    if (!dev) return;
+    const spec = dev.capabilities?.extraControls?.find((c) => c.key === key);
+    if (key !== 'hw_volume' || !spec || spec.kind !== 'slider') return;
+    applyHwPatchAuto(
+      (prev) => ({
+        ...prev,
+        extraValues: { ...(prev.extraValues ?? {}), [key]: value },
+      }),
+      0,
+      false,
+    );
+    if (!dev.muted && value > spec.min) {
+      const ep = dev.endpointId;
+      window.setTimeout(() => {
+        if (selectedIdRef.current === ep) {
+          ipc.playVolumeChime(ep).catch(() => {});
+        }
+      }, 90);
+    }
+  });
+  const onUploadDeviceImageStable = useStableCallback(handleUploadDeviceImage);
+  const onResetDeviceImageStable = useStableCallback(handleResetDeviceImage);
+  const onSetDefaultStable = useStableCallback(handleSetDefault);
+  const onChangeFormatStable = useStableCallback(handleFormatChange);
+  const onChangeVolumeStable = useStableCallback(handleVolumeDrag);
+  const onCommitVolumeStable = useStableCallback(handleCommitVolume);
+  const onToggleMuteStable = useStableCallback(handleToggleMute);
+  const onOpenPeqConsoleStable = useStableCallback(() => setView('peq'));
+  const onOpenExternalUrlStable = useStableCallback(handleOpenExternalUrl);
+  const onInstallSoftEqStable = useStableCallback(handleInstallSoftEq);
+  const onCancelSoftEqInstallStable = useStableCallback(handleCancelSoftEqInstall);
+  const onInstallSoftEqFromFileStable = useStableCallback(handleInstallSoftEqFromFile);
+  const onOpenSoftEqDownloadPageStable = useStableCallback(handleOpenSoftEqDownloadPage);
+  const onRecheckSoftEqStable = useStableCallback(() => {
+    setSoftEqProgress((prev) => (prev?.stage === 'error' ? null : prev));
+    syncFromBackend({ forceRefresh: true });
+  });
+
+  const onSelectPeqSlotStable = useStableCallback(handleSelectPeqSlot);
+  const onUndoPeqStable = useStableCallback(handleUndoPeq);
+  const onRedoPeqStable = useStableCallback(handleRedoPeq);
+  const onSelectTargetPresetStable = useStableCallback(handleSelectTargetPreset);
+  const onSelectAbSlotStable = useStableCallback(handleSelectAbSlot);
+  const onCopyAbToOtherStable = useStableCallback(handleCopyAbToOther);
+  const onFlatBSlotStable = useStableCallback(handleFlatBSlot);
+  const onToggleLoudnessMatchStable = useStableCallback(handleToggleLoudnessMatch);
+  const onExportSharePngStable = useStableCallback(handleExportSharePng);
+  const onTogglePeqEnabledStable = useStableCallback(handleTogglePeqEnabled);
+  const onToggleAutoPreampStable = useStableCallback(handleToggleAutoPreamp);
+  const onChangeGlobalGainStable = useStableCallback(handleChangeGlobalGain);
+  const onChangeBandsStable = useStableCallback((bands: PeqBand[]) => applyBandMutation(bands));
+  const onFlatPeqStable = useStableCallback(handleFlatPeq);
+  const onRevertPeqStable = useStableCallback(handleRevertPeq);
+  const onSaveFlashStable = useStableCallback(handleSaveFlash);
+  const onImportAutoEqStable = useStableCallback(() => {
+    setAutoEqText('');
+    setAutoEqMode('import');
+  });
+  const onExportAutoEqStable = useStableCallback(handleOpenExportModal);
+  const onOpenSoftEqSelectorStable = useStableCallback(handleOpenSoftEqSelector);
 
   const subtitleParts: string[] = [];
   if (activeDevice?.vid !== null && activeDevice?.vid !== undefined && activeDevice.pid !== null) {
@@ -1419,41 +1545,139 @@ export function App() {
 
   return (
     <div className="app-frame">
-      <TitleBar lang={lang} />
+      <TitleBar
+        lang={lang}
+        theme={settings.theme}
+        onToggleTheme={handleAnimatedThemeToggle}
+      />
 
       {view === 'settings' ? (
-        <SettingsPage
-          settings={settings}
-          devices={devices}
-          profiles={profiles}
-          busy={busy}
-          onBack={() => setView('devices')}
-          onUpdateSettings={handleUpdateSettings}
-          onEditProfile={(p) => {
-            setEditingProfile(p);
-            setProfileModalOpen(true);
-          }}
-          onDeleteProfile={(p) => setPendingDeleteProfile(p)}
-          onExportBackup={handleExportBackup}
-          onImportBackup={handlePickImportBackup}
-          onOpenDataDir={handleOpenDataDir}
-          onRequestResetSettings={() => setPendingConfirm({ type: 'reset' })}
-          onRescanDevices={() => syncFromBackend({ forceRefresh: true })}
-          onNotify={showToast}
-          softEqProgress={softEqProgress}
-          onInstallSoftEq={handleInstallSoftEq}
-          onCancelSoftEqInstall={handleCancelSoftEqInstall}
-          onInstallSoftEqFromFile={handleInstallSoftEqFromFile}
-          onOpenSoftEqSelector={handleOpenSoftEqSelector}
-          onOpenSoftEqConfigDir={handleOpenSoftEqConfigDir}
-          onOpenSoftEqDownloadPage={handleOpenSoftEqDownloadPage}
-          updateInfo={updateInfo}
-          checkingUpdate={checkingUpdate}
-          updateProgress={updateProgress}
-          onCheckForUpdates={handleCheckForUpdates}
-          onDownloadAndInstallUpdate={handleDownloadAndInstallUpdate}
-          onOpenExternalUrl={handleOpenExternalUrl}
-        />
+        <Suspense fallback={null}>
+          <SettingsPage
+            settings={settings}
+            devices={devices}
+            profiles={profiles}
+            busy={busy}
+            onBack={() => setView('devices')}
+            onUpdateSettings={handleUpdateSettings}
+            onEditProfile={(p) => {
+              setEditingProfile(p);
+              setProfileModalOpen(true);
+            }}
+            onDeleteProfile={(p) => setPendingDeleteProfile(p)}
+            onExportBackup={handleExportBackup}
+            onImportBackup={handlePickImportBackup}
+            onOpenDataDir={handleOpenDataDir}
+            onRequestResetSettings={() => setPendingConfirm({ type: 'reset' })}
+            onRescanDevices={() => syncFromBackend({ forceRefresh: true })}
+            onNotify={showToast}
+            softEqProgress={softEqProgress}
+            onInstallSoftEq={handleInstallSoftEq}
+            onCancelSoftEqInstall={handleCancelSoftEqInstall}
+            onInstallSoftEqFromFile={handleInstallSoftEqFromFile}
+            onOpenSoftEqSelector={handleOpenSoftEqSelector}
+            onOpenSoftEqConfigDir={handleOpenSoftEqConfigDir}
+            onOpenSoftEqDownloadPage={handleOpenSoftEqDownloadPage}
+            updateInfo={updateInfo}
+            checkingUpdate={checkingUpdate}
+            updateProgress={updateProgress}
+            onCheckForUpdates={handleCheckForUpdates}
+            onDownloadAndInstallUpdate={handleDownloadAndInstallUpdate}
+            onOpenExternalUrl={handleOpenExternalUrl}
+          />
+        </Suspense>
+      ) : view === 'peq' && activeDevice && activeDevice.capabilities && draftHw ? (
+        <div className="peq-console-shell">
+          <header className="peq-console-topbar">
+            <div className="peq-console-topbar-left">
+              <button
+                type="button"
+                className="btn btn-sm peq-console-back-btn"
+                onClick={() => setView('devices')}
+              >
+                <ArrowLeft size={15} aria-hidden="true" />
+                <span>{t(lang, 'settingsBack')}</span>
+              </button>
+              <div className="peq-console-device-id">
+                <span className="peq-console-device-name">{activeDevice.name}</span>
+                <span
+                  className={`badge ${activeDevice.capabilities.isSoftwareEq ? 'badge-soft-eq' : 'badge-hw'}`}
+                >
+                  {activeDevice.capabilities.isSoftwareEq ? (
+                    <Sliders size={12} aria-hidden="true" />
+                  ) : (
+                    <Cpu size={12} aria-hidden="true" />
+                  )}
+                  <span>
+                    {activeDevice.capabilities.isSoftwareEq
+                      ? t(lang, 'softEqBadge')
+                      : (activeDevice.capabilities.schemeLabel ?? activeDevice.capabilities.driverName)}
+                  </span>
+                </span>
+              </div>
+            </div>
+            {subtitleParts.length > 0 && (
+              <div className="peq-console-meta mono">{subtitleParts.join(' · ')}</div>
+            )}
+          </header>
+
+          <ScrollArea className="peq-console-scroll" viewportClassName="peq-console-inner">
+            <div className="peq-console-container">
+              <Suspense fallback={null}>
+                <PeqEditor
+                  lang={lang}
+                  endpointId={activeDevice.endpointId}
+                  caps={activeDevice.capabilities}
+                  peqSlot={draftHw.peqSlot}
+                  switchingSlot={switchingSlot}
+                  enabled={draftHw.peqEnabled}
+                  globalGainDb={draftHw.globalGainDb}
+                  bands={draftHw.bands}
+                  autoPreamp={autoPreamp}
+                  liveRamPreview={Boolean(
+                    activeDevice.capabilities.supportsRamPreview && settings.peqLiveRamPreview,
+                  )}
+                  dirty={peqDirty}
+                  saving={savingFlash}
+                  canUndo={peqUndoStack.length > 0}
+                  canRedo={peqRedoStack.length > 0}
+                  overlay={curveOverlay}
+                  targetPresetId={targetPresetId}
+                  viewMode={chartViewMode}
+                  abSlot={abSlot}
+                  loudnessMatch={loudnessMatch}
+                  loudnessCompDb={loudnessCompDb}
+                  onSelectPeqSlot={onSelectPeqSlotStable}
+                  onUndo={onUndoPeqStable}
+                  onRedo={onRedoPeqStable}
+                  onSelectTargetPreset={onSelectTargetPresetStable}
+                  onChangeViewMode={setChartViewMode}
+                  onSelectAbSlot={onSelectAbSlotStable}
+                  onCopyAbToOther={onCopyAbToOtherStable}
+                  onFlatBSlot={onFlatBSlotStable}
+                  onToggleLoudnessMatch={onToggleLoudnessMatchStable}
+                  onExportSharePng={onExportSharePngStable}
+                  onToggleEnabled={onTogglePeqEnabledStable}
+                  onToggleAutoPreamp={onToggleAutoPreampStable}
+                  onChangeGlobalGain={onChangeGlobalGainStable}
+                  onChangeBands={onChangeBandsStable}
+                  onFlat={onFlatPeqStable}
+                  onRevert={onRevertPeqStable}
+                  onSaveFlash={onSaveFlashStable}
+                  onImportAutoEq={onImportAutoEqStable}
+                  onExportAutoEq={onExportAutoEqStable}
+                  onNotify={showToast}
+                  enhancementsDisabled={Boolean(activeDevice.softEqStatus?.enhancementsDisabled)}
+                  onOpenSoftEqSelector={
+                    activeDevice.capabilities.isSoftwareEq
+                      ? onOpenSoftEqSelectorStable
+                      : undefined
+                  }
+                />
+              </Suspense>
+            </div>
+          </ScrollArea>
+        </div>
       ) : (
         <div className="app-shell">
           <Sidebar
@@ -1465,14 +1689,21 @@ export function App() {
             hiddenNonHwCount={hiddenNonHwCount}
             hasUpdate={Boolean(updateInfo?.hasUpdate)}
             busy={busy}
-            onToggleCollapse={handleToggleSidebar}
-            onSelectDevice={handleSelectDevice}
-            onRefresh={() => syncFromBackend({ forceRefresh: true })}
-            onOpenSettings={() => setView('settings')}
+            onToggleCollapse={onToggleSidebarStable}
+            onSelectDevice={onSelectDeviceStable}
+            onRefresh={onRefreshStable}
+            onOpenSettings={onOpenSettingsStable}
           />
 
           <main className="workspace-main">
-            <ScrollArea className="workspace-scroll" viewportClassName="workspace-inner">
+            <ScrollArea
+              className="workspace-scroll"
+              viewportClassName={
+                settings.dashboardLayout === 'immersive' && activeDevice
+                  ? 'workspace-inner is-immersive'
+                  : 'workspace-inner'
+              }
+            >
               {!activeDevice ? (
                 <div className="card empty-state">
                   <Info size={22} />
@@ -1480,93 +1711,162 @@ export function App() {
                     {hiddenNonHwCount > 0 ? t(lang, 'noHwDevicesFiltered') : t(lang, 'noDevices')}
                   </div>
                 </div>
-              ) : (
-            <div className="workspace-content">
-              <header className="workspace-header">
-                <div className="workspace-title-group">
-                  <h1 className="workspace-title">
-                    <span>{activeDevice.name}</span>
-                    {activeDevice.capabilities && (
-                      <span
-                        className={`badge ${activeDevice.capabilities.isSoftwareEq ? 'badge-soft-eq' : 'badge-hw'}`}
-                      >
-                        {activeDevice.capabilities.isSoftwareEq ? (
-                          <Sliders size={12} aria-hidden="true" />
-                        ) : (
-                          <Cpu size={12} aria-hidden="true" />
-                        )}
-                        <span>
-                          {activeDevice.capabilities.isSoftwareEq
-                            ? `${t(lang, 'softEqBadge')} · Equalizer APO`
-                            : (activeDevice.capabilities.schemeLabel ?? activeDevice.capabilities.driverName)}
-                        </span>
-                      </span>
-                    )}
-                  </h1>
-                  {subtitleParts.length > 0 && (
-                    <div className="workspace-subtitle mono">
-                      {subtitleParts.map((part, i) => (
-                        <span key={part} style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
-                          {i > 0 && <span className="subtitle-sep">/</span>}
-                          <span>{part}</span>
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="header-actions">
-                  {activeDevice.isDefault ? (
-                    <span className="header-default-badge">
-                      <Check size={15} />
-                      <span>{t(lang, 'defaultDevice')}</span>
-                    </span>
-                  ) : (
-                    <button type="button" className="btn" onClick={handleSetDefault}>
-                      {t(lang, 'setAsDefault')}
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    className={`btn header-preset-trigger ${activeProfile ? 'is-active' : ''} ${presetsPopoverOpen ? 'is-open' : ''}`}
-                    popoverTarget="af-presets-popover"
-                    aria-expanded={presetsPopoverOpen}
-                    aria-controls="af-presets-popover"
-                  >
-                    {activeProfile?.autoApplyOnConnect ? (
-                      <Zap size={15} />
-                    ) : (
-                      <Bookmark size={15} />
-                    )}
-                    <span className="header-preset-label">
-                      {activeProfile ? activeProfile.name : t(lang, 'presetListTitle')}
-                    </span>
-                    <ChevronDown size={14} className="header-preset-chevron" aria-hidden="true" />
-                  </button>
-
+              ) : (() => {
+                const DashboardView =
+                  settings.dashboardLayout === 'immersive'
+                    ? DeviceImmersiveDashboard
+                    : DeviceBentoDashboard;
+                return (
                   <div
-                    id="af-presets-popover"
-                    ref={presetsPopoverRef}
-                    popover="auto"
-                    className="presets-popover"
+                    className={
+                      settings.dashboardLayout === 'immersive'
+                        ? 'workspace-content is-immersive'
+                        : 'workspace-content'
+                    }
                   >
-                    <div className="presets-popover-header">
-                      <span className="presets-popover-title">
-                        <Bookmark size={14} />
-                        <span>{t(lang, 'presetListTitle')}</span>
-                      </span>
-                      <span className="badge badge-sys mono">{deviceProfiles.length}</span>
-                    </div>
-
-                    {deviceProfiles.length === 0 ? (
-                      <div className="presets-popover-empty">
-                        <p>{t(lang, 'presetEmptyHint')}</p>
+                    <Suspense fallback={null}>
+                      <DashboardView
+                    lang={lang}
+                    device={activeDevice}
+                    hw={draftHw}
+                    deviceImage={deviceImages[activeDevice.deviceKey] ?? null}
+                    localVol={localVol}
+                    safeVolumeMaxPercent={
+                      settings.safeVolumeLimitEnabled &&
+                      activeDevice.capabilities &&
+                      !activeDevice.capabilities.isSoftwareEq
+                        ? settings.safeVolumeLimitPercent
+                        : null
+                    }
+                    busy={busy}
+                    peqDirty={peqDirty}
+                    hwSyncing={savingHw}
+                    needsLunaGuide={needsTanchjimLibusb0Guide(activeDevice)}
+                    softEqProgress={softEqProgress}
+                    presetsSlot={
+                      <>
                         <button
                           type="button"
-                          className="btn btn-sm btn-primary"
+                          className={`btn btn-sm header-preset-trigger ${activeProfile ? 'is-active' : ''} ${presetsPopoverOpen ? 'is-open' : ''}`}
+                          popoverTarget="af-presets-popover"
+                          aria-expanded={presetsPopoverOpen}
+                          aria-controls="af-presets-popover"
+                        >
+                          {activeProfile?.autoApplyOnConnect ? (
+                            <Zap size={14} />
+                          ) : (
+                            <Bookmark size={14} />
+                          )}
+                          <span className="header-preset-label">
+                            {activeProfile ? activeProfile.name : t(lang, 'presetListTitle')}
+                          </span>
+                          <ChevronDown size={13} className="header-preset-chevron" aria-hidden="true" />
+                        </button>
+
+                        <div
+                          id="af-presets-popover"
+                          ref={presetsPopoverRef}
+                          popover="auto"
+                          className="presets-popover"
+                        >
+                          <div className="presets-popover-header">
+                            <span className="presets-popover-title">
+                              <Bookmark size={14} />
+                              <span>{t(lang, 'presetListTitle')}</span>
+                            </span>
+                            <span className="badge badge-sys mono">{deviceProfiles.length}</span>
+                          </div>
+
+                          {deviceProfiles.length === 0 ? (
+                            <div className="presets-popover-empty">
+                              <p>{t(lang, 'presetEmptyHint')}</p>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-primary"
+                                onClick={() => {
+                                  hidePresetsPopover();
+                                  setEditingProfile(null);
+                                  setProfileModalOpen(true);
+                                }}
+                              >
+                                <BookmarkPlus size={14} />
+                                <span>{t(lang, 'newProfile')}</span>
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="preset-list">
+                              {deviceProfiles.map((p) => {
+                                const isActive = activeProfileId === p.id;
+                                const summaryParts = formatProfileSummaryParts(p, lang);
+                                return (
+                                  <div key={p.id} className={`preset-row ${isActive ? 'is-active' : ''}`}>
+                                    <div className="preset-row-info">
+                                      <div className="preset-row-title-line">
+                                        <span className="preset-row-name">{p.name}</span>
+                                        {isActive && (
+                                          <span className="badge badge-hw">{t(lang, 'presetActive')}</span>
+                                        )}
+                                        {p.autoApplyOnConnect && (
+                                          <span className="badge badge-ok">
+                                            <Zap size={12} />
+                                            <span>{t(lang, 'presetAutoBadge')}</span>
+                                          </span>
+                                        )}
+                                      </div>
+                                      {summaryParts.length > 0 && (
+                                        <div className="preset-row-meta mono">
+                                          {summaryParts.join(' · ')}
+                                        </div>
+                                      )}
+                                    </div>
+                                    <div className="preset-row-actions">
+                                      <button
+                                        type="button"
+                                        className={`btn btn-sm ${isActive ? 'btn-primary' : ''}`}
+                                        disabled={busy}
+                                        onClick={() => {
+                                          hidePresetsPopover();
+                                          handleApplyProfile(p.id);
+                                        }}
+                                      >
+                                        <Check size={14} />
+                                        <span>{isActive ? t(lang, 'presetActive') : t(lang, 'presetApply')}</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn btn-sm"
+                                        onClick={() => {
+                                          hidePresetsPopover();
+                                          setEditingProfile(p);
+                                          setProfileModalOpen(true);
+                                        }}
+                                      >
+                                        <Pencil size={13} />
+                                        <span>{t(lang, 'edit')}</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn btn-sm preset-btn-del"
+                                        onClick={() => {
+                                          hidePresetsPopover();
+                                          setPendingDeleteProfile(p);
+                                        }}
+                                      >
+                                        <Trash2 size={13} />
+                                        <span>{t(lang, 'delete')}</span>
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          className="btn btn-sm"
                           onClick={() => {
-                            hidePresetsPopover();
                             setEditingProfile(null);
                             setProfileModalOpen(true);
                           }}
@@ -1574,256 +1874,39 @@ export function App() {
                           <BookmarkPlus size={14} />
                           <span>{t(lang, 'newProfile')}</span>
                         </button>
-                      </div>
-                    ) : (
-                      <div className="preset-list">
-                        {deviceProfiles.map((p) => {
-                          const isActive = activeProfileId === p.id;
-                          const summaryParts = formatProfileSummaryParts(p, lang);
-                          return (
-                            <div key={p.id} className={`preset-row ${isActive ? 'is-active' : ''}`}>
-                              <div className="preset-row-info">
-                                <div className="preset-row-title-line">
-                                  <span className="preset-row-name">{p.name}</span>
-                                  {isActive && (
-                                    <span className="badge badge-hw">{t(lang, 'presetActive')}</span>
-                                  )}
-                                  {p.autoApplyOnConnect && (
-                                    <span className="badge badge-ok">
-                                      <Zap size={12} />
-                                      <span>{t(lang, 'presetAutoBadge')}</span>
-                                    </span>
-                                  )}
-                                </div>
-                                {summaryParts.length > 0 && (
-                                  <div className="preset-row-meta mono">
-                                    {summaryParts.join(' · ')}
-                                  </div>
-                                )}
-                              </div>
-                              <div className="preset-row-actions">
-                                <button
-                                  type="button"
-                                  className={`btn btn-sm ${isActive ? 'btn-primary' : ''}`}
-                                  disabled={busy}
-                                  onClick={() => {
-                                    hidePresetsPopover();
-                                    handleApplyProfile(p.id);
-                                  }}
-                                >
-                                  <Check size={14} />
-                                  <span>{isActive ? t(lang, 'presetActive') : t(lang, 'presetApply')}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-sm"
-                                  onClick={() => {
-                                    hidePresetsPopover();
-                                    setEditingProfile(p);
-                                    setProfileModalOpen(true);
-                                  }}
-                                >
-                                  <Pencil size={13} />
-                                  <span>{t(lang, 'edit')}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-sm preset-btn-del"
-                                  onClick={() => {
-                                    hidePresetsPopover();
-                                    setPendingDeleteProfile(p);
-                                  }}
-                                >
-                                  <Trash2 size={13} />
-                                  <span>{t(lang, 'delete')}</span>
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                      </>
+                    }
+                    onUploadDeviceImage={onUploadDeviceImageStable}
+                    onResetDeviceImage={onResetDeviceImageStable}
+                    onSetDefaultDevice={onSetDefaultStable}
+                    onChangeFormat={onChangeFormatStable}
+                    onChangeVolume={onChangeVolumeStable}
+                    onCommitVolume={onCommitVolumeStable}
+                    onToggleMute={onToggleMuteStable}
+                    onSetBalance={onSetBalanceStable}
+                    onSetGainMode={onSetGainModeStable}
+                    onSetWorkMode={onSetWorkModeStable}
+                    onSetFilter={onSetFilterStable}
+                    onSetLedEnabled={onSetLedEnabledStable}
+                    onSetDreEnabled={onSetDreEnabledStable}
+                    onSetDepopEnabled={onSetDepopEnabledStable}
+                    onSetMicGain={onSetMicGainStable}
+                    onSetExtraControl={onSetExtraControlStable}
+                    onCommitExtraControl={onCommitExtraControlStable}
+                    onTogglePeqEnabled={onTogglePeqEnabledStable}
+                    onOpenPeqConsole={onOpenPeqConsoleStable}
+                    onOpenExternalUrl={onOpenExternalUrlStable}
+                    onInstallSoftEq={onInstallSoftEqStable}
+                    onCancelSoftEqInstall={onCancelSoftEqInstallStable}
+                    onInstallSoftEqFromFile={onInstallSoftEqFromFileStable}
+                    onOpenSoftEqDownloadPage={onOpenSoftEqDownloadPageStable}
+                    onOpenSoftEqSelector={onOpenSoftEqSelectorStable}
+                    onRecheckSoftEq={onRecheckSoftEqStable}
+                  />
+                    </Suspense>
                   </div>
-
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => {
-                      setEditingProfile(null);
-                      setProfileModalOpen(true);
-                    }}
-                  >
-                    <BookmarkPlus size={15} />
-                    <span>{t(lang, 'newProfile')}</span>
-                  </button>
-                </div>
-              </header>
-
-              <AudioFormatBar
-                lang={lang}
-                device={activeDevice}
-                localVolume={localVol}
-                safeVolumeMaxPercent={
-                  settings.safeVolumeLimitEnabled &&
-                  activeDevice.capabilities &&
-                  !activeDevice.capabilities.isSoftwareEq
-                    ? settings.safeVolumeLimitPercent
-                    : null
-                }
-                onChangeFormat={handleFormatChange}
-                onChangeVolume={handleVolumeDrag}
-                onCommitVolume={handleCommitVolume}
-                onToggleMute={handleToggleMute}
-              />
-
-              {needsTanchjimLibusb0Guide(activeDevice) && (
-                <section className="card soft-eq-card">
-                  <div className="soft-eq-card-head">
-                    <div className="soft-eq-icon" aria-hidden="true">
-                      <Cpu size={18} />
-                    </div>
-                    <div className="soft-eq-copy">
-                      <h2 className="soft-eq-title">{t(lang, 'lunaGuideTitle')}</h2>
-                      <p className="soft-eq-desc">{t(lang, 'lunaGuideDesc')}</p>
-                    </div>
-                  </div>
-                  <div className="soft-eq-actions">
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={() =>
-                        invoke('open_external_url', {
-                          url: 'https://tanchjim.com/app-download/',
-                        }).catch((e) => showToast(String(e)))
-                      }
-                    >
-                      <ExternalLink size={14} aria-hidden="true" />
-                      <span>{t(lang, 'lunaGuideDownloadBtn')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={busy}
-                      onClick={() => syncFromBackend({ forceRefresh: true })}
-                    >
-                      <RefreshCw size={14} aria-hidden="true" />
-                      <span>{t(lang, 'softEqRecheckBtn')}</span>
-                    </button>
-                  </div>
-                </section>
-              )}
-
-              {activeDevice.capabilities && draftHw ? (
-                <>
-                  {((activeDevice.capabilities.hasGainMode && draftHw.gainMode !== null) ||
-                    (activeDevice.capabilities.hasDacWorkMode && draftHw.dacWorkMode !== null) ||
-                    (activeDevice.capabilities.hasDacFilter && draftHw.dacFilter !== null) ||
-                    (activeDevice.capabilities.hasDacBalance && draftHw.dacBalance !== null) ||
-                    (activeDevice.capabilities.hasMicGain && draftHw.micGainDb !== null) ||
-                    (activeDevice.capabilities.hasLedSwitch && draftHw.ledEnabled !== null) ||
-                    (activeDevice.capabilities.hasDreSwitch &&
-                      draftHw.dreEnabled !== null &&
-                      draftHw.dreEnabled !== undefined) ||
-                    (activeDevice.capabilities.hasDepopSwitch &&
-                      draftHw.depopEnabled !== null &&
-                      draftHw.depopEnabled !== undefined) ||
-                    (activeDevice.capabilities.extraControls ?? []).some(
-                      (c) => draftHw.extraValues?.[c.key] !== undefined,
-                    )) && (
-                    <HardwarePanel
-                      lang={lang}
-                      caps={activeDevice.capabilities}
-                      hw={draftHw}
-                      dirty={hwDirty}
-                      saving={savingHw}
-                      onSetGainMode={(gainMode) => stageHwPatch({ gainMode })}
-                      onSetWorkMode={(dacWorkMode) => stageHwPatch({ dacWorkMode })}
-                      onSetFilter={(dacFilter) => stageHwPatch({ dacFilter })}
-                      onSetBalance={(dacBalance) => stageHwPatch({ dacBalance })}
-                      onSetMicGain={(micGainDb) => stageHwPatch({ micGainDb })}
-                      onSetLedEnabled={(ledEnabled) => stageHwPatch({ ledEnabled })}
-                      onSetDreEnabled={(dreEnabled) => stageHwPatch({ dreEnabled })}
-                      onSetDepopEnabled={(depopEnabled) => stageHwPatch({ depopEnabled })}
-                      onSetExtraControl={(key, value) => {
-                        setDraftHw((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                extraValues: { ...(prev.extraValues ?? {}), [key]: value },
-                              }
-                            : prev,
-                        );
-                        setActiveProfileId(null);
-                      }}
-                      onRevert={handleRevertHwControls}
-                      onSave={handleSaveHwControls}
-                    />
-                  )}
-
-                  {activeDevice.capabilities.peqBands > 0 && (
-                    <PeqEditor
-                      lang={lang}
-                      caps={activeDevice.capabilities}
-                      enabled={draftHw.peqEnabled}
-                      globalGainDb={draftHw.globalGainDb}
-                      bands={draftHw.bands}
-                      autoPreamp={autoPreamp}
-                      liveRamPreview={Boolean(
-                        activeDevice.capabilities.supportsRamPreview && settings.peqLiveRamPreview,
-                      )}
-                      dirty={peqDirty}
-                      saving={savingFlash}
-                      overlay={curveOverlay}
-                      targetPresetId={targetPresetId}
-                      viewMode={chartViewMode}
-                      abSlot={abSlot}
-                      loudnessMatch={loudnessMatch}
-                      loudnessCompDb={loudnessCompDb}
-                      onSelectTargetPreset={handleSelectTargetPreset}
-                      onChangeViewMode={setChartViewMode}
-                      onSelectAbSlot={handleSelectAbSlot}
-                      onCopyAbToOther={handleCopyAbToOther}
-                      onFlatBSlot={handleFlatBSlot}
-                      onToggleLoudnessMatch={handleToggleLoudnessMatch}
-                      onExportSharePng={handleExportSharePng}
-                      onToggleEnabled={handleTogglePeqEnabled}
-                      onToggleAutoPreamp={handleToggleAutoPreamp}
-                      onChangeGlobalGain={handleChangeGlobalGain}
-                      onChangeBands={(bands) => applyBandMutation(bands)}
-                      onFlat={handleFlatPeq}
-                      onRevert={handleRevertPeq}
-                      onSaveFlash={handleSaveFlash}
-                      onImportAutoEq={() => {
-                        setAutoEqText('');
-                        setAutoEqMode('import');
-                      }}
-                      onExportAutoEq={handleOpenExportModal}
-                      enhancementsDisabled={Boolean(activeDevice.softEqStatus?.enhancementsDisabled)}
-                      onOpenSoftEqSelector={
-                        activeDevice.capabilities.isSoftwareEq ? handleOpenSoftEqSelector : undefined
-                      }
-                    />
-                  )}
-                </>
-              ) : (
-                <SoftEqSetupCard
-                  lang={lang}
-                  status={activeDevice.softEqStatus}
-                  progress={softEqProgress}
-                  busy={busy}
-                  onInstallOnline={handleInstallSoftEq}
-                  onCancelInstall={handleCancelSoftEqInstall}
-                  onInstallLocal={handleInstallSoftEqFromFile}
-                  onOpenDownloadPage={handleOpenSoftEqDownloadPage}
-                  onOpenSelector={handleOpenSoftEqSelector}
-                  onRecheck={() => {
-                    setSoftEqProgress((prev) => (prev?.stage === 'error' ? null : prev));
-                    syncFromBackend({ forceRefresh: true });
-                  }}
-                />
-              )}
-            </div>
-          )}
+                );
+              })()}
             </ScrollArea>
           </main>
         </div>
@@ -1843,73 +1926,119 @@ export function App() {
         onSave={handleSaveProfile}
       />
 
-      <AutoEqModal
-        lang={lang}
-        mode={autoEqMode}
-        initialText={autoEqText}
-        caps={activeDevice?.capabilities ?? null}
-        onClose={() => setAutoEqMode(null)}
-        onImportText={handleImportAutoEqText}
-        onImportFromFile={handleImportAutoEqFromFile}
-        onExportToFile={handleExportToFile}
-        onApplyOnlineEntry={handleApplyOnlineAutoEq}
-        onApplyFitResult={handleApplyFitResult}
-        onNotify={showToast}
-      />
+      {autoEqMounted && (
+        <Suspense fallback={null}>
+          <AutoEqModal
+            lang={lang}
+            mode={autoEqMode}
+            initialText={autoEqText}
+            caps={activeDevice?.capabilities ?? null}
+            onClose={() => setAutoEqMode(null)}
+            onImportText={handleImportAutoEqText}
+            onImportFromFile={handleImportAutoEqFromFile}
+            onExportToFile={handleExportToFile}
+            onApplyOnlineEntry={handleApplyOnlineAutoEq}
+            onApplyFitResult={handleApplyFitResult}
+            onNotify={showToast}
+          />
+        </Suspense>
+      )}
+
+      {shareMounted && activeDevice && draftHw && (
+        <Suspense fallback={null}>
+          <ShareCardModal
+            lang={lang}
+            open={shareModalOpen}
+            deviceName={activeDevice.name}
+            initialSubtitle={
+              shareCurveLabel ??
+              activeProfile?.name ??
+              activeDevice.capabilities?.driverName ??
+              'Parametric EQ'
+            }
+            initialTheme={
+              settings.theme === 'dark' ||
+              (settings.theme === 'system' &&
+                window.matchMedia('(prefers-color-scheme: dark)').matches)
+                ? 'dark'
+                : 'light'
+            }
+            preampDb={draftHw.globalGainDb}
+            bands={draftHw.bands}
+            overlay={curveOverlay}
+            viewMode={chartViewMode}
+            onClose={() => setShareModalOpen(false)}
+            onSavePng={handleSaveShareCardPng}
+            onNotify={showToast}
+          />
+        </Suspense>
+      )}
 
       <ConfirmModal
         lang={lang}
         open={pendingDeleteProfile !== null}
         title={t(lang, 'confirmDeleteTitle')}
-        message={formatDeleteProfileMessage(lang, pendingDeleteProfile?.name ?? '')}
+        message={formatDeleteProfileMessage(
+          lang,
+          (pendingDeleteProfile ?? lastDeleteProfileRef.current)?.name ?? '',
+        )}
         onClose={() => setPendingDeleteProfile(null)}
         onConfirm={() => {
           if (pendingDeleteProfile) handleDeleteProfile(pendingDeleteProfile.id);
         }}
       />
 
-      <ConfirmModal
-        lang={lang}
-        open={pendingConfirm !== null}
-        title={
-          pendingConfirm?.type === 'import'
-            ? t(lang, 'confirmImportTitle')
-            : pendingConfirm?.type === 'switchDevice'
-              ? t(lang, 'confirmSwitchDeviceTitle')
-              : t(lang, 'confirmResetTitle')
-        }
-        message={
-          pendingConfirm?.type === 'import'
-            ? t(lang, 'confirmImportMsg')
-            : pendingConfirm?.type === 'switchDevice'
-              ? t(lang, 'confirmSwitchDeviceMsg')
-              : t(lang, 'confirmResetMsg')
-        }
-        confirmLabel={
-          pendingConfirm?.type === 'import'
-            ? t(lang, 'importBackupBtn')
-            : pendingConfirm?.type === 'switchDevice'
-              ? t(lang, 'discardAndSwitch')
-              : t(lang, 'resetSettingsBtn')
-        }
-        danger={pendingConfirm?.type !== 'import'}
-        onClose={() => setPendingConfirm(null)}
-        onConfirm={() => {
-          if (pendingConfirm?.type === 'reset') {
-            handleConfirmResetSettings();
-          } else if (pendingConfirm?.type === 'import') {
-            handleConfirmImportBackup(pendingConfirm.filePath);
-          } else if (pendingConfirm?.type === 'switchDevice') {
-            performSelectDevice(pendingConfirm.endpointId, true);
-          }
-        }}
-      />
+      {(() => {
+        const displayConfirm = pendingConfirm ?? lastConfirmRef.current;
+        return (
+          <ConfirmModal
+            lang={lang}
+            open={pendingConfirm !== null}
+            title={
+              displayConfirm?.type === 'import'
+                ? t(lang, 'confirmImportTitle')
+                : displayConfirm?.type === 'switchDevice'
+                  ? t(lang, 'confirmSwitchDeviceTitle')
+                  : displayConfirm?.type === 'writeOnlyCommit'
+                    ? t(lang, 'confirmWriteOnlyTitle')
+                    : t(lang, 'confirmResetTitle')
+            }
+            message={
+              displayConfirm?.type === 'import'
+                ? t(lang, 'confirmImportMsg')
+                : displayConfirm?.type === 'switchDevice'
+                  ? t(lang, 'confirmSwitchDeviceMsg')
+                  : displayConfirm?.type === 'writeOnlyCommit'
+                    ? t(lang, 'confirmWriteOnlyMsg')
+                    : t(lang, 'confirmResetMsg')
+            }
+            confirmLabel={
+              displayConfirm?.type === 'import'
+                ? t(lang, 'importBackupBtn')
+                : displayConfirm?.type === 'switchDevice'
+                  ? t(lang, 'discardAndSwitch')
+                  : displayConfirm?.type === 'writeOnlyCommit'
+                    ? t(lang, 'confirmWriteOnlyBtn')
+                    : t(lang, 'resetSettingsBtn')
+            }
+            danger={displayConfirm?.type !== 'import'}
+            onClose={() => setPendingConfirm(null)}
+            onConfirm={() => {
+              if (pendingConfirm?.type === 'reset') {
+                handleConfirmResetSettings();
+              } else if (pendingConfirm?.type === 'import') {
+                handleConfirmImportBackup(pendingConfirm.filePath);
+              } else if (pendingConfirm?.type === 'switchDevice') {
+                performSelectDevice(pendingConfirm.endpointId, true);
+              } else if (pendingConfirm?.type === 'writeOnlyCommit') {
+                confirmWriteOnlyAndSave();
+              }
+            }}
+          />
+        );
+      })()}
 
-      {toast && (
-        <div className="toast" role="status" aria-live="polite">
-          {toast}
-        </div>
-      )}
+      <Toaster theme={settings.theme} />
     </div>
   );
 }

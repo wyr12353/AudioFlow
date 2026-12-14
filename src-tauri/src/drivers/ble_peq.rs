@@ -173,6 +173,7 @@ impl DacDriver for QudelixBleDriver {
             has_led_switch: false,
             has_dre_switch: false,
             has_depop_switch: false,
+            peq_slots: Vec::new(),
             extra_controls: Vec::new(),
             is_software_eq: false,
             write_only: false,
@@ -213,12 +214,12 @@ impl DacDriver for QudelixBleDriver {
             }
         }
 
+        let target = caps.peq_bands as usize;
         let (global_gain_db, mut bands) = preset_buf
             .as_deref()
-            .map(qudelix::parse_user_eq_preset_v3)
+            .map(|buf| qudelix::parse_user_eq_preset_v3_bands(buf, target))
             .unwrap_or_else(|| (0.0, Vec::new()));
 
-        let target = caps.peq_bands as usize;
         while bands.len() < target {
             let idx = bands.len();
             bands.push(default_peq_band(idx as u8, default_band_freq(idx, target)));
@@ -433,6 +434,7 @@ impl DacDriver for FiioBleDriver {
             has_led_switch: false,
             has_dre_switch: false,
             has_depop_switch: false,
+            peq_slots: Vec::new(),
             extra_controls: Vec::new(),
             is_software_eq: false,
             write_only: false,
@@ -731,6 +733,7 @@ impl DacDriver for AirohaBleDriver {
             has_led_switch: false,
             has_dre_switch: false,
             has_depop_switch: false,
+            peq_slots: Vec::new(),
             extra_controls: Vec::new(),
             is_software_eq: false,
             write_only: false,
@@ -995,6 +998,7 @@ impl DacDriver for WalkPlayBleDriver {
             has_led_switch: false,
             has_dre_switch: false,
             has_depop_switch: false,
+            peq_slots: Vec::new(),
             extra_controls: vec![ExtraControlSpec::toggle(
                 "walkplay_denoise",
                 "麦克风降噪 (ENC)",

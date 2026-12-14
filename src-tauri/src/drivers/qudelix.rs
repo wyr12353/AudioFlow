@@ -163,6 +163,7 @@ impl DacDriver for QudelixDriver {
             has_led_switch: false,
             has_dre_switch: false,
             has_depop_switch: false,
+            peq_slots: Vec::new(),
             extra_controls: Vec::new(),
             is_software_eq: false,
             write_only: false,
@@ -201,7 +202,7 @@ impl DacDriver for QudelixDriver {
 
         let (global_gain_db, mut bands) = preset_buf
             .as_deref()
-            .map(parse_user_eq_preset_v3)
+            .map(|buf| parse_user_eq_preset_v3_bands(buf, cfg.bands as usize))
             .unwrap_or_else(|| (0.0, Vec::new()));
 
         while bands.len() < cfg.bands as usize {
@@ -362,14 +363,19 @@ pub fn encode_qudelix_band_param(band: &PeqBand) -> [u8; 10] {
     [GROUP_USR, CH_MASK_BOTH, band.index, filter, f_hi, f_lo, g_hi, g_lo, q_hi, q_lo]
 }
 
-/// Reassembles segmented `RspEqPreset (0x0128)` packets into the 88-byte V3 preset bitstream.
+/// Reassembles segmented `RspEqPreset (0x0128)` packets into the V3 preset bitstream
+/// (88 bytes for 5K/5K+ 10-band, up to 168+ bytes for T71 20-band).
 pub struct QudelixPresetAssembler {
-    buf: [u8; 128],
+    buf: [u8; 256],
+    max_end: usize,
 }
 
 impl QudelixPresetAssembler {
     pub fn new() -> Self {
-        Self { buf: [0u8; 128] }
+        Self {
+            buf: [0u8; 256],
+            max_end: 0,
+        }
     }
 
     pub fn feed_report(&mut self, rx: &[u8]) -> Option<Vec<u8>> {
@@ -397,11 +403,14 @@ impl QudelixPresetAssembler {
         let pkt_idx = d[1] & 0x0F;
         let offset = u16::from_be_bytes([d[4], d[5]]) as usize;
         let chunk = &d[6..];
-        if offset.saturating_add(chunk.len()) <= self.buf.len() {
-            self.buf[offset..offset + chunk.len()].copy_from_slice(chunk);
+        let end = offset.saturating_add(chunk.len());
+        if end <= self.buf.len() {
+            self.buf[offset..end].copy_from_slice(chunk);
+            self.max_end = self.max_end.max(end);
         }
         if pkt_idx == total_pkts {
-            return Some(self.buf.to_vec());
+            let out_len = self.max_end.max(88).min(self.buf.len());
+            return Some(self.buf[..out_len].to_vec());
         }
         None
     }
@@ -425,8 +434,14 @@ fn sign_extend_10(v: u32) -> i32 {
     ((v as i32) << 22) >> 22
 }
 
-/// Decodes Qudelix 5K V3 packed LSB-first user-EQ preset bitstream (`qudelixUsbHidHandler.js`).
-pub fn parse_user_eq_preset_v3(buf: &[u8]) -> (f32, Vec<PeqBand>) {
+/// Decodes Qudelix 5K (10-band) or T71 (20-band) V3 packed LSB-first user-EQ preset bitstream.
+/// When `target_bands == 20` and `buf.len() >= 168`, decodes all 20 bands; otherwise decodes 10 bands.
+pub fn parse_user_eq_preset_v3_bands(buf: &[u8], target_bands: usize) -> (f32, Vec<PeqBand>) {
+    let band_count = if target_bands >= 20 && buf.len() >= 168 {
+        20
+    } else {
+        10
+    };
     let mut off = 0usize;
     let mut take = |n: usize| -> u32 {
         let v = read_bits_lsb(buf, off, n);
@@ -438,15 +453,15 @@ pub fn parse_user_eq_preset_v3(buf: &[u8]) -> (f32, Vec<PeqBand>) {
     let pre_gain0 = (take(16) as i16) as f32 / GAIN_SCALE;
     let _ = take(16); // ch1 pre-gain
 
-    let mut freqs_ch0 = [0u16; 10];
-    for f in &mut freqs_ch0 {
-        *f = take(16) as u16;
+    let mut freqs_ch0 = Vec::with_capacity(band_count);
+    for _ in 0..band_count {
+        freqs_ch0.push(take(16) as u16);
     }
-    for _ in 0..10 {
+    for _ in 0..band_count {
         let _ = take(16); // ch1 freqs
     }
 
-    let mut bands = Vec::with_capacity(10);
+    let mut bands = Vec::with_capacity(band_count);
     for (b, &freq_raw) in freqs_ch0.iter().enumerate() {
         let type_raw = take(4) as u8;
         let gain_raw = take(10);
@@ -457,7 +472,7 @@ pub fn parse_user_eq_preset_v3(buf: &[u8]) -> (f32, Vec<PeqBand>) {
         let freq = if freq_raw >= 20 {
             (freq_raw as f32).clamp(20.0, 20_000.0)
         } else {
-            default_band_freq(b, 10)
+            default_band_freq(b, band_count)
         };
         let gain = (sign_extend_10(gain_raw) as f32 / GAIN_SCALE).clamp(-12.0, 12.0);
         let q = if q_raw > 0 {
@@ -474,7 +489,23 @@ pub fn parse_user_eq_preset_v3(buf: &[u8]) -> (f32, Vec<PeqBand>) {
             q,
         });
     }
+    // Truncated or short payloads must still yield exactly `target_bands` slots: the caller
+    // pairs this with `caps.peq_bands`, so a mismatch would misalign the editor table and
+    // make dirty-diffing / "copy to free band" operate on a short vector.
+    let target = target_bands.max(1);
+    bands.truncate(target);
+    while bands.len() < target {
+        let idx = bands.len();
+        bands.push(default_peq_band(idx as u8, default_band_freq(idx, target)));
+    }
+
     (pre_gain0.clamp(-12.0, 12.0), bands)
+}
+
+/// Decodes Qudelix 5K V3 packed LSB-first 10-band user-EQ preset bitstream (`qudelixUsbHidHandler.js`).
+#[cfg(test)]
+pub fn parse_user_eq_preset_v3(buf: &[u8]) -> (f32, Vec<PeqBand>) {
+    parse_user_eq_preset_v3_bands(buf, 10)
 }
 
 #[cfg(test)]
@@ -533,6 +564,24 @@ mod tests {
         assert_eq!(bands[0].freq, 105.0);
         assert!((bands[0].gain + 3.5).abs() < 0.05);
         assert!((bands[0].q - 0.75).abs() < 0.01);
+
+        // Encode 20-band T71 V3 bitstream (168 bytes) and verify band 19 decodes properly
+        let mut t71 = [0u8; 168];
+        let mut t_off = 32usize;
+        write_bits_lsb(&mut t71, t_off, 16, (-20i16 as u16) as u32); // -2.0 dB
+        t_off += 32;
+        write_bits_lsb(&mut t71, t_off + 19 * 16, 16, 12_000); // band 19 freq = 12 kHz
+        t_off += 16 * 40; // 2 ch * 20 bands
+        let b19_off = t_off + 19 * 32;
+        write_bits_lsb(&mut t71, b19_off, 4, 4); // HSQ
+        write_bits_lsb(&mut t71, b19_off + 4, 10, 25); // +2.5 dB
+        write_bits_lsb(&mut t71, b19_off + 14, 14, 1024); // Q = 1.0
+        let (t_pg, t_bands) = parse_user_eq_preset_v3_bands(&t71, 20);
+        assert!((t_pg + 2.0).abs() < 0.01);
+        assert_eq!(t_bands.len(), 20);
+        assert_eq!(t_bands[19].filter_type, FilterType::HSQ);
+        assert_eq!(t_bands[19].freq, 12_000.0);
+        assert!((t_bands[19].gain - 2.5).abs() < 0.05);
     }
 
     #[test]
@@ -561,5 +610,25 @@ mod tests {
         assert_eq!(drv.probe(&make("Qudelix-T71", 65)).unwrap().peq_bands, 20);
         // Zero output_report_len must NOT match (safety guard)
         assert!(drv.probe(&make("Qudelix-5K USB DAC", 0)).is_none());
+    }
+
+    #[test]
+    fn malformed_and_truncated_v3_payloads_stay_finite_and_bounded() {
+        for buf in [
+            vec![],
+            vec![0u8; 3],
+            vec![0xFFu8; 12],
+            vec![0xFFu8; 256],
+            vec![0x00u8; 256],
+        ] {
+            let (pg, bands) = parse_user_eq_preset_v3_bands(&buf, 20);
+            assert!(pg.is_finite());
+            assert_eq!(bands.len(), 20);
+            for b in bands {
+                assert!(b.freq.is_finite() && (20.0..=20_000.0).contains(&b.freq));
+                assert!(b.gain.is_finite() && (-12.0..=12.0).contains(&b.gain));
+                assert!(b.q.is_finite() && (0.1..=16.0).contains(&b.q));
+            }
+        }
     }
 }

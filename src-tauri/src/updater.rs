@@ -129,10 +129,18 @@ fn pick_installer_asset(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
         })
 }
 
+fn pick_checksum_asset(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
+    assets.iter().find(|a| {
+        let lc = a.name.to_ascii_lowercase();
+        lc == "sha256sums.txt" || lc == "sha256sums"
+    })
+}
+
 fn to_check_result(current_version: &str, rel: GitHubRelease) -> UpdateCheckResult {
     let latest_version = rel.tag_name.trim().trim_start_matches(['v', 'V']).to_string();
     let has_update = is_newer_version(current_version, &latest_version);
     let asset = pick_installer_asset(&rel.assets);
+    let checksum = pick_checksum_asset(&rel.assets);
     UpdateCheckResult {
         current_version: current_version.trim_start_matches(['v', 'V']).to_string(),
         latest_version,
@@ -143,6 +151,7 @@ fn to_check_result(current_version: &str, rel: GitHubRelease) -> UpdateCheckResu
         asset_name: asset.map(|a| a.name.clone()),
         asset_url: asset.map(|a| a.browser_download_url.clone()),
         asset_size: asset.map(|a| a.size).unwrap_or(0),
+        checksum_url: checksum.map(|c| c.browser_download_url.clone()),
         published_at: rel.published_at,
     }
 }
@@ -165,6 +174,7 @@ fn check_via_web_latest(current_version: &str) -> Result<UpdateCheckResult, Stri
     let latest_version = tag.trim_start_matches(['v', 'V']).to_string();
     let asset_name = format!("AudioFlow_{latest_version}_x64-setup.exe");
     let asset_url = format!("{GITHUB_REPO_URL}/releases/download/{tag}/{asset_name}");
+    let checksum_url = format!("{GITHUB_REPO_URL}/releases/download/{tag}/SHA256SUMS.txt");
     Ok(UpdateCheckResult {
         current_version: current_version.trim_start_matches(['v', 'V']).to_string(),
         has_update: is_newer_version(current_version, &latest_version),
@@ -175,6 +185,7 @@ fn check_via_web_latest(current_version: &str) -> Result<UpdateCheckResult, Stri
         asset_name: Some(asset_name),
         asset_url: Some(asset_url),
         asset_size: 0,
+        checksum_url: Some(checksum_url),
         published_at: None,
     })
 }
@@ -232,6 +243,106 @@ pub fn update_temp_path(asset_name: &str) -> PathBuf {
         .join(final_name)
 }
 
+pub fn is_trusted_release_url(url: &str) -> bool {
+    url.starts_with(&format!("{GITHUB_REPO_URL}/"))
+        || url.starts_with("https://objects.githubusercontent.com/")
+}
+
+pub fn parse_sha256sums_entry(text: &str, asset_name: &str) -> Option<String> {
+    let target = Path::new(asset_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(asset_name)
+        .trim();
+    if target.is_empty() {
+        return None;
+    }
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let hash = parts.next()?.trim();
+        let file = parts
+            .next()?
+            .trim()
+            .trim_start_matches('*')
+            .trim_start_matches("./");
+        let file_base = Path::new(file)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(file);
+        if hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && file_base.eq_ignore_ascii_case(target)
+        {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        win_net::sha256_file_hex(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("SHA-256 verification is only supported on Windows".to_string())
+    }
+}
+
+/// Verifies a downloaded update installer against `SHA256SUMS.txt` (fail-closed).
+/// Deletes `dest` immediately if checksum metadata is missing, untrusted, or mismatched.
+pub fn verify_update_checksum(
+    dest: &Path,
+    asset_name: &str,
+    checksum_url: Option<&str>,
+    current_version: &str,
+) -> Result<(), String> {
+    let Some(url) = checksum_url.filter(|u| !u.trim().is_empty()) else {
+        let _ = fs::remove_file(dest);
+        return Err(
+            "Release did not provide SHA256SUMS.txt; aborted installer execution for security"
+                .to_string(),
+        );
+    };
+    if !is_trusted_release_url(url) {
+        let _ = fs::remove_file(dest);
+        return Err("Checksum URL is outside the trusted GitHub release origin".to_string());
+    }
+    #[cfg(windows)]
+    let sums_text = win_net::get_https_url_text(url, "text/plain", current_version).map_err(|e| {
+        let _ = fs::remove_file(dest);
+        format!("Failed to fetch SHA256SUMS.txt for installer verification: {e}")
+    })?;
+    #[cfg(not(windows))]
+    let sums_text = {
+        let _ = current_version;
+        let _ = fs::remove_file(dest);
+        return Err("Update verification is only supported on Windows".to_string());
+    };
+    let Some(expected) = parse_sha256sums_entry(&sums_text, asset_name) else {
+        let _ = fs::remove_file(dest);
+        return Err(format!(
+            "SHA256SUMS.txt does not contain a checksum entry for {asset_name}"
+        ));
+    };
+    let actual = sha256_file_hex(dest).inspect_err(|_| {
+        let _ = fs::remove_file(dest);
+    })?;
+    if actual != expected {
+        let _ = fs::remove_file(dest);
+        return Err(format!(
+            "Installer SHA-256 checksum mismatch (expected {expected}, got {actual})"
+        ));
+    }
+    Ok(())
+}
+
 pub fn download_update_installer<F>(
     url: &str,
     dest: &Path,
@@ -241,9 +352,7 @@ pub fn download_update_installer<F>(
 where
     F: FnMut(u64, u64),
 {
-    if !url.starts_with(&format!("{GITHUB_REPO_URL}/"))
-        && !url.starts_with("https://objects.githubusercontent.com/")
-    {
+    if !is_trusted_release_url(url) {
         return Err("Update URL is outside the trusted GitHub release origin".to_string());
     }
     download_https_pe_installer(url, dest, current_version, None, on_progress)
@@ -346,19 +455,94 @@ mod win_net {
     use super::*;
     use crate::drivers::win_hid::utf16_z;
     use std::ffi::c_void;
-    use std::io::Write;
+    use std::io::{Read, Write};
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::GetLastError;
     use windows::Win32::Networking::WinHttp::{
         WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
         WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
         WinHttpSendRequest, WinHttpSetOption, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS,
-        WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_ETAG, WINHTTP_QUERY_FLAG_NUMBER,
-        WINHTTP_QUERY_STATUS_CODE,
+        WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
+        WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP, WINHTTP_QUERY_CONTENT_LENGTH,
+        WINHTTP_QUERY_ETAG, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    };
+    use windows::Win32::Security::Cryptography::{
+        BCryptCloseAlgorithmProvider, BCryptCreateHash, BCryptDestroyHash, BCryptFinishHash,
+        BCryptHashData, BCryptOpenAlgorithmProvider, BCRYPT_ALG_HANDLE, BCRYPT_HASH_HANDLE,
+        BCRYPT_SHA256_ALGORITHM,
     };
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
+        struct AlgGuard(BCRYPT_ALG_HANDLE);
+        impl Drop for AlgGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = BCryptCloseAlgorithmProvider(self.0, 0);
+                }
+            }
+        }
+        struct HashGuard(BCRYPT_HASH_HANDLE);
+        impl Drop for HashGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = BCryptDestroyHash(self.0);
+                }
+            }
+        }
+
+        let mut file =
+            fs::File::open(path).map_err(|e| format!("Failed opening file for SHA-256: {e}"))?;
+        let mut alg = BCRYPT_ALG_HANDLE::default();
+        unsafe {
+            BCryptOpenAlgorithmProvider(
+                &mut alg,
+                BCRYPT_SHA256_ALGORITHM,
+                PCWSTR::null(),
+                windows::Win32::Security::Cryptography::BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
+            )
+        }
+        .ok()
+        .map_err(|e| format!("BCryptOpenAlgorithmProvider(SHA256) failed: {e}"))?;
+        let _alg_guard = AlgGuard(alg);
+
+        let mut hash = BCRYPT_HASH_HANDLE::default();
+        unsafe { BCryptCreateHash(alg, &mut hash, None, None, 0) }
+            .ok()
+            .map_err(|e| format!("BCryptCreateHash failed: {e}"))?;
+        let _hash_guard = HashGuard(hash);
+
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = file
+                .read(&mut buf)
+                .map_err(|e| format!("Read failed during SHA-256: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            unsafe { BCryptHashData(hash, &buf[..n], 0) }
+                .ok()
+                .map_err(|e| format!("BCryptHashData failed: {e}"))?;
+        }
+
+        let mut digest = [0u8; 32];
+        unsafe { BCryptFinishHash(hash, &mut digest, 0) }
+            .ok()
+            .map_err(|e| format!("BCryptFinishHash failed: {e}"))?;
+
+        let mut hex = String::with_capacity(64);
+        for b in digest {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{b:02x}");
+        }
+        Ok(hex)
+    }
+
+    pub fn get_https_url_text(url: &str, accept: &str, version: &str) -> Result<String, String> {
+        let (host, _port, path) = parse_https_url(url)?;
+        get_https_text(host, path, accept, version)
+    }
 
     struct WinHttpHandle(*mut c_void);
 
@@ -431,7 +615,8 @@ mod win_net {
             }
             let _session = WinHttpHandle(h_session);
 
-            let redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS.to_ne_bytes();
+            let redirect_policy =
+                WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP.to_ne_bytes();
             let _ = WinHttpSetOption(
                 Some(h_session),
                 WINHTTP_OPTION_REDIRECT_POLICY,
@@ -586,7 +771,8 @@ mod win_net {
             }
             let _session = WinHttpHandle(h_session);
 
-            let redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS.to_ne_bytes();
+            let redirect_policy =
+                WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP.to_ne_bytes();
             let _ = WinHttpSetOption(
                 Some(h_session),
                 WINHTTP_OPTION_REDIRECT_POLICY,
@@ -652,44 +838,54 @@ mod win_net {
                 total_bytes = s.trim().parse::<u64>().unwrap_or(0);
             }
 
-            let tmp = dest.with_extension("part");
+            let mut tmp_os = dest.as_os_str().to_os_string();
+            tmp_os.push(".dlpart");
+            let tmp = PathBuf::from(tmp_os);
             let mut file =
                 fs::File::create(&tmp).map_err(|e| format!("Failed creating update file: {e}"))?;
-            let mut downloaded: u64 = 0;
-            let mut buf = vec![0u8; 32 * 1024];
+            let write_res = (|| -> Result<(), String> {
+                let mut downloaded: u64 = 0;
+                let mut buf = vec![0u8; 32 * 1024];
 
-            on_progress(0, total_bytes);
-            loop {
-                if is_canceled() {
-                    drop(file);
-                    let _ = fs::remove_file(&tmp);
-                    return Err(soft_eq::DOWNLOAD_CANCELED_ERR.to_string());
-                }
-                let mut avail: u32 = 0;
-                WinHttpQueryDataAvailable(h_request, &mut avail)
-                    .map_err(|e| format!("Download interrupted: {e}"))?;
-                if avail == 0 {
-                    break;
-                }
-                if is_canceled() {
-                    drop(file);
-                    let _ = fs::remove_file(&tmp);
-                    return Err(soft_eq::DOWNLOAD_CANCELED_ERR.to_string());
-                }
-                let to_read = (avail as usize).min(buf.len()) as u32;
-                let mut read: u32 = 0;
-                WinHttpReadData(h_request, buf.as_mut_ptr() as *mut c_void, to_read, &mut read)
+                on_progress(0, total_bytes);
+                loop {
+                    if is_canceled() {
+                        return Err(soft_eq::DOWNLOAD_CANCELED_ERR.to_string());
+                    }
+                    let mut avail: u32 = 0;
+                    WinHttpQueryDataAvailable(h_request, &mut avail)
+                        .map_err(|e| format!("Download interrupted: {e}"))?;
+                    if avail == 0 {
+                        break;
+                    }
+                    if is_canceled() {
+                        return Err(soft_eq::DOWNLOAD_CANCELED_ERR.to_string());
+                    }
+                    let to_read = (avail as usize).min(buf.len()) as u32;
+                    let mut read: u32 = 0;
+                    WinHttpReadData(
+                        h_request,
+                        buf.as_mut_ptr() as *mut c_void,
+                        to_read,
+                        &mut read,
+                    )
                     .map_err(|e| format!("Download read failed: {e}"))?;
-                if read == 0 {
-                    break;
+                    if read == 0 {
+                        break;
+                    }
+                    downloaded = downloaded.saturating_add(read as u64);
+                    file.write_all(&buf[..read as usize])
+                        .map_err(|e| format!("Write update failed: {e}"))?;
+                    on_progress(downloaded, total_bytes);
                 }
-                file.write_all(&buf[..read as usize])
-                    .map_err(|e| format!("Write update failed: {e}"))?;
-                downloaded += read as u64;
-                on_progress(downloaded, total_bytes);
-            }
-            file.flush().map_err(|e| format!("Flush failed: {e}"))?;
+                file.flush().map_err(|e| format!("Flush failed: {e}"))?;
+                Ok(())
+            })();
             drop(file);
+            if let Err(e) = write_res {
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
+            }
 
             if let Err(e) = soft_eq::validate_pe_installer(&tmp) {
                 let _ = fs::remove_file(&tmp);
@@ -751,6 +947,35 @@ mod tests {
         assert!(!is_newer_version("0.2.0-beta.1", "0.2.0-beta.1"));
         // Build metadata is ignored
         assert!(!is_newer_version("0.2.0+build1", "0.2.0+build2"));
+    }
+
+    #[test]
+    fn parses_sha256sums_and_hashes_file_via_cng() {
+        let sample = "# checksums\n\
+            e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  AudioFlow_0.5.0_x64-setup.exe\n\
+            AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899 *./Other.exe\n";
+        assert_eq!(
+            parse_sha256sums_entry(sample, "AudioFlow_0.5.0_x64-setup.exe").as_deref(),
+            Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        );
+        assert_eq!(
+            parse_sha256sums_entry(sample, "other.exe").as_deref(),
+            Some("aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899")
+        );
+        assert!(parse_sha256sums_entry(sample, "missing.exe").is_none());
+
+        #[cfg(windows)]
+        {
+            let tmp = std::env::temp_dir().join("audioflow_sha256_unit_test.bin");
+            fs::write(&tmp, b"abc").unwrap();
+            let got = sha256_file_hex(&tmp).unwrap();
+            let _ = fs::remove_file(&tmp);
+            // NIST SHA-256("abc") test vector
+            assert_eq!(
+                got,
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            );
+        }
     }
 
     #[test]

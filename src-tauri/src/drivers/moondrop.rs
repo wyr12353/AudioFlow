@@ -398,6 +398,7 @@ impl DacDriver for MoondropDriver {
                 has_led_switch: true,
                 has_dre_switch: false,
                 has_depop_switch: false,
+                peq_slots: Vec::new(),
                 extra_controls: Vec::new(),
                 is_software_eq: false,
                 write_only: false,
@@ -433,6 +434,7 @@ impl DacDriver for MoondropDriver {
                 has_led_switch: false,
                 has_dre_switch: false,
                 has_depop_switch: false,
+                peq_slots: Vec::new(),
                 extra_controls: Vec::new(),
                 is_software_eq: false,
                 write_only: false,
@@ -462,6 +464,7 @@ impl DacDriver for MoondropDriver {
                 has_led_switch: false,
                 has_dre_switch: false,
                 has_depop_switch: false,
+                peq_slots: Vec::new(),
                 extra_controls: Vec::new(),
                 is_software_eq: false,
                 write_only: true,
@@ -571,7 +574,8 @@ impl DacDriver for MoondropDriver {
                     .ok()
                     .map(|rx| format!("{}.{}.{}", rx[4], rx[5], rx[6]));
 
-                let global_gain_db = Self::query_4b(&ch, &[MD_READ, MD_CMD_DAC_OFFSET], MD_CMD_DAC_OFFSET, 400)
+                let global_gain_db = Self::query_4b(&ch, &[MD_READ, MD_CMD_PRE_GAIN], MD_CMD_PRE_GAIN, 300)
+                    .or_else(|_| Self::query_4b(&ch, &[MD_READ, MD_CMD_DAC_OFFSET], MD_CMD_DAC_OFFSET, 300))
                     .ok()
                     .map(|rx| {
                         let raw = i16::from_le_bytes([rx[4], rx[5]]);

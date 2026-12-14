@@ -12,14 +12,16 @@
 //! - `UA4` `C7 A3` 7B write / 12B read: `UA4` (`20B1:3026`, `20B1:26B6`), `ONIX Alpha XI1` (`26B6:60C0`)
 //! - `UA5` `C7 A3` 5B write / 16B read: `UA5` (`20B1:302D`)
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
 use crate::drivers::shanling::{
     decode_standard_5filter, encode_standard_5filter, SHANLING_SHARED_PID, SHANLING_XMOS_VID,
 };
 use crate::drivers::{DacDriver, HidDeviceInfo, TransportKind};
-use crate::model::{DacFilter, DriverCapabilities, GainMode, HardwareState, PeqBand};
+use crate::model::{
+    DacFilter, DriverCapabilities, ExtraControlSpec, GainMode, HardwareState, PeqBand,
+};
 use crate::state::lock_unpoison;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,7 +282,12 @@ impl DacDriver for ShanlingAGenDriver {
             has_led_switch: false,
             has_dre_switch: false,
             has_depop_switch: false,
-            extra_controls: Vec::new(),
+            peq_slots: Vec::new(),
+            extra_controls: if matches!(model, AGenModel::Ua1 | AGenModel::Ua1Pro | AGenModel::Ua2) {
+                Vec::new()
+            } else {
+                vec![ExtraControlSpec::hw_volume(0, 100, 1, 1.0, "")]
+            },
             is_software_eq: false,
             write_only: model.is_write_only(),
             instant_commit: true,
@@ -292,37 +299,44 @@ impl DacDriver for ShanlingAGenDriver {
         use crate::drivers::tanchjim_luna::win_libusb0;
 
         let model = self.model_for(path);
-        let (gain_mode, dac_filter, dac_balance) = match model {
-            AGenModel::Ua1 | AGenModel::Ua1Pro => (Some(GainMode::Low), Some(DacFilter::FastLL), Some(0)),
+        let (gain_mode, dac_filter, dac_balance, hw_volume) = match model {
+            AGenModel::Ua1 | AGenModel::Ua1Pro => {
+                (Some(GainMode::Low), Some(DacFilter::FastLL), Some(0), None)
+            }
             AGenModel::Ua2 => {
                 let tx = build_c7a5_frame(0x07, 0, 0, 0);
                 let rx = win_libusb0::query_raw(path, &tx, 7, 50)?;
                 let (g, f, b) = parse_ua2_state(&rx)
                     .ok_or_else(|| format!("Unexpected UA2 EP0 reply: {rx:02X?}"))?;
-                (Some(g), Some(f), Some(b))
+                (Some(g), Some(f), Some(b), None)
             }
             AGenModel::Ua4 | AGenModel::OnixXi1 => {
                 let tx = [0xC7, 0xA3, 0xF0, 0, 0, 0, 0];
                 let rx = win_libusb0::query_raw(path, &tx, 12, 50)?;
                 let (g, f, b) = parse_ua4_state(&rx)
                     .ok_or_else(|| format!("Unexpected UA4 EP0 reply: {rx:02X?}"))?;
-                (Some(g), Some(f), Some(b))
+                (Some(g), Some(f), Some(b), Some(rx[1].min(100)))
             }
             AGenModel::Ua5 => {
                 let tx = [0xC7, 0xA3, 0xF0, 0, 0, 0, 0];
                 let rx = win_libusb0::query_raw(path, &tx, 16, 50)?;
                 let (g, f, b) = parse_ua3new_state(&rx)
                     .ok_or_else(|| format!("Unexpected UA5 EP0 reply: {rx:02X?}"))?;
-                (Some(g), Some(f), Some(b))
+                (Some(g), Some(f), Some(b), Some(rx[1].min(100)))
             }
             _ => {
                 let tx = [0xC7, 0xA3, 0xF0, 0, 0, 0, 0, 0];
                 let rx = win_libusb0::query_raw(path, &tx, 8, 50)?;
                 let (g, f, b) = parse_ua3new_state(&rx)
                     .ok_or_else(|| format!("Unexpected UA3New EP0 reply: {rx:02X?}"))?;
-                (Some(g), Some(f), Some(b))
+                (Some(g), Some(f), Some(b), Some(rx[1].min(100)))
             }
         };
+
+        let mut extra_values = BTreeMap::new();
+        if let Some(v) = hw_volume {
+            extra_values.insert("hw_volume".to_string(), i32::from(v));
+        }
 
         Ok(HardwareState {
             firmware_version: None,
@@ -338,7 +352,7 @@ impl DacDriver for ShanlingAGenDriver {
             led_enabled: None,
             dre_enabled: None,
             depop_enabled: None,
-            extra_values: Default::default(),
+            extra_values,
         })
     }
 
@@ -384,6 +398,24 @@ impl DacDriver for ShanlingAGenDriver {
             path,
             &build_agen_balance_frame(model, balance),
         )
+    }
+
+    #[cfg(windows)]
+    fn set_extra_control(&self, path: &str, key: &str, value: i32) -> Result<(), String> {
+        if key != "hw_volume" {
+            return Err(format!("Unsupported Shanling A-Gen extra control: {key}"));
+        }
+        let model = self.model_for(path);
+        if matches!(model, AGenModel::Ua1 | AGenModel::Ua1Pro | AGenModel::Ua2) {
+            return Err("Hardware volume is not supported on this legacy Shanling model".to_string());
+        }
+        let v = value.clamp(0, 100) as u8;
+        let frame: &[u8] = if matches!(model, AGenModel::Ua4 | AGenModel::OnixXi1) {
+            &[0xC7, 0xA3, 0x01, v, 0, 0, 0]
+        } else {
+            &[0xC7, 0xA3, 0x01, v, 0]
+        };
+        crate::drivers::tanchjim_luna::win_libusb0::send_raw(path, frame)
     }
 }
 

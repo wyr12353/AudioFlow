@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { Cpu, PanelLeft, RefreshCw, Settings, Sliders, Volume2 } from 'lucide-react';
 import { t, type Lang } from '../i18n';
 import type { UnifiedDevice } from '../types';
@@ -19,7 +19,7 @@ interface SidebarProps {
   onOpenSettings: () => void;
 }
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   lang,
   collapsed,
   devices,
@@ -174,4 +174,4 @@ export function Sidebar({
       </div>
     </aside>
   );
-}
+});

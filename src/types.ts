@@ -1,3 +1,5 @@
+import type { Lang } from './i18n';
+
 export type FilterType = 'PK' | 'LSQ' | 'HSQ' | 'LP' | 'HP';
 export type DacFilter = 'FastLL' | 'FastPC' | 'SlowLL' | 'SlowPC' | 'NonOS';
 export type GainMode = 'Low' | 'Medium' | 'High';
@@ -83,6 +85,7 @@ export interface DriverCapabilities {
   hasLedSwitch: boolean;
   hasDreSwitch?: boolean;
   hasDepopSwitch?: boolean;
+  peqSlots?: ExtraControlOption[];
   extraControls?: ExtraControlSpec[];
   isSoftwareEq: boolean;
   writeOnly?: boolean;
@@ -184,7 +187,9 @@ export interface WindowBounds {
 
 export interface AppSettings {
   theme: 'system' | 'light' | 'dark';
-  language: 'zh-CN' | 'en-US';
+  language: Lang;
+  dashboardLayout: 'bento' | 'immersive';
+  chromeMaterial: 'none' | 'mica' | 'tabbed' | 'acrylic';
   showSystemAudioBadge: boolean;
   hideNonHardwareDevices: boolean;
   rememberWindowBounds: boolean;
@@ -217,6 +222,7 @@ export interface UpdateCheckResult {
   assetName: string | null;
   assetUrl: string | null;
   assetSize: number;
+  checksumUrl?: string | null;
   publishedAt: string | null;
 }
 
@@ -248,6 +254,7 @@ export interface AppDiagnostics {
   singleInstanceActive: boolean;
   supportedDrivers: DriverBrandInfo[];
   devices: UnifiedDevice[];
+  recentLogs?: string[];
 }
 
 export interface AutoEqIndexEntry {
@@ -288,4 +295,9 @@ export interface AutoEqImportResult {
   preampDb: number;
   bands: PeqBand[];
   truncated: boolean;
+}
+
+export interface DeviceImageResult {
+  dataUrl: string | null;
+  source: 'custom' | 'fallback';
 }

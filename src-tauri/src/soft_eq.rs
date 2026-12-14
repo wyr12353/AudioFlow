@@ -14,6 +14,8 @@ use crate::updater;
 
 pub const INSTALLER_VERSION: &str = "1.4.2";
 pub const INSTALLER_FILENAME: &str = "EqualizerAPO-x64-1.4.2.exe";
+pub const INSTALLER_SHA256: &str =
+    "7403be7427bbe1936a40dded082829b6e217fc4f5990fee5cba501f0ae055afa";
 pub const DOWNLOAD_URL: &str =
     "https://downloads.sourceforge.net/project/equalizerapo/1.4.2/EqualizerAPO-x64-1.4.2.exe";
 pub const DOWNLOAD_PAGE_URL: &str =
@@ -63,6 +65,7 @@ pub fn soft_eq_capabilities() -> DriverCapabilities {
         has_led_switch: false,
         has_dre_switch: false,
         has_depop_switch: false,
+        peq_slots: Vec::new(),
         extra_controls: Vec::new(),
         is_software_eq: true,
         write_only: false,
@@ -82,17 +85,28 @@ pub fn normalize_bands(bands: &[PeqBand]) -> Vec<PeqBand> {
     let mut out = Vec::with_capacity(DEFAULT_BAND_FREQS.len());
     for (i, &default_freq) in DEFAULT_BAND_FREQS.iter().enumerate() {
         if let Some(b) = bands.get(i) {
+            let freq = if b.freq.is_finite() {
+                b.freq.clamp(20.0, 20_000.0)
+            } else {
+                default_freq
+            };
+            let gain = if matches!(b.filter_type, FilterType::LP | FilterType::HP) || !b.gain.is_finite() {
+                0.0
+            } else {
+                b.gain.clamp(-12.0, 12.0)
+            };
+            let q = if b.q.is_finite() {
+                b.q.clamp(0.1, 16.0)
+            } else {
+                1.41
+            };
             out.push(PeqBand {
                 index: i as u8,
                 enabled: b.enabled,
                 filter_type: b.filter_type,
-                freq: b.freq.clamp(20.0, 20_000.0),
-                gain: if matches!(b.filter_type, FilterType::LP | FilterType::HP) {
-                    0.0
-                } else {
-                    b.gain.clamp(-12.0, 12.0)
-                },
-                q: b.q.clamp(0.1, 16.0),
+                freq,
+                gain,
+                q,
             });
         } else {
             out.push(default_peq_band(i as u8, default_freq));
@@ -303,14 +317,14 @@ pub fn write_apo_files(
 
     let af_path = config_dir.join(INCLUDE_FILENAME);
     let rendered = render_audioflow_config(entries);
-    fs::write(&af_path, rendered)
+    storage::write_atomic(&af_path, &rendered)
         .map_err(|e| format!("Failed to write {}: {e}", af_path.display()))?;
 
     let main_path = config_dir.join("config.txt");
     let existing = fs::read_to_string(&main_path).unwrap_or_default();
     let (patched, changed) = patch_main_config(&existing, disable_fresh_demo);
     if changed || !main_path.exists() {
-        fs::write(&main_path, patched)
+        storage::write_atomic(&main_path, &patched)
             .map_err(|e| format!("Failed to update {}: {e}", main_path.display()))?;
     }
     Ok(())
@@ -397,7 +411,16 @@ where
         env!("CARGO_PKG_VERSION"),
         Some(cancel),
         on_progress,
-    )
+    )?;
+    // Fail-closed SHA-256 verification against pinned official Equalizer APO v1.4.2 hash
+    let actual = updater::sha256_file_hex(dest).inspect_err(|_| cleanup_temp_installer(dest))?;
+    if !actual.eq_ignore_ascii_case(INSTALLER_SHA256) {
+        cleanup_temp_installer(dest);
+        return Err(format!(
+            "Equalizer APO installer SHA-256 mismatch (expected {INSTALLER_SHA256}, got {actual}); aborted for security"
+        ));
+    }
+    Ok(())
 }
 
 pub fn run_silent_installer(installer_path: &Path) -> Result<(), String> {
@@ -820,6 +843,19 @@ mod tests {
         assert!(txt.contains("Filter 1: ON LSC Fc 80 Hz Gain 3.50 dB Q 0.71"));
         assert!(!txt.contains("{22222222-2222-2222-2222-222222222222}"));
         assert!(txt.trim_end().ends_with("Device: all"));
+    }
+
+    #[test]
+    fn normalize_bands_guards_non_finite_floats() {
+        let mut bands = default_soft_eq_bands();
+        bands[0].enabled = true;
+        bands[0].freq = f32::NAN;
+        bands[0].gain = f32::INFINITY;
+        bands[0].q = f32::NEG_INFINITY;
+        let out = normalize_bands(&bands);
+        assert!(out[0].freq.is_finite() && (20.0..=20_000.0).contains(&out[0].freq));
+        assert_eq!(out[0].gain, 0.0);
+        assert!(out[0].q.is_finite() && (0.1..=16.0).contains(&out[0].q));
     }
 
     #[test]

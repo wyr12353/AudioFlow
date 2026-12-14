@@ -155,6 +155,7 @@ impl DacDriver for HibyDriver {
             has_led_switch: true,
             has_dre_switch: false,
             has_depop_switch: false,
+            peq_slots: Vec::new(),
             extra_controls: vec![
                 ExtraControlSpec::toggle("hiby_mqa", "MQA 解码", "MQA Render"),
                 ExtraControlSpec::select(

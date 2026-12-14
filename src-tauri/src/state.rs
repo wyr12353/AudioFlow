@@ -17,20 +17,113 @@ pub fn lock_unpoison<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub fn apply_window_theme_bg(app: &AppHandle, theme: &str) {
-    if let Some(win) = app.get_webview_window("main") {
-        let is_dark = match theme {
-            "light" => false,
-            "dark" => true,
-            _ => storage::is_windows_dark_theme(),
+pub fn apply_window_appearance(app: &AppHandle, theme: &str, material: &str) {
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let is_dark = match theme {
+        "light" => false,
+        "dark" => true,
+        _ => storage::is_windows_dark_theme(),
+    };
+    let solid_bg = if is_dark {
+        tauri::window::Color(24, 26, 31, 255)
+    } else {
+        tauri::window::Color(238, 241, 245, 255)
+    };
+
+    #[cfg(windows)]
+    {
+        use std::mem::size_of;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW,
+            DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+            DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWMWINDOWATTRIBUTE,
         };
-        let bg = if is_dark {
-            tauri::window::Color(24, 26, 31, 255)
-        } else {
-            tauri::window::Color(238, 241, 245, 255)
-        };
-        let _ = win.set_background_color(Some(bg));
+
+        if let Ok(raw_hwnd) = win.hwnd() {
+            let hwnd = HWND(raw_hwnd.0);
+            unsafe {
+                // The window itself is created transparent with no redirection bitmap
+                // (see tauri.conf.json). Do NOT call DwmExtendFrameIntoClientArea here:
+                // extended glass margins cache the pre-maximize frame on top of the
+                // transparent WebView2 surface, leaving ghosted caption glyphs after
+                // maximizing. A truly transparent window renders the backdrop cleanly.
+                // Keep DWM dark/light tint & rounded corners synced with app theme
+                let dark_val: u32 = u32::from(is_dark);
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    (&dark_val as *const u32).cast(),
+                    size_of::<u32>() as u32,
+                );
+                let corner: i32 = DWMWCP_ROUND.0;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&corner as *const i32).cast(),
+                    size_of::<i32>() as u32,
+                );
+
+                let desired_backdrop = match material {
+                    "mica" => Some(DWMSBT_MAINWINDOW),
+                    "tabbed" => Some(DWMSBT_TABBEDWINDOW),
+                    "acrylic" => Some(DWMSBT_TRANSIENTWINDOW),
+                    _ => None,
+                };
+
+                let mut applied = false;
+                if let Some(backdrop) = desired_backdrop {
+                    let backdrop_val: i32 = backdrop.0;
+                    applied = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_SYSTEMBACKDROP_TYPE,
+                        (&backdrop_val as *const i32).cast(),
+                        size_of::<i32>() as u32,
+                    )
+                    .is_ok();
+
+                    // Windows 11 21H2 fallback (build 22000..22620) for Mica / Mica Alt
+                    if !applied && matches!(material, "mica" | "tabbed") {
+                        let enable: u32 = 1;
+                        applied = DwmSetWindowAttribute(
+                            hwnd,
+                            DWMWINDOWATTRIBUTE(1029),
+                            (&enable as *const u32).cast(),
+                            size_of::<u32>() as u32,
+                        )
+                        .is_ok();
+                    }
+
+                    if applied {
+                        // Transparent WebView2 + zero-alpha GDI erase lets DWM backdrop shine through
+                        let _ = win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+                        return;
+                    }
+                    // OS does not support requested backdrop: clear any stale DWM backdrop attribute
+                }
+                if !applied {
+                    let none: i32 = DWMSBT_NONE.0;
+                    let _ = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_SYSTEMBACKDROP_TYPE,
+                        (&none as *const i32).cast(),
+                        size_of::<i32>() as u32,
+                    );
+                    let disable: u32 = 0;
+                    let _ = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWINDOWATTRIBUTE(1029),
+                        (&disable as *const u32).cast(),
+                        size_of::<u32>() as u32,
+                    );
+                }
+            }
+        }
     }
+
+    let _ = win.set_background_color(Some(solid_bg));
 }
 
 pub struct ResolvedDriver {
@@ -85,6 +178,9 @@ impl AppState {
     /// When `reprobe_hid` is `false`, already-connected devices reuse their cached hardware state
     /// so background Windows audio notifications never clobber an active RAM PEQ preview.
     pub fn refresh_devices_internal(&self, reprobe_hid: bool) -> Result<Vec<UnifiedDevice>, String> {
+        if reprobe_hid {
+            audio_win::invalidate_format_cache(None);
+        }
         let endpoints = audio_win::enumerate_render_endpoints()?;
         let hids = crate::drivers::enumerate_all_control_devices();
 
@@ -306,7 +402,11 @@ impl AppState {
                 device_name,
                 endpoint_guid: guid,
                 enabled: cur_enabled,
-                global_gain_db: global_gain_db.clamp(-12.0, 12.0),
+                global_gain_db: if global_gain_db.is_finite() {
+                    global_gain_db.clamp(-12.0, 12.0)
+                } else {
+                    0.0
+                },
                 bands: soft_eq::normalize_bands(bands),
             },
         );
@@ -322,7 +422,11 @@ impl AppState {
     ) -> Result<(), String> {
         let (device_name, guid, _) = self.endpoint_name_and_guid(endpoint_id)?;
         let norm_bands = soft_eq::normalize_bands(&bands);
-        let gain = global_gain_db.clamp(-12.0, 12.0);
+        let gain = if global_gain_db.is_finite() {
+            global_gain_db.clamp(-12.0, 12.0)
+        } else {
+            0.0
+        };
         {
             let mut store = lock_unpoison(&self.soft_eq_store);
             store.insert(
@@ -362,7 +466,11 @@ impl AppState {
                 device_name: device_name.clone(),
                 endpoint_guid: guid.clone(),
                 enabled,
-                global_gain_db: cur_gain.clamp(-12.0, 12.0),
+                global_gain_db: if cur_gain.is_finite() {
+                    cur_gain.clamp(-12.0, 12.0)
+                } else {
+                    0.0
+                },
                 bands: soft_eq::normalize_bands(&cur_bands),
             });
             entry.device_name = device_name;
@@ -547,9 +655,14 @@ impl AppState {
             if let Ok(reloaded) = resolved.driver.read_state(&resolved.hid_path, &resolved.caps) {
                 next = reloaded;
             }
+        } else if write_res.is_err() && !resolved.caps.write_only {
+            // Reconcile cache with actual hardware truth on partial write failure so UI/cache/device never diverge
+            if let Ok(reloaded) = resolved.driver.read_state(&resolved.hid_path, &resolved.caps) {
+                next = reloaded;
+            }
         }
 
-        // Always persist whichever registers succeeded into the device cache
+        // Persist the reconciled state into the device cache
         self.mutate_device(endpoint_id, |d| d.hardware = Some(next.clone()));
         write_res.map(|()| next)
     }
@@ -610,6 +723,7 @@ impl AppState {
         // 1. Apply Windows sample rate / bit depth if included in profile
         if let Some(fmt) = profile.audio_format {
             audio_win::set_device_format(&target_endpoint_id, fmt)?;
+            self.mutate_device(&target_endpoint_id, |d| d.current_format = Some(fmt));
         }
 
         // 2. Apply hardware controls + PEQ (or Soft EQ) if included in profile

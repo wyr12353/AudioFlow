@@ -11,6 +11,10 @@
         if (saved === 'light' || saved === 'dark') {
           document.querySelector('meta[name="color-scheme"]').content = saved;
         }
+        const mat = localStorage.getItem('audioflow-chrome-material');
+        if (mat === 'mica' || mat === 'tabbed' || mat === 'acrylic') {
+          document.documentElement.dataset.chromeMaterial = mat;
+        }
       } catch {}
     </script>
     <style>
@@ -25,6 +29,11 @@
         :root:has(> head > meta[name='color-scheme'][content='light dark']) {
           background: #eef1f5;
         }
+      }
+      :root[data-chrome-material='mica'],
+      :root[data-chrome-material='tabbed'],
+      :root[data-chrome-material='acrylic'] {
+        background: transparent;
       }
       html, body {
         margin: 0;

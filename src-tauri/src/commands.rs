@@ -4,18 +4,53 @@ use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::audio_win;
+use crate::device_images::{self, DeviceImageResult};
+use crate::logger;
 use crate::model::{
     AppDiagnostics, AppSettings, AppUpdateProgress, AudioFormat, AutoEqImportResult, ConfigBackup,
     DriverBrandInfo, HardwareControlsPatch, HardwareState, PeqBand, SceneProfile,
     SoftEqEngineStatus, SoftEqInstallProgress, UnifiedDevice, UpdateCheckResult,
 };
 use crate::soft_eq;
-use crate::state::{apply_window_theme_bg, lock_unpoison, AppState};
+use crate::state::{apply_window_appearance, lock_unpoison, AppState};
 use crate::storage;
 use crate::tray;
 use crate::updater;
 
 const MAX_IMPORT_TEXT_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Guards file-path IPC commands against UNC/device paths, parent-directory traversal,
+/// and unexpected file extensions (defense in depth alongside native OS file dialogs).
+fn validate_user_file_path(raw: &str, allowed_exts: &[&str]) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("Invalid empty file path".to_string());
+    }
+    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+        return Err("UNC or Windows device paths are not permitted".to_string());
+    }
+    let p = PathBuf::from(trimmed);
+    if !p.is_absolute() {
+        return Err("File path must be absolute".to_string());
+    }
+    for comp in p.components() {
+        if matches!(comp, std::path::Component::ParentDir) {
+            return Err("Parent directory traversal ('..') is not permitted".to_string());
+        }
+    }
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !allowed_exts.iter().any(|allowed| *allowed == ext) {
+        return Err(format!(
+            "Unsupported file extension '.{ext}' (allowed: {})",
+            allowed_exts.join(", ")
+        ));
+    }
+    Ok(p)
+}
 
 fn calc_progress_percent(downloaded: u64, total: u64) -> Option<u8> {
     downloaded
@@ -30,13 +65,17 @@ pub fn list_devices(state: State<'_, AppState>) -> Vec<UnifiedDevice> {
 }
 
 #[tauri::command]
-pub fn refresh_devices(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<Vec<UnifiedDevice>, String> {
-    let devs = state.refresh_devices_internal(true)?;
-    tray::rebuild_tray_menu(&app);
-    Ok(devs)
+pub async fn refresh_devices(app: AppHandle) -> Result<Vec<UnifiedDevice>, String> {
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let devs = app_clone
+            .state::<AppState>()
+            .refresh_devices_internal(true)?;
+        tray::rebuild_tray_menu(&app_clone);
+        Ok(devs)
+    })
+    .await
+    .map_err(|e| format!("Refresh task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -45,30 +84,37 @@ pub fn select_device(state: State<'_, AppState>, endpoint_id: String) {
 }
 
 #[tauri::command]
-pub fn set_audio_format(
+pub async fn set_audio_format(
     app: AppHandle,
-    state: State<'_, AppState>,
     endpoint_id: String,
     format: AudioFormat,
 ) -> Result<AudioFormat, String> {
-    audio_win::set_device_format(&endpoint_id, format)?;
-    state.mutate_device(&endpoint_id, |d| d.current_format = Some(format));
-    tray::rebuild_tray_menu(&app);
-    Ok(format)
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        audio_win::set_device_format(&endpoint_id, format)?;
+        app_clone
+            .state::<AppState>()
+            .mutate_device(&endpoint_id, |d| d.current_format = Some(format));
+        tray::rebuild_tray_menu(&app_clone);
+        Ok(format)
+    })
+    .await
+    .map_err(|e| format!("Format task failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn set_default_device(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    endpoint_id: String,
-) -> Result<(), String> {
-    audio_win::set_default_endpoint(&endpoint_id)?;
-    for d in lock_unpoison(&state.devices).iter_mut() {
-        d.is_default = d.endpoint_id == endpoint_id;
-    }
-    tray::rebuild_tray_menu(&app);
-    Ok(())
+pub async fn set_default_device(app: AppHandle, endpoint_id: String) -> Result<(), String> {
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        audio_win::set_default_endpoint(&endpoint_id)?;
+        for d in lock_unpoison(&app_clone.state::<AppState>().devices).iter_mut() {
+            d.is_default = d.endpoint_id == endpoint_id;
+        }
+        tray::rebuild_tray_menu(&app_clone);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("Default device task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -77,6 +123,9 @@ pub fn set_volume(
     endpoint_id: String,
     volume: f32,
 ) -> Result<f32, String> {
+    if !volume.is_finite() {
+        return Err("Invalid non-finite volume value".to_string());
+    }
     let mut target = volume.clamp(0.0, 1.0);
     let is_hw_dac = lock_unpoison(&state.devices)
         .iter()
@@ -109,86 +158,162 @@ pub fn set_mute(
 }
 
 #[tauri::command]
-pub fn apply_hardware_controls(
+pub fn play_volume_chime(endpoint_id: String) {
+    audio_win::play_volume_chime(&endpoint_id);
+}
+
+#[tauri::command]
+pub async fn apply_hardware_controls(
     app: AppHandle,
-    state: State<'_, AppState>,
     endpoint_id: String,
     patch: HardwareControlsPatch,
 ) -> Result<HardwareState, String> {
-    let updated = state.apply_hardware_patch(&endpoint_id, &patch)?;
-    tray::rebuild_tray_menu(&app);
-    Ok(updated)
+    let app_clone = app.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || -> Result<HardwareState, String> {
+        let updated = app_clone
+            .state::<AppState>()
+            .apply_hardware_patch(&endpoint_id, &patch)?;
+        tray::rebuild_tray_menu(&app_clone);
+        Ok(updated)
+    })
+    .await
+    .map_err(|e| format!("Hardware controls task failed: {e}"))?;
+    if let Err(ref e) = res {
+        logger::error("hw", e);
+    }
+    res
+}
+
+fn validate_peq_floats(global_gain_db: f32, bands: &[PeqBand]) -> Result<(), String> {
+    if !global_gain_db.is_finite() {
+        return Err("Invalid non-finite global gain".to_string());
+    }
+    for b in bands {
+        if !b.freq.is_finite() || !b.gain.is_finite() || !b.q.is_finite() {
+            return Err(format!("Invalid non-finite PEQ parameter on band {}", b.index));
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
-pub fn apply_peq_ram(
-    state: State<'_, AppState>,
+pub async fn apply_peq_ram(
+    app: AppHandle,
     endpoint_id: String,
     global_gain_db: f32,
     bands: Vec<PeqBand>,
 ) -> Result<(), String> {
-    if state.is_soft_eq_endpoint(&endpoint_id) {
-        return state.apply_soft_eq_live(&endpoint_id, global_gain_db, &bands);
-    }
-    let resolved = state.resolve_driver(&endpoint_id)?;
-    let lock = state.registry.device_lock(&resolved.hid_path);
-    let _g = lock_unpoison(&lock);
-    resolved
-        .driver
-        .apply_peq_ram(&resolved.hid_path, resolved.peq_slot, global_gain_db, &bands)
+    validate_peq_floats(global_gain_db, &bands)?;
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app_clone.state::<AppState>();
+        if state.is_soft_eq_endpoint(&endpoint_id) {
+            return state.apply_soft_eq_live(&endpoint_id, global_gain_db, &bands);
+        }
+        let resolved = state.resolve_driver(&endpoint_id)?;
+        let lock = state.registry.device_lock(&resolved.hid_path);
+        let _g = lock_unpoison(&lock);
+        resolved
+            .driver
+            .apply_peq_ram(&resolved.hid_path, resolved.peq_slot, global_gain_db, &bands)
+    })
+    .await
+    .map_err(|e| format!("PEQ RAM task failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn commit_peq_flash(
-    state: State<'_, AppState>,
+pub async fn commit_peq_flash(
+    app: AppHandle,
     endpoint_id: String,
     enabled: bool,
     global_gain_db: f32,
     bands: Vec<PeqBand>,
 ) -> Result<(), String> {
-    if state.is_soft_eq_endpoint(&endpoint_id) {
-        return state.commit_soft_eq(&endpoint_id, enabled, global_gain_db, bands);
-    }
-    let resolved = state.resolve_driver(&endpoint_id)?;
-    let lock = state.registry.device_lock(&resolved.hid_path);
-    let _g = lock_unpoison(&lock);
-    resolved
-        .driver
-        .apply_peq_ram(&resolved.hid_path, resolved.peq_slot, global_gain_db, &bands)?;
-    resolved
-        .driver
-        .commit_peq_flash(&resolved.hid_path, resolved.peq_slot, enabled)?;
-    state.mutate_device(&endpoint_id, |d| {
-        if let Some(hw) = d.hardware.as_mut() {
-            hw.peq_enabled = enabled;
-            hw.global_gain_db = global_gain_db;
-            hw.bands = bands;
+    validate_peq_floats(global_gain_db, &bands)?;
+    let app_clone = app.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let state = app_clone.state::<AppState>();
+        if state.is_soft_eq_endpoint(&endpoint_id) {
+            return state.commit_soft_eq(&endpoint_id, enabled, global_gain_db, bands);
         }
-    });
-    Ok(())
+        let resolved = state.resolve_driver(&endpoint_id)?;
+        let lock = state.registry.device_lock(&resolved.hid_path);
+        let _g = lock_unpoison(&lock);
+        resolved
+            .driver
+            .apply_peq_ram(&resolved.hid_path, resolved.peq_slot, global_gain_db, &bands)?;
+        resolved
+            .driver
+            .commit_peq_flash(&resolved.hid_path, resolved.peq_slot, enabled)?;
+        state.mutate_device(&endpoint_id, |d| {
+            if let Some(hw) = d.hardware.as_mut() {
+                hw.peq_enabled = enabled;
+                hw.global_gain_db = global_gain_db;
+                hw.bands = bands;
+            }
+        });
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("PEQ flash task failed: {e}"))?;
+    if let Err(ref e) = res {
+        logger::error("peq", e);
+    }
+    res
 }
 
 #[tauri::command]
-pub fn set_peq_enabled(
-    state: State<'_, AppState>,
+pub async fn set_peq_enabled(
+    app: AppHandle,
     endpoint_id: String,
     enabled: bool,
 ) -> Result<(), String> {
-    if state.is_soft_eq_endpoint(&endpoint_id) {
-        return state.set_soft_eq_enabled(&endpoint_id, enabled);
-    }
-    let resolved = state.resolve_driver(&endpoint_id)?;
-    let lock = state.registry.device_lock(&resolved.hid_path);
-    let _g = lock_unpoison(&lock);
-    resolved
-        .driver
-        .set_peq_enabled(&resolved.hid_path, resolved.peq_slot, enabled)?;
-    state.mutate_device(&endpoint_id, |d| {
-        if let Some(hw) = d.hardware.as_mut() {
-            hw.peq_enabled = enabled;
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app_clone.state::<AppState>();
+        if state.is_soft_eq_endpoint(&endpoint_id) {
+            return state.set_soft_eq_enabled(&endpoint_id, enabled);
         }
-    });
-    Ok(())
+        let resolved = state.resolve_driver(&endpoint_id)?;
+        let lock = state.registry.device_lock(&resolved.hid_path);
+        let _g = lock_unpoison(&lock);
+        resolved
+            .driver
+            .set_peq_enabled(&resolved.hid_path, resolved.peq_slot, enabled)?;
+        state.mutate_device(&endpoint_id, |d| {
+            if let Some(hw) = d.hardware.as_mut() {
+                hw.peq_enabled = enabled;
+            }
+        });
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("PEQ toggle task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn select_peq_slot(
+    app: AppHandle,
+    endpoint_id: String,
+    slot: u8,
+) -> Result<HardwareState, String> {
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app_clone.state::<AppState>();
+        let resolved = state.resolve_driver(&endpoint_id)?;
+        let lock = state.registry.device_lock(&resolved.hid_path);
+        let _g = lock_unpoison(&lock);
+        resolved.driver.select_peq_slot(&resolved.hid_path, slot)?;
+        let next_hw = resolved
+            .driver
+            .read_state(&resolved.hid_path, &resolved.caps)?;
+        state.mutate_device(&endpoint_id, |d| {
+            d.hardware = Some(next_hw.clone());
+        });
+        Ok(next_hw)
+    })
+    .await
+    .map_err(|e| format!("PEQ slot task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -242,15 +367,21 @@ pub fn delete_profile(
 }
 
 #[tauri::command]
-pub fn apply_profile(
+pub async fn apply_profile(
     app: AppHandle,
-    state: State<'_, AppState>,
     profile_id: String,
     device_key: Option<String>,
 ) -> Result<UnifiedDevice, String> {
-    let dev = state.apply_profile_internal(&profile_id, device_key.as_deref())?;
-    tray::rebuild_tray_menu(&app);
-    Ok(dev)
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dev = app_clone
+            .state::<AppState>()
+            .apply_profile_internal(&profile_id, device_key.as_deref())?;
+        tray::rebuild_tray_menu(&app_clone);
+        Ok(dev)
+    })
+    .await
+    .map_err(|e| format!("Profile apply task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -275,7 +406,8 @@ pub fn import_autoeq_file(
     gain_min: f32,
     gain_max: f32,
 ) -> Result<AutoEqImportResult, String> {
-    let text = storage::read_text_file_bounded(&file_path, MAX_IMPORT_TEXT_BYTES)?;
+    let valid = validate_user_file_path(&file_path, &["txt", "csv"])?;
+    let text = storage::read_text_file_bounded(&valid.to_string_lossy(), MAX_IMPORT_TEXT_BYTES)?;
     storage::parse_autoeq_txt(&text, max_bands, gain_min, gain_max)
 }
 
@@ -285,8 +417,9 @@ pub fn export_autoeq_file(
     preamp_db: f32,
     bands: Vec<PeqBand>,
 ) -> Result<(), String> {
+    let valid = validate_user_file_path(&file_path, &["txt"])?;
     let content = storage::export_autoeq_txt(preamp_db, &bands);
-    std::fs::write(&file_path, content).map_err(|e| format!("Failed to save file: {e}"))
+    storage::write_atomic(&valid, &content).map_err(|e| format!("Failed to save file: {e}"))
 }
 
 #[tauri::command]
@@ -311,7 +444,7 @@ pub fn update_settings(
     state: State<'_, AppState>,
     mut settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    settings.safe_volume_limit_percent = settings.safe_volume_limit_percent.clamp(20, 100);
+    storage::sanitize_settings(&mut settings);
     // Hold settings mutex across disk write so rapid concurrent toggles never collide on settings.tmp
     let saved = {
         let mut guard = lock_unpoison(&state.settings);
@@ -325,7 +458,7 @@ pub fn update_settings(
         *guard = settings.clone();
         settings
     };
-    apply_window_theme_bg(&app, &saved.theme);
+    apply_window_appearance(&app, &saved.theme, &saved.chrome_material);
     tray::rebuild_tray_menu(&app);
     Ok(saved)
 }
@@ -345,7 +478,7 @@ pub fn reset_settings(
         *guard = defaults.clone();
         defaults
     };
-    apply_window_theme_bg(&app, &saved.theme);
+    apply_window_appearance(&app, &saved.theme, &saved.chrome_material);
     tray::rebuild_tray_menu(&app);
     Ok(saved)
 }
@@ -355,10 +488,11 @@ pub fn export_backup_file(
     state: State<'_, AppState>,
     file_path: String,
 ) -> Result<(), String> {
+    let valid = validate_user_file_path(&file_path, &["json"])?;
     let settings = lock_unpoison(&state.settings).clone();
     let profiles = lock_unpoison(&state.profiles).clone();
     let json = storage::export_backup_json(&settings, &profiles)?;
-    std::fs::write(&file_path, json).map_err(|e| format!("Failed to save backup: {e}"))
+    storage::write_atomic(&valid, &json).map_err(|e| format!("Failed to save backup: {e}"))
 }
 
 #[tauri::command]
@@ -367,7 +501,8 @@ pub fn import_backup_file(
     state: State<'_, AppState>,
     file_path: String,
 ) -> Result<ConfigBackup, String> {
-    let text = storage::read_text_file_bounded(&file_path, MAX_IMPORT_TEXT_BYTES)?;
+    let valid = validate_user_file_path(&file_path, &["json"])?;
+    let text = storage::read_text_file_bounded(&valid.to_string_lossy(), MAX_IMPORT_TEXT_BYTES)?;
     let mut backup = storage::parse_backup_json(&text)?;
     {
         let mut guard = lock_unpoison(&state.settings);
@@ -380,7 +515,7 @@ pub fn import_backup_file(
         storage::save_profiles(&backup.profiles)?;
         *profiles = backup.profiles.clone();
     }
-    apply_window_theme_bg(&app, &backup.settings.theme);
+    apply_window_appearance(&app, &backup.settings.theme, &backup.settings.chrome_material);
     tray::rebuild_tray_menu(&app);
     Ok(backup)
 }
@@ -507,7 +642,7 @@ pub fn install_soft_eq_from_file(
     state: State<'_, AppState>,
     file_path: String,
 ) -> Result<(), String> {
-    let path = PathBuf::from(&file_path);
+    let path = validate_user_file_path(&file_path, &["exe"])?;
     soft_eq::validate_pe_installer(&path)?;
     if state.soft_eq_installing.swap(true, Ordering::SeqCst) {
         return Err("Equalizer APO installation is already in progress".to_string());
@@ -596,6 +731,10 @@ pub fn download_and_install_update(
         return Err("An update download is already in progress".to_string());
     }
     let current = app.package_info().version.to_string();
+    let checksum_url = lock_unpoison(&state.latest_update)
+        .as_ref()
+        .filter(|u| u.asset_url.as_deref() == Some(asset_url.as_str()))
+        .and_then(|u| u.checksum_url.clone());
     std::thread::spawn(move || {
         let emit_prog = |stage: &str, dl: u64, total: u64, message: Option<String>| {
             let _ = app.emit(
@@ -625,6 +764,12 @@ pub fn download_and_install_update(
                     emit_prog("downloading", dl, total, None);
                 }
             })?;
+            updater::verify_update_checksum(
+                &dest,
+                &asset_name,
+                checksum_url.as_deref(),
+                &current,
+            )?;
             emit_prog("launching", 0, 0, None);
             updater::launch_update_installer(&dest)?;
             Ok(())
@@ -711,15 +856,57 @@ pub fn get_target_curve_overlay(preset_id: String) -> crate::eq_fit::CurveOverla
 
 #[tauri::command]
 pub fn read_text_file(file_path: String) -> Result<String, String> {
-    storage::read_text_file_bounded(&file_path, MAX_IMPORT_TEXT_BYTES)
+    let valid = validate_user_file_path(&file_path, &["txt", "csv", "tsv", "frd"])?;
+    storage::read_text_file_bounded(&valid.to_string_lossy(), MAX_IMPORT_TEXT_BYTES)
+}
+
+fn percent_decode_utf8(input: &str) -> Result<String, String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).map_err(|_| "Invalid UTF-8 path header".to_string())
 }
 
 #[tauri::command]
-pub fn save_png_file(file_path: String, bytes: Vec<u8>) -> Result<(), String> {
-    if bytes.len() < 8 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" {
+pub async fn save_png_file(req: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let raw_header = req
+        .headers()
+        .get("x-file-path")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| "Missing x-file-path header".to_string())?;
+    let file_path = percent_decode_utf8(raw_header)?;
+    let valid = validate_user_file_path(&file_path, &["png"])?;
+    let raw: &[u8] = match req.body() {
+        tauri::ipc::InvokeBody::Raw(raw) => raw.as_slice(),
+        tauri::ipc::InvokeBody::Json(_) => {
+            return Err("Expected raw binary PNG payload".to_string());
+        }
+    };
+    if raw.len() < 8 || &raw[0..8] != b"\x89PNG\r\n\x1a\n" {
         return Err("Invalid PNG payload".to_string());
     }
-    std::fs::write(&file_path, bytes).map_err(|e| format!("Failed to save PNG: {e}"))
+    if raw.len() > 24 * 1024 * 1024 {
+        return Err("PNG payload exceeds 24 MB limit".to_string());
+    }
+    let bytes = raw.to_vec();
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::write(&valid, bytes).map_err(|e| format!("Failed to save PNG: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Save PNG task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -860,5 +1047,70 @@ pub fn get_diagnostics(app: AppHandle, state: State<'_, AppState>) -> AppDiagnos
         single_instance_active: state.single_instance_active,
         supported_drivers,
         devices,
+        recent_logs: logger::recent_entries(40),
+    }
+}
+
+#[tauri::command]
+pub async fn get_device_image(
+    vid: Option<u16>,
+    pid: Option<u16>,
+    device_name: String,
+) -> Result<DeviceImageResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        device_images::resolve_device_image(vid, pid, &device_name)
+    })
+    .await
+    .map_err(|e| format!("Device image task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn set_custom_device_image(
+    vid: Option<u16>,
+    pid: Option<u16>,
+    device_name: String,
+    file_path: String,
+) -> Result<DeviceImageResult, String> {
+    let valid = validate_user_file_path(&file_path, &["png", "jpg", "jpeg", "webp"])?;
+    tauri::async_runtime::spawn_blocking(move || {
+        device_images::save_custom_device_image(vid, pid, &device_name, &valid)
+    })
+    .await
+    .map_err(|e| format!("Save custom device image failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn clear_custom_device_image(
+    vid: Option<u16>,
+    pid: Option<u16>,
+    device_name: String,
+) -> Result<DeviceImageResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        device_images::clear_custom_device_image(vid, pid, &device_name)
+    })
+    .await
+    .map_err(|e| format!("Clear custom device image failed: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{percent_decode_utf8, validate_user_file_path};
+
+    #[test]
+    fn validates_user_file_paths_and_rejects_traversal_and_unc() {
+        assert!(validate_user_file_path(r"C:\Users\test\curve.txt", &["txt", "csv"]).is_ok());
+        assert!(validate_user_file_path(r"C:\Users\test\card.PNG", &["png"]).is_ok());
+        assert!(validate_user_file_path(r"\\server\share\curve.txt", &["txt"]).is_err());
+        assert!(validate_user_file_path(r"\\.\PhysicalDrive0", &["txt"]).is_err());
+        assert!(validate_user_file_path(r"C:\Users\..\Windows\win.txt", &["txt"]).is_err());
+        assert!(validate_user_file_path(r"C:\Users\test\evil.exe", &["txt", "csv"]).is_err());
+        assert!(validate_user_file_path("relative.txt", &["txt"]).is_err());
+        assert!(validate_user_file_path("", &["txt"]).is_err());
+    }
+
+    #[test]
+    fn percent_decodes_utf8_file_paths() {
+        let decoded = percent_decode_utf8("C%3A%5CUsers%5C%E6%B5%8B%E8%AF%95%5Ceq.png").unwrap();
+        assert_eq!(decoded, r"C:\Users\测试\eq.png");
     }
 }

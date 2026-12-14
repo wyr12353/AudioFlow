@@ -71,6 +71,7 @@ fn spp_caps(
         has_led_switch: false,
         has_dre_switch: false,
         has_depop_switch: false,
+        peq_slots: Vec::new(),
         extra_controls: Vec::new(),
         is_software_eq: false,
         write_only,

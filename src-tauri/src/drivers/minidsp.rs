@@ -47,6 +47,7 @@ const CMD_WRITE_BIQUAD: u8 = 0x30;
 const CMD_READ_HW_ID: u8 = 0x31;
 const CMD_SET_SOURCE: u8 = 0x34;
 const CMD_DIRAC_BYPASS: u8 = 0x3F;
+const CMD_SET_VOLUME: u8 = 0x42;
 
 #[derive(Debug, Clone, Copy)]
 struct MiniDspMeta {
@@ -180,6 +181,7 @@ impl DacDriver for MiniDspDriver {
             &[(0, "Analog"), (1, "TOSLINK"), (2, "USB")]
         };
         let mut extra_controls = vec![
+            ExtraControlSpec::hw_volume(-255, 0, 1, 0.5, " dB"),
             ExtraControlSpec::select_reloading(
                 "minidsp_preset",
                 "机身预设槽位",
@@ -227,6 +229,7 @@ impl DacDriver for MiniDspDriver {
             has_led_switch: false,
             has_dre_switch: false,
             has_depop_switch: false,
+            peq_slots: Vec::new(),
             extra_controls,
             is_software_eq: false,
             // miniDSP stores raw biquad floats in DSP RAM without freq/Q metadata
@@ -272,6 +275,7 @@ impl DacDriver for MiniDspDriver {
         ) {
             Ok(r) if r.len() >= 12 => {
                 let preset = r[3].min(3);
+                extra_values.insert("hw_volume".to_string(), -i32::from(r[5]));
                 extra_values.insert("minidsp_preset".to_string(), i32::from(preset));
                 extra_values.insert("minidsp_source".to_string(), i32::from(r[4]));
                 extra_values.insert("minidsp_mute".to_string(), i32::from(r[6] == 1));
@@ -413,6 +417,7 @@ impl DacDriver for MiniDspDriver {
 
     fn set_extra_control(&self, path: &str, key: &str, value: i32) -> Result<(), String> {
         let payload: Vec<u8> = match key {
+            "hw_volume" => vec![CMD_SET_VOLUME, value.saturating_neg().clamp(0, 255) as u8],
             // SetConfig { config, reset: false } — NEVER send reset=1 (factory wipes slot!)
             "minidsp_preset" => vec![CMD_SET_CONFIG, (value.clamp(0, 3)) as u8, 0x00],
             "minidsp_source" => vec![CMD_SET_SOURCE, (value.clamp(0, 6)) as u8],
@@ -588,5 +593,15 @@ mod tests {
         assert!(caps.write_only);
         assert!(caps.instant_commit);
         assert!(caps.has_global_gain);
+    }
+
+    #[test]
+    fn minidsp_volume_attenuation_handles_i32_min_without_overflow() {
+        let atten = |v: i32| v.saturating_neg().clamp(0, 255) as u8;
+        assert_eq!(atten(0), 0);
+        assert_eq!(atten(-40), 40);
+        assert_eq!(atten(-255), 255);
+        assert_eq!(atten(i32::MIN), 255);
+        assert_eq!(atten(15), 0);
     }
 }

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 查看已支持设备清单 / Supported Devices Matrix
+    url: https://github.com/wyr12353/AudioFlow/blob/main/SUPPORTED_DEVICES.md
+    about: 提交适配申请前，请先确认设备是否已在支持列表中 / Check if your device is already supported before opening a request.

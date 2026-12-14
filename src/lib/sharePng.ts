@@ -284,7 +284,9 @@ export async function renderShareCardPng(opts: ShareCardOptions): Promise<Uint8A
   ctx.font = '500 15px "Segoe UI", system-ui, sans-serif';
   ctx.fillText('AudioFlow · Multi-Brand DAC & Parametric EQ Control Center', innerX, footerY);
   ctx.textAlign = 'right';
-  ctx.fillText(new Date().toISOString().slice(0, 10), innerX + innerW, footerY);
+  const now = new Date();
+  const localDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  ctx.fillText(localDate, innerX + innerW, footerY);
 
   const blob = await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Failed to encode PNG'))), 'image/png');

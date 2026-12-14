@@ -158,6 +158,15 @@ export function computeCombinedCurve(bands: PeqBand[], freqs: readonly number[] 
   return { totalDb, maxPositiveDb };
 }
 
+/**
+ * Gain (dB) contributed by a single PEQ band at an arbitrary frequency.
+ * Disabled bands are always flat (0 dB), matching how they are applied on hardware.
+ */
+export function computeBandGainDb(band: PeqBand, freq: number): number {
+  if (!band.enabled) return 0;
+  return magDbAtFreq(calcCoeffs(band.freq, band.gain, band.q, band.filterType), freq);
+}
+
 export function computeSingleBandCurve(band: PeqBand, freqs: readonly number[] = SAMPLE_FREQS): number[] {
   if (!band.enabled) return new Array<number>(freqs.length).fill(0);
   const c = calcCoeffs(band.freq, band.gain, band.q, band.filterType);

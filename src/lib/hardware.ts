@@ -10,25 +10,6 @@ export function formatAudioFormat(f: AudioFormat, sep = ' · '): string {
   return `${f.bitDepth}-bit${sep}${khz} kHz`;
 }
 
-export function isHwControlsDirty(committed: HardwareState | null, draft: HardwareState | null): boolean {
-  if (!committed || !draft) return false;
-  if (committed.gainMode !== draft.gainMode) return true;
-  if (committed.dacWorkMode !== draft.dacWorkMode) return true;
-  if (committed.dacFilter !== draft.dacFilter) return true;
-  if (committed.dacBalance !== draft.dacBalance) return true;
-  if (committed.ledEnabled !== draft.ledEnabled) return true;
-  if ((committed.dreEnabled ?? null) !== (draft.dreEnabled ?? null)) return true;
-  if ((committed.depopEnabled ?? null) !== (draft.depopEnabled ?? null)) return true;
-  if (Math.abs((committed.micGainDb ?? 0) - (draft.micGainDb ?? 0)) > 0.05) return true;
-  const ce = committed.extraValues ?? {};
-  const de = draft.extraValues ?? {};
-  const keys = new Set([...Object.keys(ce), ...Object.keys(de)]);
-  for (const k of keys) {
-    if (ce[k] !== de[k]) return true;
-  }
-  return false;
-}
-
 export function isPeqDirty(committed: HardwareState | null, draft: HardwareState | null): boolean {
   if (!committed || !draft) return false;
   if (committed.peqEnabled !== draft.peqEnabled) return true;

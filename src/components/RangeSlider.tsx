@@ -54,6 +54,7 @@ export function RangeSlider({
       style={style}
       onChange={(e) => onChange(Number(e.target.value))}
       onPointerUp={(e) => onCommit?.(Number(e.currentTarget.value))}
+      onPointerCancel={(e) => onCommit?.(Number(e.currentTarget.value))}
       onKeyUp={(e) => {
         if (SLIDER_COMMIT_KEYS.has(e.key)) {
           onCommit?.(Number(e.currentTarget.value));

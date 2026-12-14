@@ -1,9 +1,11 @@
 mod audio_win;
 mod autoeq_online;
 mod commands;
+mod device_images;
 mod drivers;
 mod eq_fit;
 mod hotplug;
+mod logger;
 mod model;
 mod soft_eq;
 mod state;
@@ -15,11 +17,13 @@ use std::sync::atomic::Ordering;
 use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, WindowEvent};
 
 use crate::model::WindowBounds;
-use crate::state::{apply_window_theme_bg, lock_unpoison, AppState};
+use crate::state::{apply_window_appearance, lock_unpoison, AppState};
 
 #[cfg(windows)]
 mod single_instance {
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread::JoinHandle;
     use tauri::{AppHandle, Manager};
     use windows::core::w;
     use windows::Win32::Foundation::{
@@ -37,6 +41,8 @@ mod single_instance {
     pub struct SingleInstanceGuard {
         mutex: HANDLE,
         wake_event: isize,
+        shutdown: Arc<AtomicBool>,
+        listener: Arc<Mutex<Option<JoinHandle<()>>>>,
     }
 
     impl SingleInstanceGuard {
@@ -59,7 +65,12 @@ mod single_instance {
                 let wake_event = CreateEventW(None, false, false, WAKE_EVENT_NAME)
                     .map(|h| h.0 as isize)
                     .unwrap_or(0);
-                Some(Self { mutex, wake_event })
+                Some(Self {
+                    mutex,
+                    wake_event,
+                    shutdown: Arc::new(AtomicBool::new(false)),
+                    listener: Arc::new(Mutex::new(None)),
+                })
             }
         }
 
@@ -67,32 +78,59 @@ mod single_instance {
             self.wake_event
         }
 
+        pub fn shutdown_flag(&self) -> Arc<AtomicBool> {
+            Arc::clone(&self.shutdown)
+        }
+
+        pub fn listener_slot(&self) -> Arc<Mutex<Option<JoinHandle<()>>>> {
+            Arc::clone(&self.listener)
+        }
+
         pub fn is_active(&self) -> bool {
             !self.mutex.0.is_null()
         }
 
         /// Spawns a lightweight background waiter that surfaces the main window when a second launch occurs.
-        pub fn spawn_wake_listener(wake_event: isize, app: AppHandle) {
+        pub fn spawn_wake_listener(
+            wake_event: isize,
+            shutdown: Arc<AtomicBool>,
+            listener_slot: Arc<Mutex<Option<JoinHandle<()>>>>,
+            app: AppHandle,
+        ) {
             if wake_event == 0 {
                 return;
             }
-            std::thread::spawn(move || unsafe {
+            let handle = std::thread::spawn(move || unsafe {
                 let evt = HANDLE(wake_event as *mut core::ffi::c_void);
                 while WaitForSingleObject(evt, INFINITE) == WAIT_OBJECT_0 {
+                    if shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
                     app.state::<crate::state::AppState>()
                         .shown_once
                         .store(true, Ordering::SeqCst);
                     crate::tray::show_main_window(&app);
                 }
             });
+            if let Ok(mut slot) = listener_slot.lock() {
+                *slot = Some(handle);
+            }
         }
     }
 
     impl Drop for SingleInstanceGuard {
         fn drop(&mut self) {
+            self.shutdown.store(true, Ordering::Release);
             unsafe {
                 if self.wake_event != 0 {
-                    let _ = CloseHandle(HANDLE(self.wake_event as *mut core::ffi::c_void));
+                    let evt = HANDLE(self.wake_event as *mut core::ffi::c_void);
+                    let _ = SetEvent(evt);
+                    if let Ok(mut slot) = self.listener.lock() {
+                        if let Some(handle) = slot.take() {
+                            let _ = handle.join();
+                        }
+                    }
+                    let _ = CloseHandle(evt);
                 }
                 let _ = CloseHandle(self.mutex);
             }
@@ -111,7 +149,11 @@ pub fn run() {
         return;
     };
     #[cfg(windows)]
-    let wake_event = _instance_guard.wake_event_raw();
+    let (wake_event, wake_shutdown, wake_listener) = (
+        _instance_guard.wake_event_raw(),
+        _instance_guard.shutdown_flag(),
+        _instance_guard.listener_slot(),
+    );
 
     #[cfg(windows)]
     let single_instance_active = _instance_guard.is_active();
@@ -125,11 +167,16 @@ pub fn run() {
             let handle = app.handle().clone();
 
             #[cfg(windows)]
-            single_instance::SingleInstanceGuard::spawn_wake_listener(wake_event, handle.clone());
+            single_instance::SingleInstanceGuard::spawn_wake_listener(
+                wake_event,
+                wake_shutdown,
+                wake_listener,
+                handle.clone(),
+            );
 
-            // Match native Win32 + WebView2 background to active theme before window is ever shown
+            // Match native Win32 DWM material + WebView2 background before window is ever shown
             let init_settings = lock_unpoison(&app.state::<AppState>().settings).clone();
-            apply_window_theme_bg(&handle, &init_settings.theme);
+            apply_window_appearance(&handle, &init_settings.theme, &init_settings.chrome_material);
 
             if let Some(win) = handle.get_webview_window("main") {
                 if init_settings.remember_window_bounds {
@@ -142,9 +189,30 @@ pub fn run() {
                 }
             }
 
-            let _ = app.state::<AppState>().refresh_devices_internal(true);
             tray::setup_tray(&handle)?;
-            hotplug::start_device_watcher(handle.clone());
+
+            // Seed the diagnostics log ring with the launch context (version / tray start mode),
+            // so a user-reported issue always has a known-good first line to diff against.
+            let boot_state = app.state::<AppState>();
+            logger::info(
+                "app",
+                &format!(
+                    "startup v{} · start_minimized={} · single_instance={}",
+                    app.package_info().version,
+                    boot_state.start_minimized,
+                    boot_state.single_instance_active
+                ),
+            );
+
+            // Run initial multi-transport device discovery off the main GUI thread so slow BLE/SPP
+            // or multi-endpoint enumeration never delays window startup.
+            let scan_handle = handle.clone();
+            std::thread::spawn(move || {
+                let _ = scan_handle.state::<AppState>().refresh_devices_internal(true);
+                tray::rebuild_tray_menu(&scan_handle);
+                let _ = scan_handle.emit("devices-changed", ());
+                hotplug::start_device_watcher(scan_handle);
+            });
 
             // Non-blocking background update check on startup if enabled
             if init_settings.auto_check_updates {
@@ -179,8 +247,8 @@ pub fn run() {
             }
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
                 persist_window_bounds(window);
                 let close_to_tray = lock_unpoison(&window.app_handle().state::<AppState>().settings)
                     .close_to_tray;
@@ -189,6 +257,13 @@ pub fn run() {
                     let _ = window.hide();
                 }
             }
+            WindowEvent::ThemeChanged(_) => {
+                let s = lock_unpoison(&window.app_handle().state::<AppState>().settings).clone();
+                if s.theme == "system" {
+                    apply_window_appearance(window.app_handle(), &s.theme, &s.chrome_material);
+                }
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_devices,
@@ -198,10 +273,12 @@ pub fn run() {
             commands::set_default_device,
             commands::set_volume,
             commands::set_mute,
+            commands::play_volume_chime,
             commands::apply_hardware_controls,
             commands::apply_peq_ram,
             commands::commit_peq_flash,
             commands::set_peq_enabled,
+            commands::select_peq_slot,
             commands::list_profiles,
             commands::save_profile,
             commands::delete_profile,
@@ -236,6 +313,9 @@ pub fn run() {
             commands::get_target_curve_overlay,
             commands::read_text_file,
             commands::save_png_file,
+            commands::get_device_image,
+            commands::set_custom_device_image,
+            commands::clear_custom_device_image,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AudioFlow");

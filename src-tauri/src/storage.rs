@@ -18,11 +18,18 @@ pub fn app_data_dir() -> PathBuf {
 }
 
 pub(crate) fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
+    use std::io::Write;
+
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create_dir_all failed: {e}"))?;
     }
     let tmp = path.with_extension("tmp");
-    fs::write(&tmp, content).map_err(|e| format!("write temp failed: {e}"))?;
+    {
+        let mut f = fs::File::create(&tmp).map_err(|e| format!("create temp failed: {e}"))?;
+        f.write_all(content.as_bytes())
+            .map_err(|e| format!("write temp failed: {e}"))?;
+        f.sync_all().map_err(|e| format!("sync temp failed: {e}"))?;
+    }
     fs::rename(&tmp, path).map_err(|e| format!("rename failed: {e}"))?;
     Ok(())
 }
@@ -39,12 +46,38 @@ pub(crate) fn read_text_file_bounded(path: &str, max_bytes: u64) -> Result<Strin
     fs::read_to_string(path).map_err(|e| format!("Failed to read file: {e}"))
 }
 
+pub fn sanitize_settings(settings: &mut AppSettings) {
+    settings.safe_volume_limit_percent = settings.safe_volume_limit_percent.clamp(20, 100);
+    if !matches!(
+        settings.language.as_str(),
+        "zh-CN" | "zh-TW" | "en-US" | "ja-JP" | "ko-KR" | "de-DE" | "fr-FR" | "es-ES"
+    ) {
+        settings.language = "zh-CN".to_string();
+    }
+    if !matches!(settings.theme.as_str(), "system" | "light" | "dark") {
+        settings.theme = "system".to_string();
+    }
+    if settings.dashboard_layout != "bento" && settings.dashboard_layout != "immersive" {
+        settings.dashboard_layout = "immersive".to_string();
+    }
+    if !matches!(
+        settings.chrome_material.as_str(),
+        "none" | "mica" | "tabbed" | "acrylic"
+    ) {
+        settings.chrome_material = "none".to_string();
+    }
+    if settings.update_channel != "stable" && settings.update_channel != "prerelease" {
+        settings.update_channel = "stable".to_string();
+    }
+}
+
 pub fn load_settings() -> AppSettings {
     let path = app_data_dir().join("settings.json");
     let mut settings = fs::read_to_string(&path)
         .ok()
         .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
         .unwrap_or_default();
+    sanitize_settings(&mut settings);
     settings.autostart = is_autostart_enabled();
     settings
 }
@@ -75,8 +108,7 @@ pub fn export_backup_json(
 pub fn parse_backup_json(text: &str) -> Result<ConfigBackup, String> {
     let mut backup: ConfigBackup =
         serde_json::from_str(text).map_err(|e| format!("Invalid backup file: {e}"))?;
-    backup.settings.safe_volume_limit_percent =
-        backup.settings.safe_volume_limit_percent.clamp(20, 100);
+    sanitize_settings(&mut backup.settings);
     Ok(backup)
 }
 
@@ -431,5 +463,36 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
                 );
             }
         }
+    }
+
+    #[test]
+    fn sanitize_settings_enforces_allowlists_and_bounds() {
+        let mut s = AppSettings {
+            language: "invalid-lang".into(),
+            theme: "neon".into(),
+            dashboard_layout: "legacy".into(),
+            chrome_material: "glass".into(),
+            update_channel: "nightly".into(),
+            safe_volume_limit_percent: 5,
+            ..AppSettings::default()
+        };
+        sanitize_settings(&mut s);
+        assert_eq!(s.language, "zh-CN");
+        assert_eq!(s.theme, "system");
+        assert_eq!(s.dashboard_layout, "immersive");
+        assert_eq!(s.chrome_material, "none");
+        assert_eq!(s.update_channel, "stable");
+        assert_eq!(s.safe_volume_limit_percent, 20);
+
+        for lang in [
+            "zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR", "de-DE", "fr-FR", "es-ES",
+        ] {
+            s.language = lang.into();
+            sanitize_settings(&mut s);
+            assert_eq!(s.language, lang);
+        }
+        s.safe_volume_limit_percent = 250;
+        sanitize_settings(&mut s);
+        assert_eq!(s.safe_volume_limit_percent, 100);
     }
 }

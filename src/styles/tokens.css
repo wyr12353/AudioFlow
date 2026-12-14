@@ -31,7 +31,7 @@
   --accent-hover: light-dark(#1d4ed8, #4f90ff);
   --accent-soft: light-dark(rgba(37, 99, 235, 0.11), rgba(59, 130, 246, 0.18));
   --accent-fill: light-dark(rgba(37, 99, 235, 0.13), rgba(59, 130, 246, 0.18));
-  --accent-glow: light-dark(0 2px 10px rgba(37, 99, 235, 0.24), 0 4px 16px rgba(59, 130, 246, 0.3));
+  --accent-glow: 0 3px 14px light-dark(rgba(37, 99, 235, 0.24), rgba(59, 130, 246, 0.3));
   --accent-contrast: #ffffff;
 
   /* Semantic accents */
@@ -55,6 +55,15 @@
   --font-sans: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'SF Mono', Consolas, monospace;
 
+  /* 7-Tier Typography Scale (clear visual hierarchy across the whole app) */
+  --type-display: 31px;   /* L1: Active device model hero */
+  --type-page: 26px;      /* L2: Full-page titles (Settings / About) */
+  --type-heading: 18px;   /* L3: Card & modal section titles */
+  --type-body: 15px;      /* L4: Primary body, nav items, primary controls, toasts */
+  --type-control: 14px;   /* L5: Compact controls, subtitles, labels, tables, secondary copy */
+  --type-caption: 13px;   /* L6: Badges, table headers, hints, descriptions, footnotes */
+  --type-micro: 12px;     /* L7: Dense inline pills & tags */
+
   /* Unified Rounded Radius Scale */
   --radius-card: 18px;
   --radius-panel: 12px;
@@ -69,7 +78,7 @@
   --dur-slow: 280ms;
 
   /* Soft Shadows */
-  --shadow-card: light-dark(0 1px 3px rgba(15, 23, 42, 0.05), 0 2px 8px rgba(0, 0, 0, 0.22));
-  --shadow-popover: light-dark(0 12px 32px rgba(15, 23, 42, 0.14), 0 14px 36px rgba(0, 0, 0, 0.55));
-  --shadow-dialog: light-dark(0 24px 56px rgba(15, 23, 42, 0.18), 0 28px 68px rgba(0, 0, 0, 0.65));
+  --shadow-card: 0 2px 8px light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.22));
+  --shadow-popover: 0 12px 34px light-dark(rgba(15, 23, 42, 0.14), rgba(0, 0, 0, 0.55));
+  --shadow-dialog: 0 24px 60px light-dark(rgba(15, 23, 42, 0.18), rgba(0, 0, 0, 0.65));
 }

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Mutex;
 #[cfg(windows)]
@@ -10,8 +10,8 @@ use serde_json::{Map, Number, Value};
 
 use crate::drivers::{DacDriver, HidDeviceInfo};
 use crate::model::{
-    default_band_freq, default_peq_band, DacFilter, DacWorkMode, DriverCapabilities, FilterType,
-    GainMode, HardwareState, PeqBand, WorkModeLabels,
+    default_band_freq, default_peq_band, DacFilter, DacWorkMode, DriverCapabilities,
+    ExtraControlSpec, FilterType, GainMode, HardwareState, PeqBand, WorkModeLabels,
 };
 use crate::state::lock_unpoison;
 
@@ -26,6 +26,7 @@ const DIR_IN: u8 = 0x02;
 const PARAM_FRAME_TYPE: u8 = 0x10;
 const PARAM_FRAME_LEN: usize = 41;
 
+const PARAM_CMD_VOLUME: u8 = 1;
 const PARAM_CMD_GAIN: u8 = 2;
 const PARAM_CMD_FILTER: u8 = 3;
 const PARAM_CMD_BALANCE: u8 = 4;
@@ -359,7 +360,8 @@ impl DacDriver for ShanlingDriver {
             has_led_switch: true,
             has_dre_switch: false,
             has_depop_switch: false,
-            extra_controls: Vec::new(),
+            peq_slots: Vec::new(),
+            extra_controls: vec![ExtraControlSpec::hw_volume(0, 100, 1, 1.0, "")],
             is_software_eq: false,
             write_only: false,
             instant_commit: true,
@@ -400,6 +402,7 @@ impl DacDriver for ShanlingDriver {
                 };
                 hw.dac_filter = Some(p1.dac_filter);
                 hw.dac_balance = Some(p1.dac_balance);
+                hw.extra_values.insert("hw_volume".to_string(), i32::from(p1.volume));
             }
         }
 
@@ -546,6 +549,15 @@ impl DacDriver for ShanlingDriver {
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
         Self::write_param_command(&ch, PARAM_CMD_LED, if enabled { 1 } else { 0 })
     }
+
+    #[cfg(windows)]
+    fn set_extra_control(&self, path: &str, key: &str, value: i32) -> Result<(), String> {
+        if key != "hw_volume" {
+            return Err(format!("Unsupported Shanling extra control: {key}"));
+        }
+        let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+        Self::write_param_command(&ch, PARAM_CMD_VOLUME, value.clamp(0, 100) as u8)
+    }
 }
 
 /// One's-complement checksum (`sys_check_sum` in §2.3 & §2.10): `~(Σ bytes) & 0xFF`.
@@ -661,6 +673,7 @@ pub fn decode_shanling_filter(raw: u8, is_eh50: bool) -> DacFilter {
 /// Write commands: `1`=volume, `2`=filter, `3`=gain, `4`=balance.
 pub const BGEN_HEAD0: u8 = 0xC7;
 pub const BGEN_HEAD1: u8 = 0xA3;
+pub const BGEN_CMD_VOLUME: u8 = 0x01;
 pub const BGEN_CMD_FILTER: u8 = 0x02;
 pub const BGEN_CMD_GAIN: u8 = 0x03;
 pub const BGEN_CMD_BALANCE: u8 = 0x04;
@@ -949,7 +962,8 @@ impl DacDriver for ShanlingLegacy41Driver {
             has_led_switch: false,
             has_dre_switch: model.has_dre(),
             has_depop_switch: false,
-            extra_controls: Vec::new(),
+            peq_slots: Vec::new(),
+            extra_controls: vec![ExtraControlSpec::hw_volume(0, 100, 1, 1.0, "")],
             is_software_eq: false,
             write_only: false,
             instant_commit: true,
@@ -967,6 +981,7 @@ impl DacDriver for ShanlingLegacy41Driver {
             .map(|p| format!("V{}.{}.{}", p[4], p[5], p[6]));
 
         let g1 = Self::query_group(&ch, 1, Duration::from_millis(400))?;
+        let hw_volume = g1[4].min(100);
         let gain_mode = Some(if g1[5] > 0 { GainMode::High } else { GainMode::Low });
         let dac_filter = Some(decode_standard_5filter(g1[6]));
         let dac_balance = Some((g1[7] as i8).clamp(-12, 12));
@@ -980,6 +995,9 @@ impl DacDriver for ShanlingLegacy41Driver {
         } else {
             (None, None)
         };
+
+        let mut extra_values = BTreeMap::new();
+        extra_values.insert("hw_volume".to_string(), i32::from(hw_volume));
 
         Ok(HardwareState {
             firmware_version,
@@ -995,7 +1013,7 @@ impl DacDriver for ShanlingLegacy41Driver {
             led_enabled: None,
             dre_enabled,
             depop_enabled: None,
-            extra_values: Default::default(),
+            extra_values,
         })
     }
 
@@ -1052,6 +1070,15 @@ impl DacDriver for ShanlingLegacy41Driver {
         }
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
         Self::write_cmd(&ch, 21, if enabled { 1 } else { 0 })
+    }
+
+    #[cfg(windows)]
+    fn set_extra_control(&self, path: &str, key: &str, value: i32) -> Result<(), String> {
+        if key != "hw_volume" {
+            return Err(format!("Unsupported Shanling Legacy41 extra control: {key}"));
+        }
+        let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+        Self::write_cmd(&ch, PARAM_CMD_VOLUME, value.clamp(0, 100) as u8)
     }
 }
 
@@ -1185,7 +1212,8 @@ impl DacDriver for ShanlingBGenDriver {
             has_led_switch: false,
             has_dre_switch: false,
             has_depop_switch: false,
-            extra_controls: Vec::new(),
+            peq_slots: Vec::new(),
+            extra_controls: vec![ExtraControlSpec::hw_volume(0, 100, 1, 1.0, "")],
             is_software_eq: false,
             write_only: false,
             instant_commit: true,
@@ -1224,6 +1252,9 @@ impl DacDriver for ShanlingBGenDriver {
             GainMode::Low
         };
 
+        let mut extra_values = BTreeMap::new();
+        extra_values.insert("hw_volume".to_string(), i32::from(g1.volume.min(100)));
+
         Ok(HardwareState {
             firmware_version: None,
             peq_slot: 0,
@@ -1238,7 +1269,7 @@ impl DacDriver for ShanlingBGenDriver {
             led_enabled: None,
             dre_enabled: None,
             depop_enabled: None,
-            extra_values: Default::default(),
+            extra_values,
         })
     }
 
@@ -1284,6 +1315,15 @@ impl DacDriver for ShanlingBGenDriver {
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
         Self::write_bgen(&ch, build_bgen_balance(balance))
     }
+
+    #[cfg(windows)]
+    fn set_extra_control(&self, path: &str, key: &str, value: i32) -> Result<(), String> {
+        if key != "hw_volume" {
+            return Err(format!("Unsupported Shanling B-Gen extra control: {key}"));
+        }
+        let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+        Self::write_bgen(&ch, build_bgen_write(BGEN_CMD_VOLUME, value.clamp(0, 100) as u8))
+    }
 }
 
 /// 41 字节参数帧的两个变体。骨架与校验完全相同，只有两个常量不同：
@@ -1297,7 +1337,6 @@ impl DacDriver for ShanlingBGenDriver {
 /// （`allocate(41)` / `put(0)` / HEAD0 / HEAD1 / `put(16)` / cmd / value / flag /
 /// 33×0 / `sys_check_sum(buf,40)` / `put(0, report_id)`），差异仅在末两个常量。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[allow(dead_code)] // Legacy41 待 UA6 / Xi2 / Eh1 / Eh2 接入后才会有调用点
 pub enum ParamVariant {
     #[default]
     P1,

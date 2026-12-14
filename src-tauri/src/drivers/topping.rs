@@ -254,6 +254,16 @@ impl DacDriver for ToppingDriver {
             has_led_switch: false,
             has_dre_switch: false,
             has_depop_switch: false,
+            peq_slots: if spec.profile_switch {
+                (0..3)
+                    .map(|i| crate::model::ExtraControlOption {
+                        value: i,
+                        label: format!("Profile {}", i + 1),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
             extra_controls: if spec.has_hw_controls {
                 vec![
                     ExtraControlSpec::select(
@@ -558,6 +568,27 @@ impl DacDriver for ToppingDriver {
         #[cfg(not(windows))]
         {
             let _ = (path, slot, enabled);
+            Err("Topping HID requires Windows".to_string())
+        }
+    }
+
+    fn select_peq_slot(&self, path: &str, slot: u8) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            let spec = self.spec_for(path);
+            if !spec.profile_switch {
+                return Err("This Topping model does not support profile switching".to_string());
+            }
+            let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+            let profile = (slot as i32).clamp(0, 2);
+            Self::send_and_ack(&ch, CMD_SWITCH_MCU_CONFIG, profile, PROTO_WRITE_NACK, 800)?;
+            Self::send_and_ack(&ch, CMD_CONFIG_SWITCH, 0, PROTO_WRITE_NACK, 1000)?;
+            thread::sleep(Duration::from_millis(60));
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, slot);
             Err("Topping HID requires Windows".to_string())
         }
     }
