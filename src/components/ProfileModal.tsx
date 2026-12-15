@@ -19,6 +19,7 @@ interface ProfileModalProps {
     name: string;
     includeFormat: boolean;
     includeHardware: boolean;
+    includeVolume: boolean;
     autoApplyOnConnect: boolean;
     refreshSnapshot: boolean;
   }) => void;
@@ -38,6 +39,7 @@ export function ProfileModal({
   const [targetId, setTargetId] = useState<string>('');
   const [includeFormat, setIncludeFormat] = useState(true);
   const [includeHardware, setIncludeHardware] = useState(true);
+  const [includeVolume, setIncludeVolume] = useState(false);
   const [autoApply, setAutoApply] = useState(false);
   const [refreshSnapshot, setRefreshSnapshot] = useState(true);
 
@@ -50,6 +52,7 @@ export function ProfileModal({
       setTargetId(editingProfile.id);
       setIncludeFormat(Boolean(editingProfile.audioFormat));
       setIncludeHardware(Boolean(editingProfile.hardware));
+      setIncludeVolume(editingProfile.volume !== null && editingProfile.volume !== undefined);
       setAutoApply(editingProfile.autoApplyOnConnect);
       setRefreshSnapshot(false);
     } else {
@@ -57,14 +60,20 @@ export function ProfileModal({
       setTargetId('');
       setIncludeFormat(true);
       setIncludeHardware(hasDraftHw);
+      setIncludeVolume(false);
       setAutoApply(false);
       setRefreshSnapshot(true);
     }
   }, [open, editingProfile, hasDraftHw]);
 
+  const currentVolPct = device ? Math.round(device.volume * 100) : null;
+
   const previewChips: string[] = [];
   if (includeFormat && device?.currentFormat) {
     previewChips.push(formatAudioFormat(device.currentFormat));
+  }
+  if (includeVolume && currentVolPct !== null) {
+    previewChips.push(`Vol ${currentVolPct}%`);
   }
   if (includeHardware && draftHw) {
     if (draftHw.gainMode) {
@@ -117,6 +126,7 @@ export function ProfileModal({
             name: trimmed,
             includeFormat,
             includeHardware: includeHardware && hasDraftHw,
+            includeVolume: includeVolume && Boolean(device),
             autoApplyOnConnect: autoApply,
             refreshSnapshot: editingProfile ? refreshSnapshot : true,
           });
@@ -142,6 +152,7 @@ export function ProfileModal({
                   if (found) {
                     setName(found.name);
                     setAutoApply(found.autoApplyOnConnect);
+                    setIncludeVolume(found.volume !== null && found.volume !== undefined);
                   }
                 }}
               >
@@ -208,6 +219,21 @@ export function ProfileModal({
                     {device?.capabilities?.isSoftwareEq
                       ? t(lang, 'includeSoftEq')
                       : t(lang, 'includeHardware')}
+                  </span>
+                </label>
+              )}
+
+              {device && (
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    className="af-checkbox"
+                    checked={includeVolume}
+                    onChange={(e) => setIncludeVolume(e.target.checked)}
+                  />
+                  <span>
+                    {t(lang, 'includeVolume')}
+                    {currentVolPct !== null ? ` (${currentVolPct}%)` : ''}
                   </span>
                 </label>
               )}

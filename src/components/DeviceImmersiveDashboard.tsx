@@ -37,6 +37,7 @@ export const DeviceImmersiveDashboard = memo(function DeviceImmersiveDashboard({
   busy,
   peqDirty,
   hwSyncing,
+  visibility,
   presetsSlot,
   needsLunaGuide,
   softEqProgress,
@@ -69,6 +70,8 @@ export const DeviceImmersiveDashboard = memo(function DeviceImmersiveDashboard({
 }: DeviceDashboardProps) {
   const {
     caps,
+    showFormat,
+    showPeq,
     currentFormatKey,
     formatOptions,
     hasBalance,
@@ -93,7 +96,7 @@ export const DeviceImmersiveDashboard = memo(function DeviceImmersiveDashboard({
     workModeOptions,
     activeBandCount,
     activeSlotLabel,
-  } = useDeviceDashboardDerived(lang, device, hw);
+  } = useDeviceDashboardDerived(lang, device, hw, visibility);
   const volPercent = Math.round(localVol * 100);
 
   const vidHex = formatHexId(device.vid);
@@ -415,27 +418,29 @@ export const DeviceImmersiveDashboard = memo(function DeviceImmersiveDashboard({
 
         {/* Slim Format & Volume Utility Strip */}
         <section className="immersive-utility-bar">
-          <div className="immersive-util-format">
-            <label className="immersive-util-label" htmlFor="af-immersive-format-select">
-              {t(lang, 'formatLabel')}
-            </label>
-            <select
-              id="af-immersive-format-select"
-              className="af-select immersive-format-select mono"
-              value={currentFormatKey}
-              disabled={formatOptions.length === 0}
-              onChange={(e) => {
-                const chosen = formatOptions.find((f) => formatKey(f) === e.target.value);
-                if (chosen) onChangeFormat(chosen);
-              }}
-            >
-              {formatOptions.map((f) => (
-                <option key={formatKey(f)} value={formatKey(f)}>
-                  {formatLabel(f)}
-                </option>
-              ))}
-            </select>
-          </div>
+          {showFormat && (
+            <div className="immersive-util-format">
+              <label className="immersive-util-label" htmlFor="af-immersive-format-select">
+                {t(lang, 'formatLabel')}
+              </label>
+              <select
+                id="af-immersive-format-select"
+                className="af-select immersive-format-select mono"
+                value={currentFormatKey}
+                disabled={formatOptions.length === 0}
+                onChange={(e) => {
+                  const chosen = formatOptions.find((f) => formatKey(f) === e.target.value);
+                  if (chosen) onChangeFormat(chosen);
+                }}
+              >
+                {formatOptions.map((f) => (
+                  <option key={formatKey(f)} value={formatKey(f)}>
+                    {formatLabel(f)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div className="immersive-util-volume">
             <span className="immersive-util-label">{t(lang, 'volumeLabel')}</span>
@@ -669,18 +674,20 @@ export const DeviceImmersiveDashboard = memo(function DeviceImmersiveDashboard({
           </section>
         )}
 
-        <DashboardSoftEqSection
-          lang={lang}
-          device={device}
-          softEqProgress={softEqProgress}
-          busy={busy}
-          onInstallSoftEq={onInstallSoftEq}
-          onCancelSoftEqInstall={onCancelSoftEqInstall}
-          onInstallSoftEqFromFile={onInstallSoftEqFromFile}
-          onOpenSoftEqDownloadPage={onOpenSoftEqDownloadPage}
-          onOpenSoftEqSelector={onOpenSoftEqSelector}
-          onRecheckSoftEq={onRecheckSoftEq}
-        />
+        {showPeq && (
+          <DashboardSoftEqSection
+            lang={lang}
+            device={device}
+            softEqProgress={softEqProgress}
+            busy={busy}
+            onInstallSoftEq={onInstallSoftEq}
+            onCancelSoftEqInstall={onCancelSoftEqInstall}
+            onInstallSoftEqFromFile={onInstallSoftEqFromFile}
+            onOpenSoftEqDownloadPage={onOpenSoftEqDownloadPage}
+            onOpenSoftEqSelector={onOpenSoftEqSelector}
+            onRecheckSoftEq={onRecheckSoftEq}
+          />
+        )}
       </div>
     </div>
   );

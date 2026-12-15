@@ -88,7 +88,7 @@
             { "product_any": ["freedsp mini"], "report_ids": ["0x4B"] }
           ],
           "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
-          "verification": "protocol_only"
+          "verification": "hardware_verified"
         }
       ]
     },

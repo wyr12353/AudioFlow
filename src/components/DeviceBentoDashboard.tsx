@@ -202,6 +202,7 @@ export const DeviceBentoDashboard = memo(function DeviceBentoDashboard({
   busy,
   peqDirty,
   hwSyncing,
+  visibility,
   presetsSlot,
   needsLunaGuide,
   softEqProgress,
@@ -235,6 +236,8 @@ export const DeviceBentoDashboard = memo(function DeviceBentoDashboard({
   const filterGradId = `${useId().replace(/:/g, '')}-dac-filter-fill`;
   const {
     caps,
+    showFormat,
+    showPeq,
     currentFormatKey,
     formatOptions,
     hasBalance,
@@ -259,7 +262,7 @@ export const DeviceBentoDashboard = memo(function DeviceBentoDashboard({
     workModeOptions,
     activeBandCount,
     activeSlotLabel,
-  } = useDeviceDashboardDerived(lang, device, hw);
+  } = useDeviceDashboardDerived(lang, device, hw, visibility);
   const volPercent = Math.round(localVol * 100);
 
   const vidHex = formatHexId(device.vid);
@@ -449,27 +452,29 @@ export const DeviceBentoDashboard = memo(function DeviceBentoDashboard({
 
           {presetsSlot && <div className="hero-presets-row">{presetsSlot}</div>}
 
-          <div className="hero-format-group">
-            <label className="control-label" htmlFor="af-hero-format-select">
-              {t(lang, 'formatLabel')}
-            </label>
-            <select
-              id="af-hero-format-select"
-              className="af-select hero-format-select mono"
-              value={currentFormatKey}
-              disabled={formatOptions.length === 0}
-              onChange={(e) => {
-                const chosen = formatOptions.find((f) => formatKey(f) === e.target.value);
-                if (chosen) onChangeFormat(chosen);
-              }}
-            >
-              {formatOptions.map((f) => (
-                <option key={formatKey(f)} value={formatKey(f)}>
-                  {formatLabel(f)}
-                </option>
-              ))}
-            </select>
-          </div>
+          {showFormat && (
+            <div className="hero-format-group">
+              <label className="control-label" htmlFor="af-hero-format-select">
+                {t(lang, 'formatLabel')}
+              </label>
+              <select
+                id="af-hero-format-select"
+                className="af-select hero-format-select mono"
+                value={currentFormatKey}
+                disabled={formatOptions.length === 0}
+                onChange={(e) => {
+                  const chosen = formatOptions.find((f) => formatKey(f) === e.target.value);
+                  if (chosen) onChangeFormat(chosen);
+                }}
+              >
+                {formatOptions.map((f) => (
+                  <option key={formatKey(f)} value={formatKey(f)}>
+                    {formatLabel(f)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
       </section>
 
@@ -949,18 +954,20 @@ export const DeviceBentoDashboard = memo(function DeviceBentoDashboard({
         )}
       </div>
 
-      <DashboardSoftEqSection
-        lang={lang}
-        device={device}
-        softEqProgress={softEqProgress}
-        busy={busy}
-        onInstallSoftEq={onInstallSoftEq}
-        onCancelSoftEqInstall={onCancelSoftEqInstall}
-        onInstallSoftEqFromFile={onInstallSoftEqFromFile}
-        onOpenSoftEqDownloadPage={onOpenSoftEqDownloadPage}
-        onOpenSoftEqSelector={onOpenSoftEqSelector}
-        onRecheckSoftEq={onRecheckSoftEq}
-      />
+      {showPeq && (
+        <DashboardSoftEqSection
+          lang={lang}
+          device={device}
+          softEqProgress={softEqProgress}
+          busy={busy}
+          onInstallSoftEq={onInstallSoftEq}
+          onCancelSoftEqInstall={onCancelSoftEqInstall}
+          onInstallSoftEqFromFile={onInstallSoftEqFromFile}
+          onOpenSoftEqDownloadPage={onOpenSoftEqDownloadPage}
+          onOpenSoftEqSelector={onOpenSoftEqSelector}
+          onRecheckSoftEq={onRecheckSoftEq}
+        />
+      )}
     </div>
   );
 });

@@ -555,12 +555,29 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
         assert!(upgraded.remember_window_bounds);
         assert_eq!(upgraded.safe_volume_limit_percent, 60);
         assert!(upgraded.peq_live_ram_preview);
+        assert!(upgraded.dashboard_show_format);
+        assert!(upgraded.dashboard_show_amp);
+        assert!(upgraded.dashboard_show_dac_filter);
+        assert!(upgraded.dashboard_show_balance);
+        assert!(upgraded.dashboard_show_mic_gain);
+        assert!(upgraded.dashboard_show_peq);
 
-        let json = export_backup_json(&upgraded, &[]).unwrap();
+        // Legacy SceneProfile without `volume` must deserialize cleanly to `None`
+        let legacy_profile = r#"{"id":"p1","name":"Game","deviceKey":null,"autoApplyOnConnect":false,"audioFormat":null,"hardware":null}"#;
+        let parsed_profile: SceneProfile = serde_json::from_str(legacy_profile).unwrap();
+        assert!(parsed_profile.volume.is_none());
+
+        let with_vol = SceneProfile {
+            volume: Some(0.35),
+            ..parsed_profile
+        };
+        let json = export_backup_json(&upgraded, &[with_vol]).unwrap();
         let restored = parse_backup_json(&json).unwrap();
         assert_eq!(restored.version, 1);
         assert_eq!(restored.settings.theme, "dark");
         assert!(restored.settings.window_bounds.is_none());
+        assert_eq!(restored.profiles.len(), 1);
+        assert!((restored.profiles[0].volume.unwrap() - 0.35).abs() < 1e-6);
     }
 
     #[test]
@@ -673,6 +690,7 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
             auto_apply_on_connect: false,
             audio_format: None,
             hardware: None,
+            volume: None,
         }];
         restore_backup_in_dir(&dir, &orig_settings, &orig_profiles, |_| Ok(())).unwrap();
 

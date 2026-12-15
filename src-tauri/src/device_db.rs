@@ -764,7 +764,7 @@ mod tests {
 
         assert_eq!(
             hw_verified_ids,
-            vec!["epz.tp35-pro"],
+            vec!["epz.tp35-pro", "moondrop.freedsp-mini"],
             "only real-hardware verified models may be marked hardware_verified"
         );
     }

@@ -420,8 +420,12 @@ pub fn list_profiles(state: State<'_, AppState>) -> Vec<SceneProfile> {
 pub fn save_profile(
     app: AppHandle,
     state: State<'_, AppState>,
-    profile: SceneProfile,
+    mut profile: SceneProfile,
 ) -> Result<Vec<SceneProfile>, String> {
+    profile.volume = profile
+        .volume
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.0, 1.0));
     let updated = {
         let mut profiles = lock_unpoison(&state.profiles);
         let mut next = profiles.clone();

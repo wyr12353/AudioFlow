@@ -86,6 +86,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   rememberWindowBounds: true,
   windowBounds: null,
   startAlwaysOnTop: false,
+  dashboardShowFormat: true,
+  dashboardShowAmp: true,
+  dashboardShowDacFilter: true,
+  dashboardShowBalance: true,
+  dashboardShowMicGain: true,
+  dashboardShowPeq: true,
   closeToTray: true,
   autostart: false,
   startToTray: false,
@@ -1064,6 +1070,7 @@ export function App() {
     name: string;
     includeFormat: boolean;
     includeHardware: boolean;
+    includeVolume: boolean;
     autoApplyOnConnect: boolean;
     refreshSnapshot: boolean;
   }) => {
@@ -1083,6 +1090,11 @@ export function App() {
           ? (activeDevice?.currentFormat ?? null)
           : null
         : (prev?.audioFormat ?? null),
+      volume: shouldRefresh
+        ? opts.includeVolume && activeDevice
+          ? Math.max(0, Math.min(1, activeDevice.volume))
+          : null
+        : (prev?.volume ?? null),
       hardware: shouldRefresh
         ? opts.includeHardware && draftHw
           ? {
@@ -1757,6 +1769,14 @@ export function App() {
                     busy={busy}
                     peqDirty={peqDirty}
                     hwSyncing={savingHw}
+                    visibility={{
+                      format: settings.dashboardShowFormat,
+                      amp: settings.dashboardShowAmp,
+                      dacFilter: settings.dashboardShowDacFilter,
+                      balance: settings.dashboardShowBalance,
+                      micGain: settings.dashboardShowMicGain,
+                      peq: settings.dashboardShowPeq,
+                    }}
                     needsLunaGuide={needsTanchjimLibusb0Guide(activeDevice)}
                     softEqProgress={softEqProgress}
                     presetsSlot={

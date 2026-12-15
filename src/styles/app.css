@@ -579,7 +579,8 @@ svg {
     margin: 0;
     margin-block-start: 6px;
     position-area: block-end span-inline-start;
-    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    position-try-order: normal;
+    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
   }
 }
 
@@ -1047,8 +1048,8 @@ svg {
   -webkit-backdrop-filter: blur(20px) saturate(175%);
   color: var(--text-primary);
   padding: 6px;
-  margin-block: 6px;
-  max-height: 290px;
+  margin-block: 5px;
+  max-height: 280px;
   box-shadow: var(--shadow-popover);
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) transparent;
@@ -1058,6 +1059,20 @@ svg {
   transition-duration: var(--dur-fast);
   transition-timing-function: var(--ease-out);
   transition-behavior: allow-discrete;
+}
+
+@supports (position-area: block-end) {
+  .af-select::picker(select) {
+    min-width: anchor-size(width);
+    position-area: block-end span-inline-end;
+    /* Override Chromium's UA `position-try-order: most-block-size` so dropdowns
+       always open downward whenever space below fits, flipping upward only on true overflow. */
+    position-try-order: normal;
+    position-try-fallbacks:
+      block-end span-inline-start,
+      block-start span-inline-end,
+      block-start span-inline-start;
+  }
 }
 
 .af-select::picker(select):popover-open {
@@ -2453,13 +2468,37 @@ dialog.af-dialog[open]::backdrop {
 }
 
 .about-channel-select {
-  min-width: 112px;
+  min-width: 148px;
   width: auto;
 }
 
+.about-channel-select::picker(select) {
+  min-width: 172px;
+  padding: 7px;
+}
+
+.about-channel-select option {
+  padding: 10px 14px;
+}
+
 .settings-lang-select {
-  min-width: 156px;
+  min-width: 164px;
   width: auto;
+}
+
+@supports (position-area: block-end) {
+  .about-channel-select::picker(select),
+  .settings-lang-select::picker(select) {
+    position-area: block-end span-inline-start;
+    position-try-fallbacks:
+      block-end span-inline-end,
+      block-start span-inline-start,
+      block-start span-inline-end;
+  }
+
+  .about-channel-select::picker(select) {
+    min-width: max(anchor-size(width), 172px);
+  }
 }
 
 .nav-update-dot {
@@ -4408,6 +4447,14 @@ dialog.af-dialog[open]::backdrop {
   gap: 10px;
   flex: 1 1 280px;
   max-width: 400px;
+
+  &:only-child {
+    max-width: none;
+
+    .immersive-util-slider-wrap {
+      max-width: none;
+    }
+  }
 }
 
 .immersive-mute-btn {

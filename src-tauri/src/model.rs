@@ -436,6 +436,10 @@ pub struct SceneProfile {
     pub auto_apply_on_connect: bool,
     pub audio_format: Option<AudioFormat>,
     pub hardware: Option<HardwareSnapshot>,
+    /// Optional system output volume snapshot (`0.0..=1.0`). When `Some`, applying the
+    /// profile restores this Windows endpoint volume (subject to the safe volume limit).
+    #[serde(default)]
+    pub volume: Option<f32>,
 }
 
 fn default_true() -> bool {
@@ -503,6 +507,20 @@ pub struct AppSettings {
     #[serde(default)]
     pub start_always_on_top: bool,
 
+    // Dashboard visibility
+    #[serde(default = "default_true")]
+    pub dashboard_show_format: bool,
+    #[serde(default = "default_true")]
+    pub dashboard_show_amp: bool,
+    #[serde(default = "default_true")]
+    pub dashboard_show_dac_filter: bool,
+    #[serde(default = "default_true")]
+    pub dashboard_show_balance: bool,
+    #[serde(default = "default_true")]
+    pub dashboard_show_mic_gain: bool,
+    #[serde(default = "default_true")]
+    pub dashboard_show_peq: bool,
+
     // General & Tray
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
@@ -553,6 +571,12 @@ impl Default for AppSettings {
             remember_window_bounds: true,
             window_bounds: None,
             start_always_on_top: false,
+            dashboard_show_format: true,
+            dashboard_show_amp: true,
+            dashboard_show_dac_filter: true,
+            dashboard_show_balance: true,
+            dashboard_show_mic_gain: true,
+            dashboard_show_peq: true,
             close_to_tray: true,
             autostart: false,
             start_to_tray: false,

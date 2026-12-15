@@ -15,6 +15,15 @@ import type {
 } from '../types';
 import { SoftEqSetupCard } from './SoftEqSetupCard';
 
+export interface DashboardVisibility {
+  format: boolean;
+  amp: boolean;
+  dacFilter: boolean;
+  balance: boolean;
+  micGain: boolean;
+  peq: boolean;
+}
+
 export interface DeviceDashboardProps {
   lang: Lang;
   device: UnifiedDevice;
@@ -25,6 +34,7 @@ export interface DeviceDashboardProps {
   busy: boolean;
   peqDirty: boolean;
   hwSyncing: boolean;
+  visibility?: DashboardVisibility;
   presetsSlot: ReactNode;
   needsLunaGuide: boolean;
   softEqProgress: SoftEqInstallProgress | null;
@@ -105,7 +115,15 @@ export function useDeviceDashboardDerived(
   lang: Lang,
   device: UnifiedDevice,
   hw: HardwareState | null,
+  visibility?: DashboardVisibility,
 ) {
+  const showFormat = visibility?.format ?? true;
+  const showAmp = visibility?.amp ?? true;
+  const showFilter = visibility?.dacFilter ?? true;
+  const showBalance = visibility?.balance ?? true;
+  const showMic = visibility?.micGain ?? true;
+  const showPeq = visibility?.peq ?? true;
+
   const caps = device.capabilities;
   const currentFormatKey = device.currentFormat ? formatKey(device.currentFormat) : '';
 
@@ -121,29 +139,40 @@ export function useDeviceDashboardDerived(
     return Array.from(map.values());
   }, [device.currentFormat, device.supportedFormats]);
 
-  const hasBalance = Boolean(caps?.hasDacBalance && hw && hw.dacBalance !== null);
-  const hasGain = Boolean(caps?.hasGainMode && hw && hw.gainMode !== null);
-  const hasWorkMode = Boolean(caps?.hasDacWorkMode && hw && hw.dacWorkMode !== null);
-  const hasLed = Boolean(caps?.hasLedSwitch && hw && hw.ledEnabled !== null);
+  const hasBalance = Boolean(showBalance && caps?.hasDacBalance && hw && hw.dacBalance !== null);
+  const hasGain = Boolean(showAmp && caps?.hasGainMode && hw && hw.gainMode !== null);
+  const hasWorkMode = Boolean(showAmp && caps?.hasDacWorkMode && hw && hw.dacWorkMode !== null);
+  const hasLed = Boolean(showAmp && caps?.hasLedSwitch && hw && hw.ledEnabled !== null);
   const hasDre = Boolean(
-    caps?.hasDreSwitch && hw && hw.dreEnabled !== null && hw.dreEnabled !== undefined,
+    showAmp && caps?.hasDreSwitch && hw && hw.dreEnabled !== null && hw.dreEnabled !== undefined,
   );
   const hasDepop = Boolean(
-    caps?.hasDepopSwitch && hw && hw.depopEnabled !== null && hw.depopEnabled !== undefined,
+    showAmp &&
+      caps?.hasDepopSwitch &&
+      hw &&
+      hw.depopEnabled !== null &&
+      hw.depopEnabled !== undefined,
   );
-  const hasFilter = Boolean(caps?.hasDacFilter && hw && hw.dacFilter !== null);
-  const hasMic = Boolean(caps?.hasMicGain && hw && hw.micGainDb !== null);
-  const hasPeq = Boolean(caps && caps.peqBands > 0 && hw);
+  const hasFilter = Boolean(showFilter && caps?.hasDacFilter && hw && hw.dacFilter !== null);
+  const hasMic = Boolean(showMic && caps?.hasMicGain && hw && hw.micGainDb !== null);
+  const hasPeq = Boolean(showPeq && caps && caps.peqBands > 0 && hw);
 
-  const visibleExtras = useMemo(
+  const allPresentExtras = useMemo(
     () => (caps?.extraControls ?? []).filter((spec) => hw?.extraValues?.[spec.key] !== undefined),
     [caps?.extraControls, hw?.extraValues],
   );
   const hwVolumeSpec =
-    visibleExtras.find(
+    allPresentExtras.find(
       (s): s is Extract<typeof s, { kind: 'slider' }> =>
         s.key === 'hw_volume' && s.kind === 'slider',
     ) ?? null;
+  const visibleExtras = useMemo(
+    () =>
+      showAmp
+        ? allPresentExtras
+        : allPresentExtras.filter((spec) => spec.key === 'hw_volume'),
+    [allPresentExtras, showAmp],
+  );
 
   const balanceVal = hw?.dacBalance ?? 0;
   const balanceLimit = caps?.balanceMax ?? 30;
@@ -200,6 +229,8 @@ export function useDeviceDashboardDerived(
 
   return {
     caps,
+    showFormat,
+    showPeq,
     currentFormatKey,
     formatOptions,
     hasBalance,

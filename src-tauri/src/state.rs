@@ -953,7 +953,7 @@ impl AppState {
             .cloned()
             .ok_or_else(|| "Profile not found".to_string())?;
 
-        let (target_endpoint_id, prev_format) = {
+        let (target_endpoint_id, prev_format, prev_volume, is_hw_dac) = {
             let devs = lock_unpoison(&self.devices);
             let key_hint = target_device_key.or(profile.device_key.as_deref());
             let dev = key_hint
@@ -965,8 +965,28 @@ impl AppState {
                 })
                 .or_else(|| devs.first())
                 .ok_or_else(|| "No connected audio device".to_string())?;
-            (dev.endpoint_id.clone(), dev.current_format)
+            (
+                dev.endpoint_id.clone(),
+                dev.current_format,
+                dev.volume,
+                dev.is_hardware_dac(),
+            )
         };
+
+        // Compute effective target system volume (respecting safe volume limit for hardware DACs)
+        let target_volume = profile.volume.filter(|v| v.is_finite()).map(|v| {
+            let mut target = v.clamp(0.0, 1.0);
+            if is_hw_dac {
+                let cfg = lock_unpoison(&self.settings);
+                if cfg.safe_volume_limit_enabled {
+                    let cap = (cfg.safe_volume_limit_percent.clamp(20, 100) as f32) / 100.0;
+                    if target > cap {
+                        target = cap;
+                    }
+                }
+            }
+            target
+        });
 
         // Pre-flight capability check before mutating Windows audio format or hardware registers
         let mut skipped_parts: Vec<String> = Vec::new();
@@ -979,7 +999,7 @@ impl AppState {
 
         if let Some(ref hw) = profile.hardware {
             if !is_soft_eq && resolved_driver.is_none() {
-                if profile.audio_format.is_none() {
+                if profile.audio_format.is_none() && target_volume.is_none() {
                     return Err(
                         "Target device does not support hardware or Soft EQ parameters from this profile"
                             .to_string(),
@@ -1002,6 +1022,27 @@ impl AppState {
             audio_win::set_device_format(&target_endpoint_id, fmt)?;
             self.mutate_device(&target_endpoint_id, |d| d.current_format = Some(fmt));
             format_changed = true;
+        }
+
+        // 1b. If the profile lowers system volume, apply it BEFORE hardware/PEQ to avoid loud transients
+        let mut volume_changed = false;
+        if let Some(vol) = target_volume {
+            if vol < prev_volume {
+                if let Err(err) = audio_win::set_endpoint_volume(&target_endpoint_id, vol) {
+                    if format_changed {
+                        if let Some(prev_fmt) = prev_format {
+                            if audio_win::set_device_format(&target_endpoint_id, prev_fmt).is_ok() {
+                                self.mutate_device(&target_endpoint_id, |d| {
+                                    d.current_format = Some(prev_fmt)
+                                });
+                            }
+                        }
+                    }
+                    return Err(err);
+                }
+                self.mutate_device(&target_endpoint_id, |d| d.volume = vol);
+                volume_changed = true;
+            }
         }
 
         // 2. Apply hardware controls + PEQ (or Soft EQ) if included in profile
@@ -1061,7 +1102,12 @@ impl AppState {
         };
 
         if let Err(err) = hw_step_res {
-            // Roll back step 1 audio format change so partial failure never leaves stray sample-rate mutations
+            // Roll back step 1 audio format & volume changes so partial failure never leaves stray mutations
+            if volume_changed
+                && audio_win::set_endpoint_volume(&target_endpoint_id, prev_volume).is_ok()
+            {
+                self.mutate_device(&target_endpoint_id, |d| d.volume = prev_volume);
+            }
             if format_changed {
                 if let Some(prev_fmt) = prev_format {
                     if audio_win::set_device_format(&target_endpoint_id, prev_fmt).is_ok() {
@@ -1072,6 +1118,14 @@ impl AppState {
                 }
             }
             return Err(err);
+        }
+
+        // 3. If the profile raises (or keeps) system volume, apply it AFTER hardware/PEQ succeeds
+        if let Some(vol) = target_volume {
+            if !volume_changed {
+                audio_win::set_endpoint_volume(&target_endpoint_id, vol)?;
+                self.mutate_device(&target_endpoint_id, |d| d.volume = vol);
+            }
         }
 
         let devices = self.refresh_devices_internal(true)?;

@@ -99,7 +99,7 @@ interface SearchableSettingItem {
   section: SettingsSectionId;
   groupKey: I18nKey;
   titleKey: I18nKey;
-  descKey: I18nKey;
+  descKey?: I18nKey;
   keywords: string;
   render: () => ReactNode;
 }
@@ -430,6 +430,72 @@ export function SettingsPage({
       render: () =>
         renderSwitchRow('startPinLabel', null, settings.startAlwaysOnTop, (v) =>
           onUpdateSettings({ startAlwaysOnTop: v }),
+        ),
+    },
+    {
+      id: 'dash-show-format',
+      section: 'appearance',
+      groupKey: 'groupDashboardDisplay',
+      titleKey: 'dashShowFormatLabel',
+      keywords: 'dashboard hide show format sample rate bit depth pcm 主界面 隐藏 显示 采样率 位深',
+      render: () =>
+        renderSwitchRow('dashShowFormatLabel', null, settings.dashboardShowFormat, (v) =>
+          onUpdateSettings({ dashboardShowFormat: v }),
+        ),
+    },
+    {
+      id: 'dash-show-amp',
+      section: 'appearance',
+      groupKey: 'groupDashboardDisplay',
+      titleKey: 'dashShowAmpLabel',
+      keywords: 'dashboard hide show gain amp led dre depop global gain 主界面 隐藏 显示 推力 功放 指示灯 增益',
+      render: () =>
+        renderSwitchRow('dashShowAmpLabel', null, settings.dashboardShowAmp, (v) =>
+          onUpdateSettings({ dashboardShowAmp: v }),
+        ),
+    },
+    {
+      id: 'dash-show-filter',
+      section: 'appearance',
+      groupKey: 'groupDashboardDisplay',
+      titleKey: 'dashShowFilterLabel',
+      keywords: 'dashboard hide show dac digital filter 主界面 隐藏 显示 数字滤波',
+      render: () =>
+        renderSwitchRow('dashShowFilterLabel', null, settings.dashboardShowDacFilter, (v) =>
+          onUpdateSettings({ dashboardShowDacFilter: v }),
+        ),
+    },
+    {
+      id: 'dash-show-balance',
+      section: 'appearance',
+      groupKey: 'groupDashboardDisplay',
+      titleKey: 'dashShowBalanceLabel',
+      keywords: 'dashboard hide show channel balance left right 主界面 隐藏 显示 左右 声道 平衡',
+      render: () =>
+        renderSwitchRow('dashShowBalanceLabel', null, settings.dashboardShowBalance, (v) =>
+          onUpdateSettings({ dashboardShowBalance: v }),
+        ),
+    },
+    {
+      id: 'dash-show-mic',
+      section: 'appearance',
+      groupKey: 'groupDashboardDisplay',
+      titleKey: 'dashShowMicLabel',
+      keywords: 'dashboard hide show mic microphone gain 主界面 隐藏 显示 麦克风 增益',
+      render: () =>
+        renderSwitchRow('dashShowMicLabel', null, settings.dashboardShowMicGain, (v) =>
+          onUpdateSettings({ dashboardShowMicGain: v }),
+        ),
+    },
+    {
+      id: 'dash-show-peq',
+      section: 'appearance',
+      groupKey: 'groupDashboardDisplay',
+      titleKey: 'dashShowPeqLabel',
+      keywords: 'dashboard hide show peq eq equalizer 主界面 隐藏 显示 均衡器 调音',
+      render: () =>
+        renderSwitchRow('dashShowPeqLabel', null, settings.dashboardShowPeq, (v) =>
+          onUpdateSettings({ dashboardShowPeq: v }),
         ),
     },
 
@@ -890,7 +956,7 @@ export function SettingsPage({
   const matchedItems = isSearching
     ? searchableItems.filter((item) => {
         const title = t(lang, item.titleKey).toLowerCase();
-        const desc = t(lang, item.descKey).toLowerCase();
+        const desc = item.descKey ? t(lang, item.descKey).toLowerCase() : '';
         const secMeta = SECTIONS.find((s) => s.id === item.section);
         const secLabel = secMeta ? t(lang, secMeta.labelKey).toLowerCase() : '';
         return (

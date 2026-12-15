@@ -153,7 +153,8 @@
 | **水月雨 Moondrop** | Rays (`35D8:011B`) / AG Rays (`35D8:011E`) | `PK` | ±12 dB | 固件内置前级 | 🟡 |
 | **水月雨 Moondrop** | Marigold (`35D8:011C`) | `PK` | ±6 dB | 寄存器前级 | 🟡 |
 | **水月雨 Moondrop** | Echo A / POSITION (`35D8:0123`) / E.S. combo (`35D8:98D5`) | `PK` | ±12 dB | 寄存器前级 | 🟡 |
-| **水月雨 Moondrop** | FreeDSP Mini (`35D8:98D4`) / DAWN PRO2 (`35D8:011D`) / DHA15 (`35D8:0120`) | `PK / LSQ / HSQ` | ±12 dB | 寄存器前级 | 🟡 |
+| **水月雨 Moondrop** | **FreeDSP Mini** (`35D8:98D4`) | `PK / LSQ / HSQ` | ±12 dB | 寄存器前级 + 全局增益（`-30..+6 dB`） | ✅ 已实机验证 |
+| **水月雨 Moondrop** | DAWN PRO2 (`35D8:011D`) / DHA15 (`35D8:0120`) | `PK / LSQ / HSQ` | ±12 dB | 寄存器前级 + 全局增益（`-30..+6 dB`） | 🟡 |
 | **合作 / OEM 型号** | ddHiFi BLUE ROSE (`35D8:0131`) | `PK / LSQ / HSQ` | `-15..+12 dB` | 寄存器前级 | 🟡 |
 | **合作 / OEM 型号** | Deco Audio System (`35D8:012B`) / INN Deco75-DH Audio (`35D8:012A`) / ddHiFi DSP IEM - Memory | `PK / LSQ / HSQ` | ±12 dB | 寄存器前级 | 🟡 |
 

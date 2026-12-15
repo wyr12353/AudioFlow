@@ -53,6 +53,9 @@ export function deviceMatchesProfile(profile: SceneProfile, deviceKey: string | 
 export function formatProfileSummaryParts(p: SceneProfile, lang: Lang): string[] {
   const parts: string[] = [];
   if (p.audioFormat) parts.push(formatAudioFormat(p.audioFormat, ' · '));
+  if (p.volume !== null && p.volume !== undefined && Number.isFinite(p.volume)) {
+    parts.push(`Vol ${Math.round(p.volume * 100)}%`);
+  }
   if (p.hardware) {
     if (p.hardware.gainMode) {
       parts.push(formatGainMode(p.hardware.gainMode, lang));

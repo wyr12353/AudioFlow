@@ -185,6 +185,7 @@ export interface SceneProfile {
   autoApplyOnConnect: boolean;
   audioFormat: AudioFormat | null;
   hardware: HardwareSnapshot | null;
+  volume?: number | null;
 }
 
 export interface WindowBounds {
@@ -205,6 +206,12 @@ export interface AppSettings {
   rememberWindowBounds: boolean;
   windowBounds?: WindowBounds | null;
   startAlwaysOnTop: boolean;
+  dashboardShowFormat: boolean;
+  dashboardShowAmp: boolean;
+  dashboardShowDacFilter: boolean;
+  dashboardShowBalance: boolean;
+  dashboardShowMicGain: boolean;
+  dashboardShowPeq: boolean;
   closeToTray: boolean;
   autostart: boolean;
   startToTray: boolean;

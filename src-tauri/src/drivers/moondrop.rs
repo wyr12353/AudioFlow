@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use crate::drivers::{compute_biquad_q30, encode_biquad_q30_le, DacDriver, HidDeviceInfo};
 use crate::model::{
-    default_band_freq, default_peq_band, DacFilter, DacWorkMode, DriverCapabilities, FilterType,
-    GainMode, HardwareState, PeqBand, DEFAULT_BAND_FREQS,
+    default_band_freq, default_peq_band, DacFilter, DacWorkMode, DriverCapabilities,
+    ExtraControlSpec, FilterType, GainMode, HardwareState, PeqBand, DEFAULT_BAND_FREQS,
 };
 use crate::state::lock_unpoison;
 
@@ -91,13 +91,24 @@ fn match_moondrop_variant(product: Option<&str>, hid: &HidDeviceInfo) -> Option<
     if hid.vid == MOONDROP_VID {
         match hid.pid {
             0x0122 => return None, // Old Fashioned -> KtMicroDriver
-            0x011B | 0x011E => {
+            0x011B => {
+                // Rays (`supportPreGain: false`)
                 return Some(MoondropVariant::Hid4b {
                     gain_min: -12,
                     gain_max: 12,
                     peq_index: 7,
                     supports_shelves: false,
                     device_handles_pregain: true,
+                });
+            }
+            0x011E => {
+                // AG Rays (`supportPreGain: true`, shelves disabled)
+                return Some(MoondropVariant::Hid4b {
+                    gain_min: -12,
+                    gain_max: 12,
+                    peq_index: 7,
+                    supports_shelves: false,
+                    device_handles_pregain: false,
                 });
             }
             0x011C => {
@@ -205,13 +216,21 @@ fn match_moondrop_variant(product: Option<&str>, hid: &HidDeviceInfo) -> Option<
             supports_shelves: true,
             device_handles_pregain: true,
         })
-    } else if upper == "RAYS" || upper == "AG RAYS" {
+    } else if upper == "RAYS" {
         Some(MoondropVariant::Hid4b {
             gain_min: -12,
             gain_max: 12,
             peq_index: 7,
             supports_shelves: false,
             device_handles_pregain: true,
+        })
+    } else if upper == "AG RAYS" {
+        Some(MoondropVariant::Hid4b {
+            gain_min: -12,
+            gain_max: 12,
+            peq_index: 7,
+            supports_shelves: false,
+            device_handles_pregain: false,
         })
     } else if upper.contains("MARIGOLD") {
         Some(MoondropVariant::Hid4b {
@@ -399,7 +418,16 @@ impl DacDriver for MoondropDriver {
                 has_dre_switch: false,
                 has_depop_switch: false,
                 peq_slots: Vec::new(),
-                extra_controls: Vec::new(),
+                extra_controls: vec![ExtraControlSpec::slider(
+                    "moondrop_global_gain",
+                    "全局增益 (DAC 衰减)",
+                    "Global Gain (DAC Trim)",
+                    -300,
+                    60,
+                    5,
+                    0.1,
+                    " dB",
+                )],
                 is_software_eq: false,
                 write_only: false,
                 instant_commit: false,
@@ -574,14 +602,19 @@ impl DacDriver for MoondropDriver {
                     .ok()
                     .map(|rx| format!("{}.{}.{}", rx[4], rx[5], rx[6]));
 
-                let global_gain_db = Self::query_4b(&ch, &[MD_READ, MD_CMD_PRE_GAIN], MD_CMD_PRE_GAIN, 300)
-                    .or_else(|_| Self::query_4b(&ch, &[MD_READ, MD_CMD_DAC_OFFSET], MD_CMD_DAC_OFFSET, 300))
+                let global_gain_db = Self::query_4b(&ch, &[MD_READ, MD_CMD_PRE_GAIN, 0], MD_CMD_PRE_GAIN, 300)
                     .ok()
-                    .map(|rx| {
-                        let raw = i16::from_le_bytes([rx[4], rx[5]]);
-                        ((raw as f32 / 256.0) * 10.0).round() / 10.0
-                    })
+                    .map(|rx| decode_moondrop_q8_8_db(rx[4], rx[5]))
                     .unwrap_or(0.0);
+
+                let mut extra_values = std::collections::BTreeMap::new();
+                let dac_offset_db =
+                    Self::query_4b(&ch, &[MD_READ, MD_CMD_DAC_OFFSET, 0], MD_CMD_DAC_OFFSET, 300)
+                        .ok()
+                        .map(|rx| decode_moondrop_q8_8_db(rx[4], rx[5]))
+                        .unwrap_or(0.0);
+                let dac_offset_tenths = ((dac_offset_db * 10.0).round() as i32).clamp(-300, 60);
+                extra_values.insert("moondrop_global_gain".to_string(), dac_offset_tenths);
 
                 let gain_mode = Self::query_4b(&ch, &[MD_READ, MD_CMD_GAIN, 0], MD_CMD_GAIN, 350)
                     .ok()
@@ -651,7 +684,7 @@ impl DacDriver for MoondropDriver {
                     led_enabled,
                     dre_enabled: None,
                     depop_enabled: None,
-                    extra_values: Default::default(),
+                    extra_values,
                 })
             }
         }
@@ -746,11 +779,10 @@ impl DacDriver for MoondropDriver {
                         thread::sleep(Duration::from_millis(12));
                     }
                     if !device_handles_pregain {
-                        let raw = (global_gain_db.clamp(-12.0, 12.0) * 256.0).round() as i16;
-                        let [lo, hi] = raw.to_le_bytes();
+                        let [lo, hi] = encode_moondrop_q8_8_db(global_gain_db.clamp(-12.0, 12.0));
                         ch.send_output_payload(
                             MD_REPORT_ID,
-                            &[MD_WRITE, MD_CMD_PRE_GAIN, 2, lo, hi],
+                            &[MD_WRITE, MD_CMD_PRE_GAIN, 0, lo, hi],
                             600,
                         )?;
                     }
@@ -790,7 +822,9 @@ impl DacDriver for MoondropDriver {
                     Ok(())
                 }
                 MoondropVariant::Hid4b { .. } => {
-                    ch.send_output_payload(MD_REPORT_ID, &[MD_WRITE, MD_CMD_SAVE_FLASH], 600)
+                    ch.send_output_payload(MD_REPORT_ID, &[MD_WRITE, MD_CMD_SAVE_FLASH, 0], 600)?;
+                    thread::sleep(Duration::from_millis(35));
+                    ch.send_output_payload(MD_REPORT_ID, &[MD_WRITE, MD_CMD_OFFSET_SAVE, 0], 600)
                 }
             }
         }
@@ -905,6 +939,38 @@ impl DacDriver for MoondropDriver {
             Err("Moondrop HID requires Windows".to_string())
         }
     }
+
+    fn set_extra_control(&self, path: &str, key: &str, value: i32) -> Result<(), String> {
+        if key != "moondrop_global_gain" {
+            return Err(format!("Extra control '{key}' is not supported by Moondrop"));
+        }
+        let db = (value.clamp(-300, 60) as f32) * 0.1;
+        let [lo, hi] = encode_moondrop_q8_8_db(db);
+        #[cfg(windows)]
+        {
+            let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+            // Official Moondrop Hid4b firmware applies SUB_DAC_OFFSET (0x03) without sending an ACK,
+            // followed by SUB_SAVE_OFFSET_TO_FLASH (0x04) to persist across reconnects.
+            ch.send_output_payload(MD_REPORT_ID, &[MD_WRITE, MD_CMD_DAC_OFFSET, 0, lo, hi], 600)?;
+            thread::sleep(Duration::from_millis(25));
+            ch.send_output_payload(MD_REPORT_ID, &[MD_WRITE, MD_CMD_OFFSET_SAVE, 0], 600)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, lo, hi);
+            Err("Moondrop HID requires Windows".to_string())
+        }
+    }
+}
+
+pub fn encode_moondrop_q8_8_db(db: f32) -> [u8; 2] {
+    let raw = (db.clamp(-80.0, 12.0) * 256.0).round() as i16;
+    raw.to_le_bytes()
+}
+
+pub fn decode_moondrop_q8_8_db(lo: u8, hi: u8) -> f32 {
+    let raw = i16::from_le_bytes([lo, hi]);
+    ((raw as f32 / 256.0) * 10.0).round() / 10.0
 }
 
 fn build_moondrop_band_packet_ext(
@@ -1217,5 +1283,23 @@ mod tests {
 
         let bp = drv.probe(&mk(0x0F05, "Echo-BP")).unwrap();
         assert_eq!(bp.peq_bands, 32);
+
+        // FreeDSP Mini exposes global gain DAC offset (-30.0..+6.0 dB) + pre-gain
+        let mini = drv.probe(&mk(0x98D4, "FreeDSP Mini")).unwrap();
+        assert!(mini.has_global_gain);
+        assert_eq!(mini.extra_controls.len(), 1);
+        assert_eq!(mini.extra_controls[0].key, "moondrop_global_gain");
+
+        // AG Rays supports pre-gain (unlike Rays)
+        let ag_rays = drv.probe(&mk(0x011E, "AG Rays")).unwrap();
+        assert!(ag_rays.has_global_gain);
+        let rays = drv.probe(&mk(0x011B, "Rays")).unwrap();
+        assert!(!rays.has_global_gain);
+
+        // Q8.8 global gain roundtrip (including -17.0 dB requested by FreeDSP Mini users)
+        for db in [-30.0f32, -17.0, -14.5, 0.0, 6.0] {
+            let [lo, hi] = encode_moondrop_q8_8_db(db);
+            assert!((decode_moondrop_q8_8_db(lo, hi) - db).abs() < 0.05);
+        }
     }
 }
