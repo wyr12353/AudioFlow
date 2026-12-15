@@ -186,6 +186,16 @@ export interface SceneProfile {
   audioFormat: AudioFormat | null;
   hardware: HardwareSnapshot | null;
   volume?: number | null;
+  triggerProcesses?: string[];
+}
+
+export interface ProcessSwitchEvent {
+  deviceKey: string;
+  endpointId: string;
+  profileId: string | null;
+  profileName: string | null;
+  processName: string;
+  restored: boolean;
 }
 
 export interface WindowBounds {
@@ -220,6 +230,7 @@ export interface AppSettings {
   trayShowLed: boolean;
   trayShowFormats: boolean;
   autoApplyOnConnect: boolean;
+  autoSwitchByProcess: boolean;
   autoSwitchDefaultOnDacConnect: boolean;
   autoPreampDefault: boolean;
   safeVolumeLimitEnabled: boolean;

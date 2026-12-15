@@ -9,8 +9,9 @@ use tauri::{AppHandle, Manager};
 use crate::audio_win;
 use crate::drivers::{DacDriver, DriverRegistry};
 use crate::model::{
-    AppSettings, DriverCapabilities, GainMode, HardwareControlsPatch, HardwareState, PeqBand,
-    ProfileApplyResult, SceneProfile, UnifiedDevice, UpdateCheckResult,
+    AppSettings, AudioFormat, DriverCapabilities, GainMode, HardwareControlsPatch,
+    HardwareSnapshot, HardwareState, PeqBand, ProfileApplyResult, SceneProfile, UnifiedDevice,
+    UpdateCheckResult,
 };
 use crate::soft_eq;
 use crate::storage;
@@ -360,6 +361,7 @@ pub struct AppState {
     pub autoeq_index: Mutex<Vec<crate::autoeq_online::AutoEqIndexEntry>>,
     pub peq_epochs: PeqEpochTracker,
     pub file_grants: FilePathGrantStore,
+    pub process_switch: Mutex<crate::process_watcher::ProcessAutoSwitchState>,
     pub start_minimized: bool,
     pub single_instance_active: bool,
     pub shown_once: AtomicBool,
@@ -385,6 +387,7 @@ impl AppState {
             autoeq_index: Mutex::new(crate::autoeq_online::load_cached_index().entries),
             peq_epochs: PeqEpochTracker::default(),
             file_grants: FilePathGrantStore::default(),
+            process_switch: Mutex::new(crate::process_watcher::ProcessAutoSwitchState::default()),
             start_minimized,
             single_instance_active,
             shown_once: AtomicBool::new(false),
@@ -942,6 +945,10 @@ impl AppState {
         self.apply_hardware_patch(endpoint_id, &patch).map(|_| ())
     }
 
+    pub fn notify_manual_profile_apply(&self, device_key: &str) {
+        lock_unpoison(&self.process_switch).notify_manual_override(device_key);
+    }
+
     pub fn apply_profile_internal(
         &self,
         profile_id: &str,
@@ -952,10 +959,24 @@ impl AppState {
             .find(|p| p.id == profile_id)
             .cloned()
             .ok_or_else(|| "Profile not found".to_string())?;
+        let key_hint = target_device_key.or(profile.device_key.as_deref());
+        self.apply_snapshot_internal(
+            key_hint,
+            profile.audio_format,
+            profile.volume,
+            profile.hardware,
+        )
+    }
 
+    pub fn apply_snapshot_internal(
+        &self,
+        key_hint: Option<&str>,
+        audio_format: Option<AudioFormat>,
+        volume: Option<f32>,
+        hardware: Option<HardwareSnapshot>,
+    ) -> Result<ProfileApplyResult, String> {
         let (target_endpoint_id, prev_format, prev_volume, is_hw_dac) = {
             let devs = lock_unpoison(&self.devices);
-            let key_hint = target_device_key.or(profile.device_key.as_deref());
             let dev = key_hint
                 .and_then(|k| devs.iter().find(|d| d.device_key == k))
                 .or_else(|| {
@@ -974,7 +995,7 @@ impl AppState {
         };
 
         // Compute effective target system volume (respecting safe volume limit for hardware DACs)
-        let target_volume = profile.volume.filter(|v| v.is_finite()).map(|v| {
+        let target_volume = volume.filter(|v| v.is_finite()).map(|v| {
             let mut target = v.clamp(0.0, 1.0);
             if is_hw_dac {
                 let cfg = lock_unpoison(&self.settings);
@@ -991,15 +1012,15 @@ impl AppState {
         // Pre-flight capability check before mutating Windows audio format or hardware registers
         let mut skipped_parts: Vec<String> = Vec::new();
         let is_soft_eq = self.is_soft_eq_endpoint(&target_endpoint_id);
-        let resolved_driver = if profile.hardware.is_some() && !is_soft_eq {
+        let resolved_driver = if hardware.is_some() && !is_soft_eq {
             self.resolve_driver(&target_endpoint_id).ok()
         } else {
             None
         };
 
-        if let Some(ref hw) = profile.hardware {
+        if let Some(ref hw) = hardware {
             if !is_soft_eq && resolved_driver.is_none() {
-                if profile.audio_format.is_none() && target_volume.is_none() {
+                if audio_format.is_none() && target_volume.is_none() {
                     return Err(
                         "Target device does not support hardware or Soft EQ parameters from this profile"
                             .to_string(),
@@ -1018,7 +1039,7 @@ impl AppState {
 
         // 1. Apply Windows sample rate / bit depth if included in profile
         let mut format_changed = false;
-        if let Some(fmt) = profile.audio_format {
+        if let Some(fmt) = audio_format {
             audio_win::set_device_format(&target_endpoint_id, fmt)?;
             self.mutate_device(&target_endpoint_id, |d| d.current_format = Some(fmt));
             format_changed = true;
@@ -1046,7 +1067,7 @@ impl AppState {
         }
 
         // 2. Apply hardware controls + PEQ (or Soft EQ) if included in profile
-        let hw_step_res: Result<(), String> = if let Some(hw) = profile.hardware {
+        let hw_step_res: Result<(), String> = if let Some(hw) = hardware {
             self.peq_epochs.invalidate_endpoint(&target_endpoint_id);
             if is_soft_eq {
                 self.commit_soft_eq(

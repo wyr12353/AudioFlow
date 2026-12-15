@@ -450,7 +450,9 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                     .find(|d| d.is_default)
                     .map(|d| d.device_key.clone())
             });
-            let _ = state.apply_profile_internal(pid, target_key.as_deref());
+            if let Ok(res) = state.apply_profile_internal(pid, target_key.as_deref()) {
+                state.notify_manual_profile_apply(&res.device.device_key);
+            }
         } else if let Some(rest) = id_owned.strip_prefix("set_gain:") {
             if let Some((ep, mode)) = rest.rsplit_once(':') {
                 let gm = match mode {

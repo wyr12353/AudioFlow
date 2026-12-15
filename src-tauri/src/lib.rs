@@ -8,6 +8,7 @@ mod eq_fit;
 mod hotplug;
 mod logger;
 mod model;
+mod process_watcher;
 mod soft_eq;
 mod state;
 mod storage;
@@ -212,7 +213,8 @@ pub fn run() {
                 let _ = scan_handle.state::<AppState>().refresh_devices_internal(true);
                 tray::rebuild_tray_menu(&scan_handle);
                 let _ = scan_handle.emit("devices-changed", ());
-                hotplug::start_device_watcher(scan_handle);
+                hotplug::start_device_watcher(scan_handle.clone());
+                process_watcher::start_process_watcher(scan_handle);
             });
 
             // Non-blocking background update check on startup if enabled
@@ -286,6 +288,7 @@ pub fn run() {
             commands::save_profile,
             commands::delete_profile,
             commands::apply_profile,
+            commands::list_running_processes,
             commands::parse_autoeq_text,
             commands::export_autoeq_text,
             commands::import_autoeq_file,

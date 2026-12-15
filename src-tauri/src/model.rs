@@ -411,6 +411,25 @@ pub struct HardwareSnapshot {
     pub extra_values: BTreeMap<String, i32>,
 }
 
+impl From<&HardwareState> for HardwareSnapshot {
+    fn from(s: &HardwareState) -> Self {
+        Self {
+            peq_enabled: s.peq_enabled,
+            global_gain_db: s.global_gain_db,
+            bands: s.bands.clone(),
+            gain_mode: s.gain_mode,
+            dac_filter: s.dac_filter,
+            dac_work_mode: s.dac_work_mode,
+            dac_balance: s.dac_balance,
+            mic_gain_db: s.mic_gain_db,
+            led_enabled: s.led_enabled,
+            dre_enabled: s.dre_enabled,
+            depop_enabled: s.depop_enabled,
+            extra_values: s.extra_values.clone(),
+        }
+    }
+}
+
 impl From<&HardwareSnapshot> for HardwareControlsPatch {
     fn from(s: &HardwareSnapshot) -> Self {
         Self {
@@ -440,6 +459,21 @@ pub struct SceneProfile {
     /// profile restores this Windows endpoint volume (subject to the safe volume limit).
     #[serde(default)]
     pub volume: Option<f32>,
+    /// Optional executable names (lowercased basename, e.g. `["cs2.exe"]`) that
+    /// automatically activate this profile while running and restore on exit.
+    #[serde(default)]
+    pub trigger_processes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessSwitchEvent {
+    pub device_key: String,
+    pub endpoint_id: String,
+    pub profile_id: Option<String>,
+    pub profile_name: Option<String>,
+    pub process_name: String,
+    pub restored: bool,
 }
 
 fn default_true() -> bool {
@@ -540,6 +574,8 @@ pub struct AppSettings {
     // Audio & Hardware
     #[serde(default = "default_true")]
     pub auto_apply_on_connect: bool,
+    #[serde(default = "default_true")]
+    pub auto_switch_by_process: bool,
     #[serde(default)]
     pub auto_switch_default_on_dac_connect: bool,
     #[serde(default = "default_true")]
@@ -585,6 +621,7 @@ impl Default for AppSettings {
             tray_show_led: true,
             tray_show_formats: true,
             auto_apply_on_connect: true,
+            auto_switch_by_process: true,
             auto_switch_default_on_dac_connect: false,
             auto_preamp_default: true,
             safe_volume_limit_enabled: false,

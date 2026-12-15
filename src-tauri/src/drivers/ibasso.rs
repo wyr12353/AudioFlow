@@ -32,6 +32,8 @@ pub enum IbassoFamily {
 #[derive(Debug, Clone, Default)]
 struct IbassoCache {
     family: Option<IbassoFamily>,
+    volume: u8,
+    balance: u8,
     filter: u8,
     spdif_mode: u8,
     hp_filter: u8,
@@ -47,6 +49,15 @@ struct IbassoCache {
 pub const FAMILY_C_GAIN_VALUES: [u8; 3] = [0, 32, 49];
 pub const FAMILY_C_FILTER_VALUES: [u8; 5] = [66, 130, 2, 194, 34];
 pub const FAMILY_C_OUTPUT_VALUES: [u8; 2] = [28, 30];
+/// Official iBasso Web controller Family C (`we.VOLUME_TABLE`) attenuates the
+/// hardware register as UI volume increases: index 0 -> 255, index 100 -> 0.
+pub const FAMILY_C_VOLUME_TABLE: [u8; 101] = [
+    255, 155, 150, 145, 140, 135, 130, 125, 120, 115, 110, 109, 108, 107, 106, 105, 104, 103,
+    102, 101, 100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 88, 86, 84, 82, 80, 78, 76, 74, 72,
+    70, 68, 66, 64, 62, 60, 58, 56, 54, 52, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38,
+    37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16,
+    15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0,
+];
 
 pub fn match_ibasso_non_peq(vid: u16, pid: u16) -> Option<(&'static str, IbassoFamily)> {
     match (vid, pid) {
@@ -190,10 +201,19 @@ impl DacDriver for IbassoDriver {
             return None;
         }
         let (model_label, family) = match_ibasso_non_peq(hid.vid, hid.pid)?;
-        lock_unpoison(&self.cache)
-            .entry(hid.path.to_ascii_lowercase())
-            .or_default()
-            .family = Some(family);
+        {
+            let mut guard = lock_unpoison(&self.cache);
+            let entry = guard
+                .entry(hid.path.to_ascii_lowercase())
+                .or_default();
+            if entry.family != Some(family) {
+                entry.family = Some(family);
+                if matches!(family, IbassoFamily::FamilyC { .. }) {
+                    entry.volume = 50;
+                    entry.balance = 10;
+                }
+            }
+        }
 
         let (
             has_gain_mode,
@@ -221,7 +241,7 @@ impl DacDriver for IbassoDriver {
                     Vec::new()
                 },
             ),
-            IbassoFamily::FamilyC { .. } => (true, true, false, None, true, Vec::new()),
+            IbassoFamily::FamilyC { .. } => (true, true, true, Some(10), true, Vec::new()),
         };
 
         let (dac_work_mode_labels, extra_controls) = match (hid.vid, hid.pid) {
@@ -255,7 +275,7 @@ impl DacDriver for IbassoDriver {
             ),
             (0x262A, _) => (
                 Some(WorkModeLabels::new("标准输出", "Normal", "Boost 高功率", "Boost")),
-                Vec::new(),
+                vec![ExtraControlSpec::hw_volume(0, 100, 1, 1.0, "")],
             ),
             _ => (None, Vec::new()),
         };
@@ -553,18 +573,25 @@ impl DacDriver for IbassoDriver {
     fn set_dac_balance(&self, path: &str, balance: i8) -> Result<(), String> {
         let key = path.to_ascii_lowercase();
         let entry = lock_unpoison(&self.cache).get(&key).cloned().unwrap_or_default();
-        if !matches!(
-            entry.family,
-            Some(IbassoFamily::FamilyB { has_balance: true, .. })
-        ) {
-            return Err("This iBasso model does not support channel balance".to_string());
-        }
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-        let bal = balance.clamp(-20, 20) as u8;
-        let pkt = build_family_b_spdif_bal_gain(entry.spdif_mode, bal, entry.gain);
-        ch.send_output_payload(0x00, &pkt, 500)?;
-        lock_unpoison(&self.cache).entry(key).or_default().balance = bal;
-        Ok(())
+        match entry.family {
+            Some(IbassoFamily::FamilyB { has_balance: true, .. }) => {
+                let bal = balance.clamp(-20, 20) as u8;
+                let pkt = build_family_b_spdif_bal_gain(entry.spdif_mode, bal, entry.gain);
+                ch.send_output_payload(0x00, &pkt, 500)?;
+                lock_unpoison(&self.cache).entry(key).or_default().balance = bal;
+                Ok(())
+            }
+            Some(IbassoFamily::FamilyC { .. }) => {
+                let bal = balance.clamp(-10, 10);
+                let volume = if entry.volume <= 100 { entry.volume } else { 50 };
+                let (left, right) = family_c_channel_hw(volume, bal);
+                write_family_c_channel_volumes(&ch, left, right)?;
+                lock_unpoison(&self.cache).entry(key).or_default().balance = (bal + 10) as u8;
+                Ok(())
+            }
+            _ => Err("This iBasso model does not support channel balance".to_string()),
+        }
     }
 
     #[cfg(windows)]
@@ -574,15 +601,31 @@ impl DacDriver for IbassoDriver {
             .get(&map_key)
             .cloned()
             .unwrap_or_default();
-        let Some(IbassoFamily::FamilyB {
-            has_gain_mode,
-            has_balance,
-            ..
-        }) = entry.family
-        else {
+        let Some(family) = entry.family else {
             return Err("Extra controls are not supported on this iBasso model".to_string());
         };
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+        if key == "hw_volume" && matches!(family, IbassoFamily::FamilyC { .. }) {
+            let volume = value.clamp(0, 100) as u8;
+            let raw_balance = if (10..=20).contains(&entry.balance) {
+                entry.balance
+            } else {
+                10
+            };
+            let (left, right) =
+                family_c_channel_hw(volume, raw_balance as i8 - 10);
+            write_family_c_channel_volumes(&ch, left, right)?;
+            lock_unpoison(&self.cache).entry(map_key).or_default().volume = volume;
+            return Ok(());
+        }
+        let IbassoFamily::FamilyB {
+            has_gain_mode,
+            has_balance,
+            ..
+        } = family
+        else {
+            return Err("Extra controls are not supported on this iBasso model".to_string());
+        };
         match key {
             "hw_volume" => {
                 if !has_gain_mode && !has_balance {
@@ -676,6 +719,79 @@ pub fn build_family_c_reg(cmd: u8, chip: u8, r7: u8, r8: u8, r9: u8, r10: u8, va
     u[10] = r10;
     u[11] = val;
     u
+}
+
+pub fn build_family_c_reg2(cmd: u8, chip: u8, r4: u8, r5: u8, val: u8) -> [u8; 16] {
+    let mut u = [0u8; 16];
+    u[0] = cmd;
+    u[1] = 17;
+    u[2] = 160;
+    u[3] = chip;
+    u[4] = r4;
+    u[5] = r5;
+    u[6] = 1;
+    u[7] = val;
+    u
+}
+
+/// Mirrors `we.computeChannelHw` from the official iBasso Web controller.
+pub fn family_c_channel_hw(volume: u8, balance: i8) -> (u8, u8) {
+    let base = FAMILY_C_VOLUME_TABLE[usize::from(volume.min(100))];
+    let delta = i16::from(balance.clamp(-10, 10));
+    let mut left = i16::from(base);
+    let mut right = i16::from(base);
+    if delta > 0 {
+        right = (right - delta).max(0);
+    } else if delta < 0 {
+        left = (left + delta).max(0);
+    }
+    (left as u8, right as u8)
+}
+
+#[cfg(windows)]
+fn write_family_c_channel_volumes(
+    ch: &crate::drivers::win_hid::HidChannel,
+    left: u8,
+    right: u8,
+) -> Result<(), String> {
+    ch.send_output_payload(0x00, &build_family_c_reg(1, 96, 9, 0, 1, 0, left), 500)?;
+    ch.send_output_payload(0x00, &build_family_c_reg(2, 96, 9, 0, 2, 0, left), 500)?;
+    ch.send_output_payload(0x00, &build_family_c_reg(9, 96, 7, 0, 0, 0, left), 500)?;
+    ch.send_output_payload(
+        0x00,
+        &build_family_c_reg(10, 96, 7, 0, 1, 0, left),
+        500,
+    )?;
+    ch.send_output_payload(
+        0x00,
+        &build_family_c_reg2(19, 162, 0, 16, left),
+        500,
+    )?;
+    ch.send_output_payload(
+        0x00,
+        &build_family_c_reg(3, 98, 9, 0, 1, 0, right),
+        500,
+    )?;
+    ch.send_output_payload(
+        0x00,
+        &build_family_c_reg(4, 98, 9, 0, 2, 0, right),
+        500,
+    )?;
+    ch.send_output_payload(
+        0x00,
+        &build_family_c_reg(11, 98, 7, 0, 0, 0, right),
+        500,
+    )?;
+    ch.send_output_payload(
+        0x00,
+        &build_family_c_reg(12, 98, 7, 0, 1, 0, right),
+        500,
+    )?;
+    ch.send_output_payload(
+        0x00,
+        &build_family_c_reg2(20, 162, 0, 17, right),
+        500,
+    )
 }
 
 pub fn encode_ibasso_gain(mode: GainMode) -> u8 {

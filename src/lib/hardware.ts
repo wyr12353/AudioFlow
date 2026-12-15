@@ -75,6 +75,13 @@ export function formatProfileSummaryParts(p: SceneProfile, lang: Lang): string[]
     }
     parts.push(p.hardware.peqEnabled ? 'PEQ ON' : 'PEQ OFF');
   }
+  if (p.triggerProcesses && p.triggerProcesses.length > 0) {
+    parts.push(
+      p.triggerProcesses.length === 1
+        ? p.triggerProcesses[0]
+        : `${p.triggerProcesses[0]} +${p.triggerProcesses.length - 1}`,
+    );
+  }
   return parts;
 }
 

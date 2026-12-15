@@ -1,10 +1,21 @@
-import { useEffect, useState } from 'react';
-import { BookmarkPlus, Pencil } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { AppWindow, BookmarkPlus, Pencil, Plus, RefreshCw, X } from 'lucide-react';
 import { t, type Lang } from '../i18n';
 import { formatAudioFormat, formatGainMode } from '../lib/hardware';
+import { ipc } from '../lib/ipc';
 import type { HardwareState, SceneProfile, UnifiedDevice } from '../types';
 import { Modal } from './Modal';
 import { ScrollArea } from './ScrollArea';
+
+function normalizeProcessInput(raw: string): string | null {
+  const trimmed = raw.trim().replace(/^"+|"+$/g, '').trim();
+  if (!trimmed) return null;
+  const base = trimmed.split(/[\\/]/).pop()?.trim() ?? '';
+  if (!base || base.length > 128 || /[<>:"|?*]/.test(base)) return null;
+  const lower = base.toLowerCase();
+  const normalized = lower.includes('.') ? lower : `${lower}.exe`;
+  return normalized === '.exe' ? null : normalized;
+}
 
 interface ProfileModalProps {
   lang: Lang;
@@ -22,6 +33,7 @@ interface ProfileModalProps {
     includeVolume: boolean;
     autoApplyOnConnect: boolean;
     refreshSnapshot: boolean;
+    triggerProcesses: string[];
   }) => void;
 }
 
@@ -42,11 +54,26 @@ export function ProfileModal({
   const [includeVolume, setIncludeVolume] = useState(false);
   const [autoApply, setAutoApply] = useState(false);
   const [refreshSnapshot, setRefreshSnapshot] = useState(true);
+  const [triggerProcesses, setTriggerProcesses] = useState<string[]>([]);
+  const [processDraft, setProcessDraft] = useState('');
+  const [runningProcesses, setRunningProcesses] = useState<string[]>([]);
+  const [loadingProcs, setLoadingProcs] = useState(false);
 
   const hasDraftHw = draftHw !== null;
 
+  const refreshRunningApps = useCallback(() => {
+    setLoadingProcs(true);
+    ipc
+      .listRunningProcesses()
+      .then((list) => setRunningProcesses(list))
+      .catch(() => setRunningProcesses([]))
+      .finally(() => setLoadingProcs(false));
+  }, []);
+
   useEffect(() => {
     if (!open) return;
+    setProcessDraft('');
+    refreshRunningApps();
     if (editingProfile) {
       setName(editingProfile.name);
       setTargetId(editingProfile.id);
@@ -55,6 +82,7 @@ export function ProfileModal({
       setIncludeVolume(editingProfile.volume !== null && editingProfile.volume !== undefined);
       setAutoApply(editingProfile.autoApplyOnConnect);
       setRefreshSnapshot(false);
+      setTriggerProcesses([...(editingProfile.triggerProcesses ?? [])]);
     } else {
       setName('');
       setTargetId('');
@@ -63,8 +91,24 @@ export function ProfileModal({
       setIncludeVolume(false);
       setAutoApply(false);
       setRefreshSnapshot(true);
+      setTriggerProcesses([]);
     }
-  }, [open, editingProfile, hasDraftHw]);
+  }, [open, editingProfile, hasDraftHw, refreshRunningApps]);
+
+  const addTriggerProcess = (raw: string) => {
+    const norm = normalizeProcessInput(raw);
+    if (!norm) return;
+    setTriggerProcesses((prev) => (prev.includes(norm) || prev.length >= 20 ? prev : [...prev, norm]));
+    setProcessDraft('');
+  };
+
+  const removeTriggerProcess = (proc: string) => {
+    setTriggerProcesses((prev) => prev.filter((p) => p !== proc));
+  };
+
+  const availableRunningApps = runningProcesses.filter(
+    (exe) => !triggerProcesses.includes(exe.toLowerCase()),
+  );
 
   const currentVolPct = device ? Math.round(device.volume * 100) : null;
 
@@ -121,6 +165,11 @@ export function ProfileModal({
           e.preventDefault();
           const trimmed = name.trim();
           if (!trimmed) return;
+          const pendingNorm = normalizeProcessInput(processDraft);
+          const finalTriggers =
+            pendingNorm && !triggerProcesses.includes(pendingNorm)
+              ? [...triggerProcesses, pendingNorm]
+              : triggerProcesses;
           onSave({
             id: targetId || undefined,
             name: trimmed,
@@ -129,6 +178,7 @@ export function ProfileModal({
             includeVolume: includeVolume && Boolean(device),
             autoApplyOnConnect: autoApply,
             refreshSnapshot: editingProfile ? refreshSnapshot : true,
+            triggerProcesses: finalTriggers,
           });
           onClose();
         }}
@@ -153,6 +203,7 @@ export function ProfileModal({
                     setName(found.name);
                     setAutoApply(found.autoApplyOnConnect);
                     setIncludeVolume(found.volume !== null && found.volume !== undefined);
+                    setTriggerProcesses([...(found.triggerProcesses ?? [])]);
                   }
                 }}
               >
@@ -262,6 +313,88 @@ export function ProfileModal({
             />
             <span>{t(lang, 'bindAutoApply')}</span>
           </label>
+
+          <div className="control-group profile-process-box">
+            <label className="control-label" htmlFor="af-profile-proc-input">
+              <span className="profile-process-label">
+                <AppWindow size={13} aria-hidden="true" />
+                <span>{t(lang, 'triggerProcessesLabel')}</span>
+              </span>
+            </label>
+
+            {triggerProcesses.length > 0 && (
+              <div className="profile-process-chips">
+                {triggerProcesses.map((proc) => (
+                  <span key={proc} className="badge badge-hw mono profile-process-chip">
+                    <span>{proc}</span>
+                    <button
+                      type="button"
+                      className="profile-process-chip-del"
+                      onClick={() => removeTriggerProcess(proc)}
+                      aria-label={`${t(lang, 'delete')} ${proc}`}
+                    >
+                      <X size={11} aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="profile-process-input-row">
+              <input
+                id="af-profile-proc-input"
+                type="text"
+                className="text-input mono"
+                placeholder={t(lang, 'triggerProcessPlaceholder')}
+                value={processDraft}
+                onChange={(e) => setProcessDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    addTriggerProcess(processDraft);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={!normalizeProcessInput(processDraft)}
+                onClick={() => addTriggerProcess(processDraft)}
+                title={t(lang, 'triggerProcessAdd')}
+                aria-label={t(lang, 'triggerProcessAdd')}
+              >
+                <Plus size={14} aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="profile-process-picker-row">
+              <select
+                className="af-select mono"
+                aria-label={t(lang, 'triggerProcessPickRunning')}
+                value=""
+                onChange={(e) => {
+                  if (e.target.value) addTriggerProcess(e.target.value);
+                }}
+              >
+                <option value="">{t(lang, 'triggerProcessPickRunning')}</option>
+                {availableRunningApps.map((exe) => (
+                  <option key={exe} value={exe}>
+                    {exe}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="btn btn-sm btn-icon"
+                disabled={loadingProcs}
+                onClick={refreshRunningApps}
+                title={t(lang, 'refresh')}
+                aria-label={t(lang, 'refresh')}
+              >
+                <RefreshCw size={13} className={loadingProcs ? 'spin' : undefined} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
         </ScrollArea>
 
         <div className="dialog-footer">

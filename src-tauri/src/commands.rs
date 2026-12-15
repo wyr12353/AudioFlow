@@ -426,6 +426,8 @@ pub fn save_profile(
         .volume
         .filter(|v| v.is_finite())
         .map(|v| v.clamp(0.0, 1.0));
+    profile.trigger_processes =
+        crate::process_watcher::sanitize_trigger_processes(profile.trigger_processes);
     let updated = {
         let mut profiles = lock_unpoison(&state.profiles);
         let mut next = profiles.clone();
@@ -477,14 +479,19 @@ pub async fn apply_profile(
 ) -> Result<ProfileApplyResult, String> {
     let app_clone = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let res = app_clone
-            .state::<AppState>()
-            .apply_profile_internal(&profile_id, device_key.as_deref())?;
+        let st = app_clone.state::<AppState>();
+        let res = st.apply_profile_internal(&profile_id, device_key.as_deref())?;
+        st.notify_manual_profile_apply(&res.device.device_key);
         tray::rebuild_tray_menu(&app_clone);
         Ok(res)
     })
     .await
     .map_err(|e| format!("Profile apply task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn list_running_processes() -> Vec<String> {
+    crate::process_watcher::list_visible_app_processes()
 }
 
 #[tauri::command]

@@ -1537,6 +1537,69 @@ input[type='checkbox'].af-switch {
   gap: 6px;
 }
 
+.profile-process-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-panel);
+  border: 1px solid var(--border-subtle);
+  background: light-dark(rgba(15, 23, 42, 0.045), rgba(10, 12, 16, 0.38));
+}
+
+.profile-process-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.profile-process-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.profile-process-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-right: 6px;
+}
+
+.profile-process-chip-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  opacity: 0.72;
+  cursor: pointer;
+  transition: opacity 0.15s ease, background-color 0.15s ease;
+
+  &:hover {
+    opacity: 1;
+    background: light-dark(rgba(15, 23, 42, 0.12), rgba(255, 255, 255, 0.16));
+  }
+}
+
+.profile-process-input-row,
+.profile-process-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  .text-input,
+  .af-select {
+    flex: 1;
+    min-width: 0;
+  }
+}
+
 .peq-svg {
   display: block;
   width: 100%;

@@ -611,6 +611,17 @@ export function SettingsPage({
         ),
     },
     {
+      id: 'auto-switch-by-process',
+      section: 'audio',
+      groupKey: 'groupPlugAutomation',
+      titleKey: 'autoSwitchProcessLabel',
+      keywords: 'process app game auto switch restore eq profile exe 进程 应用 游戏 自动 切换 恢复 预设',
+      render: () =>
+        renderSwitchRow('autoSwitchProcessLabel', null, settings.autoSwitchByProcess, (v) =>
+          onUpdateSettings({ autoSwitchByProcess: v }),
+        ),
+    },
+    {
       id: 'auto-default-dac',
       section: 'audio',
       groupKey: 'groupPlugAutomation',

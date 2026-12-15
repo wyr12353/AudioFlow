@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { flushSync } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
 import {
+  AppWindow,
   ArrowLeft,
   Bookmark,
   BookmarkPlus,
@@ -67,6 +68,7 @@ import type {
   GainMode,
   HardwareState,
   PeqBand,
+  ProcessSwitchEvent,
   SceneProfile,
   SoftEqInstallProgress,
   UnifiedDevice,
@@ -100,6 +102,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   trayShowLed: true,
   trayShowFormats: true,
   autoApplyOnConnect: true,
+  autoSwitchByProcess: true,
   autoSwitchDefaultOnDacConnect: false,
   autoPreampDefault: true,
   safeVolumeLimitEnabled: false,
@@ -589,6 +592,28 @@ export function App() {
     const unlistenUpdateProgress = listen<AppUpdateProgress>('app-update-progress', ({ payload }) => {
       setUpdateProgress(payload);
     });
+    const unlistenProcessSwitch = listen<ProcessSwitchEvent>(
+      'process-profile-switched',
+      ({ payload }) => {
+        if (payload.endpointId === selectedIdRef.current) {
+          setActiveProfileId(payload.profileId ?? null);
+        }
+        const curLang = settingsRef.current.language;
+        if (payload.restored) {
+          showToast(
+            `${payload.processName} · ${
+              payload.profileName
+                ? `${t(curLang, 'toastProcessRestoredProfile')} ${payload.profileName}`
+                : t(curLang, 'toastProcessRestored')
+            }`,
+          );
+        } else if (payload.profileName) {
+          showToast(
+            `${payload.processName} → ${payload.profileName}`,
+          );
+        }
+      },
+    );
     ipc
       .getCachedUpdate()
       .then((cached) => {
@@ -633,6 +658,7 @@ export function App() {
       unlistenSoftEq.then((fn) => fn());
       unlistenUpdate.then((fn) => fn());
       unlistenUpdateProgress.then((fn) => fn());
+      unlistenProcessSwitch.then((fn) => fn());
     };
   }, [hasPendingHw, syncFromBackend, showToast]);
 
@@ -1073,6 +1099,7 @@ export function App() {
     includeVolume: boolean;
     autoApplyOnConnect: boolean;
     refreshSnapshot: boolean;
+    triggerProcesses: string[];
   }) => {
     const prev = opts.id ? profiles.find((p) => p.id === opts.id) : undefined;
     if (!prev && !activeDevice) return;
@@ -1085,6 +1112,7 @@ export function App() {
       name: opts.name,
       deviceKey: prev?.deviceKey ?? activeDevice?.deviceKey ?? null,
       autoApplyOnConnect: opts.autoApplyOnConnect,
+      triggerProcesses: opts.triggerProcesses,
       audioFormat: shouldRefresh
         ? opts.includeFormat
           ? (activeDevice?.currentFormat ?? null)
@@ -1846,6 +1874,16 @@ export function App() {
                                           <span className="badge badge-ok">
                                             <Zap size={12} />
                                             <span>{t(lang, 'presetAutoBadge')}</span>
+                                          </span>
+                                        )}
+                                        {p.triggerProcesses && p.triggerProcesses.length > 0 && (
+                                          <span className="badge badge-sys mono">
+                                            <AppWindow size={12} />
+                                            <span>
+                                              {p.triggerProcesses.length === 1
+                                                ? p.triggerProcesses[0]
+                                                : `${p.triggerProcesses[0]} +${p.triggerProcesses.length - 1}`}
+                                            </span>
                                           </span>
                                         )}
                                       </div>

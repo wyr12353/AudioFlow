@@ -561,14 +561,17 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
         assert!(upgraded.dashboard_show_balance);
         assert!(upgraded.dashboard_show_mic_gain);
         assert!(upgraded.dashboard_show_peq);
+        assert!(upgraded.auto_switch_by_process);
 
-        // Legacy SceneProfile without `volume` must deserialize cleanly to `None`
+        // Legacy SceneProfile without `volume` / `triggerProcesses` must deserialize cleanly
         let legacy_profile = r#"{"id":"p1","name":"Game","deviceKey":null,"autoApplyOnConnect":false,"audioFormat":null,"hardware":null}"#;
         let parsed_profile: SceneProfile = serde_json::from_str(legacy_profile).unwrap();
         assert!(parsed_profile.volume.is_none());
+        assert!(parsed_profile.trigger_processes.is_empty());
 
         let with_vol = SceneProfile {
             volume: Some(0.35),
+            trigger_processes: vec!["cs2.exe".into()],
             ..parsed_profile
         };
         let json = export_backup_json(&upgraded, &[with_vol]).unwrap();
@@ -578,6 +581,7 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
         assert!(restored.settings.window_bounds.is_none());
         assert_eq!(restored.profiles.len(), 1);
         assert!((restored.profiles[0].volume.unwrap() - 0.35).abs() < 1e-6);
+        assert_eq!(restored.profiles[0].trigger_processes, vec!["cs2.exe"]);
     }
 
     #[test]
@@ -691,6 +695,7 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
             audio_format: None,
             hardware: None,
             volume: None,
+            trigger_processes: Vec::new(),
         }];
         restore_backup_in_dir(&dir, &orig_settings, &orig_profiles, |_| Ok(())).unwrap();
 

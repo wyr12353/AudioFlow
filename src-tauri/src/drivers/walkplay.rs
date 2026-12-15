@@ -39,6 +39,9 @@ const CMD_MIC_DENOISE: u8 = 0x1B;
 const CMD_DAC_WORK_MODE: u8 = 0x1D;
 const CMD_DEVICE_VOLUME: u8 = 0x24;
 const CMD_DRE: u8 = 0x32;
+/// Tanchjim SPACE (`Space2Command.READ_DAC_VOLUME` / `volumeAdjustmentCommand`)
+/// uses command 0x85 with a 0..100 level instead of generic WalkPlay 0x24/0..60.
+const CMD_SPACE_VOLUME: u8 = 0x85;
 
 /// Codec reconfiguration settle time after DAC_FILTER / GAIN_MODE / DAC_WORK_MODE writes.
 /// Prevents silent HID packet drops on CS43198 / SchemeNo16 hardware.
@@ -611,7 +614,7 @@ impl DacDriver for WalkPlayDriver {
                 ]
             } else {
                 vec![
-                    ExtraControlSpec::hw_volume(0, 60, 1, 1.0, ""),
+                    ExtraControlSpec::hw_volume(0, device_volume_max(is_space), 1, 1.0, ""),
                     ExtraControlSpec::toggle(
                         "walkplay_denoise",
                         "麦克风降噪 (ENC)",
@@ -899,10 +902,12 @@ impl DacDriver for WalkPlayDriver {
         };
 
         let mut extra_values = BTreeMap::new();
+        let volume_cmd = device_volume_command(is_space);
+        let volume_max = device_volume_max(is_space);
         if let Ok(rx) =
-            Self::query_on_channel(&ch, &[READ, CMD_DEVICE_VOLUME, END], CMD_DEVICE_VOLUME, 200)
+            Self::query_on_channel(&ch, &[READ, volume_cmd, END], volume_cmd, 200)
         {
-            if rx.len() >= 5 && rx[4] <= 60 {
+            if rx.len() >= 5 && i32::from(rx[4]) <= volume_max {
                 extra_values.insert("hw_volume".to_string(), i32::from(rx[4]));
             }
         }
@@ -1248,9 +1253,10 @@ impl DacDriver for WalkPlayDriver {
         }
         match key {
             "hw_volume" => {
-                let v = value.clamp(0, 60) as u8;
+                let is_space = self.is_space(path);
+                let v = value.clamp(0, device_volume_max(is_space)) as u8;
                 self.wait_settle(path);
-                Self::send_only(path, &[WRITE, CMD_DEVICE_VOLUME, 0x01, v])
+                Self::send_only(path, &[WRITE, device_volume_command(is_space), 0x01, v])
             }
             "walkplay_denoise" => {
                 self.wait_settle(path);
@@ -1318,6 +1324,18 @@ fn encode_dre_enabled(enabled: bool) -> u8 {
 /// `0x00 = ON`, `0x01 = OFF`.
 fn decode_dre_enabled(byte: u8) -> bool {
     byte == 0x00
+}
+
+fn device_volume_command(is_space: bool) -> u8 {
+    if is_space {
+        CMD_SPACE_VOLUME
+    } else {
+        CMD_DEVICE_VOLUME
+    }
+}
+
+fn device_volume_max(is_space: bool) -> i32 {
+    if is_space { 100 } else { 60 }
 }
 
 /// Encodes `CMD_DAC_WORK_MODE (0x1D)` byte.
@@ -1903,6 +1921,20 @@ mod tests {
         };
         assert!(driver.probe(&space_hid).is_some());
         assert!(driver.is_space(&space_hid.path));
+        let space_caps = driver.probe(&space_hid).expect("SPACE probe");
+        let space_volume = space_caps
+            .extra_controls
+            .iter()
+            .find(|control| control.key == "hw_volume")
+            .expect("SPACE volume control");
+        assert!(matches!(
+            space_volume.kind,
+            crate::model::ExtraControlKind::Slider { min: 0, max: 100, .. }
+        ));
+        assert_eq!(device_volume_command(true), 0x85);
+        assert_eq!(device_volume_max(true), 100);
+        assert_eq!(device_volume_command(false), CMD_DEVICE_VOLUME);
+        assert_eq!(device_volume_max(false), 60);
 
         // No curve cached yet -> must return explicit error without touching HID
         let err = driver

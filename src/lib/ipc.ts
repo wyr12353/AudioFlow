@@ -124,6 +124,7 @@ export const ipc = {
   deleteProfile: (profileId: string) => invoke<SceneProfile[]>('delete_profile', { profileId }),
   applyProfile: (profileId: string, deviceKey: string | null) =>
     invoke<ProfileApplyResult>('apply_profile', { profileId, deviceKey }),
+  listRunningProcesses: () => invoke<string[]>('list_running_processes'),
 
   parseAutoEqText: (text: string, maxBands: number, gainMin: number, gainMax: number) =>
     invoke<AutoEqImportResult>('parse_autoeq_text', { text, maxBands, gainMin, gainMax }),

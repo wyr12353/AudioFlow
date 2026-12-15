@@ -4,7 +4,7 @@
 //! - TANCHJIM-LUNA AT (`0x2FC6:0xF0F0`)
 //!
 //! Protocol verified from `TanchjimSoftware.exe` v1.0.3.1 (`DACAMPDevice`, `0x140071520`–`0x14007276A`)
-//! and `com.tanchjim.android` v2.5.6 (`LUNACommand` + `UsbConnectProvider`).
+//! and `com.tanchjim.android` v2.5.8.1 (`LUNACommand` + `UsbConnectProvider`).
 //!
 //! Zero bundled `.sys` / zero UAC: only talks to devices already exposed by an installed
 //! `libusb0.sys` UpperFilter (e.g. from official TanchjimSoftware) via Win32 `DeviceIoControl`.
