@@ -77,6 +77,42 @@ impl<'de> Deserialize<'de> for HexU8 {
     }
 }
 
+/// Fine-grained hardware product category for developer maintenance & table export.
+/// Separate from `art_kind` (which selects one of the 5 built-in hardware SVG illustrations).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelCategory {
+    UsbDongle,
+    BtDacAmp,
+    PortableDacAmp,
+    BtTransmitter,
+    DesktopDacAmp,
+    DesktopSpeaker,
+    DspCable,
+    WiredDspIem,
+    OverearHeadphone,
+    TwsWireless,
+}
+
+impl ModelCategory {
+    #[cfg(test)]
+    fn is_compatible_with(self, art: ModelArtKind) -> bool {
+        match self {
+            ModelCategory::UsbDongle
+            | ModelCategory::BtDacAmp
+            | ModelCategory::PortableDacAmp
+            | ModelCategory::BtTransmitter => art == ModelArtKind::Dongle,
+            ModelCategory::DesktopDacAmp | ModelCategory::DesktopSpeaker => {
+                art == ModelArtKind::Desktop
+            }
+            ModelCategory::WiredDspIem => art == ModelArtKind::Iem,
+            ModelCategory::DspCable => matches!(art, ModelArtKind::Iem | ModelArtKind::Dongle),
+            ModelCategory::OverearHeadphone => art == ModelArtKind::Overear,
+            ModelCategory::TwsWireless => art == ModelArtKind::Wireless,
+        }
+    }
+}
+
 /// Hardware model artwork kinds permitted in `device-db/*.json`.
 /// `system` and `unknown` are runtime fallbacks only and cannot appear in catalog records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
@@ -204,6 +240,7 @@ pub struct DeviceModel {
     pub name: String,
     #[serde(default)]
     pub aliases: Vec<String>,
+    pub category: ModelCategory,
     pub art_kind: ModelArtKind,
     pub status: ModelStatus,
     pub variants: Vec<DeviceVariant>,
@@ -252,6 +289,33 @@ pub fn normalize_match_text(raw: &str) -> String {
         out.pop();
     }
     out
+}
+
+/// Matches a normalized token/phrase against normalized haystack text.
+/// Short purely-alphabetic tokens (`<= 3` chars, e.g. `"one"`, `"roo"`, `"pro"`) require
+/// space/string word boundaries so `"one"` never falsely matches `"headphone"`.
+fn text_matches_token(norm_haystack: &str, norm_needle: &str) -> bool {
+    if norm_needle.is_empty() {
+        return false;
+    }
+    let needs_word_boundary =
+        norm_needle.len() <= 3 && norm_needle.bytes().all(|b| b.is_ascii_alphabetic());
+    if !needs_word_boundary {
+        return norm_haystack.contains(norm_needle);
+    }
+    let hb = norm_haystack.as_bytes();
+    let nlen = norm_needle.len();
+    let mut start = 0;
+    while let Some(rel) = norm_haystack[start..].find(norm_needle) {
+        let pos = start + rel;
+        let left_ok = pos == 0 || hb[pos - 1] == b' ';
+        let right_ok = pos + nlen == hb.len() || hb[pos + nlen] == b' ';
+        if left_ok && right_ok {
+            return true;
+        }
+        start = pos + 1;
+    }
+    false
 }
 
 fn evaluate_rule(rule: &MatchRule, hid: &HidDeviceInfo, norm_prod: &str, norm_mfg: &str) -> Option<u32> {
@@ -314,7 +378,7 @@ fn evaluate_rule(rule: &MatchRule, hid: &HidDeviceInfo, norm_prod: &str, norm_mf
         && rule
             .product_none
             .iter()
-            .any(|bad| !bad.is_empty() && norm_prod.contains(&normalize_match_text(bad)))
+            .any(|bad| !bad.is_empty() && text_matches_token(norm_prod, &normalize_match_text(bad)))
     {
         return None;
     }
@@ -354,7 +418,7 @@ fn evaluate_rule(rule: &MatchRule, hid: &HidDeviceInfo, norm_prod: &str, norm_mf
         let mut total_len: u32 = 0;
         for token in &rule.product_all {
             let nt = normalize_match_text(token);
-            if nt.is_empty() || !norm_prod.contains(&nt) {
+            if nt.is_empty() || !text_matches_token(norm_prod, &nt) {
                 return None;
             }
             total_len += nt.len() as u32;
@@ -370,7 +434,7 @@ fn evaluate_rule(rule: &MatchRule, hid: &HidDeviceInfo, norm_prod: &str, norm_mf
             .product_any
             .iter()
             .map(|tok| normalize_match_text(tok))
-            .filter(|tok| !tok.is_empty() && norm_prod.contains(tok.as_str()))
+            .filter(|tok| !tok.is_empty() && text_matches_token(norm_prod, tok.as_str()))
             .map(|tok| tok.len() as u32)
             .max()?;
         score += 20 + best_len;
@@ -383,7 +447,8 @@ fn evaluate_rule(rule: &MatchRule, hid: &HidDeviceInfo, norm_prod: &str, norm_mf
             .map(|tok| normalize_match_text(tok))
             .filter(|tok| {
                 !tok.is_empty()
-                    && (norm_prod.contains(tok.as_str()) || norm_mfg.contains(tok.as_str()))
+                    && (text_matches_token(norm_prod, tok.as_str())
+                        || text_matches_token(norm_mfg, tok.as_str()))
             })
             .map(|tok| tok.len() as u32)
             .max()?;
@@ -641,6 +706,13 @@ mod tests {
             );
             assert!(!m.brand.trim().is_empty(), "empty brand on {}", m.id);
             assert!(!m.name.trim().is_empty(), "empty name on {}", m.id);
+            assert!(
+                m.category.is_compatible_with(m.art_kind),
+                "category {:?} incompatible with art_kind {:?} on {}",
+                m.category,
+                m.art_kind,
+                m.id
+            );
             for alias in &m.aliases {
                 assert!(!alias.trim().is_empty(), "empty alias on {}", m.id);
             }
@@ -976,6 +1048,7 @@ mod tests {
                     "brand": "Brand",
                     "name": "Alpha",
                     "aliases": [],
+                    "category": "usb_dongle",
                     "art_kind": "dongle",
                     "status": "runtime",
                     "variants": [{
@@ -993,6 +1066,7 @@ mod tests {
                     "brand": "Brand",
                     "name": "Beta",
                     "aliases": [],
+                    "category": "desktop_dac_amp",
                     "art_kind": "desktop",
                     "status": "runtime",
                     "variants": [{
@@ -1047,5 +1121,140 @@ mod tests {
             classify_windows_fallback("耳机 (Generic USB Audio)", None),
             DeviceArtworkKind::Unknown
         );
+    }
+
+    #[test]
+    fn short_alpha_tokens_do_not_false_match_inside_other_words() {
+        let db = global();
+        let h = make_hid(
+            TransportKind::Hid,
+            0x31B2,
+            0x9999,
+            Some("Tanchjim Headphone"),
+        );
+        // "headphone" contains "one", must NOT match tanchjim.one-dsp
+        assert!(db.classify_hid(&h, Some("ktmicro")).is_none());
+    }
+
+    fn transport_spec_to_kind(t: TransportSpec) -> TransportKind {
+        match t {
+            TransportSpec::UsbHid => TransportKind::Hid,
+            TransportSpec::UsbMidi => TransportKind::Midi,
+            TransportSpec::UsbSerial => TransportKind::Serial,
+            TransportSpec::LibusbEp0 => TransportKind::LibUsb0,
+            TransportSpec::Spp => TransportKind::BluetoothSpp,
+            TransportSpec::Ble => TransportKind::BluetoothBle,
+        }
+    }
+
+    fn synthesize_hid_for_variant(m: &DeviceModel, v: &DeviceVariant) -> HidDeviceInfo {
+        let r = &v.match_rules[0];
+        let transport = transport_spec_to_kind(v.transport);
+        let vid = r.vids.first().map(|x| x.0).unwrap_or(0);
+        let pid = r.pids.first().map(|x| x.0).unwrap_or(0x0001);
+
+        let product = if let Some(exact) = r.product_exact.first() {
+            // Preserve canonical casing from alias when available (e.g. "ECHO-B", "E.S. combo")
+            m.aliases
+                .iter()
+                .find(|a| normalize_match_text(a) == normalize_match_text(exact))
+                .cloned()
+                .unwrap_or_else(|| exact.clone())
+        } else if let Some(prefix) = r.product_prefix.first() {
+            prefix.clone()
+        } else {
+            m.name.clone()
+        };
+
+        let (input_report_ids, output_report_ids, feature_report_len) = match v.driver_id.as_str() {
+            "fiio" => (vec![1, 2, 7], vec![1, 2, 7], 0),
+            "fosi" => (vec![0x01], vec![0x01], 64),
+            "airoha_hid" => (vec![0x07], vec![0x06], 0),
+            "qudelix" => (vec![9], vec![8], 0),
+            "hiby" => (vec![5], vec![5], 0),
+            "shanling" | "shanling_legacy41" => (vec![0x01, 0x03], vec![0x01, 0x03], 0),
+            "shanling_bgen" | "ibasso" | "topping" | "minidsp" => (vec![0x00], vec![0x00], 0),
+            "moondrop" => {
+                if r.report_ids.iter().any(|x| x.0 == 0x4B) {
+                    (vec![0x4B], vec![0x4B], 0)
+                } else {
+                    (vec![0x01], vec![0x01], 0)
+                }
+            }
+            _ => {
+                let ids: Vec<u8> = r.report_ids.iter().map(|x| x.0).collect();
+                (ids.clone(), ids, 0)
+            }
+        };
+
+        HidDeviceInfo {
+            path: format!("test://{}/{}", m.id, v.id),
+            transport,
+            vid,
+            pid,
+            version: 0,
+            manufacturer: Some(m.brand.clone()),
+            product: Some(product),
+            serial: None,
+            container_id: None,
+            bt_service_uuid: r.spp_uuids.first().cloned(),
+            usage_page: r.usage_page.map(|u| u.0).unwrap_or(0xFF00),
+            usage: r.usage_any.first().map(|u| u.0).unwrap_or(0x0001),
+            input_report_len: 64,
+            output_report_len: 64,
+            feature_report_len,
+            input_report_ids,
+            output_report_ids,
+        }
+    }
+
+    #[test]
+    fn every_catalog_variant_matches_self_and_agrees_with_driver_registry() {
+        let db = global();
+        let registry = crate::drivers::DriverRegistry::new();
+
+        for m in db.models() {
+            if m.status != ModelStatus::Runtime {
+                continue;
+            }
+            for v in &m.variants {
+                let hid = synthesize_hid_for_variant(m, v);
+
+                // 1. Catalog must uniquely match this exact model_id (no shadowing or ties)
+                let identity = db.classify_hid(&hid, Some(&v.driver_id)).unwrap_or_else(|| {
+                    panic!(
+                        "device_db failed to classify synthesized descriptor for {}#{} (product={:?}, vid={:04X}, pid={:04X})",
+                        m.id, v.id, hid.product, hid.vid, hid.pid
+                    )
+                });
+                assert_eq!(
+                    identity.model_id, m.id,
+                    "device_db misclassified {}#{} as {}",
+                    m.id, v.id, identity.model_id
+                );
+
+                // 2. Real DriverRegistry must route to the exact same driver_id and peq_bands
+                let (drv, caps) = registry.match_device(&hid).unwrap_or_else(|| {
+                    panic!(
+                        "DriverRegistry did not match synthesized descriptor for {}#{} (expected driver '{}', product={:?}, vid={:04X}, pid={:04X})",
+                        m.id, v.id, v.driver_id, hid.product, hid.vid, hid.pid
+                    )
+                });
+                assert_eq!(
+                    drv.id(),
+                    v.driver_id,
+                    "DriverRegistry routed {}#{} to '{}' instead of catalog driver '{}'",
+                    m.id,
+                    v.id,
+                    drv.id(),
+                    v.driver_id
+                );
+                assert_eq!(
+                    caps.peq_bands, v.peq_bands,
+                    "peq_bands mismatch for {}#{}: driver reports {}, catalog has {}",
+                    m.id, v.id, caps.peq_bands, v.peq_bands
+                );
+            }
+        }
     }
 }

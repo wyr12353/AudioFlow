@@ -7,6 +7,7 @@
       "brand": "FiiO",
       "name": "FiiO KA17",
       "aliases": ["KA17"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -28,6 +29,7 @@
       "brand": "FiiO",
       "name": "FiiO QX13",
       "aliases": ["QX13"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -49,6 +51,7 @@
       "brand": "FiiO",
       "name": "FiiO KA15",
       "aliases": ["KA15"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -70,6 +73,7 @@
       "brand": "FiiO",
       "name": "FiiO BTR13",
       "aliases": ["BTR13"],
+      "category": "bt_dac_amp",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -91,6 +95,7 @@
       "brand": "FiiO",
       "name": "FiiO BTR15",
       "aliases": ["BTR15"],
+      "category": "bt_dac_amp",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -112,6 +117,7 @@
       "brand": "FiiO",
       "name": "FiiO BTR17",
       "aliases": ["BTR17"],
+      "category": "bt_dac_amp",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -133,6 +139,7 @@
       "brand": "FiiO",
       "name": "FiiO BTR19",
       "aliases": ["BTR19"],
+      "category": "bt_dac_amp",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -154,6 +161,7 @@
       "brand": "FiiO",
       "name": "FiiO BTR25",
       "aliases": ["BTR25"],
+      "category": "bt_dac_amp",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -175,6 +183,7 @@
       "brand": "FiiO",
       "name": "FiiO BT11",
       "aliases": ["BT11"],
+      "category": "bt_transmitter",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -196,6 +205,7 @@
       "brand": "FiiO",
       "name": "FiiO Air Link",
       "aliases": ["Air Link"],
+      "category": "bt_transmitter",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -217,6 +227,7 @@
       "brand": "FiiO",
       "name": "FiiO K15",
       "aliases": ["K15"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -238,6 +249,7 @@
       "brand": "FiiO",
       "name": "FiiO K17",
       "aliases": ["K17", "K17 R2R"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -259,6 +271,7 @@
       "brand": "FiiO",
       "name": "FiiO K19",
       "aliases": ["K19"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -280,6 +293,7 @@
       "brand": "FiiO",
       "name": "FiiO LS-TC2",
       "aliases": ["LS-TC2", "FIIO DSP Audio"],
+      "category": "dsp_cable",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -302,6 +316,7 @@
       "brand": "FiiO",
       "name": "FiiO JD1 Gaming",
       "aliases": ["JD1 GAMING"],
+      "category": "wired_dsp_iem",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -323,6 +338,7 @@
       "brand": "FiiO",
       "name": "FiiO FP3",
       "aliases": ["FP3"],
+      "category": "wired_dsp_iem",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -344,7 +360,8 @@
       "brand": "FiiO",
       "name": "FiiO FG3",
       "aliases": ["FG3"],
-      "art_kind": "dongle",
+      "category": "overear_headphone",
+      "art_kind": "overear",
       "status": "runtime",
       "variants": [
         {
@@ -365,7 +382,8 @@
       "brand": "FiiO",
       "name": "FiiO FX25",
       "aliases": ["FX25"],
-      "art_kind": "dongle",
+      "category": "wired_dsp_iem",
+      "art_kind": "iem",
       "status": "runtime",
       "variants": [
         {
@@ -386,7 +404,8 @@
       "brand": "FiiO",
       "name": "FiiO KG13",
       "aliases": ["KG13"],
-      "art_kind": "dongle",
+      "category": "desktop_dac_amp",
+      "art_kind": "desktop",
       "status": "runtime",
       "variants": [
         {
@@ -407,6 +426,7 @@
       "brand": "FiiO",
       "name": "FiiO USB Audio DSP",
       "aliases": ["FiiO Audio DSP", "Audio DSP"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -432,6 +452,7 @@
       "brand": "FiiO",
       "name": "FiiO EH11",
       "aliases": ["EH11"],
+      "category": "overear_headphone",
       "art_kind": "overear",
       "status": "runtime",
       "variants": [
@@ -467,6 +488,7 @@
       "brand": "FiiO",
       "name": "FiiO EH13",
       "aliases": ["EH13"],
+      "category": "overear_headphone",
       "art_kind": "overear",
       "status": "runtime",
       "variants": [
@@ -502,6 +524,7 @@
       "brand": "JadeAudio",
       "name": "JadeAudio JA11",
       "aliases": ["JA11"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -523,6 +546,7 @@
       "brand": "JadeAudio",
       "name": "JadeAudio JIEZI",
       "aliases": ["JIEZI"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -544,6 +568,7 @@
       "brand": "JadeAudio",
       "name": "JadeAudio ROO",
       "aliases": ["ROO"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -565,6 +590,7 @@
       "brand": "JadeAudio",
       "name": "JadeAudio Trustblu",
       "aliases": ["Trustblu"],
+      "category": "bt_dac_amp",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -586,6 +612,7 @@
       "brand": "Snowsky",
       "name": "Snowsky TINY A",
       "aliases": ["TINY A"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -607,6 +634,7 @@
       "brand": "Snowsky",
       "name": "Snowsky TINY B",
       "aliases": ["TINY B"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -628,6 +656,7 @@
       "brand": "Snowsky",
       "name": "Snowsky KORA",
       "aliases": ["KORA"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -649,6 +678,7 @@
       "brand": "Snowsky",
       "name": "Snowsky MAGE",
       "aliases": ["MAGE"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -670,6 +700,7 @@
       "brand": "Snowsky",
       "name": "Snowsky Retro Nano",
       "aliases": ["Retro Nano"],
+      "category": "bt_dac_amp",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -691,7 +722,8 @@
       "brand": "Snowsky",
       "name": "Snowsky Oak Nano",
       "aliases": ["Oak Nano"],
-      "art_kind": "dongle",
+      "category": "wired_dsp_iem",
+      "art_kind": "iem",
       "status": "runtime",
       "variants": [
         {

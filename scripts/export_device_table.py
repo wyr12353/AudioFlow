@@ -33,12 +33,25 @@ CATALOG_ORDER = [
     "portable_and_bt.json",
 ]
 
+CATEGORY_LABELS = {
+    "usb_dongle": "便携 USB 小尾巴",
+    "bt_dac_amp": "便携蓝牙解码耳放",
+    "portable_dac_amp": "便携一体解码耳放",
+    "bt_transmitter": "USB 蓝牙发射器",
+    "desktop_dac_amp": "台式解码耳放 / DSP",
+    "desktop_speaker": "桌面有源音箱",
+    "dsp_cable": "USB-C DSP 音频线",
+    "wired_dsp_iem": "有线 DSP 入耳耳机",
+    "overear_headphone": "头戴式耳机",
+    "tws_wireless": "真无线 / 颈挂耳机",
+}
+
 ART_KIND_LABELS = {
-    "dongle": "小尾巴 / 便携耳放",
-    "desktop": "台式机",
-    "overear": "头戴式耳机",
-    "iem": "有线入耳耳机",
-    "wireless": "无线耳机",
+    "dongle": "便携耳放 (dongle)",
+    "desktop": "台式机 (desktop)",
+    "overear": "头戴耳机 (overear)",
+    "iem": "入耳耳机 (iem)",
+    "wireless": "无线耳机 (wireless)",
 }
 
 TRANSPORT_LABELS = {
@@ -115,7 +128,8 @@ def export_workbook(out_path: Path) -> tuple[int, int]:
         ("型号 ID", 26, "left"),
         ("品牌", 15, "left"),
         ("型号", 28, "left"),
-        ("形态", 17, "center"),
+        ("设备分类", 19, "center"),
+        ("矢量图形态", 18, "center"),
         ("连接方式", 20, "center"),
         ("PEQ段数", 11, "center"),
         ("驱动模块", 20, "center"),
@@ -145,6 +159,7 @@ def export_workbook(out_path: Path) -> tuple[int, int]:
             model["id"],
             model["brand"],
             model["name"],
+            CATEGORY_LABELS.get(model["category"], model["category"]),
             ART_KIND_LABELS.get(model["art_kind"], model["art_kind"]),
             transports,
             format_peq_bands(variants),
@@ -154,7 +169,7 @@ def export_workbook(out_path: Path) -> tuple[int, int]:
         for col_idx, (val, (_t, _w, align)) in enumerate(zip(row_values, columns), start=1):
             cell = ws.cell(row=row_idx, column=col_idx, value=val)
             color = XL_MUTED if col_idx == 1 else XL_INK
-            font_name = "Consolas" if col_idx in (1, 7) else "微软雅黑"
+            font_name = "Consolas" if col_idx in (1, 8) else "微软雅黑"
             cell.font = Font(name=font_name, size=10, color=color)
             cell.alignment = Alignment(horizontal=align, vertical="center")
 

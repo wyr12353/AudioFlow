@@ -7,6 +7,7 @@
       "brand": "Shanling",
       "name": "Shanling EH50",
       "aliases": ["EH50"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -31,6 +32,7 @@
       "brand": "YBA",
       "name": "YBA P1",
       "aliases": ["YBA P1"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -52,6 +54,7 @@
       "brand": "Shanling",
       "name": "Shanling P1",
       "aliases": ["P1"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -76,6 +79,7 @@
       "brand": "Shanling",
       "name": "Shanling UA6",
       "aliases": ["UA6"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -97,6 +101,7 @@
       "brand": "Shanling",
       "name": "Shanling UA6 II",
       "aliases": ["UA6 II"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -118,6 +123,7 @@
       "brand": "Shanling",
       "name": "Shanling UA7",
       "aliases": ["UA7"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -139,6 +145,7 @@
       "brand": "ONIX",
       "name": "ONIX Beta XI2",
       "aliases": ["Beta XI2"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -160,6 +167,7 @@
       "brand": "Shanling",
       "name": "Shanling UA1 II",
       "aliases": ["UA1 II"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -181,6 +189,7 @@
       "brand": "Shanling",
       "name": "Shanling EH3",
       "aliases": ["EH3"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -202,6 +211,7 @@
       "brand": "Shanling",
       "name": "Shanling H0",
       "aliases": ["H0"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -223,6 +233,7 @@
       "brand": "Shanling",
       "name": "Shanling H2",
       "aliases": ["H2"],
+      "category": "portable_dac_amp",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -244,6 +255,7 @@
       "brand": "Shanling",
       "name": "Shanling H5",
       "aliases": ["H5"],
+      "category": "portable_dac_amp",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -265,6 +277,7 @@
       "brand": "Shanling",
       "name": "Shanling H7",
       "aliases": ["H7"],
+      "category": "portable_dac_amp",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -286,6 +299,7 @@
       "brand": "ONIX",
       "name": "ONIX XP10",
       "aliases": ["XP10"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -307,6 +321,7 @@
       "brand": "ONIX",
       "name": "ONIX XP1",
       "aliases": ["XP1"],
+      "category": "portable_dac_amp",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -333,6 +348,7 @@
       "brand": "Shanling",
       "name": "Shanling UA1",
       "aliases": ["UA1"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -354,6 +370,7 @@
       "brand": "Shanling",
       "name": "Shanling UA1 Pro",
       "aliases": ["UA1 Pro"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -375,6 +392,7 @@
       "brand": "Shanling",
       "name": "Shanling UA1s",
       "aliases": ["UA1s"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -396,6 +414,7 @@
       "brand": "Shanling",
       "name": "Shanling UA1 Plus",
       "aliases": ["UA1 Plus"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -417,6 +436,7 @@
       "brand": "Shanling",
       "name": "Shanling UA2",
       "aliases": ["UA2"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -438,6 +458,7 @@
       "brand": "Shanling",
       "name": "Shanling UA2 Plus",
       "aliases": ["UA2 Plus"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -459,6 +480,7 @@
       "brand": "Shanling",
       "name": "Shanling UA3",
       "aliases": ["UA3"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -480,6 +502,7 @@
       "brand": "Shanling",
       "name": "Shanling UA4",
       "aliases": ["UA4"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -501,6 +524,7 @@
       "brand": "ONIX",
       "name": "ONIX Alpha XI1",
       "aliases": ["Alpha XI1"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -522,6 +546,7 @@
       "brand": "Shanling",
       "name": "Shanling UA5",
       "aliases": ["UA5"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -543,6 +568,7 @@
       "brand": "EarFun",
       "name": "EarFun UA100",
       "aliases": ["UA100"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -564,6 +590,7 @@
       "brand": "Shanling",
       "name": "Shanling UP2",
       "aliases": ["UP2"],
+      "category": "bt_dac_amp",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -591,6 +618,7 @@
       "brand": "Shanling",
       "name": "Shanling UP4",
       "aliases": ["UP4", "UP4(22)"],
+      "category": "bt_dac_amp",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -618,6 +646,7 @@
       "brand": "Shanling",
       "name": "Shanling UP5",
       "aliases": ["UP5"],
+      "category": "bt_dac_amp",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -645,6 +674,7 @@
       "brand": "Shanling",
       "name": "Shanling UP6",
       "aliases": ["UP6"],
+      "category": "bt_dac_amp",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -672,6 +702,7 @@
       "brand": "Shanling",
       "name": "Shanling MW200",
       "aliases": ["MW200"],
+      "category": "tws_wireless",
       "art_kind": "wireless",
       "status": "runtime",
       "variants": [
@@ -699,6 +730,7 @@
       "brand": "Shanling",
       "name": "Shanling BA1",
       "aliases": ["BA1"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -726,6 +758,7 @@
       "brand": "ONIX",
       "name": "ONIX BT10",
       "aliases": ["BT10"],
+      "category": "bt_dac_amp",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [

@@ -7,6 +7,7 @@
       "brand": "HiBy",
       "name": "HiBy FC3",
       "aliases": ["FC3"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -36,6 +37,7 @@
       "brand": "HiBy",
       "name": "HiBy FC4",
       "aliases": ["FC4"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -65,6 +67,7 @@
       "brand": "HiBy",
       "name": "HiBy FC5",
       "aliases": ["FC5"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -94,6 +97,7 @@
       "brand": "HiBy",
       "name": "HiBy FC6",
       "aliases": ["FC6"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -123,6 +127,7 @@
       "brand": "Qudelix",
       "name": "Qudelix 5K",
       "aliases": ["Qudelix-5K", "Qudelix 5K+"],
+      "category": "bt_dac_amp",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -159,6 +164,7 @@
       "brand": "Qudelix",
       "name": "Qudelix T71",
       "aliases": ["T71"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -195,6 +201,7 @@
       "brand": "Audeze",
       "name": "Audeze Maxwell",
       "aliases": ["Maxwell"],
+      "category": "overear_headphone",
       "art_kind": "overear",
       "status": "runtime",
       "variants": [
@@ -232,6 +239,7 @@
       "brand": "AKG",
       "name": "AKG N9 Hybrid",
       "aliases": ["N9 Hybrid"],
+      "category": "overear_headphone",
       "art_kind": "overear",
       "status": "runtime",
       "variants": [
@@ -256,6 +264,7 @@
       "brand": "Nothing",
       "name": "Nothing Headphone (1)",
       "aliases": ["Nothing Headphone"],
+      "category": "overear_headphone",
       "art_kind": "overear",
       "status": "runtime",
       "variants": [
@@ -278,6 +287,7 @@
       "brand": "EarFun",
       "name": "EarFun Tune Pro",
       "aliases": ["Tune Pro"],
+      "category": "overear_headphone",
       "art_kind": "overear",
       "status": "runtime",
       "variants": [
@@ -302,6 +312,7 @@
       "brand": "Edifier",
       "name": "Edifier W830NB",
       "aliases": ["W830NB"],
+      "category": "overear_headphone",
       "art_kind": "overear",
       "status": "runtime",
       "variants": [

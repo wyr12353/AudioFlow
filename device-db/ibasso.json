@@ -7,6 +7,7 @@
       "brand": "iBasso",
       "name": "iBasso Macchiato",
       "aliases": ["Macchiato"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -31,6 +32,7 @@
       "brand": "iBasso",
       "name": "iBasso DC04 Ultra",
       "aliases": ["DC04 Ultra", "DC04U"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -55,6 +57,7 @@
       "brand": "iBasso",
       "name": "iBasso Nunchaku",
       "aliases": ["Nunchaku"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -79,6 +82,7 @@
       "brand": "iBasso",
       "name": "iBasso DC-Tonfa R2R",
       "aliases": ["DC-Tonfa R2R", "Tonfa R2R"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -103,6 +107,7 @@
       "brand": "iBasso",
       "name": "iBasso DC07 Pro",
       "aliases": ["DC07 Pro"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -127,6 +132,7 @@
       "brand": "iBasso",
       "name": "iBasso DC-Elite",
       "aliases": ["DC-Elite"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -151,6 +157,7 @@
       "brand": "iBasso",
       "name": "iBasso Macaron",
       "aliases": ["Macaron"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -175,6 +182,7 @@
       "brand": "iBasso",
       "name": "iBasso DC04 Pro",
       "aliases": ["DC04 Pro"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [

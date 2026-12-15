@@ -7,6 +7,7 @@
       "brand": "Moondrop",
       "name": "Moondrop Old Fashioned",
       "aliases": ["Old Fashioned"],
+      "category": "overear_headphone",
       "art_kind": "overear",
       "status": "runtime",
       "variants": [
@@ -29,6 +30,7 @@
       "brand": "Moondrop",
       "name": "Moondrop Chu II DSP",
       "aliases": ["Chu2 DSP", "CDSP"],
+      "category": "wired_dsp_iem",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -50,6 +52,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim ONE DSP",
       "aliases": ["ONE DSP"],
+      "category": "wired_dsp_iem",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -72,6 +75,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim ZERO DSP",
       "aliases": ["ZERO DSP"],
+      "category": "wired_dsp_iem",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -98,6 +102,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim ZERO ULTIMA",
       "aliases": ["ZERO ULTIMA"],
+      "category": "wired_dsp_iem",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -123,6 +128,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim TANYA DSP",
       "aliases": ["TANYA DSP"],
+      "category": "wired_dsp_iem",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -144,6 +150,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim BUNNY DSP",
       "aliases": ["BUNNY DSP"],
+      "category": "wired_dsp_iem",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -169,6 +176,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim FISSION DSP",
       "aliases": ["FISSION DSP", "FISSION Rational HiFi"],
+      "category": "wired_dsp_iem",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -194,6 +202,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim FOLA",
       "aliases": ["FOLA"],
+      "category": "wired_dsp_iem",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -218,6 +227,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim ORIGIN AT",
       "aliases": ["ORIGIN AT"],
+      "category": "wired_dsp_iem",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -242,6 +252,7 @@
       "brand": "Kiwi Ears",
       "name": "Kiwi Ears Allegro",
       "aliases": ["Allegro Mini", "Allegro PRO"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -263,7 +274,8 @@
       "brand": "Kiwi Ears",
       "name": "Kiwi Ears Chorus",
       "aliases": ["Chorus"],
-      "art_kind": "dongle",
+      "category": "wired_dsp_iem",
+      "art_kind": "iem",
       "status": "runtime",
       "variants": [
         {
@@ -284,7 +296,8 @@
       "brand": "Kiwi Ears",
       "name": "Kiwi Ears S-Link",
       "aliases": ["S-Link"],
-      "art_kind": "dongle",
+      "category": "dsp_cable",
+      "art_kind": "iem",
       "status": "runtime",
       "variants": [
         {
@@ -305,6 +318,7 @@
       "brand": "JCally",
       "name": "JCally JM12",
       "aliases": ["KT02H20 HIFI Audio", "JM12"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -326,6 +340,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim SPACE",
       "aliases": ["TANCHJIM-SPACE"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -350,6 +365,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim LUNA",
       "aliases": ["TANCHJIM-LUNA"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -374,6 +390,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim LUNA AT",
       "aliases": ["TANCHJIM-LUNA AT"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -397,8 +414,9 @@
       "id": "tanchjim.rita",
       "brand": "Tanchjim",
       "name": "Tanchjim RITA",
-      "aliases": ["RITA", "RITA AT"],
-      "art_kind": "wireless",
+      "aliases": ["RITA", "RITA DSP"],
+      "category": "overear_headphone",
+      "art_kind": "overear",
       "status": "runtime",
       "variants": [
         {
@@ -414,6 +432,45 @@
           ],
           "sources": ["src-tauri/src/drivers/spp_peq.rs#TanchjimRitaDriver::probe"],
           "verification": "protocol_only"
+        },
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "walkplay",
+          "peq_bands": 8,
+          "match_rules": [
+            { "vids": ["0x3302"], "pids": ["0xC22A"], "report_ids": ["0x4B"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/walkplay.rs#TANCHJIM_TTGK_PIDS",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "tanchjim.rita-at",
+      "brand": "Tanchjim",
+      "name": "Tanchjim RITA AT",
+      "aliases": ["RITA AT", "RITA AT DSP"],
+      "category": "overear_headphone",
+      "art_kind": "overear",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "walkplay",
+          "peq_bands": 8,
+          "match_rules": [
+            { "vids": ["0x3302"], "pids": ["0xC235"], "report_ids": ["0x4B"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/walkplay.rs#TANCHJIM_TTGK_PIDS",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
         }
       ]
     },
@@ -422,7 +479,8 @@
       "brand": "Tanchjim",
       "name": "Tanchjim SOVA",
       "aliases": ["SOVA"],
-      "art_kind": "wireless",
+      "category": "overear_headphone",
+      "art_kind": "overear",
       "status": "runtime",
       "variants": [
         {
@@ -446,6 +504,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim REVO",
       "aliases": ["REVO"],
+      "category": "tws_wireless",
       "art_kind": "wireless",
       "status": "runtime",
       "variants": [
@@ -470,6 +529,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim MINO",
       "aliases": ["MINO", "MINO i", "MINO AT"],
+      "category": "tws_wireless",
       "art_kind": "wireless",
       "status": "runtime",
       "variants": [
@@ -494,6 +554,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim ECHO",
       "aliases": ["TANCHJIM ECHO"],
+      "category": "tws_wireless",
       "art_kind": "wireless",
       "status": "runtime",
       "variants": [

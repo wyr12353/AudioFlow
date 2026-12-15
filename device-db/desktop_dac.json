@@ -7,6 +7,7 @@
       "brand": "Topping",
       "name": "Topping DX1 II",
       "aliases": ["DX1 II"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -31,6 +32,7 @@
       "brand": "Topping",
       "name": "Topping DX5 II",
       "aliases": ["DX5 II"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -52,6 +54,7 @@
       "brand": "Topping",
       "name": "Topping E50 II",
       "aliases": ["E50 II"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -73,6 +76,7 @@
       "brand": "Topping",
       "name": "Topping D50 III",
       "aliases": ["D50 III"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -94,6 +98,7 @@
       "brand": "Topping",
       "name": "Topping D90 III",
       "aliases": ["D90 III", "D90 III Discrete"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -115,6 +120,7 @@
       "brand": "Topping",
       "name": "Topping Centaurus",
       "aliases": ["Centaurus"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -136,6 +142,7 @@
       "brand": "Topping",
       "name": "Topping DX9 Discrete",
       "aliases": ["DX9", "DX9 Discrete"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -157,6 +164,7 @@
       "brand": "Fosi Audio",
       "name": "Fosi Audio DS3",
       "aliases": ["DS3"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -178,6 +186,7 @@
       "brand": "RME",
       "name": "RME ADI-2 DAC",
       "aliases": ["ADI-2 DAC"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -203,6 +212,7 @@
       "brand": "RME",
       "name": "RME ADI-2 Pro",
       "aliases": ["ADI-2 Pro"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -228,6 +238,7 @@
       "brand": "RME",
       "name": "RME ADI-2/4 Pro SE",
       "aliases": ["ADI-2/4 Pro SE", "ADI-2 Pro24"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -255,6 +266,7 @@
       "brand": "JDS Labs",
       "name": "JDS Labs Element IV",
       "aliases": ["Element IV"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -279,6 +291,7 @@
       "brand": "miniDSP",
       "name": "miniDSP Flex",
       "aliases": ["Flex", "Flex Balanced", "Flex Digital", "Flex DL"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -300,6 +313,7 @@
       "brand": "miniDSP",
       "name": "miniDSP DDRC-24",
       "aliases": ["DDRC-24"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [
@@ -321,6 +335,7 @@
       "brand": "miniDSP",
       "name": "miniDSP 2x4 HD",
       "aliases": ["2x4 HD"],
+      "category": "desktop_dac_amp",
       "art_kind": "desktop",
       "status": "runtime",
       "variants": [

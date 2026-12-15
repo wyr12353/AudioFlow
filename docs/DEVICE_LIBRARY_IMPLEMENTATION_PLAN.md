@@ -50,7 +50,8 @@ docs/AudioFlow_支持设备列表.xlsx  # 自动生成的维护参考表格（�
 - `brand`：规范品牌名。
 - `name`：规范展示型号名。
 - `aliases`：常见描述符/旧称别名（非空字符串数组）。
-- `art_kind`：必填，只允许 `dongle`、`desktop`、`overear`、`iem`、`wireless`（`system` 与 `unknown` 为运行时回退，禁止出现在设备库记录中）。
+- `category`：必填，细粒度产品分类（`usb_dongle`、`bt_dac_amp`、`portable_dac_amp`、`bt_transmitter`、`desktop_dac_amp`、`desktop_speaker`、`dsp_cable`、`wired_dsp_iem`、`overear_headphone`、`tws_wireless`），供维护参考与 Excel 导出，并与 `art_kind` 保持一致性测试约束。
+- `art_kind`：必填，矢量图分发形态，只允许 `dongle`、`desktop`、`overear`、`iem`、`wireless`（`system` 与 `unknown` 为运行时回退，禁止出现在设备库记录中）。
 - `status`：`runtime`（参与运行分类）或 `catalog_only`（仅归档记录，不参与运行匹配）。
 - `variants`：至少一个连接变体。
 

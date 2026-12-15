@@ -7,6 +7,7 @@
       "brand": "EPZ",
       "name": "EPZ TP35 Pro",
       "aliases": ["TP35Pro", "TP35 Pro"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -31,6 +32,7 @@
       "brand": "EPZ",
       "name": "EPZ TP16",
       "aliases": ["TP16"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -55,6 +57,7 @@
       "brand": "EPZ",
       "name": "EPZ TP55",
       "aliases": ["TP55"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -79,6 +82,7 @@
       "brand": "EPZ",
       "name": "EPZ TP65",
       "aliases": ["TP65"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -103,6 +107,7 @@
       "brand": "EPZ",
       "name": "EPZ TP13",
       "aliases": ["TP13"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -127,6 +132,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim SPACE PRO AT",
       "aliases": ["SPACE PRO AT"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -151,6 +157,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim SPACE PRO",
       "aliases": ["SPACE PRO"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -175,6 +182,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim SPACE II",
       "aliases": ["SPACE II"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -199,6 +207,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim LUNA II",
       "aliases": ["LUNA II"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -223,6 +232,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim STARGATE II",
       "aliases": ["STARGATE II", "STARGATE"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -233,7 +243,7 @@
           "peq_bands": 8,
           "match_rules": [
             { "vids": ["0x3302"], "pids": ["0x43D4", "0xF3D4"], "report_ids": ["0x4B"] },
-            { "product_any": ["stargate"], "report_ids": ["0x4B"] }
+            { "vids": ["0x3302"], "product_any": ["stargate"], "report_ids": ["0x4B"] }
           ],
           "sources": [
             "src-tauri/src/drivers/walkplay.rs#classify_scheme",
@@ -248,6 +258,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim DSP M",
       "aliases": ["DSP M"],
+      "category": "dsp_cable",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -272,6 +283,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim OLA II DSP",
       "aliases": ["OLA II DSP"],
+      "category": "wired_dsp_iem",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -296,6 +308,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim PINTO DSP",
       "aliases": ["PINTO DSP"],
+      "category": "wired_dsp_iem",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -320,6 +333,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim BUNNY FOR GAMING",
       "aliases": ["BUNNY FOR GAMING"],
+      "category": "wired_dsp_iem",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -345,6 +359,7 @@
       "brand": "Tanchjim",
       "name": "Tanchjim BUNNY DSP+",
       "aliases": ["BUNNY DSP+"],
+      "category": "wired_dsp_iem",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -365,58 +380,11 @@
       ]
     },
     {
-      "id": "tanchjim.rita-dsp",
-      "brand": "Tanchjim",
-      "name": "Tanchjim RITA DSP",
-      "aliases": ["RITA DSP"],
-      "art_kind": "dongle",
-      "status": "runtime",
-      "variants": [
-        {
-          "id": "usb",
-          "transport": "usb_hid",
-          "driver_id": "walkplay",
-          "peq_bands": 8,
-          "match_rules": [
-            { "vids": ["0x3302"], "pids": ["0xC22A"], "report_ids": ["0x4B"] }
-          ],
-          "sources": [
-            "src-tauri/src/drivers/walkplay.rs#TANCHJIM_TTGK_PIDS",
-            "src-tauri/src/state.rs#canonical_hardware_name"
-          ],
-          "verification": "protocol_only"
-        }
-      ]
-    },
-    {
-      "id": "tanchjim.rita-at-dsp",
-      "brand": "Tanchjim",
-      "name": "Tanchjim RITA AT DSP",
-      "aliases": ["RITA AT DSP"],
-      "art_kind": "dongle",
-      "status": "runtime",
-      "variants": [
-        {
-          "id": "usb",
-          "transport": "usb_hid",
-          "driver_id": "walkplay",
-          "peq_bands": 8,
-          "match_rules": [
-            { "vids": ["0x3302"], "pids": ["0xC235"], "report_ids": ["0x4B"] }
-          ],
-          "sources": [
-            "src-tauri/src/drivers/walkplay.rs#TANCHJIM_TTGK_PIDS",
-            "src-tauri/src/state.rs#canonical_hardware_name"
-          ],
-          "verification": "protocol_only"
-        }
-      ]
-    },
-    {
       "id": "crinear.protocol-max",
       "brand": "CrinEar",
       "name": "CrinEar Protocol Max",
       "aliases": ["Protocol Max"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -427,7 +395,7 @@
           "peq_bands": 10,
           "match_rules": [
             { "vids": ["0x3302"], "pids": ["0x43CC"], "report_ids": ["0x4B"] },
-            { "product_any": ["protocol max"], "report_ids": ["0x4B"] }
+            { "vids": ["0x3302"], "product_any": ["protocol max"], "report_ids": ["0x4B"] }
           ],
           "sources": [
             "src-tauri/src/drivers/walkplay.rs#classify_scheme",
@@ -442,6 +410,7 @@
       "brand": "CrinEar",
       "name": "CrinEar Protocol Micro",
       "aliases": ["Protocol Micro"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -466,6 +435,7 @@
       "brand": "NICEHCK",
       "name": "NICEHCK Octave",
       "aliases": ["Octave"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -476,7 +446,7 @@
           "peq_bands": 10,
           "match_rules": [
             { "vids": ["0x3302"], "pids": ["0x39C3"], "report_ids": ["0x4B"] },
-            { "product_any": ["octave"], "report_ids": ["0x4B"] }
+            { "vids": ["0x3302"], "product_any": ["octave"], "report_ids": ["0x4B"] }
           ],
           "sources": [
             "src-tauri/src/drivers/walkplay.rs#classify_scheme",
@@ -491,6 +461,7 @@
       "brand": "NICEHCK",
       "name": "NICEHCK PureAural",
       "aliases": ["PureAural"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -515,6 +486,7 @@
       "brand": "ddHiFi",
       "name": "ddHiFi TC44Grip",
       "aliases": ["TC44Grip"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -539,7 +511,8 @@
       "brand": "ddHiFi",
       "name": "ddHiFi Memory",
       "aliases": ["Memory USB", "ddHiFi DSP Cable - Memory"],
-      "art_kind": "dongle",
+      "category": "dsp_cable",
+      "art_kind": "iem",
       "status": "runtime",
       "variants": [
         {
@@ -563,6 +536,7 @@
       "brand": "ddHiFi",
       "name": "ddHiFi GS35",
       "aliases": ["GS35"],
+      "category": "dsp_cable",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -587,6 +561,7 @@
       "brand": "TRN",
       "name": "TRN Black Pearl",
       "aliases": ["Black Pearl"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -611,6 +586,7 @@
       "brand": "DUNU",
       "name": "DUNU DTC 500 X",
       "aliases": ["DTC 500 X"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -635,6 +611,7 @@
       "brand": "AFUL",
       "name": "AFUL SnowyNight Pro",
       "aliases": ["SnowyNight Pro"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -659,6 +636,7 @@
       "brand": "Truthear",
       "name": "Truthear KEYX",
       "aliases": ["KEYX"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -668,7 +646,7 @@
           "driver_id": "walkplay",
           "peq_bands": 8,
           "match_rules": [
-            { "product_any": ["keyx"], "report_ids": ["0x4B"] }
+            { "vids": ["0x3302"], "product_any": ["keyx"], "report_ids": ["0x4B"] }
           ],
           "sources": [
             "src-tauri/src/drivers/walkplay.rs#classify_scheme"
@@ -682,6 +660,7 @@
       "brand": "Truthear",
       "name": "Truthear 4493S-2",
       "aliases": ["4493S-2"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -706,6 +685,7 @@
       "brand": "JCally",
       "name": "JCally JM20 Pro",
       "aliases": ["JM20PRO", "JM20 Pro"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -730,6 +710,7 @@
       "brand": "Moondrop",
       "name": "Moondrop Quark 2",
       "aliases": ["Quark2", "Quark 2"],
+      "category": "wired_dsp_iem",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -754,6 +735,7 @@
       "brand": "Moondrop",
       "name": "Moondrop DAWN PRO 2",
       "aliases": ["DAWN PRO 2", "MD-QT-042"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -763,7 +745,7 @@
           "driver_id": "walkplay",
           "peq_bands": 8,
           "match_rules": [
-            { "product_any": ["dawn pro 2", "md qt 042"], "report_ids": ["0x4B"] }
+            { "vids": ["0x3302", "0x35D8"], "product_any": ["dawn pro 2", "md qt 042"], "report_ids": ["0x4B"] }
           ],
           "sources": [
             "src-tauri/src/drivers/walkplay.rs#classify_scheme"

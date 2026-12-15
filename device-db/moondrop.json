@@ -7,6 +7,7 @@
       "brand": "Moondrop",
       "name": "Moondrop FreeDSP",
       "aliases": ["FreeDSP"],
+      "category": "dsp_cable",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -28,6 +29,7 @@
       "brand": "Moondrop",
       "name": "Moondrop ECHO-B",
       "aliases": ["ECHO-B"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -49,6 +51,7 @@
       "brand": "Moondrop",
       "name": "Moondrop FreeDSP Pro",
       "aliases": ["FreeDSP Pro"],
+      "category": "dsp_cable",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -71,6 +74,7 @@
       "brand": "Moondrop",
       "name": "Moondrop FreeDSP Mini",
       "aliases": ["FreeDSP Mini"],
+      "category": "dsp_cable",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -93,6 +97,7 @@
       "brand": "Moondrop",
       "name": "Moondrop MOONRIVER 3",
       "aliases": ["MOONRIVER 3"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -115,6 +120,7 @@
       "brand": "Moondrop",
       "name": "Moondrop DAWN PRO2",
       "aliases": ["DAWN PRO2"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -137,6 +143,7 @@
       "brand": "Moondrop",
       "name": "Moondrop Rays",
       "aliases": ["Rays"],
+      "category": "wired_dsp_iem",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -159,6 +166,7 @@
       "brand": "Moondrop",
       "name": "Moondrop AG Rays",
       "aliases": ["AG Rays"],
+      "category": "wired_dsp_iem",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -181,6 +189,7 @@
       "brand": "Moondrop",
       "name": "Moondrop Marigold",
       "aliases": ["Marigold"],
+      "category": "wired_dsp_iem",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -203,6 +212,7 @@
       "brand": "Moondrop",
       "name": "Moondrop Echo A",
       "aliases": ["Echo A"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -224,6 +234,7 @@
       "brand": "Moondrop",
       "name": "Moondrop POSITION",
       "aliases": ["POSITION"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -246,7 +257,8 @@
       "brand": "Moondrop",
       "name": "Moondrop E.S. combo",
       "aliases": ["E.S. combo"],
-      "art_kind": "dongle",
+      "category": "wired_dsp_iem",
+      "art_kind": "iem",
       "status": "runtime",
       "variants": [
         {
@@ -268,7 +280,8 @@
       "brand": "Moondrop",
       "name": "Moondrop DHA15",
       "aliases": ["DHA15"],
-      "art_kind": "dongle",
+      "category": "desktop_dac_amp",
+      "art_kind": "desktop",
       "status": "runtime",
       "variants": [
         {
@@ -290,6 +303,7 @@
       "brand": "Moondrop",
       "name": "INN Deco75-DH Audio",
       "aliases": ["INN Deco75-DH Audio"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -312,6 +326,7 @@
       "brand": "Moondrop",
       "name": "Deco Audio System",
       "aliases": ["Deco Audio System"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -334,7 +349,8 @@
       "brand": "ddHiFi",
       "name": "ddHiFi BLUE ROSE",
       "aliases": ["BLUE ROSE"],
-      "art_kind": "iem",
+      "category": "usb_dongle",
+      "art_kind": "dongle",
       "status": "runtime",
       "variants": [
         {
@@ -356,6 +372,7 @@
       "brand": "ddHiFi",
       "name": "ddHiFi DSP IEM - Memory",
       "aliases": ["ddHiFi DSP IEM - Memory"],
+      "category": "dsp_cable",
       "art_kind": "iem",
       "status": "runtime",
       "variants": [
@@ -377,7 +394,8 @@
       "brand": "Moondrop",
       "name": "Moondrop MM3A",
       "aliases": ["MM3A"],
-      "art_kind": "dongle",
+      "category": "desktop_speaker",
+      "art_kind": "desktop",
       "status": "runtime",
       "variants": [
         {
@@ -399,7 +417,8 @@
       "brand": "Moondrop",
       "name": "Moondrop Gaming Maestro",
       "aliases": ["Gaming Maestro"],
-      "art_kind": "dongle",
+      "category": "overear_headphone",
+      "art_kind": "overear",
       "status": "runtime",
       "variants": [
         {
@@ -421,7 +440,8 @@
       "brand": "Moondrop",
       "name": "Moondrop GM01 Pro",
       "aliases": ["GM01 Pro"],
-      "art_kind": "dongle",
+      "category": "overear_headphone",
+      "art_kind": "overear",
       "status": "runtime",
       "variants": [
         {
@@ -443,6 +463,7 @@
       "brand": "Moondrop",
       "name": "Moondrop Echo-BP",
       "aliases": ["Echo-BP"],
+      "category": "usb_dongle",
       "art_kind": "dongle",
       "status": "runtime",
       "variants": [
@@ -465,6 +486,7 @@
       "brand": "Moondrop",
       "name": "Moondrop Edge ANC",
       "aliases": ["Moondrop Edge", "Edge ANC"],
+      "category": "overear_headphone",
       "art_kind": "overear",
       "status": "runtime",
       "variants": [
