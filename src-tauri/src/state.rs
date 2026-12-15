@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
 
@@ -8,7 +10,7 @@ use crate::audio_win;
 use crate::drivers::{DacDriver, DriverRegistry};
 use crate::model::{
     AppSettings, DriverCapabilities, GainMode, HardwareControlsPatch, HardwareState, PeqBand,
-    SceneProfile, UnifiedDevice, UpdateCheckResult,
+    ProfileApplyResult, SceneProfile, UnifiedDevice, UpdateCheckResult,
 };
 use crate::soft_eq;
 use crate::storage;
@@ -133,6 +135,217 @@ pub struct ResolvedDriver {
     pub peq_slot: u8,
 }
 
+/// Per-endpoint epoch tracker guaranteeing latest-wins ordering for PEQ RAM previews
+/// and discarding stale in-flight writes after Flash commits, toggles, slot switches, or device switches.
+#[derive(Debug, Default)]
+pub struct PeqEpochTracker {
+    /// endpoint_id (lowercased) -> (server_epoch, latest_client_gen)
+    inner: Mutex<HashMap<String, (u64, u64)>>,
+}
+
+impl PeqEpochTracker {
+    pub fn register_ram_write(&self, endpoint_id: &str, client_gen: Option<u64>) -> Option<(u64, u64)> {
+        let key = endpoint_id.to_ascii_lowercase();
+        let mut guard = lock_unpoison(&self.inner);
+        let entry = guard.entry(key).or_insert((0, 0));
+        let gen = match client_gen {
+            Some(g) => {
+                if g < entry.1 {
+                    return None;
+                }
+                entry.1 = g;
+                g
+            }
+            None => {
+                entry.1 = entry.1.wrapping_add(1);
+                entry.1
+            }
+        };
+        Some((entry.0, gen))
+    }
+
+    pub fn is_ram_write_current(
+        &self,
+        endpoint_id: &str,
+        expected_server_epoch: u64,
+        client_gen: u64,
+    ) -> bool {
+        let key = endpoint_id.to_ascii_lowercase();
+        let guard = lock_unpoison(&self.inner);
+        guard
+            .get(&key)
+            .map(|&(epoch, latest_gen)| epoch == expected_server_epoch && latest_gen == client_gen)
+            .unwrap_or(false)
+    }
+
+    pub fn invalidate_endpoint(&self, endpoint_id: &str) -> u64 {
+        let key = endpoint_id.to_ascii_lowercase();
+        let mut guard = lock_unpoison(&self.inner);
+        let entry = guard.entry(key).or_insert((0, 0));
+        entry.0 = entry.0.wrapping_add(1);
+        entry.0
+    }
+}
+
+/// Explicit purpose binding for one-time file path authorization tokens issued by native OS dialogs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileGrantPurpose {
+    ImportAutoEq,
+    ExportAutoEq,
+    ImportBackup,
+    ExportBackup,
+    InstallSoftEqExe,
+    ReadFrText,
+    SaveSharePng,
+    SetCustomDeviceImage,
+}
+
+impl FileGrantPurpose {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw {
+            "import_autoeq" => Ok(Self::ImportAutoEq),
+            "export_autoeq" => Ok(Self::ExportAutoEq),
+            "import_backup" => Ok(Self::ImportBackup),
+            "export_backup" => Ok(Self::ExportBackup),
+            "install_soft_eq" => Ok(Self::InstallSoftEqExe),
+            "read_fr_text" => Ok(Self::ReadFrText),
+            "save_share_png" => Ok(Self::SaveSharePng),
+            "custom_device_image" => Ok(Self::SetCustomDeviceImage),
+            _ => Err(format!("Unsupported file dialog purpose: {raw}")),
+        }
+    }
+
+    pub fn is_save_dialog(self) -> bool {
+        matches!(
+            self,
+            Self::ExportAutoEq | Self::ExportBackup | Self::SaveSharePng
+        )
+    }
+
+    pub fn filter_spec(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            Self::ImportAutoEq => ("AutoEQ / Equalizer APO", &["txt", "csv"]),
+            Self::ExportAutoEq => ("Equalizer APO", &["txt"]),
+            Self::ImportBackup | Self::ExportBackup => ("AudioFlow Backup", &["json"]),
+            Self::InstallSoftEqExe => ("Equalizer APO Installer", &["exe"]),
+            Self::ReadFrText => ("Frequency Response (CSV / TXT)", &["csv", "txt", "tsv", "frd"]),
+            Self::SaveSharePng => ("PNG Image", &["png"]),
+            Self::SetCustomDeviceImage => ("Image", &["png", "jpg", "jpeg", "webp"]),
+        }
+    }
+}
+
+struct FilePathGrant {
+    purpose: FileGrantPurpose,
+    path: PathBuf,
+    expires_at: Instant,
+}
+
+/// Issues short-lived, purpose-bound, single-use tokens for paths returned by native OS file dialogs
+/// so frontend IPCs cannot read or write arbitrary paths without user dialog authorization.
+#[derive(Default)]
+pub struct FilePathGrantStore {
+    inner: Mutex<HashMap<String, FilePathGrant>>,
+}
+
+impl FilePathGrantStore {
+    const TTL: Duration = Duration::from_secs(10 * 60);
+    const MAX_GRANTS: usize = 64;
+
+    fn generate_token() -> String {
+        let mut bytes = [0u8; 16];
+        #[cfg(windows)]
+        {
+            use windows::Win32::Security::Cryptography::{
+                BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            };
+            let ok = unsafe {
+                BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG).is_ok()
+            };
+            if !ok {
+                Self::fallback_entropy(&mut bytes);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Self::fallback_entropy(&mut bytes);
+        }
+        let mut hex = String::with_capacity(32);
+        for b in bytes {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{b:02x}");
+        }
+        hex
+    }
+
+    fn fallback_entropy(bytes: &mut [u8; 16]) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(1);
+        let c = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        bytes[..8].copy_from_slice(&t.to_le_bytes());
+        bytes[8..].copy_from_slice(&c.to_le_bytes());
+    }
+
+    pub fn issue(&self, purpose: FileGrantPurpose, path: PathBuf) -> String {
+        self.issue_with_ttl(purpose, path, Self::TTL)
+    }
+
+    pub(crate) fn issue_with_ttl(
+        &self,
+        purpose: FileGrantPurpose,
+        path: PathBuf,
+        ttl: Duration,
+    ) -> String {
+        let now = Instant::now();
+        let token = Self::generate_token();
+        let mut guard = lock_unpoison(&self.inner);
+        guard.retain(|_, g| g.expires_at > now);
+        if guard.len() >= Self::MAX_GRANTS {
+            if let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, g)| g.expires_at)
+                .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest_key);
+            }
+        }
+        guard.insert(
+            token.clone(),
+            FilePathGrant {
+                purpose,
+                path,
+                expires_at: now + ttl,
+            },
+        );
+        token
+    }
+
+    pub fn consume(
+        &self,
+        token: &str,
+        expected_purpose: FileGrantPurpose,
+    ) -> Result<PathBuf, String> {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            return Err("Missing file authorization token".to_string());
+        }
+        let now = Instant::now();
+        let mut guard = lock_unpoison(&self.inner);
+        guard.retain(|_, g| g.expires_at > now);
+        let Some(grant) = guard.remove(trimmed) else {
+            return Err("File authorization token is invalid, expired, or already used".to_string());
+        };
+        if grant.purpose != expected_purpose {
+            return Err("File authorization token does not match requested operation".to_string());
+        }
+        Ok(grant.path)
+    }
+}
+
 pub struct AppState {
     pub registry: DriverRegistry,
     pub devices: Mutex<Vec<UnifiedDevice>>,
@@ -145,6 +358,8 @@ pub struct AppState {
     pub latest_update: Mutex<Option<UpdateCheckResult>>,
     pub app_updating: AtomicBool,
     pub autoeq_index: Mutex<Vec<crate::autoeq_online::AutoEqIndexEntry>>,
+    pub peq_epochs: PeqEpochTracker,
+    pub file_grants: FilePathGrantStore,
     pub start_minimized: bool,
     pub single_instance_active: bool,
     pub shown_once: AtomicBool,
@@ -168,6 +383,8 @@ impl AppState {
             latest_update: Mutex::new(None),
             app_updating: AtomicBool::new(false),
             autoeq_index: Mutex::new(crate::autoeq_online::load_cached_index().entries),
+            peq_epochs: PeqEpochTracker::default(),
+            file_grants: FilePathGrantStore::default(),
             start_minimized,
             single_instance_active,
             shown_once: AtomicBool::new(false),
@@ -389,12 +606,21 @@ impl AppState {
         endpoint_id: &str,
         global_gain_db: f32,
         bands: &[PeqBand],
-    ) -> Result<(), String> {
+        epoch_guard: Option<(u64, u64)>,
+    ) -> Result<bool, String> {
         let (device_name, guid, cur_enabled) = self.endpoint_name_and_guid(endpoint_id)?;
         // Hold the committed store lock across the file write so concurrent commits serialize,
         // without mutating `self.soft_eq_store` — uncommitted live previews must not leak into
         // `refresh_devices_internal` or `set_soft_eq_enabled` before an explicit save.
         let store = lock_unpoison(&self.soft_eq_store);
+        if let Some((expected_epoch, client_gen)) = epoch_guard {
+            if !self
+                .peq_epochs
+                .is_ram_write_current(endpoint_id, expected_epoch, client_gen)
+            {
+                return Ok(false);
+            }
+        }
         let mut preview_store = store.clone();
         preview_store.insert(
             guid.clone(),
@@ -410,7 +636,8 @@ impl AppState {
                 bands: soft_eq::normalize_bands(bands),
             },
         );
-        soft_eq::write_apo_files(&preview_store, false)
+        soft_eq::write_apo_files(&preview_store, false)?;
+        Ok(true)
     }
 
     pub fn commit_soft_eq(
@@ -420,6 +647,7 @@ impl AppState {
         global_gain_db: f32,
         bands: Vec<PeqBand>,
     ) -> Result<(), String> {
+        self.peq_epochs.invalidate_endpoint(endpoint_id);
         let (device_name, guid, _) = self.endpoint_name_and_guid(endpoint_id)?;
         let norm_bands = soft_eq::normalize_bands(&bands);
         let gain = if global_gain_db.is_finite() {
@@ -429,7 +657,8 @@ impl AppState {
         };
         {
             let mut store = lock_unpoison(&self.soft_eq_store);
-            store.insert(
+            let mut next_store = store.clone();
+            next_store.insert(
                 guid.clone(),
                 soft_eq::SoftEqEntry {
                     device_name,
@@ -439,8 +668,9 @@ impl AppState {
                     bands: norm_bands.clone(),
                 },
             );
-            soft_eq::write_apo_files(&store, false)?;
-            soft_eq::save_store(&store)?;
+            soft_eq::write_apo_files(&next_store, false)?;
+            soft_eq::save_store(&next_store)?;
+            *store = next_store;
         }
         self.mutate_device(endpoint_id, |d| {
             if let Some(hw) = d.hardware.as_mut() {
@@ -453,6 +683,7 @@ impl AppState {
     }
 
     pub fn set_soft_eq_enabled(&self, endpoint_id: &str, enabled: bool) -> Result<(), String> {
+        self.peq_epochs.invalidate_endpoint(endpoint_id);
         let (device_name, guid, _) = self.endpoint_name_and_guid(endpoint_id)?;
         let (cur_gain, cur_bands) = lock_unpoison(&self.devices)
             .iter()
@@ -462,21 +693,25 @@ impl AppState {
             .unwrap_or_else(|| (0.0, soft_eq::default_soft_eq_bands()));
         {
             let mut store = lock_unpoison(&self.soft_eq_store);
-            let entry = store.entry(guid.clone()).or_insert_with(|| soft_eq::SoftEqEntry {
-                device_name: device_name.clone(),
-                endpoint_guid: guid.clone(),
-                enabled,
-                global_gain_db: if cur_gain.is_finite() {
-                    cur_gain.clamp(-12.0, 12.0)
-                } else {
-                    0.0
-                },
-                bands: soft_eq::normalize_bands(&cur_bands),
-            });
+            let mut next_store = store.clone();
+            let entry = next_store
+                .entry(guid.clone())
+                .or_insert_with(|| soft_eq::SoftEqEntry {
+                    device_name: device_name.clone(),
+                    endpoint_guid: guid.clone(),
+                    enabled,
+                    global_gain_db: if cur_gain.is_finite() {
+                        cur_gain.clamp(-12.0, 12.0)
+                    } else {
+                        0.0
+                    },
+                    bands: soft_eq::normalize_bands(&cur_bands),
+                });
             entry.device_name = device_name;
             entry.enabled = enabled;
-            soft_eq::write_apo_files(&store, false)?;
-            soft_eq::save_store(&store)?;
+            soft_eq::write_apo_files(&next_store, false)?;
+            soft_eq::save_store(&next_store)?;
+            *store = next_store;
         }
         self.mutate_device(endpoint_id, |d| {
             if let Some(hw) = d.hardware.as_mut() {
@@ -698,17 +933,17 @@ impl AppState {
         &self,
         profile_id: &str,
         target_device_key: Option<&str>,
-    ) -> Result<UnifiedDevice, String> {
+    ) -> Result<ProfileApplyResult, String> {
         let profile = lock_unpoison(&self.profiles)
             .iter()
             .find(|p| p.id == profile_id)
             .cloned()
             .ok_or_else(|| "Profile not found".to_string())?;
 
-        let target_endpoint_id = {
+        let (target_endpoint_id, prev_format) = {
             let devs = lock_unpoison(&self.devices);
             let key_hint = target_device_key.or(profile.device_key.as_deref());
-            key_hint
+            let dev = key_hint
                 .and_then(|k| devs.iter().find(|d| d.device_key == k))
                 .or_else(|| {
                     let sel = lock_unpoison(&self.selected_endpoint);
@@ -716,59 +951,125 @@ impl AppState {
                         .and_then(|id| devs.iter().find(|d| d.endpoint_id == id))
                 })
                 .or_else(|| devs.first())
-                .map(|d| d.endpoint_id.clone())
-                .ok_or_else(|| "No connected audio device".to_string())?
+                .ok_or_else(|| "No connected audio device".to_string())?;
+            (dev.endpoint_id.clone(), dev.current_format)
         };
 
+        // Pre-flight capability check before mutating Windows audio format or hardware registers
+        let mut skipped_parts: Vec<String> = Vec::new();
+        let is_soft_eq = self.is_soft_eq_endpoint(&target_endpoint_id);
+        let resolved_driver = if profile.hardware.is_some() && !is_soft_eq {
+            self.resolve_driver(&target_endpoint_id).ok()
+        } else {
+            None
+        };
+
+        if let Some(ref hw) = profile.hardware {
+            if !is_soft_eq && resolved_driver.is_none() {
+                if profile.audio_format.is_none() {
+                    return Err(
+                        "Target device does not support hardware or Soft EQ parameters from this profile"
+                            .to_string(),
+                    );
+                }
+                skipped_parts.push("hardware".to_string());
+            } else if let Some(ref resolved) = resolved_driver {
+                let profile_has_peq = hw.peq_enabled
+                    || hw.global_gain_db.abs() >= 0.05
+                    || hw.bands.iter().any(|b| b.enabled && b.gain.abs() >= 0.01);
+                if profile_has_peq && resolved.caps.peq_bands == 0 {
+                    skipped_parts.push("peq".to_string());
+                }
+            }
+        }
+
         // 1. Apply Windows sample rate / bit depth if included in profile
+        let mut format_changed = false;
         if let Some(fmt) = profile.audio_format {
             audio_win::set_device_format(&target_endpoint_id, fmt)?;
             self.mutate_device(&target_endpoint_id, |d| d.current_format = Some(fmt));
+            format_changed = true;
         }
 
         // 2. Apply hardware controls + PEQ (or Soft EQ) if included in profile
-        if let Some(hw) = profile.hardware {
-            if self.is_soft_eq_endpoint(&target_endpoint_id) {
+        let hw_step_res: Result<(), String> = if let Some(hw) = profile.hardware {
+            self.peq_epochs.invalidate_endpoint(&target_endpoint_id);
+            if is_soft_eq {
                 self.commit_soft_eq(
                     &target_endpoint_id,
                     hw.peq_enabled,
                     hw.global_gain_db,
                     hw.bands,
-                )?;
-            } else if let Ok(resolved) = self.resolve_driver(&target_endpoint_id) {
+                )
+            } else if let Some(resolved) = resolved_driver {
                 let lock = self.registry.device_lock(&resolved.hid_path);
                 let _g = lock_unpoison(&lock);
+                self.peq_epochs.invalidate_endpoint(&target_endpoint_id);
                 let patch = HardwareControlsPatch::from(&hw);
-                let updated_hw = self.apply_patch_locked(&target_endpoint_id, &resolved, &patch)?;
-                let active_slot = updated_hw.peq_slot;
-                if resolved.caps.peq_bands > 0 {
-                    resolved.driver.apply_peq_ram(
-                        &resolved.hid_path,
-                        active_slot,
-                        hw.global_gain_db,
-                        &hw.bands,
-                    )?;
-                    resolved.driver.commit_peq_flash(
-                        &resolved.hid_path,
-                        active_slot,
-                        hw.peq_enabled,
-                    )?;
-                    self.mutate_device(&target_endpoint_id, |d| {
-                        if let Some(cur) = d.hardware.as_mut() {
-                            cur.peq_enabled = hw.peq_enabled;
-                            cur.global_gain_db = hw.global_gain_db;
-                            cur.bands = hw.bands;
+                match self.apply_patch_locked(&target_endpoint_id, &resolved, &patch) {
+                    Ok(updated_hw) => {
+                        let active_slot = updated_hw.peq_slot;
+                        if resolved.caps.peq_bands > 0 {
+                            resolved
+                                .driver
+                                .apply_peq_ram(
+                                    &resolved.hid_path,
+                                    active_slot,
+                                    hw.global_gain_db,
+                                    &hw.bands,
+                                )
+                                .and_then(|_| {
+                                    resolved.driver.commit_peq_flash(
+                                        &resolved.hid_path,
+                                        active_slot,
+                                        hw.peq_enabled,
+                                    )
+                                })
+                                .map(|_| {
+                                    self.mutate_device(&target_endpoint_id, |d| {
+                                        if let Some(cur) = d.hardware.as_mut() {
+                                            cur.peq_enabled = hw.peq_enabled;
+                                            cur.global_gain_db = hw.global_gain_db;
+                                            cur.bands = hw.bands;
+                                        }
+                                    });
+                                })
+                        } else {
+                            Ok(())
                         }
-                    });
+                    }
+                    Err(e) => Err(e),
+                }
+            } else {
+                Ok(())
+            }
+        } else {
+            Ok(())
+        };
+
+        if let Err(err) = hw_step_res {
+            // Roll back step 1 audio format change so partial failure never leaves stray sample-rate mutations
+            if format_changed {
+                if let Some(prev_fmt) = prev_format {
+                    if audio_win::set_device_format(&target_endpoint_id, prev_fmt).is_ok() {
+                        self.mutate_device(&target_endpoint_id, |d| {
+                            d.current_format = Some(prev_fmt)
+                        });
+                    }
                 }
             }
+            return Err(err);
         }
 
         let devices = self.refresh_devices_internal(true)?;
-        devices
+        let device = devices
             .into_iter()
             .find(|d| d.endpoint_id == target_endpoint_id)
-            .ok_or_else(|| "Device disconnected during profile apply".to_string())
+            .ok_or_else(|| "Device disconnected during profile apply".to_string())?;
+        Ok(ProfileApplyResult {
+            device,
+            skipped_parts,
+        })
     }
 }
 
@@ -1052,5 +1353,56 @@ mod tests {
             simplify_device_name("耳机 (Unknown DAC)", Some(0x1234), Some(0x5678), Some("Fosi Audio"), Some("DS3")),
             "Fosi Audio DS3"
         );
+    }
+
+    #[test]
+    fn peq_epoch_tracker_rejects_stale_and_invalidated_ram_writes() {
+        let tracker = PeqEpochTracker::default();
+        let (e1, g1) = tracker.register_ram_write("EP-A", Some(1)).unwrap();
+        assert!(tracker.is_ram_write_current("ep-a", e1, g1));
+
+        // Newer client generation supersedes older one
+        let (e2, g2) = tracker.register_ram_write("EP-A", Some(2)).unwrap();
+        assert_eq!(e1, e2);
+        assert!(!tracker.is_ram_write_current("EP-A", e1, g1));
+        assert!(tracker.is_ram_write_current("EP-A", e2, g2));
+
+        // Out-of-order lower generation is rejected upfront
+        assert!(tracker.register_ram_write("EP-A", Some(1)).is_none());
+
+        // Endpoint invalidation (e.g. Flash commit / device switch) drops in-flight RAM write
+        let (eb, gb) = tracker.register_ram_write("EP-B", Some(1)).unwrap();
+        tracker.invalidate_endpoint("ep-a");
+        assert!(!tracker.is_ram_write_current("EP-A", e2, g2));
+        // Other endpoints remain untouched
+        assert!(tracker.is_ram_write_current("EP-B", eb, gb));
+    }
+
+    #[test]
+    fn file_path_grant_store_enforces_single_use_purpose_and_ttl() {
+        let store = FilePathGrantStore::default();
+        let path = PathBuf::from(r"C:\Temp\curve.txt");
+        let token = store.issue(FileGrantPurpose::ImportAutoEq, path.clone());
+
+        // Wrong purpose must be rejected without burning valid purpose? Actually consume removes or rejects;
+        // verify wrong purpose returns Err and token cannot be misused for ExportBackup.
+        assert!(store.consume(&token, FileGrantPurpose::ExportBackup).is_err());
+
+        // Fresh token succeeds once with matching purpose, then fails on replay
+        let token2 = store.issue(FileGrantPurpose::ImportAutoEq, path.clone());
+        assert_eq!(
+            store.consume(&token2, FileGrantPurpose::ImportAutoEq).unwrap(),
+            path
+        );
+        assert!(store.consume(&token2, FileGrantPurpose::ImportAutoEq).is_err());
+
+        // Expired token is rejected
+        let expired = store.issue_with_ttl(
+            FileGrantPurpose::SaveSharePng,
+            PathBuf::from(r"C:\Temp\share.png"),
+            Duration::from_nanos(0),
+        );
+        std::thread::sleep(Duration::from_millis(2));
+        assert!(store.consume(&expired, FileGrantPurpose::SaveSharePng).is_err());
     }
 }

@@ -300,6 +300,70 @@ pub fn render_audioflow_config(entries: &HashMap<String, SoftEqEntry>) -> String
     out
 }
 
+pub(crate) fn write_apo_files_in_dir(
+    config_dir: &Path,
+    entries: &HashMap<String, SoftEqEntry>,
+    disable_fresh_demo: bool,
+) -> Result<(), String> {
+    if !config_dir.exists() {
+        fs::create_dir_all(config_dir)
+            .map_err(|e| format!("Failed to access Equalizer APO config folder: {e}"))?;
+    }
+
+    let af_path = config_dir.join(INCLUDE_FILENAME);
+    let main_path = config_dir.join("config.txt");
+
+    // Never treat permission / lock / encoding errors as an empty config.txt — abort before touching disk.
+    let (existing_main, main_existed) = match fs::read_to_string(&main_path) {
+        Ok(content) => (content, true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), false),
+        Err(e) => {
+            return Err(format!(
+                "Failed to read {} (aborted to avoid overwriting existing Equalizer APO config): {e}",
+                main_path.display()
+            ));
+        }
+    };
+
+    let prev_af = storage::snapshot_file_bytes(&af_path)?;
+    let rendered_af = render_audioflow_config(entries);
+    let (patched_main, main_changed) = patch_main_config(&existing_main, disable_fresh_demo);
+    let need_main_write = main_changed || !main_existed;
+
+    // Stage and fsync all target files before committing any live file.
+    let af_stage = storage::write_staged_file(&af_path, rendered_af.as_bytes())
+        .map_err(|e| format!("Failed to stage {}: {e}", af_path.display()))?;
+    let main_stage = if need_main_write {
+        match storage::write_staged_file(&main_path, patched_main.as_bytes()) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                let _ = fs::remove_file(&af_stage);
+                return Err(format!("Failed to stage {}: {e}", main_path.display()));
+            }
+        }
+    } else {
+        None
+    };
+
+    if let Err(e) = fs::rename(&af_stage, &af_path) {
+        let _ = fs::remove_file(&af_stage);
+        if let Some(ms) = main_stage {
+            let _ = fs::remove_file(ms);
+        }
+        return Err(format!("Failed to write {}: {e}", af_path.display()));
+    }
+
+    if let Some(ms) = main_stage {
+        if let Err(e) = fs::rename(&ms, &main_path) {
+            let _ = fs::remove_file(&ms);
+            // Compensating rollback so audioflow.txt and config.txt never diverge
+            storage::restore_file_snapshot(&af_path, prev_af.as_deref());
+            return Err(format!("Failed to update {}: {e}", main_path.display()));
+        }
+    }
+    Ok(())
+}
+
 pub fn write_apo_files(
     entries: &HashMap<String, SoftEqEntry>,
     disable_fresh_demo: bool,
@@ -310,24 +374,7 @@ pub fn write_apo_files(
         .as_deref()
         .map(PathBuf::from)
         .ok_or_else(|| "Equalizer APO is not installed".to_string())?;
-    if !config_dir.exists() {
-        fs::create_dir_all(&config_dir)
-            .map_err(|e| format!("Failed to access Equalizer APO config folder: {e}"))?;
-    }
-
-    let af_path = config_dir.join(INCLUDE_FILENAME);
-    let rendered = render_audioflow_config(entries);
-    storage::write_atomic(&af_path, &rendered)
-        .map_err(|e| format!("Failed to write {}: {e}", af_path.display()))?;
-
-    let main_path = config_dir.join("config.txt");
-    let existing = fs::read_to_string(&main_path).unwrap_or_default();
-    let (patched, changed) = patch_main_config(&existing, disable_fresh_demo);
-    if changed || !main_path.exists() {
-        storage::write_atomic(&main_path, &patched)
-            .map_err(|e| format!("Failed to update {}: {e}", main_path.display()))?;
-    }
-    Ok(())
+    write_apo_files_in_dir(&config_dir, entries, disable_fresh_demo)
 }
 
 /// Validates that a file on disk is a real Windows PE executable (not an HTML error page).
@@ -856,6 +903,53 @@ mod tests {
         assert!(out[0].freq.is_finite() && (20.0..=20_000.0).contains(&out[0].freq));
         assert_eq!(out[0].gain, 0.0);
         assert!(out[0].q.is_finite() && (0.1..=16.0).contains(&out[0].q));
+    }
+
+    fn unique_soft_eq_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "audioflow_soft_eq_test_{}_{}_{}",
+            tag,
+            std::process::id(),
+            nanos
+        ));
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn write_apo_files_aborts_without_overwriting_unreadable_config_txt() {
+        let dir = unique_soft_eq_dir("invalid_utf8");
+        let main_path = dir.join("config.txt");
+        let raw_bytes: &[u8] = &[0xFF, 0xFE, 0x41, 0x00, 0x42, 0x00]; // UTF-16LE / invalid UTF-8
+        fs::write(&main_path, raw_bytes).unwrap();
+
+        let entries = HashMap::new();
+        let err = write_apo_files_in_dir(&dir, &entries, false);
+        assert!(err.is_err(), "expected error on non-UTF-8 config.txt");
+
+        // Existing config.txt must remain untouched and audioflow.txt must not be half-written
+        assert_eq!(fs::read(&main_path).unwrap(), raw_bytes);
+        assert!(!dir.join(INCLUDE_FILENAME).exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_apo_files_creates_both_files_when_config_txt_not_found() {
+        let dir = unique_soft_eq_dir("fresh");
+        let entries = HashMap::new();
+        write_apo_files_in_dir(&dir, &entries, false).unwrap();
+
+        let main_txt = fs::read_to_string(dir.join("config.txt")).unwrap();
+        let af_txt = fs::read_to_string(dir.join(INCLUDE_FILENAME)).unwrap();
+        assert!(main_txt.contains("Include: audioflow.txt"));
+        assert!(af_txt.contains("Auto-generated by AudioFlow"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

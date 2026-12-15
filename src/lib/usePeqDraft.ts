@@ -6,6 +6,7 @@ import {
   recommendedPreampDb,
 } from './biquad';
 import { formatUserError, ipc } from './ipc';
+import { PeqRamScheduler } from './peqScheduler';
 import type {
   AppSettings,
   HardwareState,
@@ -71,25 +72,57 @@ export function usePeqDraft({
   const [abOtherSlot, setAbOtherSlot] = useState<PeqSlotSnapshot | null>(null);
   const [loudnessMatch, setLoudnessMatch] = useState(false);
 
-  const ramTimerRef = useRef<number | null>(null);
-  const ramSeqRef = useRef<number>(0);
   const lastUndoPushRef = useRef<number>(0);
   const savingFlashRef = useRef(false);
   const togglingPeqRef = useRef(false);
   const confirmedWriteOnlyRef = useRef<Set<string>>(new Set());
 
-  const clearRamTimer = useCallback(() => {
-    ramSeqRef.current += 1;
-    if (ramTimerRef.current !== null) {
-      window.clearTimeout(ramTimerRef.current);
-      ramTimerRef.current = null;
-    }
-  }, []);
+  const ramSchedulerRef = useRef<PeqRamScheduler<PeqBand> | null>(null);
+  if (!ramSchedulerRef.current) {
+    ramSchedulerRef.current = new PeqRamScheduler<PeqBand>({
+      debounceMs: 160,
+      isBlocked: () => savingFlashRef.current,
+      sendRam: (endpointId, gainDb, bands, generation) =>
+        ipc.applyPeqRam(endpointId, gainDb, bands, generation),
+      onApplied: ({ endpointId, gainDb, bands, instantCommit }) => {
+        if (instantCommit && selectedIdRef.current === endpointId) {
+          const cur = committedHwRef.current;
+          if (cur) {
+            const nextCommitted: HardwareState = {
+              ...cur,
+              globalGainDb: gainDb,
+              bands: structuredClone(bands),
+            };
+            committedHwRef.current = nextCommitted;
+            setCommittedHw(nextCommitted);
+            updateDeviceHardware(endpointId, nextCommitted);
+          }
+        }
+      },
+      onError: (_endpointId, err) => {
+        showToast(formatUserError(err, langRef.current));
+      },
+      onInvalidateBackend: (endpointId) => {
+        ipc.invalidatePeqRam(endpointId).catch(() => {});
+      },
+    });
+  }
 
-  useEffect(() => clearRamTimer, [clearRamTimer]);
+  const clearRamTimer = useCallback((endpointId?: string, notifyBackend = true) => {
+    const sched = ramSchedulerRef.current;
+    if (!sched) return;
+    const ep = endpointId ?? selectedIdRef.current;
+    if (ep) {
+      sched.invalidate(ep, notifyBackend);
+    } else {
+      sched.invalidateAll(notifyBackend);
+    }
+  }, [selectedIdRef]);
+
+  useEffect(() => () => ramSchedulerRef.current?.dispose(), []);
 
   const resetPeqHistory = useCallback(() => {
-    clearRamTimer();
+    clearRamTimer(undefined, false);
     setPeqUndoStack([]);
     setPeqRedoStack([]);
     lastUndoPushRef.current = 0;
@@ -103,36 +136,9 @@ export function usePeqDraft({
 
   const scheduleRamPreview = useCallback(
     (endpointId: string, gainDb: number, bands: PeqBand[], instantCommit = false) => {
-      clearRamTimer();
-      const seq = ramSeqRef.current;
-      ramTimerRef.current = window.setTimeout(async () => {
-        ramTimerRef.current = null;
-        if (savingFlashRef.current || seq !== ramSeqRef.current) return;
-        try {
-          await ipc.applyPeqRam(endpointId, gainDb, bands);
-          if (seq !== ramSeqRef.current) return;
-          if (instantCommit && selectedIdRef.current === endpointId) {
-            const committedBands = structuredClone(bands);
-            const cur = committedHwRef.current;
-            if (cur) {
-              const nextCommitted: HardwareState = {
-                ...cur,
-                globalGainDb: gainDb,
-                bands: committedBands,
-              };
-              committedHwRef.current = nextCommitted;
-              setCommittedHw(nextCommitted);
-              updateDeviceHardware(endpointId, nextCommitted);
-            }
-          }
-        } catch (e) {
-          if (seq === ramSeqRef.current) {
-            showToast(formatUserError(e, langRef.current));
-          }
-        }
-      }, 160);
+      ramSchedulerRef.current?.schedule(endpointId, gainDb, bands, instantCommit);
     },
-    [clearRamTimer, committedHwRef, langRef, selectedIdRef, setCommittedHw, showToast, updateDeviceHardware],
+    [],
   );
 
   const loudnessCompDb = useMemo(() => {
@@ -234,7 +240,7 @@ export function usePeqDraft({
   const handleSelectPeqSlot = async (slot: number) => {
     if (!activeDevice || switchingSlot || savingFlash || savingHwRef.current) return;
     const ep = activeDevice.endpointId;
-    clearRamTimer();
+    clearRamTimer(ep, true);
     setSwitchingSlot(true);
     try {
       const nextHw = await ipc.selectPeqSlot(ep, slot);
@@ -346,7 +352,7 @@ export function usePeqDraft({
     const isSoftEq = Boolean(activeDevice.capabilities?.isSoftwareEq);
     const hadUnsavedCurve = !enabled && peqDirty && !isSoftEq;
     togglingPeqRef.current = true;
-    clearRamTimer();
+    clearRamTimer(ep, true);
     setDraftHw((prev) => (prev ? { ...prev, peqEnabled: enabled } : prev));
     try {
       if (hadUnsavedCurve) {
@@ -389,7 +395,7 @@ export function usePeqDraft({
 
   const handleRevertPeq = async () => {
     if (!activeDevice || !committedHw || !draftHw) return;
-    clearRamTimer();
+    clearRamTimer(activeDevice.endpointId, true);
     setLoudnessMatch(false);
     const restoredBands = structuredClone(committedHw.bands);
     const restoredGain = committedHw.globalGainDb;
@@ -420,7 +426,7 @@ export function usePeqDraft({
     const snapEnabled = draftHw.peqEnabled;
     const snapGain = draftHw.globalGainDb;
     const snapBands = structuredClone(draftHw.bands);
-    clearRamTimer();
+    clearRamTimer(ep, true);
     if (savingFlashRef.current) return;
     savingFlashRef.current = true;
     setSavingFlash(true);

@@ -1,7 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
-import { open as openFileDialog, save as saveFileDialog } from '@tauri-apps/plugin-dialog';
 import {
   ArrowLeft,
   Bookmark,
@@ -23,7 +22,7 @@ import { Sidebar } from './components/Sidebar';
 import { toast } from 'sonner';
 import { TitleBar } from './components/TitleBar';
 import { Toaster } from './components/Toaster';
-import { ensureLocaleLoaded, formatDeleteProfileMessage, t, type Lang } from './i18n';
+import { ensureLocaleLoaded, formatDeleteProfileMessage, isChineseLang, t, type Lang } from './i18n';
 
 const SettingsPage = lazy(() =>
   import('./components/SettingsPage').then((m) => ({ default: m.SettingsPage })),
@@ -51,6 +50,7 @@ import {
   needsTanchjimLibusb0Guide,
 } from './lib/hardware';
 import { formatUserError, ipc } from './lib/ipc';
+import { SettingsPersistenceQueue } from './lib/settingsQueue';
 import { useHwControls } from './lib/useHwControls';
 import { usePeqDraft } from './lib/usePeqDraft';
 import type {
@@ -183,7 +183,7 @@ export function App() {
   const [pendingDeleteProfile, setPendingDeleteProfile] = useState<SceneProfile | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<
     | { type: 'reset' }
-    | { type: 'import'; filePath: string }
+    | { type: 'import'; fileToken: string }
     | { type: 'switchDevice'; endpointId: string }
     | { type: 'writeOnlyCommit' }
     | null
@@ -205,7 +205,6 @@ export function App() {
   const deferredExternalVolRef = useRef<ExternalVolumeEvent | null>(null);
   const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
   const langRef = useRef<Lang>('zh-CN');
-  const settingsSeqRef = useRef(0);
   const selectedIdRef = useRef<string | null>(null);
   const dirtyRef = useRef(false);
   const busyRef = useRef(false);
@@ -274,6 +273,31 @@ export function App() {
     },
     [showToast],
   );
+
+  const applySettingsSideEffects = useCallback((next: AppSettings, prev?: AppSettings) => {
+    settingsRef.current = next;
+    applyThemeToDocument(next.theme);
+    applyChromeMaterialToDocument(next.chromeMaterial ?? 'none');
+    if (!prev || prev.autoPreampDefault !== next.autoPreampDefault) {
+      setAutoPreamp(next.autoPreampDefault);
+    }
+  }, []);
+
+  const settingsQueueRef = useRef<SettingsPersistenceQueue<AppSettings> | null>(null);
+  if (!settingsQueueRef.current) {
+    settingsQueueRef.current = new SettingsPersistenceQueue<AppSettings>({
+      initial: DEFAULT_SETTINGS,
+      persist: (next) => ipc.updateSettings(next),
+      onStateChange: (next) => {
+        const prev = settingsRef.current;
+        applySettingsSideEffects(next, prev);
+        setSettings(next);
+      },
+      onError: (err) => {
+        showToast(formatUserError(err, langRef.current));
+      },
+    });
+  }
 
   const {
     savingFlash,
@@ -464,10 +488,7 @@ export function App() {
         setProfiles(profs);
         const effSettings = sets ?? settingsRef.current;
         if (sets) {
-          setSettings(sets);
-          setAutoPreamp(sets.autoPreampDefault);
-          applyThemeToDocument(sets.theme);
-          applyChromeMaterialToDocument(sets.chromeMaterial ?? 'none');
+          settingsQueueRef.current?.hydrate(sets);
         }
 
         const filtered = effSettings.hideNonHardwareDevices
@@ -622,8 +643,9 @@ export function App() {
   };
 
   const performSelectDevice = async (endpointId: string, revertUnsavedRam: boolean) => {
-    clearRamTimer();
-    flushImmediatelyIfScheduled();
+    const prevEndpointId = activeDevice?.endpointId;
+    clearRamTimer(prevEndpointId, true);
+    flushImmediatelyIfScheduled(prevEndpointId);
     if (volTimerRef.current !== null) {
       window.clearTimeout(volTimerRef.current);
       volTimerRef.current = null;
@@ -784,12 +806,9 @@ export function App() {
     if (!activeDevice) return;
     const target = activeDevice;
     try {
-      const selected = await openFileDialog({
-        multiple: false,
-        filters: [{ name: 'Image', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
-      });
-      if (!selected || typeof selected !== 'string') return;
-      const res = await ipc.setCustomDeviceImage(target.vid, target.pid, target.name, selected);
+      const picked = await ipc.pickAuthorizedFile('custom_device_image');
+      if (!picked) return;
+      const res = await ipc.setCustomDeviceImage(target.vid, target.pid, target.name, picked.token);
       setDeviceImages((prev) => ({ ...prev, [target.deviceKey]: res }));
       showToast(t(langRef.current, 'toastDevicePhotoUpdated'));
     } catch (e) {
@@ -859,8 +878,27 @@ export function App() {
     if (!activeDevice || !curDraft) return;
     const targetDev = activeDevice;
     const ep = targetDev.endpointId;
-    recordPeqHistory(curDraft.bands, curDraft.globalGainDb, false);
     const gain = autoPreamp ? fit.recommendedPreampDb : Math.round(fit.recommendedPreampDb);
+    const needsEnable = !curDraft.peqEnabled;
+    let enabledAfter = curDraft.peqEnabled;
+    if (needsEnable) {
+      try {
+        await ipc.setPeqEnabled(ep, true);
+        enabledAfter = true;
+        if (selectedIdRef.current === ep && committedHwRef.current) {
+          const nextCommitted = { ...committedHwRef.current, peqEnabled: true };
+          committedHwRef.current = nextCommitted;
+          setCommittedHw(nextCommitted);
+          updateDeviceHardware(ep, nextCommitted);
+        }
+      } catch (e) {
+        showError(e);
+        return;
+      }
+    }
+    if (selectedIdRef.current !== ep) return;
+    const latestDraft = draftHwRef.current ?? curDraft;
+    recordPeqHistory(latestDraft.bands, latestDraft.globalGainDb, false);
     setCurveOverlay(fit.overlay);
     setTargetPresetId('custom');
     setShareCurveLabel(
@@ -868,25 +906,15 @@ export function App() {
         ? `${fit.overlay.measuredLabel} → ${fit.overlay.targetLabel}`
         : fit.overlay.targetLabel,
     );
-    const needsEnable = !curDraft.peqEnabled;
-    const nextDraft = { ...curDraft, bands: fit.bands, globalGainDb: gain, peqEnabled: true };
+    const nextDraft = {
+      ...latestDraft,
+      bands: fit.bands,
+      globalGainDb: gain,
+      peqEnabled: enabledAfter,
+    };
     draftHwRef.current = nextDraft;
     setDraftHw(nextDraft);
     setActiveProfileId(null);
-    if (needsEnable) {
-      try {
-        await ipc.setPeqEnabled(ep, true);
-        if (selectedIdRef.current === ep && committedHwRef.current) {
-          const nextCommitted = { ...committedHwRef.current, peqEnabled: true };
-          committedHwRef.current = nextCommitted;
-          setCommittedHw(nextCommitted);
-          updateDeviceHardware(ep, nextCommitted);
-        }
-      } catch {
-        // non-fatal
-      }
-    }
-    if (selectedIdRef.current !== ep) return;
     triggerLiveRamPreview(targetDev, gain, fit.bands, abOtherSlot, loudnessMatch);
     showToast(t(langRef.current, 'toastAutoFitApplied'));
   };
@@ -900,12 +928,9 @@ export function App() {
     if (!activeDevice) return false;
     try {
       const safeName = activeDevice.name.replace(/[^\w\-\u4e00-\u9fa5]+/g, '_');
-      const picked = await saveFileDialog({
-        defaultPath: `${safeName}_PEQ.png`,
-        filters: [{ name: 'PNG Image', extensions: ['png'] }],
-      });
+      const picked = await ipc.pickAuthorizedFile('save_share_png', `${safeName}_PEQ.png`);
       if (!picked) return false;
-      await ipc.savePngFile(picked, pngBytes);
+      await ipc.savePngFile(picked.token, pngBytes);
       showToast(t(lang, 'toastPngSaved'));
       return true;
     } catch (e) {
@@ -918,29 +943,38 @@ export function App() {
     const curDraft = draftHwRef.current;
     if (!targetDev || !curDraft || selectedIdRef.current !== targetDev.endpointId) return;
     const ep = targetDev.endpointId;
-    recordPeqHistory(curDraft.bands, curDraft.globalGainDb, false);
     const gain = autoPreamp
       ? recommendedPreampDb(computeCombinedCurve(res.bands).maxPositiveDb)
       : Math.round(res.preampDb);
     const needsEnable = !curDraft.peqEnabled;
-    const nextDraft = { ...curDraft, bands: res.bands, globalGainDb: gain, peqEnabled: true };
-    draftHwRef.current = nextDraft;
-    setDraftHw(nextDraft);
-    setActiveProfileId(null);
+    let enabledAfter = curDraft.peqEnabled;
     if (needsEnable) {
       try {
         await ipc.setPeqEnabled(ep, true);
+        enabledAfter = true;
         if (selectedIdRef.current === ep && committedHwRef.current) {
           const nextCommitted = { ...committedHwRef.current, peqEnabled: true };
           committedHwRef.current = nextCommitted;
           setCommittedHw(nextCommitted);
           updateDeviceHardware(ep, nextCommitted);
         }
-      } catch {
-        // non-fatal; commit_peq_flash will also persist enabled state
+      } catch (e) {
+        showError(e);
+        return;
       }
     }
     if (selectedIdRef.current !== ep) return;
+    const latestDraft = draftHwRef.current ?? curDraft;
+    recordPeqHistory(latestDraft.bands, latestDraft.globalGainDb, false);
+    const nextDraft = {
+      ...latestDraft,
+      bands: res.bands,
+      globalGainDb: gain,
+      peqEnabled: enabledAfter,
+    };
+    draftHwRef.current = nextDraft;
+    setDraftHw(nextDraft);
+    setActiveProfileId(null);
     triggerLiveRamPreview(targetDev, gain, res.bands, abOtherSlot, loudnessMatch);
     showToast(t(langRef.current, 'toastImported'));
   };
@@ -969,21 +1003,18 @@ export function App() {
     const targetDev = activeDevice;
     const caps = targetDev?.capabilities;
     if (!targetDev || !caps) return;
-    let picked: string | null;
+    let fileToken: string | null;
     try {
-      const result = await openFileDialog({
-        multiple: false,
-        filters: [{ name: 'AutoEQ / Equalizer APO', extensions: ['txt'] }],
-      });
-      picked = typeof result === 'string' ? result : null;
+      const picked = await ipc.pickAuthorizedFile('import_autoeq');
+      fileToken = picked?.token ?? null;
     } catch (e) {
       showError(e);
       return;
     }
-    if (!picked || selectedIdRef.current !== targetDev.endpointId) return;
+    if (!fileToken || selectedIdRef.current !== targetDev.endpointId) return;
     try {
       const res = await ipc.importAutoEqFile(
-        picked,
+        fileToken,
         caps.peqBands,
         caps.peqGainMin,
         caps.peqGainMax,
@@ -1008,19 +1039,20 @@ export function App() {
 
   const handleExportToFile = async () => {
     if (!draftHw || !activeDevice) return;
-    let outPath: string | null;
+    let fileToken: string | null;
     try {
-      outPath = await saveFileDialog({
-        defaultPath: `${activeDevice.product ?? activeDevice.name}-peq.txt`,
-        filters: [{ name: 'Equalizer APO', extensions: ['txt'] }],
-      });
+      const picked = await ipc.pickAuthorizedFile(
+        'export_autoeq',
+        `${activeDevice.product ?? activeDevice.name}-peq.txt`,
+      );
+      fileToken = picked?.token ?? null;
     } catch (e) {
       showError(e);
       return;
     }
-    if (!outPath) return;
+    if (!fileToken) return;
     try {
-      await ipc.exportAutoEqFile(outPath, draftHw.globalGainDb, draftHw.bands);
+      await ipc.exportAutoEqFile(fileToken, draftHw.globalGainDb, draftHw.bands);
       showToast(t(lang, 'toastExported'));
     } catch (e) {
       showError(e);
@@ -1082,10 +1114,13 @@ export function App() {
 
   const handleApplyProfile = async (profileId: string) => {
     const prof = profiles.find((p) => p.id === profileId);
-    clearRamTimer();
+    clearRamTimer(activeDevice?.endpointId, true);
     setBusy(true);
     try {
-      const updatedDev = await ipc.applyProfile(profileId, activeDevice?.deviceKey ?? null);
+      const { device: updatedDev, skippedParts } = await ipc.applyProfile(
+        profileId,
+        activeDevice?.deviceKey ?? null,
+      );
       setDevices((prev) =>
         prev.map((d) => (d.endpointId === updatedDev.endpointId ? updatedDev : d)),
       );
@@ -1093,7 +1128,19 @@ export function App() {
         resetActiveHardware(updatedDev);
         setActiveProfileId(profileId);
       }
-      showToast(`${t(lang, 'toastProfileApplied')}: ${prof?.name ?? ''}`);
+      if (skippedParts.length > 0) {
+        const labels = skippedParts.map((part) => {
+          if (part === 'hardware') return t(lang, 'hardwareTitle');
+          if (part === 'peq') return 'PEQ';
+          return part;
+        });
+        const suffix = isChineseLang(lang)
+          ? `（当前设备不支持，已跳过：${labels.join('、')}）`
+          : ` (skipped unsupported: ${labels.join(', ')})`;
+        showToast(`${t(lang, 'toastProfileApplied')}: ${prof?.name ?? ''}${suffix}`);
+      } else {
+        showToast(`${t(lang, 'toastProfileApplied')}: ${prof?.name ?? ''}`);
+      }
     } catch (e) {
       showError(e);
     } finally {
@@ -1111,23 +1158,8 @@ export function App() {
     }
   };
 
-  const handleUpdateSettings = async (patch: Partial<AppSettings>) => {
-    const next = { ...settingsRef.current, ...patch };
-    const seq = ++settingsSeqRef.current;
-    settingsRef.current = next;
-    setSettings(next);
-    if (patch.theme) applyThemeToDocument(patch.theme);
-    if (patch.chromeMaterial) applyChromeMaterialToDocument(patch.chromeMaterial);
-    if (patch.autoPreampDefault !== undefined) setAutoPreamp(patch.autoPreampDefault);
-    try {
-      const saved = await ipc.updateSettings(next);
-      if (seq === settingsSeqRef.current) {
-        settingsRef.current = saved;
-        setSettings(saved);
-      }
-    } catch (e) {
-      showError(e);
-    }
+  const handleUpdateSettings = (patch: Partial<AppSettings>) => {
+    settingsQueueRef.current?.enqueue(patch);
   };
 
   const handleAnimatedThemeToggle = (
@@ -1143,12 +1175,16 @@ export function App() {
     };
 
     if (!origin || prefersReducedMotion || !doc.startViewTransition) {
-      void handleUpdateSettings({ theme });
+      handleUpdateSettings({ theme });
       return;
     }
 
-    const next = { ...settingsRef.current, theme };
-    const seq = ++settingsSeqRef.current;
+    const queue = settingsQueueRef.current;
+    if (!queue) {
+      handleUpdateSettings({ theme });
+      return;
+    }
+
     const transSeq = ++themeTransitionSeqRef.current;
     const endRadius = Math.hypot(
       Math.max(origin.x, window.innerWidth - origin.x),
@@ -1159,23 +1195,10 @@ export function App() {
     root.classList.add('is-theme-transitioning');
 
     const transition = doc.startViewTransition(() => {
-      settingsRef.current = next;
-      applyThemeToDocument(theme);
       flushSync(() => {
-        setSettings(next);
+        queue.enqueue({ theme }, { deferPersist: true });
       });
     });
-
-    const persistTheme = () =>
-      ipc
-        .updateSettings(next)
-        .then((saved) => {
-          if (seq === settingsSeqRef.current) {
-            settingsRef.current = saved;
-            setSettings(saved);
-          }
-        })
-        .catch(showError);
 
     let persistPromise: Promise<void> | null = null;
 
@@ -1194,16 +1217,16 @@ export function App() {
             pseudoElement: '::view-transition-new(root)',
           },
         );
-        // Flip native Win32 DWM backdrop behind the opaque transition snapshots
-        persistPromise = persistTheme();
+        // Flip native Win32 DWM backdrop behind the opaque transition snapshots via the same rollback queue
+        persistPromise = queue.flush();
       })
       .catch(() => {
         // Fallback if transition was skipped (e.g. rapid re-click)
-        persistPromise = persistTheme();
+        persistPromise = queue.flush();
       });
 
     transition.finished.finally(() => {
-      const done = persistPromise ?? Promise.resolve();
+      const done = persistPromise ?? queue.flush();
       void done.finally(() => {
         if (transSeq === themeTransitionSeqRef.current) {
           root.classList.remove('is-theme-transitioning');
@@ -1213,19 +1236,17 @@ export function App() {
   };
 
   const handleExportBackup = async () => {
-    let outPath: string | null;
+    let fileToken: string | null;
     try {
-      outPath = await saveFileDialog({
-        defaultPath: 'audioflow-backup.json',
-        filters: [{ name: 'AudioFlow Backup', extensions: ['json'] }],
-      });
+      const picked = await ipc.pickAuthorizedFile('export_backup', 'audioflow-backup.json');
+      fileToken = picked?.token ?? null;
     } catch (e) {
       showError(e);
       return;
     }
-    if (!outPath) return;
+    if (!fileToken) return;
     try {
-      await ipc.exportBackupFile(outPath);
+      await ipc.exportBackupFile(fileToken);
       showToast(t(lang, 'toastBackupExported'));
     } catch (e) {
       showError(e);
@@ -1233,34 +1254,37 @@ export function App() {
   };
 
   const handlePickImportBackup = async () => {
-    let picked: string | null;
+    let fileToken: string | null;
     try {
-      const result = await openFileDialog({
-        multiple: false,
-        filters: [{ name: 'AudioFlow Backup', extensions: ['json'] }],
-      });
-      picked = typeof result === 'string' ? result : null;
+      const picked = await ipc.pickAuthorizedFile('import_backup');
+      fileToken = picked?.token ?? null;
     } catch (e) {
       showError(e);
       return;
     }
-    if (!picked) return;
-    setPendingConfirm({ type: 'import', filePath: picked });
+    if (!fileToken) return;
+    setPendingConfirm({ type: 'import', fileToken });
   };
 
-  const handleConfirmImportBackup = async (filePath: string) => {
+  const handleConfirmImportBackup = async (fileToken: string) => {
     try {
-      const backup = await ipc.importBackupFile(filePath);
-      settingsSeqRef.current++;
-      settingsRef.current = backup.settings;
-      setSettings(backup.settings);
+      const backup = await ipc.importBackupFile(fileToken);
+      settingsQueueRef.current?.hydrate(backup.settings);
       setProfiles(backup.profiles);
-      setAutoPreamp(backup.settings.autoPreampDefault);
-      applyThemeToDocument(backup.settings.theme);
-      applyChromeMaterialToDocument(backup.settings.chromeMaterial ?? 'none');
       showToast(t(backup.settings.language, 'toastBackupImported'));
     } catch (e) {
       showError(e);
+      // Re-sync authoritative backend settings & profiles so UI can never drift after a failed restore
+      try {
+        const [authoritativeSettings, authoritativeProfiles] = await Promise.all([
+          ipc.getSettings(),
+          ipc.listProfiles(),
+        ]);
+        settingsQueueRef.current?.hydrate(authoritativeSettings);
+        setProfiles(authoritativeProfiles);
+      } catch {
+        // ignore secondary refresh error
+      }
     }
   };
 
@@ -1302,18 +1326,15 @@ export function App() {
   };
 
   const handleInstallSoftEqFromFile = async () => {
-    let picked: string | null;
+    let fileToken: string | null;
     try {
-      const result = await openFileDialog({
-        multiple: false,
-        filters: [{ name: 'Equalizer APO Installer', extensions: ['exe'] }],
-      });
-      picked = typeof result === 'string' ? result : null;
+      const picked = await ipc.pickAuthorizedFile('install_soft_eq');
+      fileToken = picked?.token ?? null;
     } catch (e) {
       showError(e);
       return;
     }
-    if (!picked) return;
+    if (!fileToken) return;
     setSoftEqProgress({
       stage: 'installing',
       downloadedBytes: 0,
@@ -1322,7 +1343,7 @@ export function App() {
       message: null,
     });
     try {
-      await ipc.installSoftEqFromFile(picked);
+      await ipc.installSoftEqFromFile(fileToken);
     } catch (e) {
       setSoftEqProgress({
         stage: 'error',
@@ -1417,12 +1438,7 @@ export function App() {
   const handleConfirmResetSettings = async () => {
     try {
       const defaults = await ipc.resetSettings();
-      settingsSeqRef.current++;
-      settingsRef.current = defaults;
-      setSettings(defaults);
-      setAutoPreamp(defaults.autoPreampDefault);
-      applyThemeToDocument(defaults.theme);
-      applyChromeMaterialToDocument(defaults.chromeMaterial ?? 'none');
+      settingsQueueRef.current?.hydrate(defaults);
       showToast(t(defaults.language, 'toastSettingsReset'));
     } catch (e) {
       showError(e);
@@ -2027,7 +2043,7 @@ export function App() {
               if (pendingConfirm?.type === 'reset') {
                 handleConfirmResetSettings();
               } else if (pendingConfirm?.type === 'import') {
-                handleConfirmImportBackup(pendingConfirm.filePath);
+                handleConfirmImportBackup(pendingConfirm.fileToken);
               } else if (pendingConfirm?.type === 'switchDevice') {
                 performSelectDevice(pendingConfirm.endpointId, true);
               } else if (pendingConfirm?.type === 'writeOnlyCommit') {

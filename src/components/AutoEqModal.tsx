@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import {
   Check,
   Copy,
@@ -228,13 +227,10 @@ export function AutoEqModal({
 
   const handlePickFrFile = async (kind: 'measured' | 'target') => {
     try {
-      const selected = await openDialog({
-        multiple: false,
-        filters: [{ name: 'Frequency Response (CSV / TXT)', extensions: ['csv', 'txt'] }],
-      });
-      if (!selected || Array.isArray(selected)) return;
-      const content = await ipc.readTextFile(selected);
-      const baseName = selected.split(/[\\/]/).pop()?.replace(/\.(csv|txt)$/i, '') ?? '';
+      const picked = await ipc.pickAuthorizedFile('read_fr_text');
+      if (!picked) return;
+      const content = await ipc.readTextFile(picked.token);
+      const baseName = picked.displayName.replace(/\.(csv|txt|tsv|frd)$/i, '');
       if (kind === 'measured') {
         setMeasuredCsv(content);
         if (baseName) setMeasuredLabel(baseName);

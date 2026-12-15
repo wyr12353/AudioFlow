@@ -17,20 +17,51 @@ pub fn app_data_dir() -> PathBuf {
     fallback
 }
 
-pub(crate) fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
+pub(crate) fn write_staged_file(path: &Path, content: &[u8]) -> Result<PathBuf, String> {
     use std::io::Write;
 
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create_dir_all failed: {e}"))?;
     }
-    let tmp = path.with_extension("tmp");
+    let mut stage_os = path.as_os_str().to_os_string();
+    stage_os.push(".stage");
+    let stage = PathBuf::from(stage_os);
     {
-        let mut f = fs::File::create(&tmp).map_err(|e| format!("create temp failed: {e}"))?;
-        f.write_all(content.as_bytes())
+        let mut f = fs::File::create(&stage).map_err(|e| format!("create temp failed: {e}"))?;
+        f.write_all(content)
             .map_err(|e| format!("write temp failed: {e}"))?;
         f.sync_all().map_err(|e| format!("sync temp failed: {e}"))?;
     }
-    fs::rename(&tmp, path).map_err(|e| format!("rename failed: {e}"))?;
+    Ok(stage)
+}
+
+pub(crate) fn snapshot_file_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Failed to snapshot {}: {e}", path.display())),
+    }
+}
+
+pub(crate) fn restore_file_snapshot(path: &Path, prev: Option<&[u8]>) {
+    match prev {
+        Some(bytes) => {
+            if let Ok(stage) = write_staged_file(path, bytes) {
+                let _ = fs::rename(&stage, path);
+            }
+        }
+        None => {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+pub(crate) fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
+    let stage = write_staged_file(path, content.as_bytes())?;
+    if let Err(e) = fs::rename(&stage, path) {
+        let _ = fs::remove_file(&stage);
+        return Err(format!("rename failed: {e}"));
+    }
     Ok(())
 }
 
@@ -82,13 +113,97 @@ pub fn load_settings() -> AppSettings {
     settings
 }
 
-pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
-    if is_autostart_enabled() != settings.autostart {
-        set_autostart_enabled(settings.autostart)?;
-    }
-    let path = app_data_dir().join("settings.json");
+pub(crate) fn save_settings_in_dir<F>(
+    dir: &Path,
+    settings: &AppSettings,
+    sync_autostart: F,
+) -> Result<(), String>
+where
+    F: FnOnce(bool) -> Result<(), String>,
+{
+    let path = dir.join("settings.json");
     let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    write_atomic(&path, &json)
+    let prev_bytes = snapshot_file_bytes(&path)?;
+    write_atomic(&path, &json)?;
+    if let Err(e) = sync_autostart(settings.autostart) {
+        restore_file_snapshot(&path, prev_bytes.as_deref());
+        return Err(e);
+    }
+    Ok(())
+}
+
+pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
+    let dir = app_data_dir();
+    save_settings_in_dir(&dir, settings, |desired| {
+        if is_autostart_enabled() != desired {
+            set_autostart_enabled(desired)?;
+        }
+        Ok(())
+    })
+}
+
+/// Atomically restores both `settings.json` and `profiles.json` with staged files and
+/// compensating rollback if either rename or Windows autostart sync fails.
+pub(crate) fn restore_backup_in_dir<F>(
+    dir: &Path,
+    settings: &AppSettings,
+    profiles: &[SceneProfile],
+    sync_autostart: F,
+) -> Result<(), String>
+where
+    F: FnOnce(bool) -> Result<(), String>,
+{
+    let settings_path = dir.join("settings.json");
+    let profiles_path = dir.join("profiles.json");
+
+    let settings_json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    let profiles_json = serde_json::to_string_pretty(profiles).map_err(|e| e.to_string())?;
+
+    let prev_settings = snapshot_file_bytes(&settings_path)?;
+    let prev_profiles = snapshot_file_bytes(&profiles_path)?;
+
+    // Stage & fsync both files before committing either live file
+    let settings_stage = write_staged_file(&settings_path, settings_json.as_bytes())?;
+    let profiles_stage = match write_staged_file(&profiles_path, profiles_json.as_bytes()) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = fs::remove_file(&settings_stage);
+            return Err(e);
+        }
+    };
+
+    if let Err(e) = fs::rename(&settings_stage, &settings_path) {
+        let _ = fs::remove_file(&settings_stage);
+        let _ = fs::remove_file(&profiles_stage);
+        return Err(format!("Failed committing settings backup: {e}"));
+    }
+
+    if let Err(e) = fs::rename(&profiles_stage, &profiles_path) {
+        let _ = fs::remove_file(&profiles_stage);
+        restore_file_snapshot(&settings_path, prev_settings.as_deref());
+        return Err(format!("Failed committing profiles backup: {e}"));
+    }
+
+    if let Err(e) = sync_autostart(settings.autostart) {
+        restore_file_snapshot(&settings_path, prev_settings.as_deref());
+        restore_file_snapshot(&profiles_path, prev_profiles.as_deref());
+        return Err(e);
+    }
+
+    Ok(())
+}
+
+pub fn restore_backup_files(
+    settings: &AppSettings,
+    profiles: &[SceneProfile],
+) -> Result<(), String> {
+    let dir = app_data_dir();
+    restore_backup_in_dir(&dir, settings, profiles, |desired| {
+        if is_autostart_enabled() != desired {
+            set_autostart_enabled(desired)?;
+        }
+        Ok(())
+    })
 }
 
 pub fn export_backup_json(
@@ -494,5 +609,98 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
         s.safe_volume_limit_percent = 250;
         sanitize_settings(&mut s);
         assert_eq!(s.safe_volume_limit_percent, 100);
+    }
+
+    fn unique_test_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "audioflow_storage_test_{}_{}_{}",
+            tag,
+            std::process::id(),
+            nanos
+        ));
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn save_settings_rolls_back_file_when_autostart_fails() {
+        let dir = unique_test_dir("settings_rb");
+        let original = AppSettings {
+            language: "zh-CN".into(),
+            theme: "dark".into(),
+            autostart: false,
+            ..AppSettings::default()
+        };
+        save_settings_in_dir(&dir, &original, |_| Ok(())).unwrap();
+
+        let modified = AppSettings {
+            language: "en-US".into(),
+            theme: "light".into(),
+            autostart: true,
+            ..original.clone()
+        };
+        let err = save_settings_in_dir(&dir, &modified, |_| {
+            Err("simulated registry failure".to_string())
+        });
+        assert!(err.is_err());
+
+        let on_disk: AppSettings =
+            serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(on_disk.language, "zh-CN");
+        assert_eq!(on_disk.theme, "dark");
+        assert!(!on_disk.autostart);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_backup_rolls_back_both_files_when_autostart_fails() {
+        let dir = unique_test_dir("backup_rb");
+        let orig_settings = AppSettings {
+            language: "zh-CN".into(),
+            theme: "dark".into(),
+            autostart: false,
+            ..AppSettings::default()
+        };
+        let orig_profiles = vec![SceneProfile {
+            id: "orig-1".into(),
+            name: "Original".into(),
+            device_key: None,
+            auto_apply_on_connect: false,
+            audio_format: None,
+            hardware: None,
+        }];
+        restore_backup_in_dir(&dir, &orig_settings, &orig_profiles, |_| Ok(())).unwrap();
+
+        let new_settings = AppSettings {
+            language: "fr-FR".into(),
+            theme: "light".into(),
+            autostart: true,
+            ..orig_settings.clone()
+        };
+        let new_profiles = vec![SceneProfile {
+            id: "new-2".into(),
+            name: "Restored".into(),
+            ..orig_profiles[0].clone()
+        }];
+
+        let err = restore_backup_in_dir(&dir, &new_settings, &new_profiles, |_| {
+            Err("simulated autostart error".to_string())
+        });
+        assert!(err.is_err());
+
+        let disk_settings: AppSettings =
+            serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
+        let disk_profiles: Vec<SceneProfile> =
+            serde_json::from_str(&fs::read_to_string(dir.join("profiles.json")).unwrap()).unwrap();
+        assert_eq!(disk_settings.language, "zh-CN");
+        assert_eq!(disk_profiles.len(), 1);
+        assert_eq!(disk_profiles[0].id, "orig-1");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,15 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { t, type Lang } from '../i18n';
 import { mergeHwControls } from './hardware';
+import { HwControlQueue, type HwWriteItem } from './hwQueue';
 import { formatUserError, ipc } from './ipc';
 import type { HardwareState, UnifiedDevice } from '../types';
-
-interface PendingHwWrite {
-  endpointId: string;
-  hw: HardwareState;
-  ledTurnedOn: boolean;
-  reloadsAll: boolean;
-}
 
 interface UseHwControlsOptions {
   activeDevice: UnifiedDevice | null;
@@ -22,16 +16,16 @@ interface UseHwControlsOptions {
   setDraftHw: Dispatch<SetStateAction<HardwareState | null>>;
   setActiveProfileId: Dispatch<SetStateAction<string | null>>;
   updateDeviceHardware: (endpointId: string, hw: HardwareState) => void;
-  clearRamTimer: () => void;
+  clearRamTimer: (endpointId?: string, notifyBackend?: boolean) => void;
   onFullStateReload: () => void;
   showToast: (msg: string) => void;
 }
 
 /**
- * Serialized auto-apply queue for hardware DAC registers (gain, filter, work mode,
+ * Per-endpoint bucketed auto-apply queue for hardware DAC registers (gain, filter, work mode,
  * balance, mic gain, LED/DRE/Depop, and vendor extra controls).
- * Coalesces rapid clicks (40ms) and slider drags (260ms) while reconciling with
- * backend hardware truth if a partial multi-register write fails.
+ * Isolates writes per endpoint so switching devices never clobbers an unflushed pending write,
+ * while reconciling with backend hardware truth if a partial multi-register write fails.
  */
 export function useHwControls({
   activeDevice,
@@ -49,21 +43,21 @@ export function useHwControls({
   showToast,
 }: UseHwControlsOptions) {
   const [savingHw, setSavingHw] = useState(false);
-  const hwAutoTimerRef = useRef<number | null>(null);
-  const pendingHwWriteRef = useRef<PendingHwWrite | null>(null);
-  const hwFlushInFlightRef = useRef(false);
 
-  const flushPendingHwAuto = useCallback(async () => {
-    if (hwFlushInFlightRef.current) return;
-    const pending = pendingHwWriteRef.current;
-    if (!pending) return;
-    pendingHwWriteRef.current = null;
-    hwFlushInFlightRef.current = true;
-    setSavingHw(true);
+  const sendItemRef = useRef<(item: HwWriteItem<HardwareState>) => Promise<void>>(async () => {});
+  const queueRef = useRef<HwControlQueue<HardwareState> | null>(null);
+  if (!queueRef.current) {
+    queueRef.current = new HwControlQueue<HardwareState>({
+      send: (item) => sendItemRef.current(item),
+      onSavingChange: setSavingHw,
+    });
+  }
+
+  sendItemRef.current = async (pending: HwWriteItem<HardwareState>) => {
+    const { endpointId: ep, hw: nextHw, ledTurnedOn, reloadsAll } = pending;
     try {
-      const { endpointId: ep, hw: nextHw, ledTurnedOn, reloadsAll } = pending;
       if (reloadsAll) {
-        clearRamTimer();
+        clearRamTimer(ep, true);
       }
       const updated = await ipc.applyHardwareControls(ep, {
         gainMode: nextHw.gainMode,
@@ -79,7 +73,7 @@ export function useHwControls({
       if (selectedIdRef.current !== ep) {
         updateDeviceHardware(ep, updated);
       } else if (reloadsAll) {
-        clearRamTimer();
+        clearRamTimer(ep, true);
         onFullStateReload();
         const fresh = structuredClone(updated);
         const freshDraft = structuredClone(fresh);
@@ -95,7 +89,7 @@ export function useHwControls({
         committedHwRef.current = merged;
         setCommittedHw(merged);
         updateDeviceHardware(ep, merged);
-        if (!pendingHwWriteRef.current) {
+        if (!queueRef.current?.hasQueuedWrite(ep)) {
           const nextDraft = draftHwRef.current
             ? mergeHwControls(draftHwRef.current, updated)
             : updated;
@@ -108,7 +102,6 @@ export function useHwControls({
       }
     } catch (e) {
       showToast(formatUserError(e, langRef.current));
-      const ep = pending.endpointId;
       try {
         const latestDevs = await ipc.listDevices();
         setDevices(latestDevs);
@@ -119,7 +112,7 @@ export function useHwControls({
             : structuredClone(latestHw);
           committedHwRef.current = mergedCommitted;
           setCommittedHw(mergedCommitted);
-          if (!pendingHwWriteRef.current) {
+          if (!queueRef.current?.hasQueuedWrite(ep)) {
             const mergedDraft = draftHwRef.current
               ? mergeHwControls(draftHwRef.current, latestHw)
               : structuredClone(latestHw);
@@ -132,34 +125,15 @@ export function useHwControls({
         // fall through to local committed fallback
       }
       const fallback = committedHwRef.current;
-      if (fallback && selectedIdRef.current === ep) {
+      if (fallback && selectedIdRef.current === ep && !queueRef.current?.hasQueuedWrite(ep)) {
         const nextDraft = draftHwRef.current
           ? mergeHwControls(draftHwRef.current, fallback)
           : fallback;
         draftHwRef.current = nextDraft;
         setDraftHw(nextDraft);
       }
-    } finally {
-      hwFlushInFlightRef.current = false;
-      if (pendingHwWriteRef.current) {
-        void flushPendingHwAuto();
-      } else {
-        setSavingHw(false);
-      }
     }
-  }, [
-    clearRamTimer,
-    committedHwRef,
-    draftHwRef,
-    langRef,
-    onFullStateReload,
-    selectedIdRef,
-    setCommittedHw,
-    setDevices,
-    setDraftHw,
-    showToast,
-    updateDeviceHardware,
-  ]);
+  };
 
   const applyHwPatchAuto = useCallback(
     (updater: (prev: HardwareState) => HardwareState, debounceMs: number, reloadsAll = false) => {
@@ -172,49 +146,31 @@ export function useHwControls({
       setDraftHw(nextHw);
       setActiveProfileId(null);
 
-      const prevQueued = pendingHwWriteRef.current;
-      const sameDevice = prevQueued?.endpointId === dev.endpointId;
-      pendingHwWriteRef.current = {
-        endpointId: dev.endpointId,
-        hw: nextHw,
-        ledTurnedOn: ledTurnedOn || Boolean(sameDevice && prevQueued?.ledTurnedOn),
-        reloadsAll: reloadsAll || Boolean(sameDevice && prevQueued?.reloadsAll),
-      };
-
-      if (hwAutoTimerRef.current !== null) {
-        window.clearTimeout(hwAutoTimerRef.current);
-        hwAutoTimerRef.current = null;
-      }
-      hwAutoTimerRef.current = window.setTimeout(() => {
-        hwAutoTimerRef.current = null;
-        void flushPendingHwAuto();
-      }, debounceMs);
+      queueRef.current?.enqueue(
+        {
+          endpointId: dev.endpointId,
+          hw: nextHw,
+          ledTurnedOn,
+          reloadsAll,
+        },
+        debounceMs,
+      );
     },
-    [activeDevice, draftHwRef, flushPendingHwAuto, setActiveProfileId, setDraftHw],
+    [activeDevice, draftHwRef, setActiveProfileId, setDraftHw],
   );
 
-  const flushImmediatelyIfScheduled = useCallback(() => {
-    if (hwAutoTimerRef.current !== null) {
-      window.clearTimeout(hwAutoTimerRef.current);
-      hwAutoTimerRef.current = null;
-      void flushPendingHwAuto();
+  const flushImmediatelyIfScheduled = useCallback((endpointId?: string) => {
+    if (endpointId) {
+      queueRef.current?.flushEndpoint(endpointId);
+    } else {
+      queueRef.current?.flushAll();
     }
-  }, [flushPendingHwAuto]);
+  }, []);
 
-  useEffect(
-    () => () => {
-      if (hwAutoTimerRef.current !== null) {
-        window.clearTimeout(hwAutoTimerRef.current);
-      }
-    },
-    [],
-  );
+  useEffect(() => () => queueRef.current?.dispose(), []);
 
   const hasPendingHw = useCallback(
-    () =>
-      pendingHwWriteRef.current !== null ||
-      hwFlushInFlightRef.current ||
-      hwAutoTimerRef.current !== null,
+    (endpointId?: string) => Boolean(queueRef.current?.hasPending(endpointId)),
     [],
   );
 

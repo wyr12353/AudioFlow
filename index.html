@@ -5,18 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/png" href="/src/assets/icon.png" />
     <meta name="color-scheme" content="light dark" />
-    <script>
-      try {
-        const saved = localStorage.getItem('audioflow-theme');
-        if (saved === 'light' || saved === 'dark') {
-          document.querySelector('meta[name="color-scheme"]').content = saved;
-        }
-        const mat = localStorage.getItem('audioflow-chrome-material');
-        if (mat === 'mica' || mat === 'tabbed' || mat === 'acrylic') {
-          document.documentElement.dataset.chromeMaterial = mat;
-        }
-      } catch {}
-    </script>
+    <script src="/boot-theme.js"></script>
     <style>
       :root {
         color-scheme: light dark;

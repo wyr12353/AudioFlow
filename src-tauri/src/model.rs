@@ -622,3 +622,18 @@ pub struct AutoEqImportResult {
     pub bands: Vec<PeqBand>,
     pub truncated: bool,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileApplyResult {
+    pub device: UnifiedDevice,
+    #[serde(default)]
+    pub skipped_parts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickedFileGrant {
+    pub token: String,
+    pub display_name: String,
+}

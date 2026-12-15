@@ -301,3 +301,23 @@ export interface DeviceImageResult {
   dataUrl: string | null;
   source: 'custom' | 'fallback';
 }
+
+export interface ProfileApplyResult {
+  device: UnifiedDevice;
+  skippedParts: string[];
+}
+
+export type FileGrantPurpose =
+  | 'import_autoeq'
+  | 'export_autoeq'
+  | 'import_backup'
+  | 'export_backup'
+  | 'install_soft_eq'
+  | 'read_fr_text'
+  | 'save_share_png'
+  | 'custom_device_image';
+
+export interface PickedFileGrant {
+  token: string;
+  displayName: string;
+}

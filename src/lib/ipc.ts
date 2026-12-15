@@ -13,9 +13,12 @@ import type {
   DacWorkMode,
   DeviceImageResult,
   EqFitResult,
+  FileGrantPurpose,
   GainMode,
   HardwareState,
   PeqBand,
+  PickedFileGrant,
+  ProfileApplyResult,
   SceneProfile,
   SoftEqEngineStatus,
   UnifiedDevice,
@@ -91,8 +94,14 @@ export const ipc = {
 
   applyHardwareControls: (endpointId: string, patch: HardwareControlsPatchArgs) =>
     invoke<HardwareState>('apply_hardware_controls', { endpointId, patch }),
-  applyPeqRam: (endpointId: string, globalGainDb: number, bands: PeqBand[]) =>
-    invoke<void>('apply_peq_ram', { endpointId, globalGainDb, bands }),
+  invalidatePeqRam: (endpointId: string) =>
+    invoke<number>('invalidate_peq_ram', { endpointId }),
+  applyPeqRam: (
+    endpointId: string,
+    globalGainDb: number,
+    bands: PeqBand[],
+    generation?: number,
+  ) => invoke<boolean>('apply_peq_ram', { endpointId, globalGainDb, bands, generation }),
   commitPeqFlash: (
     endpointId: string,
     enabled: boolean,
@@ -104,20 +113,26 @@ export const ipc = {
   selectPeqSlot: (endpointId: string, slot: number) =>
     invoke<HardwareState>('select_peq_slot', { endpointId, slot }),
 
+  pickAuthorizedFile: (purpose: FileGrantPurpose, defaultName?: string | null) =>
+    invoke<PickedFileGrant | null>('pick_authorized_file', {
+      purpose,
+      defaultName: defaultName ?? null,
+    }),
+
   listProfiles: () => invoke<SceneProfile[]>('list_profiles'),
   saveProfile: (profile: SceneProfile) => invoke<SceneProfile[]>('save_profile', { profile }),
   deleteProfile: (profileId: string) => invoke<SceneProfile[]>('delete_profile', { profileId }),
   applyProfile: (profileId: string, deviceKey: string | null) =>
-    invoke<UnifiedDevice>('apply_profile', { profileId, deviceKey }),
+    invoke<ProfileApplyResult>('apply_profile', { profileId, deviceKey }),
 
   parseAutoEqText: (text: string, maxBands: number, gainMin: number, gainMax: number) =>
     invoke<AutoEqImportResult>('parse_autoeq_text', { text, maxBands, gainMin, gainMax }),
   exportAutoEqText: (preampDb: number, bands: PeqBand[]) =>
     invoke<string>('export_autoeq_text', { preampDb, bands }),
-  importAutoEqFile: (filePath: string, maxBands: number, gainMin: number, gainMax: number) =>
-    invoke<AutoEqImportResult>('import_autoeq_file', { filePath, maxBands, gainMin, gainMax }),
-  exportAutoEqFile: (filePath: string, preampDb: number, bands: PeqBand[]) =>
-    invoke<void>('export_autoeq_file', { filePath, preampDb, bands }),
+  importAutoEqFile: (fileToken: string, maxBands: number, gainMin: number, gainMax: number) =>
+    invoke<AutoEqImportResult>('import_autoeq_file', { fileToken, maxBands, gainMin, gainMax }),
+  exportAutoEqFile: (fileToken: string, preampDb: number, bands: PeqBand[]) =>
+    invoke<void>('export_autoeq_file', { fileToken, preampDb, bands }),
   syncAutoEqIndex: (force: boolean) => invoke<AutoEqSyncResult>('sync_autoeq_index', { force }),
   searchAutoEqIndex: (query: string, limit?: number) =>
     invoke<AutoEqIndexEntry[]>('search_autoeq_index', { query, limit }),
@@ -126,24 +141,25 @@ export const ipc = {
   fitPeqFromFr: (req: Record<string, unknown>) => invoke<EqFitResult>('fit_peq_from_fr', { req }),
   getTargetCurveOverlay: (presetId: string) =>
     invoke<CurveOverlayData>('get_target_curve_overlay', { presetId }),
-  readTextFile: (filePath: string) => invoke<string>('read_text_file', { filePath }),
-  savePngFile: (filePath: string, pngBytes: Uint8Array) =>
+  readTextFile: (fileToken: string) => invoke<string>('read_text_file', { fileToken }),
+  savePngFile: (fileToken: string, pngBytes: Uint8Array) =>
     invoke<void>('save_png_file', pngBytes, {
-      headers: { 'x-file-path': encodeURIComponent(filePath) },
+      headers: { 'x-file-token': fileToken },
     }),
 
   getSettings: () => invoke<AppSettings>('get_settings'),
   updateSettings: (settings: AppSettings) => invoke<AppSettings>('update_settings', { settings }),
   resetSettings: () => invoke<AppSettings>('reset_settings'),
-  exportBackupFile: (filePath: string) => invoke<void>('export_backup_file', { filePath }),
-  importBackupFile: (filePath: string) => invoke<ConfigBackup>('import_backup_file', { filePath }),
+  exportBackupFile: (fileToken: string) => invoke<void>('export_backup_file', { fileToken }),
+  importBackupFile: (fileToken: string) =>
+    invoke<ConfigBackup>('import_backup_file', { fileToken }),
   openDataDir: () => invoke<void>('open_data_dir'),
   getDiagnostics: () => invoke<AppDiagnostics>('get_diagnostics'),
   getSoftEqStatus: () => invoke<SoftEqEngineStatus>('get_soft_eq_status'),
   installSoftEq: () => invoke<void>('install_soft_eq'),
   cancelSoftEqInstall: () => invoke<void>('cancel_soft_eq_install'),
-  installSoftEqFromFile: (filePath: string) =>
-    invoke<void>('install_soft_eq_from_file', { filePath }),
+  installSoftEqFromFile: (fileToken: string) =>
+    invoke<void>('install_soft_eq_from_file', { fileToken }),
   openSoftEqSelector: () => invoke<void>('open_soft_eq_selector'),
   openSoftEqDownloadPage: () => invoke<void>('open_soft_eq_download_page'),
   openSoftEqConfigDir: () => invoke<void>('open_soft_eq_config_dir'),
@@ -161,8 +177,8 @@ export const ipc = {
     vid: number | null,
     pid: number | null,
     deviceName: string,
-    filePath: string,
-  ) => invoke<DeviceImageResult>('set_custom_device_image', { vid, pid, deviceName, filePath }),
+    fileToken: string,
+  ) => invoke<DeviceImageResult>('set_custom_device_image', { vid, pid, deviceName, fileToken }),
   clearCustomDeviceImage: (vid: number | null, pid: number | null, deviceName: string) =>
     invoke<DeviceImageResult>('clear_custom_device_image', { vid, pid, deviceName }),
 };
