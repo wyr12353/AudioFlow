@@ -1,61 +1,6 @@
 import { memo, useId } from 'react';
 import type { UnifiedDevice } from '../types';
 
-type ArtworkKind =
-  | 'dongle'
-  | 'desktop'
-  | 'overear'
-  | 'iem'
-  | 'wireless'
-  | 'system'
-  | 'unknown';
-
-/** Portable DAC / Bluetooth clip-on amps whose names could collide with wireless/other tokens. */
-const PORTABLE_DAC_RE =
-  /\b(rita\s*dsp|echo[\s-]?[ab]p?|qudelix|t71|btr\d+|up[2456]|bt10|ka\d+|ua\d+|dc0\d|dc-?elite|fc\d+|tp\d+|space(?!\s*travel)|luna|dawn|moonriver|qx13|ja11|jiezi|snowsky|allegro|chorus|s-link|jm12|nunchaku|tonfa|macchiato|macaron|alpha\s*xi1|beta\s*xi2|xp1)\b/i;
-
-/** Wired DSP / USB-C in-ear monitors (expose HID PEQ but physically are wired IEMs). */
-const WIRED_DSP_IEM_RE =
-  /\b(chu\s*ii|cdsp|freedsp|rays|marigold|tanya|bunny|zero\s*ultima|tanchjim\s*(one|zero)|fission|fola|nora|origin\s*at|earphone|in-?ear|iem)\b|有线耳机|入耳/i;
-
-/** Over-ear headphones (checked before connectivity so Bluetooth over-ears draw as over-ears). */
-const OVEREAR_RE =
-  /\b(maxwell|akg\s*n9|n9\s*hybrid|eh11|eh13|moondrop\s*edge|old\s*fashioned|tune\s*pro|w830\w*|headphone|headset|airpods\s*max|hd\s*[5678]\d{2}|sundara|ananda|arya|edition\s*xs|dt\s*[789]\d{2}|k70[12]|mdr-|ath-m|wh-1000|qc\s*(35|45|ultra))\b|头戴/i;
-
-/** Desktop DAC / headphone amp stacks. */
-const DESKTOP_RE =
-  /\b(adi-2|rme|minidsp|2x4|ddrc|element|centaurus|desktop|dx[13579]|d[579]0|e[57]0|k(7|9|11|13|15|17|19)|eh3|eh50|h0|yba\s*p1|shanling\s*p1|xp10)\b/i;
-
-/** Wireless TWS / neckband earphones. */
-const WIRELESS_RE =
-  /\b(space\s*travel|tanchjim\s*echo|rita|sova|revo|mino|edge|tws|buds|airpods|freebuds|neckband|wf-1000)\b|颈挂/i;
-
-/** Plain Windows audio outputs (monitors, speakers, onboard S/PDIF, HDMI). */
-const SYSTEM_RE =
-  /\b(speaker|speakers|monitor|display|realtek|hdmi|s\/?pdif|optical|digital\s*(output|audio)|line\s*out|nvidia|amd\s*high\s*definition|high\s*definition\s*audio)\b|扬声器|显示器|数字输出|数字音频|光纤|线路输出/i;
-
-/** Broad wired-earphone fallback (checked after over-ear & wireless). */
-const GENERIC_IEM_RE = /耳机/i;
-
-function inferArtworkKind(device: UnifiedDevice): ArtworkKind {
-  const name = device.name;
-  const driver = (device.capabilities?.driverName ?? '').toLowerCase();
-  const hasHw = Boolean(device.capabilities) && !device.capabilities?.isSoftwareEq;
-
-  if (OVEREAR_RE.test(name)) return 'overear';
-  if (DESKTOP_RE.test(name)) return 'desktop';
-  if (hasHw && PORTABLE_DAC_RE.test(name)) return 'dongle';
-  if (WIRED_DSP_IEM_RE.test(name)) return 'iem';
-  if (WIRELESS_RE.test(name)) return 'wireless';
-  if (driver.includes('bluetooth') || driver.includes('gaia') || driver.includes('spp')) {
-    return 'wireless';
-  }
-  if (hasHw) return 'dongle';
-  if (SYSTEM_RE.test(name)) return 'system';
-  if (GENERIC_IEM_RE.test(name)) return 'iem';
-  return 'unknown';
-}
-
 interface DeviceArtworkProps {
   device: UnifiedDevice;
   variant?: 'card' | 'immersive';
@@ -65,7 +10,7 @@ export const DeviceArtwork = memo(function DeviceArtwork({
   device,
   variant = 'card',
 }: DeviceArtworkProps) {
-  const kind = inferArtworkKind(device);
+  const kind = device.artKind ?? 'unknown';
   const uid = useId().replace(/:/g, '');
   const shortTag = device.capabilities?.driverName
     ? device.capabilities.driverName.toUpperCase()

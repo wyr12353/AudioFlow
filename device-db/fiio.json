@@ -1,0 +1,711 @@
+{
+  "schema_version": 1,
+  "family": "fiio",
+  "models": [
+    {
+      "id": "fiio.ka17",
+      "brand": "FiiO",
+      "name": "FiiO KA17",
+      "aliases": ["KA17"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["ka17"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.qx13",
+      "brand": "FiiO",
+      "name": "FiiO QX13",
+      "aliases": ["QX13"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["qx13"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.ka15",
+      "brand": "FiiO",
+      "name": "FiiO KA15",
+      "aliases": ["KA15"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["ka15"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.btr13",
+      "brand": "FiiO",
+      "name": "FiiO BTR13",
+      "aliases": ["BTR13"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["btr13"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.btr15",
+      "brand": "FiiO",
+      "name": "FiiO BTR15",
+      "aliases": ["BTR15"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["btr15"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.btr17",
+      "brand": "FiiO",
+      "name": "FiiO BTR17",
+      "aliases": ["BTR17"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["btr17"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.btr19",
+      "brand": "FiiO",
+      "name": "FiiO BTR19",
+      "aliases": ["BTR19"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["btr19"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.btr25",
+      "brand": "FiiO",
+      "name": "FiiO BTR25",
+      "aliases": ["BTR25"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["btr25"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.bt11",
+      "brand": "FiiO",
+      "name": "FiiO BT11",
+      "aliases": ["BT11"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["bt11"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.air-link",
+      "brand": "FiiO",
+      "name": "FiiO Air Link",
+      "aliases": ["Air Link"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["air link"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.k15",
+      "brand": "FiiO",
+      "name": "FiiO K15",
+      "aliases": ["K15"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["k15"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.k17",
+      "brand": "FiiO",
+      "name": "FiiO K17",
+      "aliases": ["K17", "K17 R2R"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 31,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["k17"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.k19",
+      "brand": "FiiO",
+      "name": "FiiO K19",
+      "aliases": ["K19"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 31,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["k19"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.ls-tc2",
+      "brand": "FiiO",
+      "name": "FiiO LS-TC2",
+      "aliases": ["LS-TC2", "FIIO DSP Audio"],
+      "art_kind": "iem",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 5,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["ls tc2"] },
+            { "vids": ["0x2972", "0x0A12"], "product_exact": ["fiio dsp audio"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.jd1-gaming",
+      "brand": "FiiO",
+      "name": "FiiO JD1 Gaming",
+      "aliases": ["JD1 GAMING"],
+      "art_kind": "iem",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["jd1 gaming"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.fp3",
+      "brand": "FiiO",
+      "name": "FiiO FP3",
+      "aliases": ["FP3"],
+      "art_kind": "iem",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["fp3"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.fg3",
+      "brand": "FiiO",
+      "name": "FiiO FG3",
+      "aliases": ["FG3"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["fg3"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.fx25",
+      "brand": "FiiO",
+      "name": "FiiO FX25",
+      "aliases": ["FX25"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["fx25"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.kg13",
+      "brand": "FiiO",
+      "name": "FiiO KG13",
+      "aliases": ["KG13"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["kg13"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.usb-audio-dsp-serial",
+      "brand": "FiiO",
+      "name": "FiiO USB Audio DSP",
+      "aliases": ["FiiO Audio DSP", "Audio DSP"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb_serial",
+          "transport": "usb_serial",
+          "driver_id": "fiio_serial",
+          "peq_bands": 10,
+          "match_rules": [
+            {
+              "vids": ["0x1A86"],
+              "pids": ["0x55D3"],
+              "manufacturer_or_product_any": ["fiio", "jade", "snowsky", "audio dsp"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/usb_serial.rs#is_fiio_usb_serial"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.eh11",
+      "brand": "FiiO",
+      "name": "FiiO EH11",
+      "aliases": ["EH11"],
+      "art_kind": "overear",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "spp",
+          "transport": "spp",
+          "driver_id": "fiio_spp",
+          "peq_bands": 10,
+          "match_rules": [
+            {
+              "spp_uuids": ["00001101-0000-1000-8000-00805f9b34fb"],
+              "product_any": ["eh11"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/spp_peq.rs#FiioSppDriver::probe"],
+          "verification": "protocol_only"
+        },
+        {
+          "id": "ble",
+          "transport": "ble",
+          "driver_id": "fiio_ble",
+          "peq_bands": 10,
+          "match_rules": [
+            { "product_all": ["fiio", "eh11"] }
+          ],
+          "sources": ["src-tauri/src/drivers/ble_peq.rs#FiioBleDriver::probe"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.eh13",
+      "brand": "FiiO",
+      "name": "FiiO EH13",
+      "aliases": ["EH13"],
+      "art_kind": "overear",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "spp",
+          "transport": "spp",
+          "driver_id": "fiio_spp",
+          "peq_bands": 10,
+          "match_rules": [
+            {
+              "spp_uuids": ["00001101-0000-1000-8000-00805f9b34fb"],
+              "product_any": ["eh13"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/spp_peq.rs#FiioSppDriver::probe"],
+          "verification": "protocol_only"
+        },
+        {
+          "id": "ble",
+          "transport": "ble",
+          "driver_id": "fiio_ble",
+          "peq_bands": 10,
+          "match_rules": [
+            { "product_all": ["fiio", "eh13"] }
+          ],
+          "sources": ["src-tauri/src/drivers/ble_peq.rs#FiioBleDriver::probe"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "jadeaudio.ja11",
+      "brand": "JadeAudio",
+      "name": "JadeAudio JA11",
+      "aliases": ["JA11"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 5,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["ja11"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "jadeaudio.jiezi",
+      "brand": "JadeAudio",
+      "name": "JadeAudio JIEZI",
+      "aliases": ["JIEZI"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 5,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["jiezi"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "jadeaudio.roo",
+      "brand": "JadeAudio",
+      "name": "JadeAudio ROO",
+      "aliases": ["ROO"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 5,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["roo"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "jadeaudio.trustblu",
+      "brand": "JadeAudio",
+      "name": "JadeAudio Trustblu",
+      "aliases": ["Trustblu"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["trustblu"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "snowsky.tiny-a",
+      "brand": "Snowsky",
+      "name": "Snowsky TINY A",
+      "aliases": ["TINY A"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 5,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["tiny a"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "snowsky.tiny-b",
+      "brand": "Snowsky",
+      "name": "Snowsky TINY B",
+      "aliases": ["TINY B"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 5,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["tiny b"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "snowsky.kora",
+      "brand": "Snowsky",
+      "name": "Snowsky KORA",
+      "aliases": ["KORA"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 5,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["kora"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "snowsky.mage",
+      "brand": "Snowsky",
+      "name": "Snowsky MAGE",
+      "aliases": ["MAGE"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["mage"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "snowsky.retro-nano",
+      "brand": "Snowsky",
+      "name": "Snowsky Retro Nano",
+      "aliases": ["Retro Nano"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["retro nano"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "snowsky.oak-nano",
+      "brand": "Snowsky",
+      "name": "Snowsky Oak Nano",
+      "aliases": ["Oak Nano"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["oak nano"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    }
+  ]
+}

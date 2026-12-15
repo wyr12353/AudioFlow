@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Generate docs/AudioFlow_支持设备列表.xlsx directly from device-db/*.json.
+
+Single-source-of-truth exporter: reads the exact same JSON catalog compiled into
+src-tauri/src/device_db.rs so the developer reference spreadsheet never drifts
+from runtime code.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any
+
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+
+ROOT = Path(__file__).resolve().parent.parent
+DEVICE_DB_DIR = ROOT / "device-db"
+DEFAULT_OUT = ROOT / "docs" / "AudioFlow_支持设备列表.xlsx"
+
+CATALOG_ORDER = [
+    "walkplay.json",
+    "fiio.json",
+    "moondrop.json",
+    "ktmicro_tanchjim.json",
+    "shanling.json",
+    "ibasso.json",
+    "desktop_dac.json",
+    "portable_and_bt.json",
+]
+
+ART_KIND_LABELS = {
+    "dongle": "小尾巴 / 便携耳放",
+    "desktop": "台式机",
+    "overear": "头戴式耳机",
+    "iem": "有线入耳耳机",
+    "wireless": "无线耳机",
+}
+
+TRANSPORT_LABELS = {
+    "usb_hid": "USB HID",
+    "usb_midi": "USB-MIDI",
+    "usb_serial": "USB 串口",
+    "libusb_ep0": "被动 libusb0",
+    "spp": "蓝牙 SPP",
+    "ble": "蓝牙 BLE",
+}
+
+VERIFICATION_LABELS = {
+    "hardware_verified": "已实机验证",
+    "protocol_only": "协议适配",
+    "unverified": "待验证",
+}
+
+
+def xl_color(css_hex: str) -> str:
+    value = css_hex.removeprefix("#").upper()
+    if len(value) != 6:
+        raise ValueError(f"Expected #RRGGBB, got: {css_hex}")
+    return "FF" + value
+
+
+XL_HEAD_BG = xl_color("#F2F2F2")
+XL_HEAD_INK = xl_color("#1A1A1A")
+XL_INK = xl_color("#1A1A1A")
+XL_MUTED = xl_color("#595959")
+XL_LINE = xl_color("#D9D9D9")
+
+
+def load_models() -> list[dict[str, Any]]:
+    models: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for filename in CATALOG_ORDER:
+        path = DEVICE_DB_DIR / filename
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("schema_version") != 1:
+            raise ValueError(f"Unsupported schema_version in {path}")
+        for model in data.get("models", []):
+            mid = model["id"]
+            if mid in seen_ids:
+                raise ValueError(f"Duplicate model id: {mid}")
+            seen_ids.add(mid)
+            models.append(model)
+    return models
+
+
+def format_peq_bands(variants: list[dict[str, Any]]) -> int | str:
+    bands = sorted({int(v["peq_bands"]) for v in variants})
+    if bands == [0]:
+        return "—"
+    if len(bands) == 1:
+        return bands[0]
+    return " / ".join("—" if b == 0 else str(b) for b in bands)
+
+
+def format_verification(variants: list[dict[str, Any]]) -> str:
+    order = {"hardware_verified": 0, "protocol_only": 1, "unverified": 2}
+    best = min((v["verification"] for v in variants), key=lambda k: order.get(k, 99))
+    return VERIFICATION_LABELS.get(best, best)
+
+
+def export_workbook(out_path: Path) -> tuple[int, int]:
+    models = load_models()
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "支持设备"
+    wb.properties.title = "AudioFlow 支持设备列表（由 device-db 自动生成）"
+
+    columns = [
+        ("型号 ID", 26, "left"),
+        ("品牌", 15, "left"),
+        ("型号", 28, "left"),
+        ("形态", 17, "center"),
+        ("连接方式", 20, "center"),
+        ("PEQ段数", 11, "center"),
+        ("驱动模块", 20, "center"),
+        ("验证状态", 12, "center"),
+    ]
+
+    thin = Side(style="thin", color=XL_LINE)
+
+    for c, (title, width, _align) in enumerate(columns, start=1):
+        cell = ws.cell(row=1, column=c, value=title)
+        cell.font = Font(name="微软雅黑", size=10.5, bold=True, color=XL_HEAD_INK)
+        cell.fill = PatternFill("solid", fgColor=XL_HEAD_BG)
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        cell.border = Border(bottom=thin)
+        ws.column_dimensions[get_column_letter(c)].width = width
+    ws.row_dimensions[1].height = 26
+
+    brands: set[str] = set()
+    for row_idx, model in enumerate(models, start=2):
+        brands.add(model["brand"])
+        variants = model["variants"]
+        transports = " / ".join(
+            dict.fromkeys(TRANSPORT_LABELS.get(v["transport"], v["transport"]) for v in variants)
+        )
+        drivers = " / ".join(dict.fromkeys(v["driver_id"] for v in variants))
+        row_values = [
+            model["id"],
+            model["brand"],
+            model["name"],
+            ART_KIND_LABELS.get(model["art_kind"], model["art_kind"]),
+            transports,
+            format_peq_bands(variants),
+            drivers,
+            format_verification(variants),
+        ]
+        for col_idx, (val, (_t, _w, align)) in enumerate(zip(row_values, columns), start=1):
+            cell = ws.cell(row=row_idx, column=col_idx, value=val)
+            color = XL_MUTED if col_idx == 1 else XL_INK
+            font_name = "Consolas" if col_idx in (1, 7) else "微软雅黑"
+            cell.font = Font(name=font_name, size=10, color=color)
+            cell.alignment = Alignment(horizontal=align, vertical="center")
+
+    last_row = len(models) + 1
+    last_col = get_column_letter(len(columns))
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = f"A1:{last_col}{last_row}"
+
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.print_title_rows = "1:1"
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(out_path)
+    return len(models), len(brands)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Export device-db/*.json to Excel reference table.")
+    parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="Output .xlsx file path")
+    args = parser.parse_args()
+
+    count, brand_count = export_workbook(args.out)
+    print(f"OK {args.out} ({count} models / {brand_count} brands)")
+
+
+if __name__ == "__main__":
+    main()

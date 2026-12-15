@@ -1,0 +1,488 @@
+{
+  "schema_version": 1,
+  "family": "moondrop",
+  "models": [
+    {
+      "id": "moondrop.freedsp",
+      "brand": "Moondrop",
+      "name": "Moondrop FreeDSP",
+      "aliases": ["FreeDSP"],
+      "art_kind": "iem",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb_conexant",
+          "transport": "usb_hid",
+          "driver_id": "moondrop",
+          "peq_bands": 9,
+          "match_rules": [
+            { "product_exact": ["freedsp"] }
+          ],
+          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "moondrop.echo-b",
+      "brand": "Moondrop",
+      "name": "Moondrop ECHO-B",
+      "aliases": ["ECHO-B"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb_conexant",
+          "transport": "usb_hid",
+          "driver_id": "moondrop",
+          "peq_bands": 9,
+          "match_rules": [
+            { "product_exact": ["echo b"] }
+          ],
+          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "moondrop.freedsp-pro",
+      "brand": "Moondrop",
+      "name": "Moondrop FreeDSP Pro",
+      "aliases": ["FreeDSP Pro"],
+      "art_kind": "iem",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "moondrop",
+          "peq_bands": 8,
+          "match_rules": [
+            { "vids": ["0x35D8"], "pids": ["0x98D3"], "report_ids": ["0x4B"] },
+            { "product_any": ["freedsp pro"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "moondrop.freedsp-mini",
+      "brand": "Moondrop",
+      "name": "Moondrop FreeDSP Mini",
+      "aliases": ["FreeDSP Mini"],
+      "art_kind": "iem",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "moondrop",
+          "peq_bands": 8,
+          "match_rules": [
+            { "vids": ["0x35D8"], "pids": ["0x98D4"], "report_ids": ["0x4B"] },
+            { "product_any": ["freedsp mini"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "moondrop.moonriver-3",
+      "brand": "Moondrop",
+      "name": "Moondrop MOONRIVER 3",
+      "aliases": ["MOONRIVER 3"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "moondrop",
+          "peq_bands": 8,
+          "match_rules": [
+            { "vids": ["0x35D8"], "pids": ["0x43DA"], "report_ids": ["0x4B"] },
+            { "product_any": ["moonriver 3"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "moondrop.dawn-pro2",
+      "brand": "Moondrop",
+      "name": "Moondrop DAWN PRO2",
+      "aliases": ["DAWN PRO2"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "moondrop",
+          "peq_bands": 8,
+          "match_rules": [
+            { "vids": ["0x35D8"], "pids": ["0x011D"], "report_ids": ["0x4B"] },
+            { "product_exact": ["dawn pro2"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "moondrop.rays",
+      "brand": "Moondrop",
+      "name": "Moondrop Rays",
+      "aliases": ["Rays"],
+      "art_kind": "iem",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "moondrop",
+          "peq_bands": 8,
+          "match_rules": [
+            { "vids": ["0x35D8"], "pids": ["0x011B"], "report_ids": ["0x4B"] },
+            { "product_exact": ["rays"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "moondrop.ag-rays",
+      "brand": "Moondrop",
+      "name": "Moondrop AG Rays",
+      "aliases": ["AG Rays"],
+      "art_kind": "iem",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "moondrop",
+          "peq_bands": 8,
+          "match_rules": [
+            { "vids": ["0x35D8"], "pids": ["0x011E"], "report_ids": ["0x4B"] },
+            { "product_exact": ["ag rays"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "moondrop.marigold",
+      "brand": "Moondrop",
+      "name": "Moondrop Marigold",
+      "aliases": ["Marigold"],
+      "art_kind": "iem",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "moondrop",
+          "peq_bands": 8,
+          "match_rules": [
+            { "vids": ["0x35D8"], "pids": ["0x011C"], "report_ids": ["0x4B"] },
+            { "product_any": ["marigold"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "moondrop.echo-a",
+      "brand": "Moondrop",
+      "name": "Moondrop Echo A",
+      "aliases": ["Echo A"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "moondrop",
+          "peq_bands": 8,
+          "match_rules": [
+            { "product_exact": ["echo a"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "moondrop.position",
+      "brand": "Moondrop",
+      "name": "Moondrop POSITION",
+      "aliases": ["POSITION"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "moondrop",
+          "peq_bands": 8,
+          "match_rules": [
+            { "vids": ["0x35D8"], "pids": ["0x0123"], "report_ids": ["0x4B"] },
+            { "product_exact": ["position"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "moondrop.es-combo",
+      "brand": "Moondrop",
+      "name": "Moondrop E.S. combo",
+      "aliases": ["E.S. combo"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "moondrop",
+          "peq_bands": 8,
+          "match_rules": [
+            { "vids": ["0x35D8"], "pids": ["0x98D5"], "report_ids": ["0x4B"] },
+            { "product_exact": ["e s combo"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "moondrop.dha15",
+      "brand": "Moondrop",
+      "name": "Moondrop DHA15",
+      "aliases": ["DHA15"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "moondrop",
+          "peq_bands": 8,
+          "match_rules": [
+            { "vids": ["0x35D8"], "pids": ["0x0120"], "report_ids": ["0x4B"] },
+            { "product_exact": ["dha15"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "moondrop.inn-deco75-dh",
+      "brand": "Moondrop",
+      "name": "INN Deco75-DH Audio",
+      "aliases": ["INN Deco75-DH Audio"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "moondrop",
+          "peq_bands": 8,
+          "match_rules": [
+            { "vids": ["0x35D8"], "pids": ["0x012A"], "report_ids": ["0x4B"] },
+            { "product_exact": ["inn deco75 dh audio"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "moondrop.deco-audio-system",
+      "brand": "Moondrop",
+      "name": "Deco Audio System",
+      "aliases": ["Deco Audio System"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "moondrop",
+          "peq_bands": 8,
+          "match_rules": [
+            { "vids": ["0x35D8"], "pids": ["0x012B"], "report_ids": ["0x4B"] },
+            { "product_exact": ["deco audio system"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "ddhifi.blue-rose",
+      "brand": "ddHiFi",
+      "name": "ddHiFi BLUE ROSE",
+      "aliases": ["BLUE ROSE"],
+      "art_kind": "iem",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "moondrop",
+          "peq_bands": 8,
+          "match_rules": [
+            { "vids": ["0x35D8"], "pids": ["0x0131"], "report_ids": ["0x4B"] },
+            { "product_any": ["blue rose"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "ddhifi.dsp-iem-memory",
+      "brand": "ddHiFi",
+      "name": "ddHiFi DSP IEM - Memory",
+      "aliases": ["ddHiFi DSP IEM - Memory"],
+      "art_kind": "iem",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "moondrop",
+          "peq_bands": 8,
+          "match_rules": [
+            { "product_exact": ["ddhifi dsp iem memory"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "moondrop.mm3a",
+      "brand": "Moondrop",
+      "name": "Moondrop MM3A",
+      "aliases": ["MM3A"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "moondrop",
+          "peq_bands": 8,
+          "match_rules": [
+            { "vids": ["0x35D8"], "pids": ["0x012E"], "report_ids": ["0x4B"] },
+            { "product_exact": ["mm3a"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "moondrop.gaming-maestro",
+      "brand": "Moondrop",
+      "name": "Moondrop Gaming Maestro",
+      "aliases": ["Gaming Maestro"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "moondrop",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x35D8"], "pids": ["0x012D"], "report_ids": ["0x4B"] },
+            { "product_exact": ["gaming maestro"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "moondrop.gm01-pro",
+      "brand": "Moondrop",
+      "name": "Moondrop GM01 Pro",
+      "aliases": ["GM01 Pro"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "moondrop",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x35D8"], "pids": ["0x0133"], "report_ids": ["0x4B"] },
+            { "product_exact": ["gm01 pro"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "moondrop.echo-bp",
+      "brand": "Moondrop",
+      "name": "Moondrop Echo-BP",
+      "aliases": ["Echo-BP"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "moondrop",
+          "peq_bands": 32,
+          "match_rules": [
+            { "vids": ["0x35D8"], "pids": ["0x0F05"], "report_ids": ["0x4B"] },
+            { "product_exact": ["echo bp"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "moondrop.edge-anc",
+      "brand": "Moondrop",
+      "name": "Moondrop Edge ANC",
+      "aliases": ["Moondrop Edge", "Edge ANC"],
+      "art_kind": "overear",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "spp",
+          "transport": "spp",
+          "driver_id": "moondrop_edge",
+          "peq_bands": 5,
+          "match_rules": [
+            {
+              "spp_uuids": ["00001101-0000-1000-8000-00805f9b34fb"],
+              "product_all": ["moondrop", "edge"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/spp_peq.rs#MoondropEdgeDriver::probe"],
+          "verification": "protocol_only"
+        }
+      ]
+    }
+  ]
+}

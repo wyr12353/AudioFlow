@@ -5,6 +5,7 @@ pub struct WinAudioEndpoint {
     pub id: String,
     pub name: String,
     pub container_id: Option<String>,
+    pub form_factor: Option<u32>,
     pub is_default: bool,
     pub volume: f32,
     pub muted: bool,
@@ -71,7 +72,7 @@ mod win_impl {
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
         COINIT_APARTMENTTHREADED, STGM_READ,
     };
-    use windows::Win32::System::Variant::{VT_BLOB, VT_CLSID, VT_LPWSTR};
+    use windows::Win32::System::Variant::{VT_BLOB, VT_CLSID, VT_LPWSTR, VT_UI4};
     use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
 
     pub const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
@@ -81,6 +82,10 @@ mod win_impl {
     const PKEY_DEVICE_CONTAINER_ID: PROPERTYKEY = PROPERTYKEY {
         fmtid: GUID::from_u128(0x8c7ed206_3f8a_4827_b3ab_ae9e1faefc6c),
         pid: 2,
+    };
+    const PKEY_AUDIO_ENDPOINT_FORM_FACTOR: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0x1da5d803_d492_4edd_8c23_e0c0ffee7f0e),
+        pid: 0,
     };
     pub const PKEY_AUDIO_ENGINE_DEVICE_FORMAT: PROPERTYKEY = PROPERTYKEY {
         fmtid: GUID::from_u128(0xf19f064d_082c_4e27_bc73_6882a1bb8e4c),
@@ -224,6 +229,16 @@ mod win_impl {
         None
     }
 
+    unsafe fn prop_u32(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<u32> {
+        let pv = store.GetValue(key).ok()?;
+        let raw = &pv.as_raw().Anonymous.Anonymous;
+        if raw.vt == VT_UI4.0 {
+            Some(raw.Anonymous.ulVal)
+        } else {
+            None
+        }
+    }
+
     unsafe fn prop_device_format(store: &IPropertyStore) -> Option<AudioFormat> {
         let pv = store.GetValue(&PKEY_AUDIO_ENGINE_DEVICE_FORMAT).ok()?;
         let raw = &pv.as_raw().Anonymous.Anonymous;
@@ -329,6 +344,9 @@ mod win_impl {
                     .as_ref()
                     .and_then(|s| prop_string(s, &PKEY_DEVICE_CONTAINER_ID))
                     .map(|s| s.to_ascii_lowercase());
+                let form_factor = store
+                    .as_ref()
+                    .and_then(|s| prop_u32(s, &PKEY_AUDIO_ENDPOINT_FORM_FACTOR));
                 let mut current_format = store.as_ref().and_then(|s| prop_device_format(s));
 
                 let (volume, muted) = dev
@@ -402,6 +420,7 @@ mod win_impl {
                     id,
                     name,
                     container_id,
+                    form_factor,
                     volume,
                     muted,
                     current_format,

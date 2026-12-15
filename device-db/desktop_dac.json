@@ -1,0 +1,341 @@
+{
+  "schema_version": 1,
+  "family": "desktop_dac",
+  "models": [
+    {
+      "id": "topping.dx1-ii",
+      "brand": "Topping",
+      "name": "Topping DX1 II",
+      "aliases": ["DX1 II"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "topping",
+          "peq_bands": 11,
+          "match_rules": [
+            { "vids": ["0x152A"], "product_any": ["dx1 ii"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/topping.rs#match_topping_spec",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "topping.dx5-ii",
+      "brand": "Topping",
+      "name": "Topping DX5 II",
+      "aliases": ["DX5 II"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "topping",
+          "peq_bands": 11,
+          "match_rules": [
+            { "vids": ["0x152A"], "product_any": ["dx5 ii"] }
+          ],
+          "sources": ["src-tauri/src/drivers/topping.rs#match_topping_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "topping.e50-ii",
+      "brand": "Topping",
+      "name": "Topping E50 II",
+      "aliases": ["E50 II"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "topping",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x152A"], "product_any": ["e50 ii"] }
+          ],
+          "sources": ["src-tauri/src/drivers/topping.rs#match_topping_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "topping.d50-iii",
+      "brand": "Topping",
+      "name": "Topping D50 III",
+      "aliases": ["D50 III"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "topping",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x152A"], "product_any": ["d50 iii"] }
+          ],
+          "sources": ["src-tauri/src/drivers/topping.rs#match_topping_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "topping.d90-iii",
+      "brand": "Topping",
+      "name": "Topping D90 III",
+      "aliases": ["D90 III", "D90 III Discrete"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "topping",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x152A"], "product_any": ["d90 iii"] }
+          ],
+          "sources": ["src-tauri/src/drivers/topping.rs#match_topping_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "topping.centaurus",
+      "brand": "Topping",
+      "name": "Topping Centaurus",
+      "aliases": ["Centaurus"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "topping",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x152A"], "product_any": ["centaurus"] }
+          ],
+          "sources": ["src-tauri/src/drivers/topping.rs#match_topping_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "topping.dx9-discrete",
+      "brand": "Topping",
+      "name": "Topping DX9 Discrete",
+      "aliases": ["DX9", "DX9 Discrete"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "topping",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x152A"], "product_any": ["dx9"] }
+          ],
+          "sources": ["src-tauri/src/drivers/topping.rs#match_topping_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fosi.ds3",
+      "brand": "Fosi Audio",
+      "name": "Fosi Audio DS3",
+      "aliases": ["DS3"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fosi",
+          "peq_bands": 8,
+          "match_rules": [
+            { "vids": ["0x152A"], "product_any": ["fosi", "ds3"] }
+          ],
+          "sources": ["src-tauri/src/drivers/fosi.rs#FosiDriver::probe"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "rme.adi-2-dac",
+      "brand": "RME",
+      "name": "RME ADI-2 DAC",
+      "aliases": ["ADI-2 DAC"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb_midi",
+          "transport": "usb_midi",
+          "driver_id": "rme",
+          "peq_bands": 7,
+          "match_rules": [
+            { "vids": ["0x2A39"], "pids": ["0x0071"] },
+            { "product_any": ["adi 2"], "product_none": ["pro", "2 4", "pro24"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/rme.rs#infer_device_id",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "rme.adi-2-pro",
+      "brand": "RME",
+      "name": "RME ADI-2 Pro",
+      "aliases": ["ADI-2 Pro"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb_midi",
+          "transport": "usb_midi",
+          "driver_id": "rme",
+          "peq_bands": 7,
+          "match_rules": [
+            { "vids": ["0x2A39"], "pids": ["0x0072"] },
+            { "product_all": ["adi 2", "pro"], "product_none": ["2 4", "pro se", "pro24"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/rme.rs#infer_device_id",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "rme.adi-2-4-pro-se",
+      "brand": "RME",
+      "name": "RME ADI-2/4 Pro SE",
+      "aliases": ["ADI-2/4 Pro SE", "ADI-2 Pro24"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb_midi",
+          "transport": "usb_midi",
+          "driver_id": "rme",
+          "peq_bands": 7,
+          "match_rules": [
+            { "vids": ["0x2A39"], "pids": ["0x0073"] },
+            { "product_all": ["adi 2", "2 4"] },
+            { "product_all": ["adi 2", "pro se"] },
+            { "product_all": ["adi 2", "pro24"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/rme.rs#infer_device_id",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "jdslabs.element-iv",
+      "brand": "JDS Labs",
+      "name": "JDS Labs Element IV",
+      "aliases": ["Element IV"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb_serial",
+          "transport": "usb_serial",
+          "driver_id": "jds_labs",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x152A"], "pids": ["0x88FA"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/usb_serial.rs#JdsLabsElementDriver::probe",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "minidsp.flex",
+      "brand": "miniDSP",
+      "name": "miniDSP Flex",
+      "aliases": ["Flex", "Flex Balanced", "Flex Digital", "Flex DL"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "minidsp",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2752"], "product_any": ["flex"] }
+          ],
+          "sources": ["src-tauri/src/drivers/minidsp.rs#MiniDspDriver::probe"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "minidsp.ddrc-24",
+      "brand": "miniDSP",
+      "name": "miniDSP DDRC-24",
+      "aliases": ["DDRC-24"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "minidsp",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2752"], "product_any": ["ddrc"] }
+          ],
+          "sources": ["src-tauri/src/drivers/minidsp.rs#MiniDspDriver::probe"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "minidsp.2x4-hd",
+      "brand": "miniDSP",
+      "name": "miniDSP 2x4 HD",
+      "aliases": ["2x4 HD"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "minidsp",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x2752"], "product_any": ["2x4"] }
+          ],
+          "sources": ["src-tauri/src/drivers/minidsp.rs#MiniDspDriver::probe"],
+          "verification": "protocol_only"
+        }
+      ]
+    }
+  ]
+}

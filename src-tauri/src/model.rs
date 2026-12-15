@@ -335,6 +335,19 @@ pub struct SoftEqInstallProgress {
     pub message: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceArtworkKind {
+    Dongle,
+    Desktop,
+    Overear,
+    Iem,
+    Wireless,
+    System,
+    #[default]
+    Unknown,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnifiedDevice {
@@ -357,6 +370,8 @@ pub struct UnifiedDevice {
     pub hardware: Option<HardwareState>,
     #[serde(default)]
     pub soft_eq_status: Option<SoftEqDeviceStatus>,
+    #[serde(default)]
+    pub art_kind: DeviceArtworkKind,
 }
 
 impl UnifiedDevice {

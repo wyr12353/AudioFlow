@@ -526,6 +526,18 @@ impl AppState {
                 _ => ep.id.clone(),
             };
 
+            let art_kind = if let Some(idx) = matched_idx {
+                let (h, drv, _) = &matched_hids[idx];
+                crate::device_db::resolve_artwork_kind(
+                    Some(h),
+                    Some(drv.id()),
+                    &ep.name,
+                    ep.form_factor,
+                )
+            } else {
+                crate::device_db::resolve_artwork_kind(None, None, &ep.name, ep.form_factor)
+            };
+
             let display_name = simplify_device_name(
                 &ep.name,
                 vid,
@@ -552,6 +564,7 @@ impl AppState {
                 capabilities,
                 hardware,
                 soft_eq_status,
+                art_kind,
             });
         }
 

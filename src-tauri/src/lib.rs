@@ -1,6 +1,7 @@
 mod audio_win;
 mod autoeq_online;
 mod commands;
+mod device_db;
 mod device_images;
 mod drivers;
 mod eq_fit;

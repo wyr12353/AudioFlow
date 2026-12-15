@@ -1,0 +1,759 @@
+{
+  "schema_version": 1,
+  "family": "shanling",
+  "models": [
+    {
+      "id": "shanling.eh50",
+      "brand": "Shanling",
+      "name": "Shanling EH50",
+      "aliases": ["EH50"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "shanling",
+          "peq_bands": 31,
+          "match_rules": [
+            { "vids": ["0x20B1"], "pids": ["0x301F"], "product_prefix": ["shanling eh50"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/shanling.rs#ShanlingDriver::probe",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "yba.p1",
+      "brand": "YBA",
+      "name": "YBA P1",
+      "aliases": ["YBA P1"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "shanling",
+          "peq_bands": 31,
+          "match_rules": [
+            { "vids": ["0x20B1"], "pids": ["0x301F"], "product_prefix": ["yba p1"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling.rs#ShanlingDriver::probe"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.p1",
+      "brand": "Shanling",
+      "name": "Shanling P1",
+      "aliases": ["P1"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "shanling",
+          "peq_bands": 31,
+          "match_rules": [
+            { "vids": ["0x2E3C"], "pids": ["0x5745", "0x5746"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/shanling.rs#ShanlingDriver::probe",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.ua6",
+      "brand": "Shanling",
+      "name": "Shanling UA6",
+      "aliases": ["UA6"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "shanling_legacy41",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x20B1"], "pids": ["0x303A"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling.rs#Legacy41Model::from_vid_pid"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.ua6-ii",
+      "brand": "Shanling",
+      "name": "Shanling UA6 II",
+      "aliases": ["UA6 II"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "shanling_legacy41",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x20B1"], "pids": ["0x3039"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling.rs#Legacy41Model::from_vid_pid"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.ua7",
+      "brand": "Shanling",
+      "name": "Shanling UA7",
+      "aliases": ["UA7"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "shanling_legacy41",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x20B1"], "pids": ["0x3021"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling.rs#Legacy41Model::from_vid_pid"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "onix.beta-xi2",
+      "brand": "ONIX",
+      "name": "ONIX Beta XI2",
+      "aliases": ["Beta XI2"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "shanling_legacy41",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x26B6"], "pids": ["0x60C1"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling.rs#Legacy41Model::from_vid_pid"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.ua1-ii",
+      "brand": "Shanling",
+      "name": "Shanling UA1 II",
+      "aliases": ["UA1 II"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "shanling_legacy41",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x20B1"], "pids": ["0x3033"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling.rs#Legacy41Model::from_vid_pid"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.eh3",
+      "brand": "Shanling",
+      "name": "Shanling EH3",
+      "aliases": ["EH3"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "shanling_bgen",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x20B1"], "pids": ["0x301F"], "product_prefix": ["shanling eh3"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling.rs#BGenModel::from_vid_pid_product"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.h0",
+      "brand": "Shanling",
+      "name": "Shanling H0",
+      "aliases": ["H0"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "shanling_bgen",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x20B1"], "pids": ["0x301F"], "product_prefix": ["shanling h0"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling.rs#BGenModel::from_vid_pid_product"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.h2",
+      "brand": "Shanling",
+      "name": "Shanling H2",
+      "aliases": ["H2"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "shanling_bgen",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x20B1"], "pids": ["0x301F"], "product_prefix": ["shanling h2"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling.rs#BGenModel::from_vid_pid_product"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.h5",
+      "brand": "Shanling",
+      "name": "Shanling H5",
+      "aliases": ["H5"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "shanling_bgen",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x20B1"], "pids": ["0x301F"], "product_prefix": ["shanling h5"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling.rs#BGenModel::from_vid_pid_product"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.h7",
+      "brand": "Shanling",
+      "name": "Shanling H7",
+      "aliases": ["H7"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "shanling_bgen",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x20B1"], "pids": ["0x301F"], "product_prefix": ["shanling h7"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling.rs#BGenModel::from_vid_pid_product"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "onix.xp10",
+      "brand": "ONIX",
+      "name": "ONIX XP10",
+      "aliases": ["XP10"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "shanling_bgen",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x20B1"], "pids": ["0x301F"], "product_prefix": ["onix xp10"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling.rs#BGenModel::from_vid_pid_product"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "onix.xp1",
+      "brand": "ONIX",
+      "name": "ONIX XP1",
+      "aliases": ["XP1"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "shanling_bgen",
+          "peq_bands": 0,
+          "match_rules": [
+            {
+              "vids": ["0x20B1"],
+              "pids": ["0x301F"],
+              "product_prefix": ["onix xp1"],
+              "product_none": ["onix xp10"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling.rs#BGenModel::from_vid_pid_product"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.ua1",
+      "brand": "Shanling",
+      "name": "Shanling UA1",
+      "aliases": ["UA1"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "libusb_ep0",
+          "transport": "libusb_ep0",
+          "driver_id": "shanling_agen",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x20B1"], "pids": ["0x302F"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.ua1-pro",
+      "brand": "Shanling",
+      "name": "Shanling UA1 Pro",
+      "aliases": ["UA1 Pro"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "libusb_ep0",
+          "transport": "libusb_ep0",
+          "driver_id": "shanling_agen",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x20B1"], "pids": ["0x302E"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.ua1s",
+      "brand": "Shanling",
+      "name": "Shanling UA1s",
+      "aliases": ["UA1s"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "libusb_ep0",
+          "transport": "libusb_ep0",
+          "driver_id": "shanling_agen",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x20B1"], "pids": ["0x301F"], "product_prefix": ["shanling ua1s"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.ua1-plus",
+      "brand": "Shanling",
+      "name": "Shanling UA1 Plus",
+      "aliases": ["UA1 Plus"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "libusb_ep0",
+          "transport": "libusb_ep0",
+          "driver_id": "shanling_agen",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x20B1"], "pids": ["0x3027"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.ua2",
+      "brand": "Shanling",
+      "name": "Shanling UA2",
+      "aliases": ["UA2"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "libusb_ep0",
+          "transport": "libusb_ep0",
+          "driver_id": "shanling_agen",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x20B1"], "pids": ["0x303F"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.ua2-plus",
+      "brand": "Shanling",
+      "name": "Shanling UA2 Plus",
+      "aliases": ["UA2 Plus"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "libusb_ep0",
+          "transport": "libusb_ep0",
+          "driver_id": "shanling_agen",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x20B1"], "pids": ["0x3028"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.ua3",
+      "brand": "Shanling",
+      "name": "Shanling UA3",
+      "aliases": ["UA3"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "libusb_ep0",
+          "transport": "libusb_ep0",
+          "driver_id": "shanling_agen",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x20B1"], "pids": ["0x302B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.ua4",
+      "brand": "Shanling",
+      "name": "Shanling UA4",
+      "aliases": ["UA4"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "libusb_ep0",
+          "transport": "libusb_ep0",
+          "driver_id": "shanling_agen",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x20B1"], "pids": ["0x3026", "0x26B6"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "onix.alpha-xi1",
+      "brand": "ONIX",
+      "name": "ONIX Alpha XI1",
+      "aliases": ["Alpha XI1"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "libusb_ep0",
+          "transport": "libusb_ep0",
+          "driver_id": "shanling_agen",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x26B6"], "pids": ["0x60C0"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.ua5",
+      "brand": "Shanling",
+      "name": "Shanling UA5",
+      "aliases": ["UA5"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "libusb_ep0",
+          "transport": "libusb_ep0",
+          "driver_id": "shanling_agen",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x20B1"], "pids": ["0x302D"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "earfun.ua100",
+      "brand": "EarFun",
+      "name": "EarFun UA100",
+      "aliases": ["UA100"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "libusb_ep0",
+          "transport": "libusb_ep0",
+          "driver_id": "shanling_agen",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x2FC6"], "pids": ["0xF0C0"] }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.up2",
+      "brand": "Shanling",
+      "name": "Shanling UP2",
+      "aliases": ["UP2"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "spp",
+          "transport": "spp",
+          "driver_id": "shanling_gaia",
+          "peq_bands": 5,
+          "match_rules": [
+            {
+              "spp_uuids": [
+                "00001107-d102-11e1-9b23-00025b00a5a5",
+                "00001101-0000-1000-8000-00805f9b34fb"
+              ],
+              "product_all": ["shanling", "up2"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling_gaia.rs#GaiaModel::from_bt_name"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.up4",
+      "brand": "Shanling",
+      "name": "Shanling UP4",
+      "aliases": ["UP4", "UP4(22)"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "spp",
+          "transport": "spp",
+          "driver_id": "shanling_gaia",
+          "peq_bands": 5,
+          "match_rules": [
+            {
+              "spp_uuids": [
+                "00001107-d102-11e1-9b23-00025b00a5a5",
+                "00001101-0000-1000-8000-00805f9b34fb"
+              ],
+              "product_all": ["shanling", "up4"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling_gaia.rs#GaiaModel::from_bt_name"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.up5",
+      "brand": "Shanling",
+      "name": "Shanling UP5",
+      "aliases": ["UP5"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "spp",
+          "transport": "spp",
+          "driver_id": "shanling_gaia",
+          "peq_bands": 10,
+          "match_rules": [
+            {
+              "spp_uuids": [
+                "00001107-d102-11e1-9b23-00025b00a5a5",
+                "00001101-0000-1000-8000-00805f9b34fb"
+              ],
+              "product_all": ["shanling", "up5"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling_gaia.rs#GaiaModel::from_bt_name"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.up6",
+      "brand": "Shanling",
+      "name": "Shanling UP6",
+      "aliases": ["UP6"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "spp",
+          "transport": "spp",
+          "driver_id": "shanling_gaia",
+          "peq_bands": 10,
+          "match_rules": [
+            {
+              "spp_uuids": [
+                "00001107-d102-11e1-9b23-00025b00a5a5",
+                "00001101-0000-1000-8000-00805f9b34fb"
+              ],
+              "product_all": ["shanling", "up6"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling_gaia.rs#GaiaModel::from_bt_name"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.mw200",
+      "brand": "Shanling",
+      "name": "Shanling MW200",
+      "aliases": ["MW200"],
+      "art_kind": "wireless",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "spp",
+          "transport": "spp",
+          "driver_id": "shanling_gaia",
+          "peq_bands": 10,
+          "match_rules": [
+            {
+              "spp_uuids": [
+                "00001107-d102-11e1-9b23-00025b00a5a5",
+                "00001101-0000-1000-8000-00805f9b34fb"
+              ],
+              "product_all": ["shanling", "mw200"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling_gaia.rs#GaiaModel::from_bt_name"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "shanling.ba1",
+      "brand": "Shanling",
+      "name": "Shanling BA1",
+      "aliases": ["BA1"],
+      "art_kind": "desktop",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "spp",
+          "transport": "spp",
+          "driver_id": "shanling_gaia",
+          "peq_bands": 10,
+          "match_rules": [
+            {
+              "spp_uuids": [
+                "00001107-d102-11e1-9b23-00025b00a5a5",
+                "00001101-0000-1000-8000-00805f9b34fb"
+              ],
+              "product_all": ["shanling", "ba1"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling_gaia.rs#GaiaModel::from_bt_name"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "onix.bt10",
+      "brand": "ONIX",
+      "name": "ONIX BT10",
+      "aliases": ["BT10"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "spp",
+          "transport": "spp",
+          "driver_id": "shanling_gaia",
+          "peq_bands": 10,
+          "match_rules": [
+            {
+              "spp_uuids": [
+                "00001107-d102-11e1-9b23-00025b00a5a5",
+                "00001101-0000-1000-8000-00805f9b34fb"
+              ],
+              "product_all": ["onix", "bt10"]
+            },
+            {
+              "spp_uuids": [
+                "00001107-d102-11e1-9b23-00025b00a5a5",
+                "00001101-0000-1000-8000-00805f9b34fb"
+              ],
+              "product_all": ["shanling", "bt10"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/shanling_gaia.rs#GaiaModel::from_bt_name"],
+          "verification": "protocol_only"
+        }
+      ]
+    }
+  ]
+}

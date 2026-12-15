@@ -1,0 +1,520 @@
+{
+  "schema_version": 1,
+  "family": "ktmicro_and_tanchjim",
+  "models": [
+    {
+      "id": "moondrop.old-fashioned",
+      "brand": "Moondrop",
+      "name": "Moondrop Old Fashioned",
+      "aliases": ["Old Fashioned"],
+      "art_kind": "overear",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "ktmicro",
+          "peq_bands": 5,
+          "match_rules": [
+            { "vids": ["0x35D8"], "pids": ["0x0122"], "report_ids": ["0x4B"] },
+            { "product_any": ["old fashioned"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/ktmicro.rs#match_kt_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "moondrop.chu-ii-dsp",
+      "brand": "Moondrop",
+      "name": "Moondrop Chu II DSP",
+      "aliases": ["Chu2 DSP", "CDSP"],
+      "art_kind": "iem",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "ktmicro",
+          "peq_bands": 5,
+          "match_rules": [
+            { "vids": ["0x31B2"], "product_any": ["chu2", "chu ii", "cdsp"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/ktmicro.rs#match_kt_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "tanchjim.one-dsp",
+      "brand": "Tanchjim",
+      "name": "Tanchjim ONE DSP",
+      "aliases": ["ONE DSP"],
+      "art_kind": "iem",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "ktmicro",
+          "peq_bands": 5,
+          "match_rules": [
+            { "vids": ["0x31B2"], "product_any": ["one dsp"], "report_ids": ["0x4B"] },
+            { "vids": ["0x31B2"], "product_all": ["tanchjim", "one"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/ktmicro.rs#match_kt_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "tanchjim.zero-dsp",
+      "brand": "Tanchjim",
+      "name": "Tanchjim ZERO DSP",
+      "aliases": ["ZERO DSP"],
+      "art_kind": "iem",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "ktmicro",
+          "peq_bands": 5,
+          "match_rules": [
+            {
+              "vids": ["0x31B2"],
+              "product_any": ["zero"],
+              "product_none": ["ultima"],
+              "report_ids": ["0x4B"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/ktmicro.rs#match_kt_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "tanchjim.zero-ultima",
+      "brand": "Tanchjim",
+      "name": "Tanchjim ZERO ULTIMA",
+      "aliases": ["ZERO ULTIMA"],
+      "art_kind": "iem",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "ktmicro",
+          "peq_bands": 5,
+          "match_rules": [
+            { "vids": ["0x31B2"], "pids": ["0x0113"], "report_ids": ["0x4B"] },
+            { "vids": ["0x31B2"], "product_any": ["zero ultima"], "report_ids": ["0x4B"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/ktmicro.rs#match_kt_spec",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "tanchjim.tanya-dsp",
+      "brand": "Tanchjim",
+      "name": "Tanchjim TANYA DSP",
+      "aliases": ["TANYA DSP"],
+      "art_kind": "iem",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "ktmicro",
+          "peq_bands": 5,
+          "match_rules": [
+            { "vids": ["0x31B2"], "product_any": ["tanya"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/ktmicro.rs#match_kt_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "tanchjim.bunny-dsp",
+      "brand": "Tanchjim",
+      "name": "Tanchjim BUNNY DSP",
+      "aliases": ["BUNNY DSP"],
+      "art_kind": "iem",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "ktmicro",
+          "peq_bands": 5,
+          "match_rules": [
+            { "vids": ["0x31B2"], "pids": ["0x1112"], "report_ids": ["0x4B"] },
+            { "vids": ["0x31B2"], "product_any": ["bunny"], "report_ids": ["0x4B"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/ktmicro.rs#match_kt_spec",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "tanchjim.fission-dsp",
+      "brand": "Tanchjim",
+      "name": "Tanchjim FISSION DSP",
+      "aliases": ["FISSION DSP", "FISSION Rational HiFi"],
+      "art_kind": "iem",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "ktmicro",
+          "peq_bands": 5,
+          "match_rules": [
+            { "vids": ["0x31B2"], "pids": ["0x1119", "0x0101"], "report_ids": ["0x4B"] },
+            { "vids": ["0x31B2"], "product_any": ["fission"], "report_ids": ["0x4B"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/ktmicro.rs#match_kt_spec",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "tanchjim.fola",
+      "brand": "Tanchjim",
+      "name": "Tanchjim FOLA",
+      "aliases": ["FOLA"],
+      "art_kind": "iem",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "ktmicro",
+          "peq_bands": 5,
+          "match_rules": [
+            { "vids": ["0x31B2"], "pids": ["0x1121"], "report_ids": ["0x4B"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/ktmicro.rs#match_kt_spec",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "tanchjim.origin-at",
+      "brand": "Tanchjim",
+      "name": "Tanchjim ORIGIN AT",
+      "aliases": ["ORIGIN AT"],
+      "art_kind": "iem",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "ktmicro",
+          "peq_bands": 5,
+          "match_rules": [
+            { "vids": ["0x31B2"], "pids": ["0x1124"], "report_ids": ["0x4B"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/ktmicro.rs#match_kt_spec",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "kiwiears.allegro",
+      "brand": "Kiwi Ears",
+      "name": "Kiwi Ears Allegro",
+      "aliases": ["Allegro Mini", "Allegro PRO"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "ktmicro",
+          "peq_bands": 5,
+          "match_rules": [
+            { "vids": ["0x31B2"], "product_any": ["allegro"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/ktmicro.rs#match_kt_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "kiwiears.chorus",
+      "brand": "Kiwi Ears",
+      "name": "Kiwi Ears Chorus",
+      "aliases": ["Chorus"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "ktmicro",
+          "peq_bands": 5,
+          "match_rules": [
+            { "vids": ["0x31B2"], "pids": ["0x1132", "0x3006"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/ktmicro.rs#match_kt_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "kiwiears.s-link",
+      "brand": "Kiwi Ears",
+      "name": "Kiwi Ears S-Link",
+      "aliases": ["S-Link"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "ktmicro",
+          "peq_bands": 5,
+          "match_rules": [
+            { "vids": ["0x31B2"], "pids": ["0x3016"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/ktmicro.rs#match_kt_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "jcally.jm12",
+      "brand": "JCally",
+      "name": "JCally JM12",
+      "aliases": ["KT02H20 HIFI Audio", "JM12"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "ktmicro",
+          "peq_bands": 5,
+          "match_rules": [
+            { "vids": ["0x31B2"], "product_any": ["kt02h20", "jm12"], "report_ids": ["0x4B"] }
+          ],
+          "sources": ["src-tauri/src/drivers/ktmicro.rs#match_kt_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "tanchjim.space",
+      "brand": "Tanchjim",
+      "name": "Tanchjim SPACE",
+      "aliases": ["TANCHJIM-SPACE"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "libusb_ep0",
+          "transport": "libusb_ep0",
+          "driver_id": "tanchjim_luna",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x2FC6"], "pids": ["0xF070"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/tanchjim_luna.rs#match_luna_model",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "tanchjim.luna",
+      "brand": "Tanchjim",
+      "name": "Tanchjim LUNA",
+      "aliases": ["TANCHJIM-LUNA"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "libusb_ep0",
+          "transport": "libusb_ep0",
+          "driver_id": "tanchjim_luna",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x2FC6"], "pids": ["0xF072"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/tanchjim_luna.rs#match_luna_model",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "tanchjim.luna-at",
+      "brand": "Tanchjim",
+      "name": "Tanchjim LUNA AT",
+      "aliases": ["TANCHJIM-LUNA AT"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "libusb_ep0",
+          "transport": "libusb_ep0",
+          "driver_id": "tanchjim_luna",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x2FC6"], "pids": ["0xF0F0"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/tanchjim_luna.rs#match_luna_model",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "tanchjim.rita",
+      "brand": "Tanchjim",
+      "name": "Tanchjim RITA",
+      "aliases": ["RITA", "RITA AT"],
+      "art_kind": "wireless",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "spp",
+          "transport": "spp",
+          "driver_id": "tanchjim_rita",
+          "peq_bands": 12,
+          "match_rules": [
+            {
+              "spp_uuids": ["00001101-0000-1000-8000-00805f9b34fb"],
+              "product_any": ["rita"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/spp_peq.rs#TanchjimRitaDriver::probe"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "tanchjim.sova",
+      "brand": "Tanchjim",
+      "name": "Tanchjim SOVA",
+      "aliases": ["SOVA"],
+      "art_kind": "wireless",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "spp",
+          "transport": "spp",
+          "driver_id": "tanchjim_rita",
+          "peq_bands": 9,
+          "match_rules": [
+            {
+              "spp_uuids": ["00001101-0000-1000-8000-00805f9b34fb"],
+              "product_any": ["sova"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/spp_peq.rs#TanchjimRitaDriver::probe"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "tanchjim.revo",
+      "brand": "Tanchjim",
+      "name": "Tanchjim REVO",
+      "aliases": ["REVO"],
+      "art_kind": "wireless",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "spp",
+          "transport": "spp",
+          "driver_id": "tanchjim_rita",
+          "peq_bands": 8,
+          "match_rules": [
+            {
+              "spp_uuids": ["00001101-0000-1000-8000-00805f9b34fb"],
+              "product_any": ["revo"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/spp_peq.rs#TanchjimRitaDriver::probe"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "tanchjim.mino",
+      "brand": "Tanchjim",
+      "name": "Tanchjim MINO",
+      "aliases": ["MINO", "MINO i", "MINO AT"],
+      "art_kind": "wireless",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "spp",
+          "transport": "spp",
+          "driver_id": "tanchjim_mino",
+          "peq_bands": 10,
+          "match_rules": [
+            {
+              "spp_uuids": ["00001101-0000-1000-8000-00805f9b34fb"],
+              "product_any": ["mino"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/spp_peq.rs#TanchjimMinoDriver::probe"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "tanchjim.echo",
+      "brand": "Tanchjim",
+      "name": "Tanchjim ECHO",
+      "aliases": ["TANCHJIM ECHO"],
+      "art_kind": "wireless",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "spp",
+          "transport": "spp",
+          "driver_id": "tanchjim_echo",
+          "peq_bands": 5,
+          "match_rules": [
+            {
+              "spp_uuids": [
+                "00001101-0000-1000-8000-00805f9b34fb",
+                "00001107-d102-11e1-9b23-00025b00a5a5"
+              ],
+              "product_all": ["tanchjim", "echo"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/spp_peq.rs#TanchjimEchoDriver::probe"],
+          "verification": "protocol_only"
+        }
+      ]
+    }
+  ]
+}

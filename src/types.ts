@@ -133,6 +133,15 @@ export interface HardwareState {
   extraValues?: Record<string, number>;
 }
 
+export type DeviceArtworkKind =
+  | 'dongle'
+  | 'desktop'
+  | 'overear'
+  | 'iem'
+  | 'wireless'
+  | 'system'
+  | 'unknown';
+
 export interface UnifiedDevice {
   deviceKey: string;
   endpointId: string;
@@ -151,6 +160,7 @@ export interface UnifiedDevice {
   capabilities: DriverCapabilities | null;
   hardware: HardwareState | null;
   softEqStatus: SoftEqDeviceStatus | null;
+  artKind: DeviceArtworkKind;
 }
 
 export interface HardwareSnapshot {

@@ -1,0 +1,198 @@
+{
+  "schema_version": 1,
+  "family": "ibasso",
+  "models": [
+    {
+      "id": "ibasso.macchiato",
+      "brand": "iBasso",
+      "name": "iBasso Macchiato",
+      "aliases": ["Macchiato"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "walkplay",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x0661"], "pids": ["0x0881", "0x0882"], "report_ids": ["0x4B"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/walkplay.rs#classify_scheme",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "ibasso.dc04-ultra",
+      "brand": "iBasso",
+      "name": "iBasso DC04 Ultra",
+      "aliases": ["DC04 Ultra", "DC04U"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "walkplay",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x0661"], "pids": ["0x0883", "0x0884"], "report_ids": ["0x4B"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/walkplay.rs#classify_scheme",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "ibasso.nunchaku",
+      "brand": "iBasso",
+      "name": "iBasso Nunchaku",
+      "aliases": ["Nunchaku"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "ibasso",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x2FC6"], "pids": ["0xF0B9"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/ibasso.rs#match_ibasso_non_peq",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "ibasso.dc-tonfa-r2r",
+      "brand": "iBasso",
+      "name": "iBasso DC-Tonfa R2R",
+      "aliases": ["DC-Tonfa R2R", "Tonfa R2R"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "ibasso",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x2FC6"], "pids": ["0x6011"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/ibasso.rs#match_ibasso_non_peq",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "ibasso.dc07-pro",
+      "brand": "iBasso",
+      "name": "iBasso DC07 Pro",
+      "aliases": ["DC07 Pro"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "ibasso",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x2FC6"], "pids": ["0xF0B7"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/ibasso.rs#match_ibasso_non_peq",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "ibasso.dc-elite",
+      "brand": "iBasso",
+      "name": "iBasso DC-Elite",
+      "aliases": ["DC-Elite"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "ibasso",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x2FC6"], "pids": ["0xF0B5"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/ibasso.rs#match_ibasso_non_peq",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "ibasso.macaron",
+      "brand": "iBasso",
+      "name": "iBasso Macaron",
+      "aliases": ["Macaron"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "ibasso",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x262A"], "pids": ["0x1A0B"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/ibasso.rs#match_ibasso_non_peq",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "ibasso.dc04-pro",
+      "brand": "iBasso",
+      "name": "iBasso DC04 Pro",
+      "aliases": ["DC04 Pro"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "ibasso",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x262A"], "pids": ["0x187F"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/ibasso.rs#match_ibasso_non_peq",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,329 @@
+{
+  "schema_version": 1,
+  "family": "portable_and_bt",
+  "models": [
+    {
+      "id": "hiby.fc3",
+      "brand": "HiBy",
+      "name": "HiBy FC3",
+      "aliases": ["FC3"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "hiby",
+          "peq_bands": 10,
+          "match_rules": [
+            {
+              "vids": ["0x32BB"],
+              "pids": ["0x0004"],
+              "usage_page": "0xFF32",
+              "usage_any": ["0x0000", "0x0003"]
+            }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/hiby.rs#HibyDriver::probe",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "hiby.fc4",
+      "brand": "HiBy",
+      "name": "HiBy FC4",
+      "aliases": ["FC4"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "hiby",
+          "peq_bands": 10,
+          "match_rules": [
+            {
+              "vids": ["0x32BB"],
+              "pids": ["0x0005"],
+              "usage_page": "0xFF32",
+              "usage_any": ["0x0000", "0x0003"]
+            }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/hiby.rs#HibyDriver::probe",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "hiby.fc5",
+      "brand": "HiBy",
+      "name": "HiBy FC5",
+      "aliases": ["FC5"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "hiby",
+          "peq_bands": 10,
+          "match_rules": [
+            {
+              "vids": ["0x32BB"],
+              "pids": ["0x0008"],
+              "usage_page": "0xFF32",
+              "usage_any": ["0x0000", "0x0003"]
+            }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/hiby.rs#HibyDriver::probe",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "hiby.fc6",
+      "brand": "HiBy",
+      "name": "HiBy FC6",
+      "aliases": ["FC6"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "hiby",
+          "peq_bands": 10,
+          "match_rules": [
+            {
+              "vids": ["0x32BB"],
+              "pids": ["0x000A"],
+              "usage_page": "0xFF32",
+              "usage_any": ["0x0000", "0x0003"]
+            }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/hiby.rs#HibyDriver::probe",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "qudelix.5k",
+      "brand": "Qudelix",
+      "name": "Qudelix 5K",
+      "aliases": ["Qudelix-5K", "Qudelix 5K+"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "qudelix",
+          "peq_bands": 10,
+          "match_rules": [
+            {
+              "usage_page": "0xFF00",
+              "manufacturer_or_product_any": ["qudelix"],
+              "product_none": ["t71"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/qudelix.rs#QudelixDriver::probe"],
+          "verification": "protocol_only"
+        },
+        {
+          "id": "ble",
+          "transport": "ble",
+          "driver_id": "qudelix_ble",
+          "peq_bands": 10,
+          "match_rules": [
+            { "product_any": ["qudelix"], "product_none": ["t71"] }
+          ],
+          "sources": ["src-tauri/src/drivers/ble_peq.rs#QudelixBleDriver::probe"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "qudelix.t71",
+      "brand": "Qudelix",
+      "name": "Qudelix T71",
+      "aliases": ["T71"],
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "qudelix",
+          "peq_bands": 20,
+          "match_rules": [
+            {
+              "usage_page": "0xFF00",
+              "manufacturer_or_product_any": ["qudelix"],
+              "product_any": ["t71"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/qudelix.rs#QudelixDriver::probe"],
+          "verification": "protocol_only"
+        },
+        {
+          "id": "ble",
+          "transport": "ble",
+          "driver_id": "qudelix_ble",
+          "peq_bands": 20,
+          "match_rules": [
+            { "product_all": ["qudelix", "t71"] }
+          ],
+          "sources": ["src-tauri/src/drivers/ble_peq.rs#QudelixBleDriver::probe"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "audeze.maxwell",
+      "brand": "Audeze",
+      "name": "Audeze Maxwell",
+      "aliases": ["Maxwell"],
+      "art_kind": "overear",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "airoha_hid",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x3329"], "pids": ["0x4B18", "0x4B19"] },
+            { "vids": ["0x3329"] },
+            { "product_any": ["maxwell"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/airoha.rs#AirohaHidDriver::probe",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        },
+        {
+          "id": "ble",
+          "transport": "ble",
+          "driver_id": "airoha_ble",
+          "peq_bands": 10,
+          "match_rules": [
+            { "product_any": ["maxwell", "audeze"] }
+          ],
+          "sources": ["src-tauri/src/drivers/ble_peq.rs#AirohaBleDriver::probe"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "akg.n9-hybrid",
+      "brand": "AKG",
+      "name": "AKG N9 Hybrid",
+      "aliases": ["N9 Hybrid"],
+      "art_kind": "overear",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "airoha_hid",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x0ECB"], "pids": ["0x20D9"] }
+          ],
+          "sources": [
+            "src-tauri/src/drivers/airoha.rs#AirohaHidDriver::probe",
+            "src-tauri/src/state.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "nothing.headphone-1",
+      "brand": "Nothing",
+      "name": "Nothing Headphone (1)",
+      "aliases": ["Nothing Headphone"],
+      "art_kind": "overear",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "spp",
+          "transport": "spp",
+          "driver_id": "nothing_spp",
+          "peq_bands": 8,
+          "match_rules": [
+            { "spp_uuids": ["aeac4a03-dff5-498f-843a-34487cf133eb"] },
+            { "product_all": ["nothing", "headphone"] }
+          ],
+          "sources": ["src-tauri/src/drivers/spp_peq.rs#NothingHeadphoneDriver::probe"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "earfun.tune-pro",
+      "brand": "EarFun",
+      "name": "EarFun Tune Pro",
+      "aliases": ["Tune Pro"],
+      "art_kind": "overear",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "spp",
+          "transport": "spp",
+          "driver_id": "earfun_spp",
+          "peq_bands": 10,
+          "match_rules": [
+            {
+              "spp_uuids": ["00001101-0000-1000-8000-00805f9b34fb"],
+              "product_all": ["earfun", "tune"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/spp_peq.rs#EarFunTuneProDriver::probe"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "edifier.w830nb",
+      "brand": "Edifier",
+      "name": "Edifier W830NB",
+      "aliases": ["W830NB"],
+      "art_kind": "overear",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "spp",
+          "transport": "spp",
+          "driver_id": "edifier_spp",
+          "peq_bands": 4,
+          "match_rules": [
+            {
+              "spp_uuids": ["00001101-0000-1000-8000-00805f9b34fb"],
+              "product_all": ["edifier", "w830nb"]
+            },
+            {
+              "spp_uuids": ["00001101-0000-1000-8000-00805f9b34fb"],
+              "product_all": ["edifier", "830nb"]
+            }
+          ],
+          "sources": ["src-tauri/src/drivers/spp_peq.rs#EdifierSppDriver::probe"],
+          "verification": "protocol_only"
+        }
+      ]
+    }
+  ]
+}

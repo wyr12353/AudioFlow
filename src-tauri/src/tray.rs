@@ -519,6 +519,7 @@ mod tests {
             capabilities: None,
             hardware: None,
             soft_eq_status: None,
+            art_kind: crate::model::DeviceArtworkKind::Unknown,
         }
     }
 
