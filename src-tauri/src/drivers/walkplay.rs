@@ -17,8 +17,8 @@ use crate::storage;
 /// (covers EPZ, Tanchjim Space Pro/Stargate II/OLA II, CrinEar Protocol Max, NiceHCK Octave,
 /// Truthear KEYX, ddHiFi Memory, Moondrop DAWN PRO 2, JCally JM98MAX, Hi-Max, TTGK OEMs, etc.)
 const WALKPLAY_VIDS: &[u16] = &[
-    0x0104, 0x011B, 0x011D, 0x0661, 0x0663, 0x0666, 0x0762, 0x0909, 0x0D8C, 0x2FC6, 0x3302,
-    0x34BE, 0x35D8, 0x36A7, 0x373B, 0x60C1, 0x60E1, 0xB445, 0xB44D,
+    0x0104, 0x011B, 0x011D, 0x0661, 0x0663, 0x0666, 0x0762, 0x0909, 0x0D8C, 0x2FC6, 0x3302, 0x34BE,
+    0x35D8, 0x36A7, 0x373B, 0x60C1, 0x60E1, 0xB445, 0xB44D,
 ];
 const REPORT_ID: u8 = 0x4B;
 const READ: u8 = 0x80;
@@ -47,72 +47,86 @@ const CMD_SPACE_VOLUME: u8 = 0x85;
 /// Prevents silent HID packet drops on CS43198 / SchemeNo16 hardware.
 const DAC_SETTLE_MS: u64 = 700;
 
+/// devicePEQ v0.22 SchemeNo11 compensation.
+///
+/// The pinned release has an internal conflict: `compensation.js` and its dedicated
+/// SchemeNo11 regression test derive `cos(pi*f/49152)` from the measured roll-off
+/// (0.87 at 8 kHz, 0.72 at 12 kHz, 0.52 at 16 kHz), while `usbDeviceConfig.js`
+/// contains `designFs: 96000`. The measured values and tests are used here until
+/// real SchemeNo11 hardware validation settles the conflict.
+const SCHEME11_FREQ_FACTOR: f64 = 0.9775;
+const SCHEME11_Q_DESIGN_FS: f64 = 49_152.0;
+const SCHEME11_WIRE_Q_MAX: f64 = 10.0;
+const DEFAULT_Q_MAX: f64 = 16.0;
+const TANCHJIM_TTGK_Q_MAX: f64 = 5.0;
+const TTGK_ADC_GAIN_MIN: i32 = -15;
+const TTGK_ADC_GAIN_MAX: i32 = 15;
+
 const SCHEME10_PIDS: &[u16] = &[0x0104, 0x0881, 0x0888];
 const SCHEME11_PIDS: &[u16] = &[
-    0x0004, 0x00C0, 0x0880, 0x1230, 0x1231, 0x1233, 0x1237, 0x123F, 0x1240, 0x1241, 0x1243,
-    0x1244, 0x1245, 0x1248, 0x1249, 0x124A, 0x124B, 0x124C, 0x124D, 0x124E, 0x1251, 0x1261,
-    0x1262, 0x1264, 0x1266, 0x1269, 0x126A, 0x126B, 0x126C, 0x126D, 0x126E, 0x126F, 0x1272,
-    0x1278, 0x127A, 0x127D, 0x127E, 0x1281, 0x1282, 0x1283, 0x1284, 0x1285, 0x1286, 0x1287,
-    0x1288, 0x1289, 0x128A, 0x128B, 0x128C, 0x128D, 0x128E, 0x128F, 0x1292, 0x1293, 0x1294,
-    0x1295, 0x1296, 0x1297, 0x1298, 0x1299, 0x129A, 0x129B, 0x129C, 0x129D, 0x129F, 0x12B3,
-    0x12C0, 0x12C1, 0x12C3, 0x12C4, 0x12C5, 0x12C6, 0x12C8, 0x12C9, 0x12CA, 0x12CB, 0x12CC,
-    0x12CD, 0x12CE, 0x12DB, 0x12E9, 0x132B, 0x13A3, 0x13A4, 0x13A5, 0x13AB, 0x13C0, 0x13C1,
-    0x13D3, 0x13D4, 0x13D7, 0x13D9, 0x13DC, 0x3302, 0x43C1, 0x43C3, 0x43D1, 0x43D5, 0x43DC,
-    0x43E7, 0x51C0, 0x60D2, 0x9121, 0x9123, 0x9124, 0x9125, 0x93C0, 0x93C1, 0x93D1, 0x98C0,
-    0x98C1, 0x98C2, 0x98D1, 0x98D2, 0x98D5, 0xA862, 0xC204, 0xC207, 0xC208, 0xC209, 0xC20A,
-    0xC20C, 0xC20E, 0xC20F, 0xC211, 0xC212, 0xC213, 0xC214, 0xC215, 0xC217, 0xC222, 0xC226,
+    0x0004, 0x00C0, 0x0880, 0x1230, 0x1231, 0x1233, 0x1237, 0x123F, 0x1240, 0x1241, 0x1243, 0x1244,
+    0x1245, 0x1248, 0x1249, 0x124A, 0x124B, 0x124C, 0x124D, 0x124E, 0x1251, 0x1261, 0x1262, 0x1264,
+    0x1266, 0x1269, 0x126A, 0x126B, 0x126C, 0x126D, 0x126E, 0x126F, 0x1272, 0x1278, 0x127A, 0x127D,
+    0x127E, 0x1281, 0x1282, 0x1283, 0x1284, 0x1285, 0x1286, 0x1287, 0x1288, 0x1289, 0x128A, 0x128B,
+    0x128C, 0x128D, 0x128E, 0x128F, 0x1292, 0x1293, 0x1294, 0x1295, 0x1296, 0x1297, 0x1298, 0x1299,
+    0x129A, 0x129B, 0x129C, 0x129D, 0x129F, 0x12B3, 0x12C0, 0x12C1, 0x12C3, 0x12C4, 0x12C5, 0x12C6,
+    0x12C8, 0x12C9, 0x12CA, 0x12CB, 0x12CC, 0x12CD, 0x12CE, 0x12DB, 0x12E9, 0x132B, 0x13A3, 0x13A4,
+    0x13A5, 0x13AB, 0x13C0, 0x13C1, 0x13D3, 0x13D4, 0x13D7, 0x13D9, 0x13DC, 0x3302, 0x43C1, 0x43C3,
+    0x43D1, 0x43D5, 0x43DC, 0x43E7, 0x51C0, 0x60D2, 0x9121, 0x9123, 0x9124, 0x9125, 0x93C0, 0x93C1,
+    0x93D1, 0x98C0, 0x98C1, 0x98C2, 0x98D1, 0x98D2, 0x98D5, 0xA862, 0xC204, 0xC207, 0xC208, 0xC209,
+    0xC20A, 0xC20C, 0xC20E, 0xC20F, 0xC211, 0xC212, 0xC213, 0xC214, 0xC215, 0xC217, 0xC222, 0xC226,
     0xC22A, 0xC235, 0xC23C, 0xF806, 0xF807, 0xFF01,
 ];
 const SCHEME13_PIDS: &[u16] = &[
-    0x011B, 0x0123, 0x120C, 0x1320, 0x1321, 0x1326, 0x1327, 0x1328, 0x1329, 0x132A, 0x1330,
-    0x1332, 0x1333, 0x1334, 0x13A9, 0x13AC, 0x13AE, 0x13AF, 0x13B0, 0x13B1, 0x13B2, 0x13B4,
-    0x13B6, 0x13B9, 0x13BA, 0x13BB, 0x13BE, 0x13BF, 0x13DF, 0x23C0, 0x23C1, 0x60C0, 0x60C1,
-    0x60C3, 0x60C6, 0x60C7, 0x60C9, 0x60CA, 0x60CB, 0x60D1, 0x60E1, 0xB301, 0xB302,
+    0x011B, 0x0123, 0x120C, 0x1320, 0x1321, 0x1326, 0x1327, 0x1328, 0x1329, 0x132A, 0x1330, 0x1332,
+    0x1333, 0x1334, 0x13A9, 0x13AC, 0x13AE, 0x13AF, 0x13B0, 0x13B1, 0x13B2, 0x13B4, 0x13B6, 0x13B9,
+    0x13BA, 0x13BB, 0x13BE, 0x13BF, 0x13DF, 0x23C0, 0x23C1, 0x60C0, 0x60C1, 0x60C3, 0x60C6, 0x60C7,
+    0x60C9, 0x60CA, 0x60CB, 0x60D1, 0x60E1, 0xB301, 0xB302,
 ];
 const SCHEME15_PIDS: &[u16] = &[
-    0x012A, 0x35D8, 0x39C1, 0x4353, 0x4357, 0x4362, 0x4370, 0x43CB, 0x43D4, 0x43D6, 0x43D9,
-    0x43DF, 0x43E2, 0x43E3, 0x43EA, 0x43EB, 0xF3D4,
+    0x012A, 0x35D8, 0x39C1, 0x4353, 0x4357, 0x4362, 0x4370, 0x43CB, 0x43D4, 0x43D6, 0x43D9, 0x43DF,
+    0x43E2, 0x43E3, 0x43EA, 0x43EB, 0xF3D4,
 ];
 /// Known SchemeNo16 PIDs (includes EPZ TP35 Pro 0x43E6, CrinEar Protocol Max 0x43CC, Tanchjim Space II/Pro/Pro AT, etc.)
 const SCHEME16_PIDS: &[u16] = &[
-    0x011D, 0x39E0, 0x4301, 0x4302, 0x4304, 0x4305, 0x4306, 0x4307, 0x430D, 0x430E, 0x430F,
-    0x4311,
-    0x4312, 0x4313, 0x4316, 0x4318, 0x4319, 0x431D, 0x4321, 0x4322, 0x4323, 0x4324, 0x4325,
-    0x4326, 0x4327, 0x4329, 0x432A, 0x432C, 0x432E, 0x4332, 0x4333, 0x4334, 0x4337, 0x433A,
-    0x433C, 0x433D, 0x433F, 0x4342, 0x4343, 0x4344, 0x434A, 0x434B, 0x434C, 0x4351, 0x4352,
-    0x4355, 0x4358, 0x4359, 0x435A, 0x435C, 0x435D, 0x435E, 0x4360, 0x4361, 0x4363, 0x4364,
-    0x4366, 0x4367, 0x4380, 0x4381, 0x4382, 0x4383, 0x4386, 0x43B1, 0x43B6, 0x43B7, 0x43B8,
-    0x43BC, 0x43BE, 0x43BF, 0x43C0, 0x43C2, 0x43C5, 0x43C6, 0x43C7, 0x43C8, 0x43C9, 0x43CA,
-    0x43CC, 0x43CD, 0x43CF, 0x43D7, 0x43D8, 0x43DA, 0x43DB, 0x43DE, 0x43E1, 0x43E4, 0x43E6,
-    0x43E8, 0x43EC, 0x43EF, 0x9201, 0x98D4, 0xEE10, 0xEE20, 0xF808,
+    0x011D, 0x39E0, 0x4301, 0x4302, 0x4304, 0x4305, 0x4306, 0x4307, 0x430D, 0x430E, 0x430F, 0x4311,
+    0x4312, 0x4313, 0x4316, 0x4318, 0x4319, 0x431D, 0x4321, 0x4322, 0x4323, 0x4324, 0x4325, 0x4326,
+    0x4327, 0x4329, 0x432A, 0x432C, 0x432E, 0x4332, 0x4333, 0x4334, 0x4337, 0x433A, 0x433C, 0x433D,
+    0x433F, 0x4342, 0x4343, 0x4344, 0x434A, 0x434B, 0x434C, 0x4351, 0x4352, 0x4355, 0x4358, 0x4359,
+    0x435A, 0x435C, 0x435D, 0x435E, 0x4360, 0x4361, 0x4363, 0x4364, 0x4366, 0x4367, 0x4380, 0x4381,
+    0x4382, 0x4383, 0x4386, 0x43B1, 0x43B6, 0x43B7, 0x43B8, 0x43BC, 0x43BE, 0x43BF, 0x43C0, 0x43C2,
+    0x43C5, 0x43C6, 0x43C7, 0x43C8, 0x43C9, 0x43CA, 0x43CC, 0x43CD, 0x43CF, 0x43D7, 0x43D8, 0x43DA,
+    0x43DB, 0x43DE, 0x43E1, 0x43E4, 0x43E6, 0x43E8, 0x43EC, 0x43EF, 0x9201, 0x98D4, 0xEE10, 0xEE20,
+    0xF808,
 ];
 const SCHEME17_PIDS: &[u16] = &[
-    0x2010, 0x201D, 0x201E, 0x2030, 0x2036, 0x2038, 0x203A, 0x203E, 0x2040, 0x2043, 0x2044,
-    0x2048, 0x2049, 0x20E1, 0x20E2, 0x20E3, 0x20E5, 0x20E7, 0x20E8, 0x20EA, 0x20EC, 0x20EE,
-    0x20EF, 0x20FF, 0x2DC1,
+    0x2010, 0x201D, 0x201E, 0x2030, 0x2036, 0x2038, 0x203A, 0x203E, 0x2040, 0x2043, 0x2044, 0x2048,
+    0x2049, 0x20E1, 0x20E2, 0x20E3, 0x20E5, 0x20E7, 0x20E8, 0x20EA, 0x20EC, 0x20EE, 0x20EF, 0x20FF,
+    0x2DC1,
 ];
 const SCHEME18_PIDS: &[u16] = &[
-    0x39A0, 0x39A2, 0x39A3, 0x39C2, 0x39C3, 0x39C4, 0x39C6, 0x39C7, 0x39C8, 0x39C9, 0x39CD,
-    0x39CE, 0x39CF, 0x44D1, 0x44D2, 0x44D3, 0x44D6, 0x44D7, 0x44D9,
+    0x39A0, 0x39A2, 0x39A3, 0x39C2, 0x39C3, 0x39C4, 0x39C6, 0x39C7, 0x39C8, 0x39C9, 0x39CD, 0x39CE,
+    0x39CF, 0x44D1, 0x44D2, 0x44D3, 0x44D6, 0x44D7, 0x44D9,
 ];
 const SCHEME19_PIDS: &[u16] = &[
     0x231E, 0x231F, 0x2320, 0x2321, 0x2323, 0x2326, 0x232B, 0x232C, 0x2334, 0x23E2, 0x23EE,
 ];
 const SCHEME20_PIDS: &[u16] = &[0x0883, 0x1323, 0x13B7];
 const SCHEME21_PIDS: &[u16] = &[
-    0x08F2, 0x13F2, 0x3DB0, 0x3DC1, 0x3DC4, 0x3DC5, 0x3DC6, 0x3DC7, 0x3DC8, 0x3DC9, 0x3DCA,
-    0x3DCC, 0x3DCD,
+    0x08F2, 0x13F2, 0x3DB0, 0x3DC1, 0x3DC4, 0x3DC5, 0x3DC6, 0x3DC7, 0x3DC8, 0x3DC9, 0x3DCA, 0x3DCC,
+    0x3DCD,
 ];
 
 /// Tanchjim SPACE family (10-band TTGK, `Space2Command` + `StarGate2Command`):
 /// SPACE PRO AT (0x4307), SPACE PRO (0x4367), SPACE II (0x4381).
 const TANCHJIM_SPACE_PIDS: &[u16] = &[0x4307, 0x4367, 0x4381];
+const TANCHJIM_SPACE_PRO_PID: u16 = 0x4367;
 
 /// All Tanchjim TTGK USB HID models on VID 0x3302 (`StarGate2Command`):
 /// `4B 01 01 00 00` is `CMD_SAVE_REG` (not an EQ toggle); `DSP M` (0x129D) saves via `4B 01 0A 04 00 00 FF FF`.
 const TANCHJIM_TTGK_PIDS: &[u16] = &[
-    0x129D, 0x4307, 0x434A, 0x4367, 0x4381, 0x43D4, 0xC20C, 0xC222, 0xC226, 0xC22A, 0xC235,
-    0xC23C, 0xF3D4,
+    0x129D, 0x4307, 0x434A, 0x4367, 0x4381, 0x43D4, 0xC20C, 0xC222, 0xC226, 0xC22A, 0xC235, 0xC23C,
+    0xF3D4,
 ];
 const TANCHJIM_DSP_M_PID: u16 = 0x129D;
 
@@ -155,7 +169,7 @@ impl Default for IbassoACache {
     }
 }
 
-fn classify_scheme(vid: u16, pid: u16, product: Option<&str>) -> (Option<u8>, u8, bool) {
+pub(crate) fn classify_scheme(vid: u16, pid: u16, product: Option<&str>) -> (Option<u8>, u8, bool) {
     // §3.1: iBasso DC04U (0x0883/0x0884) & Macchiato (0x0881/0x0882) share VID 0x0661 & Report 0x4B.
     if vid == 0x0661 && matches!(pid, 0x0881..=0x0884) {
         return (Some(IBASSO_SCHEME), 10, false);
@@ -247,10 +261,12 @@ pub struct WalkPlayDriver {
     busy_until: Mutex<HashMap<String, Instant>>,
     ibasso_paths: Mutex<HashSet<String>>,
     ibasso_cache: Mutex<HashMap<String, IbassoACache>>,
+    schemes: Mutex<HashMap<String, u8>>,
     /// TANCHJIM SPACE family devices (`Space2Command`: SPACE II / SPACE PRO / SPACE PRO AT):
     /// `0x1D` DAC work mode uses `00 = Class AB, 01 = Class H` (opposite of generic WalkPlay)
     /// and `0x32` DRE switch uses reverse logic (`00 = ON, 01 = OFF`).
     space_paths: Mutex<HashSet<String>>,
+    space_pro_paths: Mutex<HashSet<String>>,
     /// All TANCHJIM TTGK devices (`StarGate2Command`): `4B 01 01 00 00` is `CMD_SAVE_REG`, not
     /// an EQ toggle; EQ off writes flat 0 dB PK unity biquads instead.
     tanchjim_ttgk_paths: Mutex<HashSet<String>>,
@@ -271,7 +287,9 @@ impl WalkPlayDriver {
             busy_until: Mutex::new(HashMap::new()),
             ibasso_paths: Mutex::new(HashSet::new()),
             ibasso_cache: Mutex::new(HashMap::new()),
+            schemes: Mutex::new(HashMap::new()),
             space_paths: Mutex::new(HashSet::new()),
+            space_pro_paths: Mutex::new(HashSet::new()),
             tanchjim_ttgk_paths: Mutex::new(HashSet::new()),
             dsp_m_paths: Mutex::new(HashSet::new()),
             stash_keys: Mutex::new(HashMap::new()),
@@ -295,12 +313,22 @@ impl WalkPlayDriver {
         lock_unpoison(&self.space_paths).contains(&path.to_ascii_lowercase())
     }
 
+    fn is_space_pro(&self, path: &str) -> bool {
+        lock_unpoison(&self.space_pro_paths).contains(&path.to_ascii_lowercase())
+    }
+
     fn is_tanchjim_ttgk(&self, path: &str) -> bool {
         lock_unpoison(&self.tanchjim_ttgk_paths).contains(&path.to_ascii_lowercase())
     }
 
     fn is_dsp_m(&self, path: &str) -> bool {
         lock_unpoison(&self.dsp_m_paths).contains(&path.to_ascii_lowercase())
+    }
+
+    fn scheme_for(&self, path: &str) -> Option<u8> {
+        lock_unpoison(&self.schemes)
+            .get(&path.to_ascii_lowercase())
+            .copied()
     }
 
     fn mark_busy(&self, path: &str) {
@@ -323,7 +351,10 @@ impl WalkPlayDriver {
     }
 
     #[cfg(windows)]
-    fn write_payload(ch: &crate::drivers::win_hid::HidChannel, payload: &[u8]) -> Result<(), String> {
+    fn write_payload(
+        ch: &crate::drivers::win_hid::HidChannel,
+        payload: &[u8],
+    ) -> Result<(), String> {
         let mut tx = [0u8; 64];
         tx[0] = REPORT_ID;
         let n = payload.len().min(63);
@@ -357,7 +388,9 @@ impl WalkPlayDriver {
                 return Ok(rx);
             }
         }
-        Err(format!("Timeout waiting for WalkPlay CMD 0x{expect_cmd:02X}"))
+        Err(format!(
+            "Timeout waiting for WalkPlay CMD 0x{expect_cmd:02X}"
+        ))
     }
 
     #[cfg(windows)]
@@ -401,7 +434,9 @@ impl WalkPlayDriver {
                 return Ok(rx);
             }
         }
-        Err(format!("Timeout waiting for iBasso section 0x{section:02X}"))
+        Err(format!(
+            "Timeout waiting for iBasso section 0x{section:02X}"
+        ))
     }
 
     #[cfg(not(windows))]
@@ -436,12 +471,38 @@ impl WalkPlayDriver {
                 let mask_byte = if mask > 0xFF { 0xFF } else { mask as u8 };
                 return Self::write_payload(
                     &ch,
-                    &[WRITE, CMD_TEMP_WRITE, 0x04, active_slot, 0x00, mask_byte, mask_byte],
+                    &[
+                        WRITE,
+                        CMD_TEMP_WRITE,
+                        0x04,
+                        active_slot,
+                        0x00,
+                        mask_byte,
+                        mask_byte,
+                    ],
                 );
             }
             let active_slot = if cache_curve && slot == 0 { 1 } else { slot };
+            let scheme = self.scheme_for(path);
+            let requested_q_max = if self.is_tanchjim_ttgk(path) {
+                TANCHJIM_TTGK_Q_MAX
+            } else {
+                DEFAULT_Q_MAX
+            };
+            let pk_only = self.is_space_pro(path);
             for band in bands {
-                let pkt = build_peq_write_packet(band, active_slot);
+                let mut band_for_write = band.clone();
+                band_for_write.filter_type = constrain_model_filter_type(
+                    pk_only,
+                    scheme,
+                    band_for_write.filter_type,
+                );
+                let pkt = build_peq_write_packet_for_scheme_with_q_limit(
+                    &band_for_write,
+                    active_slot,
+                    scheme,
+                    requested_q_max,
+                );
                 Self::write_payload(&ch, &pkt)?;
                 thread::sleep(Duration::from_millis(16));
             }
@@ -450,8 +511,10 @@ impl WalkPlayDriver {
             Self::write_payload(&ch, &[WRITE, CMD_GLOBAL_GAIN, 0x02, 0x00, g as u8])?;
             thread::sleep(Duration::from_millis(25));
             // TEMP_WRITE (0x0A): apply registers into active RAM without touching Flash
-            let res =
-                Self::write_payload(&ch, &[WRITE, CMD_TEMP_WRITE, 0x04, 0x00, 0x00, 0xFF, 0xFF, END]);
+            let res = Self::write_payload(
+                &ch,
+                &[WRITE, CMD_TEMP_WRITE, 0x04, 0x00, 0x00, 0xFF, 0xFF, END],
+            );
             if res.is_ok() && cache_curve {
                 let skey = self.stash_key_for(path);
                 if bands.iter().any(|b| b.enabled) {
@@ -488,10 +551,10 @@ impl DacDriver for WalkPlayDriver {
         if crate::drivers::is_standard_input_hid(hid) {
             return None;
         }
-        let has_4b = hid.input_report_ids.contains(&REPORT_ID)
-            && hid.output_report_ids.contains(&REPORT_ID);
-        let known_vid = WALKPLAY_VIDS.contains(&hid.vid)
-            || (hid.vid == 0x2972 && hid.pid == 0x0104); // WalkPlay-SchemeNo10 under FiiO VID
+        let has_4b =
+            hid.input_report_ids.contains(&REPORT_ID) && hid.output_report_ids.contains(&REPORT_ID);
+        let known_vid =
+            WALKPLAY_VIDS.contains(&hid.vid) || (hid.vid == 0x2972 && hid.pid == 0x0104); // WalkPlay-SchemeNo10 under FiiO VID
         let is_ttgk = hid
             .manufacturer
             .as_deref()
@@ -514,6 +577,14 @@ impl DacDriver for WalkPlayDriver {
             _ => format!("{:04x}:{:04x}", hid.vid, hid.pid),
         };
         lock_unpoison(&self.stash_keys).insert(path_key.clone(), stable_key);
+        match scheme {
+            Some(value) => {
+                lock_unpoison(&self.schemes).insert(path_key.clone(), value);
+            }
+            None => {
+                lock_unpoison(&self.schemes).remove(&path_key);
+            }
+        }
         if is_ibasso_a {
             lock_unpoison(&self.ibasso_paths).insert(path_key.clone());
         } else {
@@ -524,6 +595,11 @@ impl DacDriver for WalkPlayDriver {
         let is_space = !is_ibasso_a
             && ((hid.vid == 0x3302 && TANCHJIM_SPACE_PIDS.contains(&hid.pid))
                 || prod_upper.contains("SPACE"));
+        let is_space_pro = !is_ibasso_a
+            && ((hid.vid == 0x3302 && hid.pid == TANCHJIM_SPACE_PRO_PID)
+                || (prod_upper.contains("TANCHJIM")
+                    && prod_upper.contains("SPACE PRO")
+                    && !prod_upper.contains("SPACE PRO AT")));
         let is_dsp_m = !is_ibasso_a && hid.vid == 0x3302 && hid.pid == TANCHJIM_DSP_M_PID;
         let is_tanchjim_ttgk = !is_ibasso_a
             && (is_space
@@ -537,6 +613,11 @@ impl DacDriver for WalkPlayDriver {
         } else {
             lock_unpoison(&self.space_paths).remove(&path_key);
         }
+        if is_space_pro {
+            lock_unpoison(&self.space_pro_paths).insert(path_key.clone());
+        } else {
+            lock_unpoison(&self.space_pro_paths).remove(&path_key);
+        }
         if is_dsp_m {
             lock_unpoison(&self.dsp_m_paths).insert(path_key.clone());
         } else {
@@ -548,16 +629,10 @@ impl DacDriver for WalkPlayDriver {
             lock_unpoison(&self.tanchjim_ttgk_paths).remove(&path_key);
         }
 
-        let filter_types = match scheme {
-            Some(10) | Some(20) | Some(21) => vec![FilterType::PK],
-            Some(11) => vec![FilterType::PK, FilterType::LSQ, FilterType::LP],
-            _ => vec![
-                FilterType::PK,
-                FilterType::LSQ,
-                FilterType::HSQ,
-                FilterType::LP,
-                FilterType::HP,
-            ],
+        let filter_types = if is_space_pro {
+            vec![FilterType::PK]
+        } else {
+            filter_types_for_scheme(scheme)
         };
 
         Some(DriverCapabilities {
@@ -575,25 +650,32 @@ impl DacDriver for WalkPlayDriver {
             peq_bands: bands,
             peq_gain_min: if is_ibasso_a { -12.0 } else { -10.0 },
             peq_gain_max: if is_ibasso_a { 12.0 } else { 10.0 },
-            peq_q_max: None,
+            peq_q_max: if is_tanchjim_ttgk {
+                Some(TANCHJIM_TTGK_Q_MAX as f32)
+            } else if scheme == Some(11) {
+                Some(SCHEME11_WIRE_Q_MAX as f32)
+            } else {
+                None
+            },
             filter_types,
             supports_ram_preview: true,
             has_peq_toggle: true,
             has_global_gain: true,
+            global_gain_range_db: None,
             has_gain_mode: has_gain_mode || is_ibasso_a,
             has_medium_gain: is_ibasso_a,
-            has_dac_filter: true,
+            has_dac_filter: !is_tanchjim_ttgk || is_space,
             dac_filters: Vec::new(),
-            has_dac_work_mode: true,
+            has_dac_work_mode: !is_tanchjim_ttgk || is_space,
             dac_work_mode_labels: None,
-            has_dac_balance: true,
+            has_dac_balance: !is_tanchjim_ttgk || is_space,
             balance_max: if is_ibasso_a {
                 Some(IBASSO_A_BALANCE_CENTER)
             } else {
                 None
             },
-            has_mic_gain: !is_ibasso_a,
-            has_led_switch: !is_ibasso_a,
+            has_mic_gain: !is_ibasso_a && !is_tanchjim_ttgk,
+            has_led_switch: !is_ibasso_a && !is_tanchjim_ttgk,
             has_dre_switch: is_space || is_ibasso_a,
             has_depop_switch: false,
             peq_slots: if is_ibasso_a {
@@ -612,6 +694,13 @@ impl DacDriver for WalkPlayDriver {
                     ExtraControlSpec::toggle("ibasso_spdif", "SPDIF 同轴输出", "S/PDIF Output"),
                     ExtraControlSpec::toggle("ibasso_mic", "录音输入", "Mic Input"),
                 ]
+            } else if is_space {
+                vec![
+                    ExtraControlSpec::hw_volume(0, device_volume_max(is_space), 1, 1.0, ""),
+                    ttgk_adc_gain_control(),
+                ]
+            } else if is_tanchjim_ttgk {
+                vec![ttgk_adc_gain_control()]
             } else {
                 vec![
                     ExtraControlSpec::hw_volume(0, device_volume_max(is_space), 1, 1.0, ""),
@@ -640,7 +729,11 @@ impl DacDriver for WalkPlayDriver {
                     let raw = &rx[4..12];
                     let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
                     let s = String::from_utf8_lossy(&raw[..end]).trim().to_string();
-                    if s.is_empty() { None } else { Some(s) }
+                    if s.is_empty() {
+                        None
+                    } else {
+                        Some(s)
+                    }
                 });
 
         if self.is_ibasso(path) {
@@ -727,7 +820,10 @@ impl DacDriver for WalkPlayDriver {
             if let Some(v) = hw_volume {
                 extra_values.insert("hw_volume".to_string(), v);
             }
-            extra_values.insert("ibasso_spdif".to_string(), i32::from(cached.spdif_mode != 0));
+            extra_values.insert(
+                "ibasso_spdif".to_string(),
+                i32::from(cached.spdif_mode != 0),
+            );
             extra_values.insert("ibasso_mic".to_string(), i32::from(cached.mic_mode != 0));
             return Ok(HardwareState {
                 firmware_version: fpga_ver.or(firmware_version),
@@ -771,20 +867,36 @@ impl DacDriver for WalkPlayDriver {
         .map(|rx| decode_global_gain(&rx))
         .unwrap_or(0.0);
 
-        let dac_filter = Self::query_with_retry(
-            &mut ch,
-            path,
-            &[READ, CMD_DAC_FILTER, END],
-            CMD_DAC_FILTER,
-            350,
-        )
-        .ok()
-        .and_then(|rx| decode_dac_filter(rx[4]));
+        let dac_filter = if caps.has_dac_filter {
+            Self::query_with_retry(
+                &mut ch,
+                path,
+                &[READ, CMD_DAC_FILTER, END],
+                CMD_DAC_FILTER,
+                350,
+            )
+            .ok()
+            .and_then(|rx| decode_dac_filter(rx[4]))
+        } else {
+            None
+        };
 
         let gain_mode = if caps.has_gain_mode {
-            Self::query_with_retry(&mut ch, path, &[READ, CMD_GAIN_MODE, END], CMD_GAIN_MODE, 350)
-                .ok()
-                .map(|rx| if rx[4] == 1 { GainMode::High } else { GainMode::Low })
+            Self::query_with_retry(
+                &mut ch,
+                path,
+                &[READ, CMD_GAIN_MODE, END],
+                CMD_GAIN_MODE,
+                350,
+            )
+            .ok()
+            .map(|rx| {
+                if rx[4] == 1 {
+                    GainMode::High
+                } else {
+                    GainMode::Low
+                }
+            })
         } else {
             None
         };
@@ -793,17 +905,21 @@ impl DacDriver for WalkPlayDriver {
 
         // Generic WalkPlay 0x1D: 0 = Class H, 1 = Class AB (verified on peq.szwalkplay.com & TP35 Pro).
         // TANCHJIM SPACE II/PRO/PRO AT (Space2Command): 0 = Class AB, 1 = Class H.
-        let dac_work_mode = Self::query_with_retry(
-            &mut ch,
-            path,
-            &[READ, CMD_DAC_WORK_MODE, END],
-            CMD_DAC_WORK_MODE,
-            350,
-        )
-        .ok()
-        .map(|rx| decode_dac_work_mode(rx[4], is_space));
+        let dac_work_mode = if caps.has_dac_work_mode {
+            Self::query_with_retry(
+                &mut ch,
+                path,
+                &[READ, CMD_DAC_WORK_MODE, END],
+                CMD_DAC_WORK_MODE,
+                350,
+            )
+            .ok()
+            .map(|rx| decode_dac_work_mode(rx[4], is_space))
+        } else {
+            None
+        };
 
-        let dac_balance = {
+        let dac_balance = if caps.has_dac_balance {
             let ch0 = Self::query_with_retry(
                 &mut ch,
                 path,
@@ -827,17 +943,32 @@ impl DacDriver for WalkPlayDriver {
                 }
                 _ => None,
             }
+        } else {
+            None
         };
 
-        let mic_gain_db =
+        let mic_gain_db = if caps.has_mic_gain {
             Self::query_with_retry(&mut ch, path, &[READ, CMD_MIC_GAIN, END], CMD_MIC_GAIN, 350)
                 .ok()
-                .map(|rx| decode_mic_gain(&rx));
+                .map(|rx| decode_mic_gain(&rx))
+        } else {
+            None
+        };
+        let ttgk_adc_gain = if self.is_tanchjim_ttgk(path) {
+            Self::query_with_retry(&mut ch, path, &[READ, CMD_MIC_GAIN, END], CMD_MIC_GAIN, 350)
+                .ok()
+                .map(|rx| decode_ttgk_adc_gain(&rx))
+        } else {
+            None
+        };
 
-        let led_enabled =
+        let led_enabled = if caps.has_led_switch {
             Self::query_on_channel(&ch, &[READ, CMD_LED_SWITCH, END], CMD_LED_SWITCH, 220)
                 .ok()
-                .map(|rx| rx[4] != 0);
+                .map(|rx| rx[4] != 0)
+        } else {
+            None
+        };
 
         let dre_enabled = if caps.has_dre_switch {
             Self::query_on_channel(&ch, &[READ, CMD_DRE, END], CMD_DRE, 220)
@@ -848,6 +979,7 @@ impl DacDriver for WalkPlayDriver {
         };
 
         let mut bands = Vec::with_capacity(caps.peq_bands as usize);
+        let scheme = self.scheme_for(path);
         for i in 0..caps.peq_bands {
             let fallback = DEFAULT_BAND_FREQS[i as usize % DEFAULT_BAND_FREQS.len()];
             match Self::query_with_retry(
@@ -857,9 +989,14 @@ impl DacDriver for WalkPlayDriver {
                 CMD_PEQ_VALUES,
                 450,
             ) {
-                Ok(rx) => bands.push(parse_peq_band_packet(i, &rx, fallback)),
+                Ok(rx) => bands.push(parse_peq_band_packet_for_scheme(i, &rx, fallback, scheme)),
                 Err(_) => bands.push(default_peq_band(i, fallback)),
             }
+        }
+        let pk_only = self.is_space_pro(path);
+        for band in &mut bands {
+            band.filter_type =
+                constrain_model_filter_type(pk_only, scheme, band.filter_type);
         }
 
         let (peq_enabled, global_gain_db, bands) = {
@@ -904,17 +1041,24 @@ impl DacDriver for WalkPlayDriver {
         let mut extra_values = BTreeMap::new();
         let volume_cmd = device_volume_command(is_space);
         let volume_max = device_volume_max(is_space);
-        if let Ok(rx) =
-            Self::query_on_channel(&ch, &[READ, volume_cmd, END], volume_cmd, 200)
-        {
-            if rx.len() >= 5 && i32::from(rx[4]) <= volume_max {
-                extra_values.insert("hw_volume".to_string(), i32::from(rx[4]));
+        if caps.extra_controls.iter().any(|control| control.key == "hw_volume") {
+            if let Ok(rx) = Self::query_on_channel(&ch, &[READ, volume_cmd, END], volume_cmd, 200) {
+                if rx.len() >= 5 && i32::from(rx[4]) <= volume_max {
+                    extra_values.insert("hw_volume".to_string(), i32::from(rx[4]));
+                }
             }
         }
+        if let Some(value) = ttgk_adc_gain {
+            extra_values.insert("ttgk_adc_gain".to_string(), value);
+        }
         if mic_gain_db.is_some() {
-            if let Ok(rx) =
-                Self::query_with_retry(&mut ch, path, &[READ, CMD_MIC_DENOISE, END], CMD_MIC_DENOISE, 220)
-            {
+            if let Ok(rx) = Self::query_with_retry(
+                &mut ch,
+                path,
+                &[READ, CMD_MIC_DENOISE, END],
+                CMD_MIC_DENOISE,
+                220,
+            ) {
                 extra_values.insert("walkplay_denoise".to_string(), i32::from(rx[4] != 0));
             }
         }
@@ -1023,7 +1167,11 @@ impl DacDriver for WalkPlayDriver {
                 .copied()
                 .unwrap_or_default();
             c.eq_index = if enabled {
-                if (7..=9).contains(&slot) { slot + 1 } else { 8 }
+                if (7..=9).contains(&slot) {
+                    slot + 1
+                } else {
+                    8
+                }
             } else {
                 0
             };
@@ -1097,7 +1245,10 @@ impl DacDriver for WalkPlayDriver {
         }
         let high_gain = mode == GainMode::High;
         self.wait_settle(path);
-        Self::send_only(path, &[WRITE, CMD_GAIN_MODE, 0x01, if high_gain { 1 } else { 0 }])?;
+        Self::send_only(
+            path,
+            &[WRITE, CMD_GAIN_MODE, 0x01, if high_gain { 1 } else { 0 }],
+        )?;
         self.mark_busy(path);
         Ok(())
     }
@@ -1132,13 +1283,8 @@ impl DacDriver for WalkPlayDriver {
                 .unwrap_or_default();
             c.amp_mode = encode_ibasso_a_amp_mode(mode);
             self.wait_settle(path);
-            let pkt = build_ibasso_a_sec50(
-                c.uac_version,
-                c.amp_mode,
-                c.mic_mode,
-                c.theme,
-                c.brightness,
-            );
+            let pkt =
+                build_ibasso_a_sec50(c.uac_version, c.amp_mode, c.mic_mode, c.theme, c.brightness);
             Self::send_only(path, &pkt)?;
             lock_unpoison(&self.ibasso_cache).insert(key, c);
             return Ok(());
@@ -1188,7 +1334,10 @@ impl DacDriver for WalkPlayDriver {
 
     fn set_led_enabled(&self, path: &str, enabled: bool) -> Result<(), String> {
         self.wait_settle(path);
-        Self::send_only(path, &[WRITE, CMD_LED_SWITCH, 0x01, if enabled { 1 } else { 0 }])
+        Self::send_only(
+            path,
+            &[WRITE, CMD_LED_SWITCH, 0x01, if enabled { 1 } else { 0 }],
+        )
     }
 
     fn set_dre_enabled(&self, path: &str, enabled: bool) -> Result<(), String> {
@@ -1256,7 +1405,25 @@ impl DacDriver for WalkPlayDriver {
                 let is_space = self.is_space(path);
                 let v = value.clamp(0, device_volume_max(is_space)) as u8;
                 self.wait_settle(path);
-                Self::send_only(path, &[WRITE, device_volume_command(is_space), 0x01, v])
+                Self::send_only(path, &[WRITE, device_volume_command(is_space), 0x01, v])?;
+                if is_space {
+                    thread::sleep(Duration::from_millis(20));
+                    let save =
+                        build_commit_peq_flash_payload(false, true, self.is_dsp_m(path), true);
+                    let _ = Self::send_only(path, save);
+                }
+                Ok(())
+            }
+            "ttgk_adc_gain" => {
+                if !self.is_tanchjim_ttgk(path) {
+                    return Err("TTGK ADC gain is only supported by Tanchjim TTGK".to_string());
+                }
+                self.wait_settle(path);
+                Self::send_only(path, &build_ttgk_adc_gain_payload(value))?;
+                thread::sleep(Duration::from_millis(20));
+                let save = build_commit_peq_flash_payload(false, true, self.is_dsp_m(path), true);
+                let _ = Self::send_only(path, save);
+                Ok(())
             }
             "walkplay_denoise" => {
                 self.wait_settle(path);
@@ -1292,11 +1459,23 @@ pub fn build_ibasso_a_sec50(
     theme: u8,
     brightness: u8,
 ) -> [u8; 10] {
-    [WRITE, 63, 8, 33, 80, uac_version, amp_mode, mic_mode, theme, brightness]
+    [
+        WRITE,
+        63,
+        8,
+        33,
+        80,
+        uac_version,
+        amp_mode,
+        mic_mode,
+        theme,
+        brightness,
+    ]
 }
 
 pub fn encode_ibasso_a_balance(balance: i8) -> u8 {
-    (balance.clamp(-IBASSO_A_BALANCE_CENTER, IBASSO_A_BALANCE_CENTER) + IBASSO_A_BALANCE_CENTER) as u8
+    (balance.clamp(-IBASSO_A_BALANCE_CENTER, IBASSO_A_BALANCE_CENTER) + IBASSO_A_BALANCE_CENTER)
+        as u8
 }
 
 pub fn decode_ibasso_a_balance(raw: u8) -> i8 {
@@ -1311,13 +1490,21 @@ pub fn encode_ibasso_a_amp_mode(mode: DacWorkMode) -> u8 {
 }
 
 pub fn decode_ibasso_a_amp_mode(raw: u8) -> DacWorkMode {
-    if raw == 1 { DacWorkMode::ClassAB } else { DacWorkMode::ClassH }
+    if raw == 1 {
+        DacWorkMode::ClassAB
+    } else {
+        DacWorkMode::ClassH
+    }
 }
 
 /// Encodes Tanchjim SPACE `CMD_DRE (0x32)` byte (`Space2Command.setDreEnableCommand`):
 /// reverse logic — `0x00 = ON`, `0x01 = OFF`.
 fn encode_dre_enabled(enabled: bool) -> u8 {
-    if enabled { 0x00 } else { 0x01 }
+    if enabled {
+        0x00
+    } else {
+        0x01
+    }
 }
 
 /// Decodes Tanchjim SPACE `CMD_DRE (0x32)` response byte (`Space2Command.getDreEnable`):
@@ -1335,7 +1522,11 @@ fn device_volume_command(is_space: bool) -> u8 {
 }
 
 fn device_volume_max(is_space: bool) -> i32 {
-    if is_space { 100 } else { 60 }
+    if is_space {
+        100
+    } else {
+        60
+    }
 }
 
 /// Encodes `CMD_DAC_WORK_MODE (0x1D)` byte.
@@ -1351,7 +1542,11 @@ fn encode_dac_work_mode(mode: DacWorkMode, is_space: bool) -> u8 {
 /// Decodes `CMD_DAC_WORK_MODE (0x1D)` response byte (`rx[4]`).
 fn decode_dac_work_mode(byte: u8, is_space: bool) -> DacWorkMode {
     if is_space {
-        if byte == 1 { DacWorkMode::ClassH } else { DacWorkMode::ClassAB }
+        if byte == 1 {
+            DacWorkMode::ClassH
+        } else {
+            DacWorkMode::ClassAB
+        }
     } else if byte == 1 {
         DacWorkMode::ClassAB
     } else {
@@ -1521,6 +1716,47 @@ pub fn encode_filter_type(t: FilterType) -> u8 {
     }
 }
 
+fn filter_types_for_scheme(scheme: Option<u8>) -> Vec<FilterType> {
+    match scheme {
+        Some(10) | Some(20) | Some(21) => vec![FilterType::PK],
+        Some(11) => vec![
+            FilterType::PK,
+            FilterType::LSQ,
+            FilterType::LP,
+            FilterType::HP,
+        ],
+        Some(13) | Some(15) | Some(16) | Some(17) | Some(18) | Some(19) => {
+            vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ]
+        }
+        _ => vec![
+            FilterType::PK,
+            FilterType::LSQ,
+            FilterType::HSQ,
+            FilterType::LP,
+            FilterType::HP,
+        ],
+    }
+}
+
+fn constrain_model_filter_type(
+    pk_only: bool,
+    scheme: Option<u8>,
+    t: FilterType,
+) -> FilterType {
+    let unsupported = pk_only
+        || matches!(scheme, Some(10) | Some(20) | Some(21))
+        || (matches!(
+            scheme,
+            Some(13) | Some(15) | Some(16) | Some(17) | Some(18) | Some(19)
+        ) && matches!(t, FilterType::LP | FilterType::HP))
+        || (scheme == Some(11) && t == FilterType::HSQ);
+    if unsupported {
+        FilterType::PK
+    } else {
+        t
+    }
+}
+
 pub fn decode_filter_type(b: u8) -> FilterType {
     match b {
         1 => FilterType::LSQ,
@@ -1544,7 +1780,9 @@ pub fn encode_mic_gain(db: f32) -> (u8, u8) {
     } else if (clamped + 15.0).abs() < 0.01 {
         32769
     } else {
-        let r = (clamped * (32767.0 / 15.0)).round().clamp(-32767.0, 32767.0) as i32;
+        let r = (clamped * (32767.0 / 15.0))
+            .round()
+            .clamp(-32767.0, 32767.0) as i32;
         if r < 0 {
             (r + 65536) as u16
         } else {
@@ -1552,6 +1790,28 @@ pub fn encode_mic_gain(db: f32) -> (u8, u8) {
         }
     };
     ((raw & 0xFF) as u8, ((raw >> 8) & 0xFF) as u8)
+}
+
+fn ttgk_adc_gain_control() -> ExtraControlSpec {
+    ExtraControlSpec::slider(
+        "ttgk_adc_gain",
+        "数字 ADC 增益",
+        "Digital ADC Gain",
+        TTGK_ADC_GAIN_MIN,
+        TTGK_ADC_GAIN_MAX,
+        1,
+        1.0,
+        "dB",
+    )
+}
+
+fn build_ttgk_adc_gain_payload(value: i32) -> [u8; 5] {
+    let raw = value.clamp(TTGK_ADC_GAIN_MIN, TTGK_ADC_GAIN_MAX) as i8 as u8;
+    [WRITE, CMD_MIC_GAIN, 0x02, 0x00, raw]
+}
+
+fn decode_ttgk_adc_gain(rx: &[u8; 64]) -> i32 {
+    i32::from(rx[5] as i8).clamp(TTGK_ADC_GAIN_MIN, TTGK_ADC_GAIN_MAX)
 }
 
 pub fn decode_mic_gain(rx: &[u8; 64]) -> f32 {
@@ -1606,7 +1866,11 @@ pub fn bypass_peq_bands(bands: &[PeqBand]) -> Vec<PeqBand> {
 /// Builds the non-SPACE WalkPlay `set_peq_enabled` payload (excluding Report ID 0x4B).
 fn build_set_peq_enabled_payload(slot: u8, enabled: bool) -> [u8; 5] {
     let s = if enabled {
-        if slot == 0 { 1 } else { slot }
+        if slot == 0 {
+            1
+        } else {
+            slot
+        }
     } else {
         0x00
     };
@@ -1644,7 +1908,36 @@ fn build_commit_peq_flash_payload(
     }
 }
 
-pub fn parse_peq_band_packet(index: u8, rx: &[u8; 64], fallback_freq: f32) -> PeqBand {
+fn scheme11_q_ratio(freq_raw: f64, filter_type: FilterType) -> f64 {
+    if !matches!(
+        filter_type,
+        FilterType::PK | FilterType::LSQ | FilterType::HSQ
+    ) {
+        return 1.0;
+    }
+    let x = (freq_raw / SCHEME11_Q_DESIGN_FS).clamp(0.0, 0.5 - 1e-9);
+    (std::f64::consts::PI * x).cos()
+}
+
+fn scheme11_q_for_write(q: f64, freq_to_send: f64, filter_type: FilterType) -> f64 {
+    let ratio = scheme11_q_ratio(freq_to_send, filter_type);
+    (q / ratio).clamp(0.1, SCHEME11_WIRE_Q_MAX)
+}
+
+fn scheme11_freq_for_write(freq: f32) -> f64 {
+    (freq as f64 / SCHEME11_FREQ_FACTOR).clamp(20.0, 20_000.0)
+}
+
+fn scheme11_freq_from_read(freq_raw: u16) -> f64 {
+    (freq_raw as f64 * SCHEME11_FREQ_FACTOR).clamp(20.0, 20_000.0)
+}
+
+pub fn parse_peq_band_packet_for_scheme(
+    index: u8,
+    rx: &[u8; 64],
+    fallback_freq: f32,
+    scheme: Option<u8>,
+) -> PeqBand {
     let freq_raw = u16::from_le_bytes([rx[28], rx[29]]);
     let q_raw = u16::from_le_bytes([rx[30], rx[31]]);
     let gain_raw = i16::from_le_bytes([rx[32], rx[33]]);
@@ -1657,13 +1950,23 @@ pub fn parse_peq_band_packet(index: u8, rx: &[u8; 64], fallback_freq: f32) -> Pe
         };
     }
 
-    let q = ((q_raw as f32 / 256.0) * 100.0).round() / 100.0;
+    let q_stored = (((q_raw as f64 / 256.0) * 100.0).round() / 100.0) as f32;
+    let q = if scheme == Some(11) {
+        (q_stored as f64 * scheme11_q_ratio(freq_raw as f64, filter_type)) as f32
+    } else {
+        q_stored
+    };
+    let freq = if scheme == Some(11) {
+        scheme11_freq_from_read(freq_raw) as f32
+    } else {
+        freq_raw as f32
+    };
     let gain = ((gain_raw as f32 / 256.0) * 100.0).round() / 100.0;
     PeqBand {
         index,
         enabled: true,
         filter_type,
-        freq: (freq_raw as f32).clamp(20.0, 20000.0),
+        freq: freq.clamp(20.0, 20000.0),
         gain: gain.clamp(-10.0, 10.0),
         q: q.clamp(0.1, 16.0),
     }
@@ -1723,28 +2026,61 @@ pub fn parse_ibasso_band_packet(index: u8, rx: &[u8; 64], fallback_freq: f32) ->
     }
 }
 
-pub fn build_peq_write_packet(band: &PeqBand, slot: u8) -> Vec<u8> {
+pub fn build_peq_write_packet_for_scheme(band: &PeqBand, slot: u8, scheme: Option<u8>) -> Vec<u8> {
+    build_peq_write_packet_for_scheme_with_q_limit(band, slot, scheme, DEFAULT_Q_MAX)
+}
+
+fn build_peq_write_packet_for_scheme_with_q_limit(
+    band: &PeqBand,
+    slot: u8,
+    scheme: Option<u8>,
+    requested_q_max: f64,
+) -> Vec<u8> {
     let mut pkt = Vec::with_capacity(37);
     pkt.extend_from_slice(&[WRITE, CMD_PEQ_VALUES, 0x18, 0x00, band.index, 0x00, 0x00]);
 
     if !band.enabled {
         // Emit unity Q30 passthrough (b0 = 2^30) + valid freq/Q + 0 dB PK instead of all-zero
         // biquads so disabling an individual band never mutes SPACE/TTGK firmware.
-        let freq = band.freq.round().clamp(20.0, 20000.0);
-        let q = if band.q >= 0.1 { band.q.clamp(0.1, 16.0) } else { 0.71 };
+        let q_requested = if band.q >= 0.1 {
+            band.q.clamp(0.1, requested_q_max as f32)
+        } else {
+            0.71
+        };
+        let (freq, q) = if scheme == Some(11) {
+            let freq_send = scheme11_freq_for_write(band.freq);
+            (
+                freq_send.round().clamp(20.0, 20000.0),
+                scheme11_q_for_write(q_requested as f64, freq_send, FilterType::PK),
+            )
+        } else {
+            (
+                band.freq.round().clamp(20.0, 20000.0) as f64,
+                q_requested as f64,
+            )
+        };
         pkt.extend_from_slice(&encode_biquad_q30_le([1_073_741_824, 0, 0, 0, 0]));
         pkt.extend_from_slice(&(freq as u16).to_le_bytes());
         pkt.extend_from_slice(&((q * 256.0).round() as u16).to_le_bytes());
         pkt.extend_from_slice(&0i16.to_le_bytes());
         pkt.push(encode_filter_type(FilterType::PK));
     } else {
-        let freq = band.freq.round().clamp(20.0, 20000.0);
-        let q = band.q.clamp(0.1, 16.0);
         let gain = band.gain.clamp(-10.0, 10.0);
-        let biquad = compute_walkplay_biquad(freq as f64, gain as f64, q as f64, band.filter_type);
+        let q_requested = band.q.clamp(0.1, requested_q_max as f32) as f64;
+        let (freq_send, q_send) = if scheme == Some(11) {
+            let freq_send = scheme11_freq_for_write(band.freq);
+            (
+                freq_send,
+                scheme11_q_for_write(q_requested, freq_send, band.filter_type),
+            )
+        } else {
+            (band.freq.round().clamp(20.0, 20000.0) as f64, q_requested)
+        };
+        let biquad = compute_walkplay_biquad(freq_send, gain as f64, q_send, band.filter_type);
+        let freq_wire = freq_send.round().clamp(20.0, 20000.0);
         pkt.extend_from_slice(&biquad);
-        pkt.extend_from_slice(&(freq as u16).to_le_bytes());
-        pkt.extend_from_slice(&((q * 256.0).round() as u16).to_le_bytes());
+        pkt.extend_from_slice(&(freq_wire as u16).to_le_bytes());
+        pkt.extend_from_slice(&((q_send * 256.0).round() as u16).to_le_bytes());
         pkt.extend_from_slice(&((gain * 256.0).round() as i16).to_le_bytes());
         pkt.push(encode_filter_type(band.filter_type));
     }
@@ -1779,16 +2115,272 @@ mod tests {
         rx[32] = 0x00;
         rx[33] = 0x00;
         rx[34] = 0x02;
-        let parsed = parse_peq_band_packet(5, &rx, 1000.0);
+        let parsed = parse_peq_band_packet_for_scheme(5, &rx, 1000.0, None);
         assert!(parsed.enabled);
         assert_eq!(parsed.freq, 1000.0);
         assert!((parsed.q - 0.75).abs() < 0.01);
         assert!((parsed.gain - 0.0).abs() < 0.01);
         assert_eq!(parsed.filter_type, FilterType::PK);
 
-        let pkt = build_peq_write_packet(&parsed, 1);
+        let pkt = build_peq_write_packet_for_scheme(&parsed, 1, None);
         assert_eq!(pkt.len(), 37);
         assert_eq!(&pkt[27..34], &[0xE8, 0x03, 0xC0, 0x00, 0x00, 0x00, 0x02]);
+    }
+
+    #[test]
+    fn scheme11_write_applies_frequency_and_peak_q_compensation() {
+        let band = PeqBand {
+            index: 0,
+            enabled: true,
+            filter_type: FilterType::PK,
+            freq: 12_000.0,
+            gain: 6.0,
+            q: 2.0,
+        };
+        let pkt = build_peq_write_packet_for_scheme(&band, 101, Some(11));
+        let wire_freq = u16::from_le_bytes([pkt[27], pkt[28]]);
+        let wire_q = u16::from_le_bytes([pkt[29], pkt[30]]) as f64 / 256.0;
+        let freq_send = 12_000.0 / SCHEME11_FREQ_FACTOR;
+        let ratio = (std::f64::consts::PI * (freq_send / SCHEME11_Q_DESIGN_FS)).cos();
+        let expected_q = 2.0 / ratio;
+
+        assert_eq!(wire_freq, 12_276);
+        assert!((wire_q - expected_q).abs() < 0.02);
+        assert!(wire_q > 2.5);
+        assert_eq!(
+            &pkt[7..27],
+            &compute_walkplay_biquad(freq_send, 6.0, expected_q, FilterType::PK)
+        );
+    }
+
+    #[test]
+    fn tanchjim_q_limit_is_applied_before_scheme11_compensation() {
+        let band = PeqBand {
+            index: 0,
+            enabled: true,
+            filter_type: FilterType::PK,
+            freq: 12_000.0,
+            gain: 6.0,
+            q: 8.0,
+        };
+        let pkt = build_peq_write_packet_for_scheme_with_q_limit(
+            &band,
+            101,
+            Some(11),
+            TANCHJIM_TTGK_Q_MAX,
+        );
+        let wire_q = u16::from_le_bytes([pkt[29], pkt[30]]) as f64 / 256.0;
+        let freq_send = 12_000.0 / SCHEME11_FREQ_FACTOR;
+        let expected_q = 5.0 / scheme11_q_ratio(freq_send, FilterType::PK);
+
+        assert!((wire_q - expected_q).abs() < 0.02);
+        assert!(wire_q > 6.5);
+    }
+
+    #[test]
+    fn tanchjim_q_limit_also_applies_to_non_compensated_schemes() {
+        let band = PeqBand {
+            index: 0,
+            enabled: true,
+            filter_type: FilterType::PK,
+            freq: 1_000.0,
+            gain: 0.0,
+            q: 8.0,
+        };
+        let pkt =
+            build_peq_write_packet_for_scheme_with_q_limit(&band, 1, Some(16), TANCHJIM_TTGK_Q_MAX);
+        assert_eq!(u16::from_le_bytes([pkt[29], pkt[30]]), 1_280);
+    }
+
+    #[test]
+    fn scheme11_lowpass_compensates_frequency_but_not_q() {
+        let band = PeqBand {
+            index: 0,
+            enabled: true,
+            filter_type: FilterType::LP,
+            freq: 8_000.0,
+            gain: 0.0,
+            q: 2.0,
+        };
+        let pkt = build_peq_write_packet_for_scheme(&band, 101, Some(11));
+        assert_eq!(u16::from_le_bytes([pkt[27], pkt[28]]), 8_184);
+        assert_eq!(u16::from_le_bytes([pkt[29], pkt[30]]), 512);
+    }
+
+    #[test]
+    fn scheme11_read_undoes_compensation_for_roundtrip() {
+        let original = PeqBand {
+            index: 0,
+            enabled: true,
+            filter_type: FilterType::PK,
+            freq: 12_000.0,
+            gain: 6.0,
+            q: 2.0,
+        };
+        let pkt = build_peq_write_packet_for_scheme(&original, 101, Some(11));
+        let mut rx = [0u8; 64];
+        rx[0] = REPORT_ID;
+        rx[1..1 + pkt.len()].copy_from_slice(&pkt);
+
+        let raw = parse_peq_band_packet_for_scheme(0, &rx, 1_000.0, None);
+        assert_eq!(raw.freq, 12_276.0);
+        assert!((raw.q - 2.83).abs() < 0.02);
+
+        let corrected = parse_peq_band_packet_for_scheme(0, &rx, 1_000.0, Some(11));
+        assert!((corrected.freq - 12_000.0).abs() < 0.5);
+        assert!((corrected.q - 2.0).abs() < 0.03);
+        assert_eq!(corrected.gain, 6.0);
+    }
+
+    #[test]
+    fn scheme11_probe_exposes_ls_lp_hp_without_high_shelf() {
+        let driver = WalkPlayDriver::new();
+        let hid = HidDeviceInfo {
+            path: "hid://scheme11_tp13".into(),
+            transport: crate::drivers::TransportKind::Hid,
+            vid: 0x3302,
+            pid: 0x13D4,
+            version: 0,
+            manufacturer: Some("WalkPlay".into()),
+            product: Some("EPZ TP13".into()),
+            serial: None,
+            container_id: None,
+            bt_service_uuid: None,
+            usage_page: 0xFF00,
+            usage: 1,
+            input_report_len: 64,
+            output_report_len: 64,
+            feature_report_len: 0,
+            input_report_ids: vec![REPORT_ID],
+            output_report_ids: vec![REPORT_ID],
+        };
+        let caps = driver.probe(&hid).expect("Scheme 11 probe");
+        assert_eq!(caps.peq_bands, 8);
+        assert_eq!(
+            caps.filter_types,
+            vec![
+                FilterType::PK,
+                FilterType::LSQ,
+                FilterType::LP,
+                FilterType::HP
+            ]
+        );
+        assert_eq!(driver.scheme_for(&hid.path), Some(11));
+        assert_eq!(caps.peq_q_max, Some(10.0));
+        assert!(caps.has_dac_filter);
+        assert!(caps.has_dac_work_mode);
+        assert!(caps.has_dac_balance);
+        assert!(caps.has_mic_gain);
+        assert!(caps.has_led_switch);
+        assert_eq!(caps.extra_controls.len(), 2);
+    }
+
+    #[test]
+    fn tanchjim_ttgk_probe_exposes_official_q_limit() {
+        let driver = WalkPlayDriver::new();
+        let hid = HidDeviceInfo {
+            path: "hid://tanchjim_ola_ii".into(),
+            transport: crate::drivers::TransportKind::Hid,
+            vid: 0x3302,
+            pid: 0xC20C,
+            version: 0,
+            manufacturer: Some("TANCHJIM".into()),
+            product: Some("TANCHJIM-OLA II DSP".into()),
+            serial: None,
+            container_id: None,
+            bt_service_uuid: None,
+            usage_page: 0xFF00,
+            usage: 1,
+            input_report_len: 64,
+            output_report_len: 64,
+            feature_report_len: 0,
+            input_report_ids: vec![REPORT_ID],
+            output_report_ids: vec![REPORT_ID],
+        };
+        let caps = driver.probe(&hid).expect("Tanchjim Scheme 11 probe");
+
+        assert_eq!(driver.scheme_for(&hid.path), Some(11));
+        assert_eq!(caps.peq_q_max, Some(5.0));
+        assert!(driver.is_tanchjim_ttgk(&hid.path));
+    }
+
+    #[test]
+    fn tanchjim_space_pro_is_peak_only_but_space_pro_at_keeps_full_types() {
+        let make_hid = |path: &str, pid: u16, product: &str| HidDeviceInfo {
+            path: path.into(),
+            transport: crate::drivers::TransportKind::Hid,
+            vid: 0x3302,
+            pid,
+            version: 0,
+            manufacturer: Some("TANCHJIM".into()),
+            product: Some(product.into()),
+            serial: None,
+            container_id: None,
+            bt_service_uuid: None,
+            usage_page: 0xFF00,
+            usage: 1,
+            input_report_len: 64,
+            output_report_len: 64,
+            feature_report_len: 0,
+            input_report_ids: vec![REPORT_ID],
+            output_report_ids: vec![REPORT_ID],
+        };
+        let driver = WalkPlayDriver::new();
+        let pro = make_hid(
+            "hid://tanchjim_space_pro",
+            TANCHJIM_SPACE_PRO_PID,
+            "TANCHJIM-SPACE PRO",
+        );
+        let pro_at = make_hid(
+            "hid://tanchjim_space_pro_at",
+            0x4307,
+            "TANCHJIM-SPACE PRO AT",
+        );
+        let stargate = make_hid(
+            "hid://tanchjim_stargate_ii",
+            0x43D4,
+            "TANCHJIM-STARGATE II",
+        );
+
+        let pro_caps = driver.probe(&pro).expect("SPACE PRO capabilities");
+        let pro_at_caps = driver.probe(&pro_at).expect("SPACE PRO AT capabilities");
+        let stargate_caps = driver.probe(&stargate).expect("STARGATE II capabilities");
+
+        assert_eq!(pro_caps.filter_types, vec![FilterType::PK]);
+        assert!(driver.is_space_pro(&pro.path));
+        assert!(!driver.is_space_pro(&pro_at.path));
+        assert_eq!(
+            pro_at_caps.filter_types,
+            vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ]
+        );
+        assert!(pro_at_caps.filter_types.contains(&FilterType::LSQ));
+        assert_eq!(
+            constrain_model_filter_type(true, Some(16), FilterType::LSQ),
+            FilterType::PK
+        );
+        assert_eq!(
+            constrain_model_filter_type(false, Some(16), FilterType::LSQ),
+            FilterType::LSQ
+        );
+        assert!(pro_at_caps.has_dac_filter);
+        assert!(pro_at_caps.has_dac_work_mode);
+        assert!(pro_at_caps.has_dac_balance);
+        assert!(pro_at_caps.has_dre_switch);
+        assert!(!pro_at_caps.has_mic_gain);
+        assert!(!pro_at_caps.has_led_switch);
+        assert_eq!(pro_at_caps.extra_controls.len(), 2);
+        assert_eq!(pro_at_caps.extra_controls[0].key, "hw_volume");
+        assert_eq!(pro_at_caps.extra_controls[1].key, "ttgk_adc_gain");
+
+        assert!(stargate_caps.has_global_gain);
+        assert!(!stargate_caps.has_dac_filter);
+        assert!(!stargate_caps.has_dac_work_mode);
+        assert!(!stargate_caps.has_dac_balance);
+        assert!(!stargate_caps.has_dre_switch);
+        assert!(!stargate_caps.has_mic_gain);
+        assert!(!stargate_caps.has_led_switch);
+        assert_eq!(stargate_caps.extra_controls.len(), 1);
+        assert_eq!(stargate_caps.extra_controls[0].key, "ttgk_adc_gain");
     }
 
     #[test]
@@ -1802,6 +2394,21 @@ mod tests {
         rx[4] = lo;
         rx[5] = hi;
         assert!((decode_mic_gain(&rx) + 6.0).abs() <= 0.5);
+    }
+
+    #[test]
+    fn tanchjim_ttgk_adc_gain_uses_signed_single_byte() {
+        assert_eq!(build_ttgk_adc_gain_payload(-15), [1, 2, 2, 0, 0xF1]);
+        assert_eq!(build_ttgk_adc_gain_payload(15), [1, 2, 2, 0, 0x0F]);
+        assert_eq!(build_ttgk_adc_gain_payload(99), [1, 2, 2, 0, 0x0F]);
+
+        let mut rx = [0u8; 64];
+        rx[5] = 0xF1;
+        assert_eq!(decode_ttgk_adc_gain(&rx), -15);
+        rx[5] = 10;
+        assert_eq!(decode_ttgk_adc_gain(&rx), 10);
+        rx[5] = 0x7F;
+        assert_eq!(decode_ttgk_adc_gain(&rx), 15);
     }
 
     #[test]
@@ -1821,13 +2428,28 @@ mod tests {
 
     #[test]
     fn walkplay_scheme_classification() {
-        assert_eq!(classify_scheme(0x3302, 0x43E6, Some("TP35 Pro")), (Some(16), 10, true));
-        assert_eq!(classify_scheme(0x3302, 0x44D1, Some("Octave")), (Some(18), 10, true));
-        assert_eq!(classify_scheme(0x3302, 0x4353, Some("TRUTHEAR KEYX")), (Some(15), 8, false));
+        assert_eq!(
+            classify_scheme(0x3302, 0x43E6, Some("TP35 Pro")),
+            (Some(16), 10, true)
+        );
+        assert_eq!(
+            classify_scheme(0x3302, 0x44D1, Some("Octave")),
+            (Some(18), 10, true)
+        );
+        assert_eq!(
+            classify_scheme(0x3302, 0x4353, Some("TRUTHEAR KEYX")),
+            (Some(15), 8, false)
+        );
         assert_eq!(classify_scheme(0x3302, 0x2010, None), (Some(17), 5, false));
         // iBasso Family A (DC04 Ultra / Macchiato) must get 10-band IBASSO_SCHEME, not Scheme 20 or 8-band fallback
-        assert_eq!(classify_scheme(0x0661, 0x0883, Some("DC04 Ultra")), (Some(IBASSO_SCHEME), 10, false));
-        assert_eq!(classify_scheme(0x0661, 0x0881, Some("Macchiato")), (Some(IBASSO_SCHEME), 10, false));
+        assert_eq!(
+            classify_scheme(0x0661, 0x0883, Some("DC04 Ultra")),
+            (Some(IBASSO_SCHEME), 10, false)
+        );
+        assert_eq!(
+            classify_scheme(0x0661, 0x0881, Some("Macchiato")),
+            (Some(IBASSO_SCHEME), 10, false)
+        );
     }
 
     #[test]
@@ -1890,7 +2512,7 @@ mod tests {
             assert_eq!(b.q, a.q);
 
             // Verify generated wire frame carries unity Q30 b0 (not all-zero silence) + PK(2)
-            let pkt = build_peq_write_packet(b, 1);
+            let pkt = build_peq_write_packet_for_scheme(b, 1, None);
             let b0 = i32::from_le_bytes([pkt[7], pkt[8], pkt[9], pkt[10]]);
             assert_eq!(b0, 1_073_741_824);
             assert_eq!(pkt[33], 2); // FilterType::PK
@@ -1929,7 +2551,11 @@ mod tests {
             .expect("SPACE volume control");
         assert!(matches!(
             space_volume.kind,
-            crate::model::ExtraControlKind::Slider { min: 0, max: 100, .. }
+            crate::model::ExtraControlKind::Slider {
+                min: 0,
+                max: 100,
+                ..
+            }
         ));
         assert_eq!(device_volume_command(true), 0x85);
         assert_eq!(device_volume_max(true), 100);
@@ -1954,28 +2580,55 @@ mod tests {
         assert!(!driver.is_tanchjim_ttgk(&tp35_hid.path));
 
         // Pin non-SPACE WalkPlay set_peq_enabled bytes verbatim
-        assert_eq!(build_set_peq_enabled_payload(0, true), [0x01, 0x01, 0x01, 0x01, 0x00]);
-        assert_eq!(build_set_peq_enabled_payload(3, true), [0x01, 0x01, 0x01, 0x03, 0x00]);
-        assert_eq!(build_set_peq_enabled_payload(1, false), [0x01, 0x01, 0x00, 0x00, 0x00]);
+        assert_eq!(
+            build_set_peq_enabled_payload(0, true),
+            [0x01, 0x01, 0x01, 0x01, 0x00]
+        );
+        assert_eq!(
+            build_set_peq_enabled_payload(3, true),
+            [0x01, 0x01, 0x01, 0x03, 0x00]
+        );
+        assert_eq!(
+            build_set_peq_enabled_payload(1, false),
+            [0x01, 0x01, 0x00, 0x00, 0x00]
+        );
 
         // Pin commit_peq_flash bytes: Tanchjim TTGK sends CMD_SAVE_REG, DSP M sends DSP_M_CMD_SAVE_REG
-        assert_eq!(build_commit_peq_flash_payload(false, true, false, true), &[0x01, 0x01, 0x00, 0x00, 0x00]);
-        assert_eq!(build_commit_peq_flash_payload(false, true, false, false), &[0x01, 0x01, 0x00, 0x00, 0x00]);
+        assert_eq!(
+            build_commit_peq_flash_payload(false, true, false, true),
+            &[0x01, 0x01, 0x00, 0x00, 0x00]
+        );
+        assert_eq!(
+            build_commit_peq_flash_payload(false, true, false, false),
+            &[0x01, 0x01, 0x00, 0x00, 0x00]
+        );
         assert_eq!(
             build_commit_peq_flash_payload(false, true, true, true),
             &[0x01, 0x0A, 0x04, 0x00, 0x00, 0xFF, 0xFF]
         );
         // Non-SPACE WalkPlay & iBasso unchanged
-        assert_eq!(build_commit_peq_flash_payload(false, false, false, true), &[0x01, 0x01, 0x01, 0x00]);
-        assert_eq!(build_commit_peq_flash_payload(false, false, false, false), &[0x01, 0x01, 0x00, 0x00, 0x00]);
-        assert_eq!(build_commit_peq_flash_payload(true, false, false, true), &[0x01, 0x01, 0x04, 0x00, 0x00, 0x02]);
+        assert_eq!(
+            build_commit_peq_flash_payload(false, false, false, true),
+            &[0x01, 0x01, 0x01, 0x00]
+        );
+        assert_eq!(
+            build_commit_peq_flash_payload(false, false, false, false),
+            &[0x01, 0x01, 0x00, 0x00, 0x00]
+        );
+        assert_eq!(
+            build_commit_peq_flash_payload(true, false, false, true),
+            &[0x01, 0x01, 0x04, 0x00, 0x00, 0x02]
+        );
     }
 
     #[test]
     fn tanchjim_ttgk_lineup_classification_and_dre_reverse_logic() {
         // SPACE PRO AT (0x4307) & SPACE II (0x4381) -> Scheme 16 (10B, high/low gain, DRE)
         assert_eq!(classify_scheme(0x3302, 0x4307, None), (Some(16), 10, true));
-        assert_eq!(classify_scheme(0x3302, 0x4381, Some("TANCHJIM-SPACE II")), (Some(16), 10, true));
+        assert_eq!(
+            classify_scheme(0x3302, 0x4381, Some("TANCHJIM-SPACE II")),
+            (Some(16), 10, true)
+        );
         // STARGATE II (0x43D4 / 0xF3D4) -> Scheme 15 (8B)
         assert_eq!(classify_scheme(0x3302, 0x43D4, None), (Some(15), 8, false));
         assert_eq!(classify_scheme(0x3302, 0xF3D4, None), (Some(15), 8, false));
@@ -1988,6 +2641,54 @@ mod tests {
         assert_eq!(encode_dre_enabled(false), 0x01);
         assert!(decode_dre_enabled(0x00));
         assert!(!decode_dre_enabled(0x01));
+    }
+
+    #[test]
+    fn walkplay_scheme_filter_types_match_pinned_constraints() {
+        for scheme in [10, 20, 21] {
+            assert_eq!(filter_types_for_scheme(Some(scheme)), vec![FilterType::PK]);
+        }
+        assert_eq!(
+            filter_types_for_scheme(Some(11)),
+            vec![
+                FilterType::PK,
+                FilterType::LSQ,
+                FilterType::LP,
+                FilterType::HP
+            ]
+        );
+        for scheme in [13, 15, 16, 17, 18, 19] {
+            assert_eq!(
+                filter_types_for_scheme(Some(scheme)),
+                vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ]
+            );
+            assert_eq!(
+                constrain_model_filter_type(false, Some(scheme), FilterType::LP),
+                FilterType::PK
+            );
+            assert_eq!(
+                constrain_model_filter_type(false, Some(scheme), FilterType::HSQ),
+                FilterType::HSQ
+            );
+        }
+        assert_eq!(
+            constrain_model_filter_type(false, Some(11), FilterType::HSQ),
+            FilterType::PK
+        );
+        assert_eq!(
+            constrain_model_filter_type(false, Some(11), FilterType::LP),
+            FilterType::LP
+        );
+        assert_eq!(
+            filter_types_for_scheme(None),
+            vec![
+                FilterType::PK,
+                FilterType::LSQ,
+                FilterType::HSQ,
+                FilterType::LP,
+                FilterType::HP
+            ]
+        );
     }
 
     #[test]
@@ -2059,12 +2760,22 @@ mod tests {
         assert!(r.new_cache.is_some());
 
         // User explicitly toggled ON while still flat -> stays ON across refresh
-        let r = reconcile_space_readback(false, Some((0.0, flat_bands.clone())), 0.0, flat_bands.clone());
+        let r = reconcile_space_readback(
+            false,
+            Some((0.0, flat_bands.clone())),
+            0.0,
+            flat_bands.clone(),
+        );
         assert!(r.peq_enabled);
         assert!(!r.still_muted);
 
         // External official app turned EQ OFF (wrote flat) while AudioFlow had a non-flat curve ON -> syncs as OFF
-        let r = reconcile_space_readback(false, Some((-4.0, user_bands.clone())), 0.0, flat_bands.clone());
+        let r = reconcile_space_readback(
+            false,
+            Some((-4.0, user_bands.clone())),
+            0.0,
+            flat_bands.clone(),
+        );
         assert!(!r.peq_enabled);
         assert!(r.still_muted);
 
@@ -2091,13 +2802,7 @@ mod tests {
             gain: -2.5,
             q: 1.4,
         }];
-        let w2 = reconcile_walkplay_readback(
-            true,
-            Some((-4.0, user_bands)),
-            true,
-            -1.0,
-            ext_wp,
-        );
+        let w2 = reconcile_walkplay_readback(true, Some((-4.0, user_bands)), true, -1.0, ext_wp);
         assert!(w2.peq_enabled);
         assert!(!w2.still_muted);
         assert_eq!(w2.global_gain_db, -1.0);
@@ -2107,17 +2812,32 @@ mod tests {
     #[test]
     fn ibasso_family_a_hw_register_sections_match_js() {
         assert_eq!(build_ibasso_a_read(89, 0x20), [0x80, 63, 8, 89, 32]);
-        assert_eq!(build_ibasso_a_sec20(2, 8, 1), [0x01, 63, 8, 17, 32, 2, 8, 1]);
-        assert_eq!(build_ibasso_a_sec30(1, 3, 2), [0x01, 63, 8, 25, 48, 1, 3, 2]);
-        assert_eq!(build_ibasso_a_sec50(1, 1, 0, 2, 5), [0x01, 63, 8, 33, 80, 1, 1, 0, 2, 5]);
+        assert_eq!(
+            build_ibasso_a_sec20(2, 8, 1),
+            [0x01, 63, 8, 17, 32, 2, 8, 1]
+        );
+        assert_eq!(
+            build_ibasso_a_sec30(1, 3, 2),
+            [0x01, 63, 8, 25, 48, 1, 3, 2]
+        );
+        assert_eq!(
+            build_ibasso_a_sec50(1, 1, 0, 2, 5),
+            [0x01, 63, 8, 33, 80, 1, 1, 0, 2, 5]
+        );
         assert_eq!(encode_ibasso_a_balance(-3), 0);
         assert_eq!(encode_ibasso_a_balance(0), 3);
         assert_eq!(encode_ibasso_a_balance(3), 6);
         assert_eq!(decode_ibasso_a_balance(0), -3);
         assert_eq!(decode_ibasso_a_balance(3), 0);
         assert_eq!(decode_ibasso_a_balance(6), 3);
-        assert_eq!(decode_ibasso_a_amp_mode(encode_ibasso_a_amp_mode(DacWorkMode::ClassAB)), DacWorkMode::ClassAB);
-        assert_eq!(decode_ibasso_a_amp_mode(encode_ibasso_a_amp_mode(DacWorkMode::ClassH)), DacWorkMode::ClassH);
+        assert_eq!(
+            decode_ibasso_a_amp_mode(encode_ibasso_a_amp_mode(DacWorkMode::ClassAB)),
+            DacWorkMode::ClassAB
+        );
+        assert_eq!(
+            decode_ibasso_a_amp_mode(encode_ibasso_a_amp_mode(DacWorkMode::ClassH)),
+            DacWorkMode::ClassH
+        );
 
         let drv = WalkPlayDriver::new();
         let dc04u = HidDeviceInfo {
@@ -2152,7 +2872,7 @@ mod tests {
     fn malformed_and_extreme_packets_decode_safely_without_panics_or_nan() {
         for fill in [0x00u8, 0xFFu8, 0x7Fu8, 0x80u8] {
             let rx = [fill; 64];
-            let b = parse_peq_band_packet(0, &rx, 1000.0);
+            let b = parse_peq_band_packet_for_scheme(0, &rx, 1000.0, None);
             assert!(b.freq.is_finite() && (20.0..=20_000.0).contains(&b.freq));
             assert!(b.gain.is_finite() && (-12.0..=12.0).contains(&b.gain));
             assert!(b.q.is_finite() && (0.1..=16.0).contains(&b.q));

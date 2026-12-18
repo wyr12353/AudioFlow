@@ -981,6 +981,7 @@ impl DacDriver for RmeDriver {
             supports_ram_preview: true,
             has_peq_toggle: true,
             has_global_gain: false,
+            global_gain_range_db: None,
             has_gain_mode: true,
             has_medium_gain: false,
             // Full 6-mode DA Filter (incl. SD LD / Brickwall) is exposed via `extra_controls` (`rme_da_filter`).

@@ -73,6 +73,7 @@ export interface DriverCapabilities {
   supportsRamPreview: boolean;
   hasPeqToggle: boolean;
   hasGlobalGain: boolean;
+  globalGainRangeDb?: [number, number] | null;
   hasGainMode: boolean;
   hasMediumGain?: boolean;
   hasDacFilter: boolean;

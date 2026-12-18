@@ -280,7 +280,7 @@ pub fn parse_autoeq_txt(
             let rest = line[7..].trim();
             if let Some(num_tok) = rest.split_whitespace().next() {
                 if let Ok(v) = num_tok.replace(',', ".").parse::<f32>() {
-                    preamp_db = v.clamp(-12.0, 12.0);
+                    preamp_db = v.clamp(-30.0, 30.0);
                 }
             }
             continue;

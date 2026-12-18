@@ -1,10 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  clampGlobalGainDb,
   computeBandGainDb,
   computeCombinedCurve,
   computePerceptualLoudnessDb,
   freqToNormX,
+  globalGainRange,
   normXToFreq,
   recommendedPreampDb,
 } from '../src/lib/biquad.ts';
@@ -22,6 +24,18 @@ function band(partial: Partial<PeqBand> & { index: number }): PeqBand {
 }
 
 describe('biquad frequency response & loudness math', () => {
+  it('uses capability-specific global gain ranges and safe fallbacks', () => {
+    assert.deepEqual(globalGainRange(undefined), [-12, 12]);
+    assert.deepEqual(globalGainRange({ globalGainRangeDb: null }), [-12, 12]);
+    assert.deepEqual(globalGainRange({ globalGainRangeDb: [3, 3] }), [-12, 12]);
+    assert.deepEqual(globalGainRange({ globalGainRangeDb: [-30, 3] }), [-30, 3]);
+    assert.equal(clampGlobalGainDb(-40, { globalGainRangeDb: [-30, 3] }), -30);
+    assert.equal(clampGlobalGainDb(8, { globalGainRangeDb: [-30, 3] }), 3);
+    assert.equal(clampGlobalGainDb(4, undefined), 4);
+    assert.equal(recommendedPreampDb(18.2, { globalGainRangeDb: [-30, 3] }), -19);
+    assert.equal(recommendedPreampDb(18.2, null), -12);
+  });
+
   it('roundtrips log-frequency axis coordinates accurately', () => {
     for (const f of [20, 63, 250, 1000, 4000, 12000, 20000]) {
       const x = freqToNormX(f);

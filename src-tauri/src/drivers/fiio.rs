@@ -4,11 +4,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::drivers::{
-    compensate_q_rbj_write, decompensate_q_rbj_read, DacDriver, HidDeviceInfo,
+    compensate_q_rbj_write, compensate_shelf_q_write, decompensate_q_rbj_read,
+    decompensate_shelf_q_read, DacDriver, HidDeviceInfo,
 };
 use crate::model::{
-    default_band_freq, default_peq_band, DacFilter, DriverCapabilities, ExtraControlSpec,
-    FilterType, HardwareState, PeqBand,
+    default_band_freq, default_peq_band, DacFilter, DriverCapabilities, ExtraControlOption,
+    ExtraControlSpec, FilterType, HardwareState, PeqBand,
 };
 use crate::state::lock_unpoison;
 
@@ -34,6 +35,14 @@ const CMD_SAVE_V2: u8 = 0x21;
 
 const FIIO_BALANCE_MAX: i8 = 12;
 
+const SLOTS_SINGLE_160: &[u8] = &[160];
+const SLOTS_160_162: &[u8] = &[160, 161, 162];
+const SLOTS_160_169: &[u8] = &[160, 161, 162, 163, 164, 165, 166, 167, 168, 169];
+const SLOTS_7_9: &[u8] = &[7, 8, 9];
+const SLOTS_7_16: &[u8] = &[7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+const SLOTS_KA17: &[u8] = &[4, 8, 9];
+const SLOTS_JA11: &[u8] = &[3];
+
 #[derive(Debug, Clone, Copy)]
 struct FiioModelSpec {
     report_id: u8,
@@ -43,10 +52,14 @@ struct FiioModelSpec {
     save_cmd: u8,
     gain_min: f32,
     gain_max: f32,
+    q_min: f32,
     q_max: f32,
     has_global_gain: bool,
     supports_lp_hp: bool,
+    supports_hsq: bool,
     rbj_q_comp: bool,
+    shelf_q_comp: bool,
+    user_slots: &'static [u8],
 }
 
 impl FiioModelSpec {
@@ -70,10 +83,14 @@ fn match_fiio_spec(product: Option<&str>, hid: &HidDeviceInfo) -> Option<FiioMod
             save_cmd: CMD_SAVE_V1,
             gain_min: -12.0,
             gain_max: 12.0,
+            q_min: 0.1,
             q_max: 8.0,
             has_global_gain: true,
             supports_lp_hp: false,
+            supports_hsq: true,
             rbj_q_comp: false,
+            shelf_q_comp: false,
+            user_slots: SLOTS_JA11,
         }
     } else if p.contains("JIEZI") {
         FiioModelSpec {
@@ -84,10 +101,14 @@ fn match_fiio_spec(product: Option<&str>, hid: &HidDeviceInfo) -> Option<FiioMod
             save_cmd: CMD_SAVE_V1,
             gain_min: -12.0,
             gain_max: 12.0,
+            q_min: 0.1,
             q_max: 8.0,
             has_global_gain: true,
             supports_lp_hp: true,
+            supports_hsq: true,
             rbj_q_comp: false,
+            shelf_q_comp: false,
+            user_slots: SLOTS_160_162,
         }
     } else if p.contains("ROO") || p.contains("KORA") {
         FiioModelSpec {
@@ -98,10 +119,14 @@ fn match_fiio_spec(product: Option<&str>, hid: &HidDeviceInfo) -> Option<FiioMod
             save_cmd: CMD_SAVE_V1,
             gain_min: -12.0,
             gain_max: 12.0,
+            q_min: 0.1,
             q_max: 8.0,
             has_global_gain: true,
             supports_lp_hp: false,
+            supports_hsq: true,
             rbj_q_comp: false,
+            shelf_q_comp: false,
+            user_slots: SLOTS_160_169,
         }
     } else if p.contains("KA17") {
         // fiiocontrol.fiio.com: USER1=4, USER2=8, USER3=9, BYPASS=10
@@ -113,13 +138,17 @@ fn match_fiio_spec(product: Option<&str>, hid: &HidDeviceInfo) -> Option<FiioMod
             save_cmd: CMD_SAVE_V1,
             gain_min: -12.0,
             gain_max: 12.0,
+            q_min: 0.1,
             q_max: 8.0,
             has_global_gain: true,
             supports_lp_hp: true,
+            supports_hsq: true,
             rbj_q_comp: true,
+            shelf_q_comp: false,
+            user_slots: SLOTS_KA17,
         }
     } else if p.contains("KA15") {
-        // fiiocontrol.fiio.com: USER1=160..162, closeEq=10
+        // fiiocontrol.fiio.com: USER1=160..162, closeEq=10 (upstream devicePEQ lists 7..9; pending hardware)
         FiioModelSpec {
             report_id: 7,
             max_bands: 10,
@@ -128,12 +157,21 @@ fn match_fiio_spec(product: Option<&str>, hid: &HidDeviceInfo) -> Option<FiioMod
             save_cmd: CMD_SAVE_V1,
             gain_min: -12.0,
             gain_max: 12.0,
+            q_min: 0.1,
             q_max: 8.0,
             has_global_gain: true,
             supports_lp_hp: true,
+            supports_hsq: true,
             rbj_q_comp: false,
+            shelf_q_comp: false,
+            user_slots: SLOTS_160_162,
         }
-    } else if p.contains("BTR13") || p.contains("BTR15") || p.contains("BT11") || p.contains("AIR LINK") {
+    } else if p.contains("BTR13")
+        || p.contains("BTR15")
+        || p.contains("BT11")
+        || p.contains("AIR LINK")
+    {
+        // Conservative upstream slots 7..9 / disabled=11 (official Web lists 160..169 for BT11/Air Link; pending hardware)
         FiioModelSpec {
             report_id: 7,
             max_bands: 10,
@@ -142,12 +180,17 @@ fn match_fiio_spec(product: Option<&str>, hid: &HidDeviceInfo) -> Option<FiioMod
             save_cmd: CMD_SAVE_V1,
             gain_min: -12.0,
             gain_max: 12.0,
+            q_min: 0.1,
             q_max: 8.0,
             has_global_gain: true,
             supports_lp_hp: !p.contains("BTR15"),
+            supports_hsq: true,
             rbj_q_comp: false,
+            shelf_q_comp: false,
+            user_slots: SLOTS_7_9,
         }
-    } else if p.contains("BTR17") || p.contains("BTR19") || p.contains("BTR25") || p.contains("MAGE") {
+    } else if p.contains("BTR17") {
+        // Upstream devicePEQ explicitly specifies saveCommandId=0x21 for BTR17
         FiioModelSpec {
             report_id: 7,
             max_bands: 10,
@@ -156,13 +199,40 @@ fn match_fiio_spec(product: Option<&str>, hid: &HidDeviceInfo) -> Option<FiioMod
             save_cmd: CMD_SAVE_V2,
             gain_min: -24.0,
             gain_max: 12.0,
+            q_min: 0.1,
             q_max: 8.0,
             has_global_gain: true,
             supports_lp_hp: true,
+            supports_hsq: true,
             rbj_q_comp: false,
+            shelf_q_comp: false,
+            user_slots: SLOTS_160_169,
+        }
+    } else if p.contains("BTR19") || p.contains("BTR25") || p.contains("MAGE") {
+        // No 0x21 evidence for BTR19/BTR25/MAGE -> conservatively use official Web default CMD_SAVE_V1 (0x19)
+        FiioModelSpec {
+            report_id: 7,
+            max_bands: 10,
+            writable_slot: 160,
+            disabled_slot: 240,
+            save_cmd: CMD_SAVE_V1,
+            gain_min: -24.0,
+            gain_max: 12.0,
+            q_min: 0.1,
+            q_max: 8.0,
+            has_global_gain: true,
+            supports_lp_hp: true,
+            supports_hsq: !p.contains("MAGE"),
+            rbj_q_comp: false,
+            shelf_q_comp: false,
+            user_slots: if p.contains("MAGE") {
+                SLOTS_160_162
+            } else {
+                SLOTS_160_169
+            },
         }
     } else if p.contains("K19") || p.contains("K17") {
-        // K17 / K17 R2R / K19: 31-band, Q up to 128, no global gain (`z3e` in fiiocontrol)
+        // K17 / K17 R2R / K19: 31-band, Q 0.4..128, no global gain (`z3e` in fiiocontrol)
         FiioModelSpec {
             report_id: 7,
             max_bands: 31,
@@ -171,24 +241,33 @@ fn match_fiio_spec(product: Option<&str>, hid: &HidDeviceInfo) -> Option<FiioMod
             save_cmd: CMD_SAVE_V2,
             gain_min: -24.0,
             gain_max: 12.0,
+            q_min: 0.4,
             q_max: 128.0,
             has_global_gain: false,
             supports_lp_hp: false,
+            supports_hsq: true,
             rbj_q_comp: false,
+            shelf_q_comp: false,
+            user_slots: SLOTS_7_16,
         }
     } else if p.contains("K15") {
+        // Official Web: 160..169, disabled=255 (upstream lists 7..16 / 240; pending hardware)
         FiioModelSpec {
             report_id: 7,
             max_bands: 10,
             writable_slot: 160,
             disabled_slot: 255,
-            save_cmd: CMD_SAVE_V2,
+            save_cmd: CMD_SAVE_V1,
             gain_min: -24.0,
             gain_max: 12.0,
+            q_min: 0.1,
             q_max: 8.0,
             has_global_gain: true,
             supports_lp_hp: true,
+            supports_hsq: true,
             rbj_q_comp: false,
+            shelf_q_comp: false,
+            user_slots: SLOTS_160_169,
         }
     } else if p.contains("QX13") {
         FiioModelSpec {
@@ -196,17 +275,22 @@ fn match_fiio_spec(product: Option<&str>, hid: &HidDeviceInfo) -> Option<FiioMod
             max_bands: 10,
             writable_slot: 160,
             disabled_slot: 240,
-            save_cmd: CMD_SAVE_V2,
+            save_cmd: CMD_SAVE_V1,
             gain_min: -24.0,
             gain_max: 12.0,
+            q_min: 0.1,
             q_max: 8.0,
             has_global_gain: true,
             supports_lp_hp: true,
+            supports_hsq: true,
             rbj_q_comp: true,
+            shelf_q_comp: true,
+            user_slots: SLOTS_160_169,
         }
     } else if p.contains("TINY A")
         || p.contains("TINY B")
         || p.contains("LS-TC2")
+        || p.contains("LS TC2")
         || p == "FIIO DSP AUDIO"
     {
         FiioModelSpec {
@@ -217,13 +301,39 @@ fn match_fiio_spec(product: Option<&str>, hid: &HidDeviceInfo) -> Option<FiioMod
             save_cmd: CMD_SAVE_V1,
             gain_min: -12.0,
             gain_max: 12.0,
+            q_min: 0.1,
             q_max: 8.0,
             has_global_gain: true,
             supports_lp_hp: p.contains("TINY"),
+            supports_hsq: true,
             rbj_q_comp: false,
+            shelf_q_comp: false,
+            user_slots: if p.contains("TINY") {
+                SLOTS_160_162
+            } else {
+                SLOTS_SINGLE_160
+            },
         }
-    } else if p.contains("RETRO NANO")
-        || p.contains("TRUSTBLU")
+    } else if p.contains("RETRO NANO") {
+        // Both official Web (`close_eq_values=[11]`) and upstream devicePEQ (`disabledPresetId=11`) agree
+        FiioModelSpec {
+            report_id: 7,
+            max_bands: 10,
+            writable_slot: 160,
+            disabled_slot: 11,
+            save_cmd: CMD_SAVE_V1,
+            gain_min: -12.0,
+            gain_max: 12.0,
+            q_min: 0.1,
+            q_max: 8.0,
+            has_global_gain: true,
+            supports_lp_hp: true,
+            supports_hsq: true,
+            rbj_q_comp: false,
+            shelf_q_comp: false,
+            user_slots: SLOTS_160_162,
+        }
+    } else if p.contains("TRUSTBLU")
         || p.contains("FG3")
         || p.contains("FX25")
         || p.contains("JD1 GAMING")
@@ -237,10 +347,20 @@ fn match_fiio_spec(product: Option<&str>, hid: &HidDeviceInfo) -> Option<FiioMod
             save_cmd: CMD_SAVE_V1,
             gain_min: -12.0,
             gain_max: 12.0,
+            q_min: 0.1,
             q_max: 8.0,
             has_global_gain: true,
             supports_lp_hp: !p.contains("FX25"),
+            supports_hsq: true,
             rbj_q_comp: false,
+            shelf_q_comp: false,
+            user_slots: if p.contains("TRUSTBLU") {
+                SLOTS_160_169
+            } else if p.contains("FX25") {
+                SLOTS_SINGLE_160
+            } else {
+                SLOTS_160_162
+            },
         }
     } else {
         // Generic FiiO / JadeAudio / Snowsky (Melody, K13, K13 R2R, BR15 R2R, QX11, AIR AMP,
@@ -249,6 +369,19 @@ fn match_fiio_spec(product: Option<&str>, hid: &HidDeviceInfo) -> Option<FiioMod
             .into_iter()
             .find(|id| hid.output_report_ids.contains(id))?;
         let supports_lp_hp = !(p.contains("FP3") || p.contains("OAK NANO"));
+        let user_slots = if p.contains("FP3") || p.contains("OAK NANO") || p.contains("FX17") {
+            SLOTS_SINGLE_160
+        } else if p.contains("K13")
+            || p.contains("BR15")
+            || p.contains("JK13")
+            || p.contains("TS13")
+            || p.contains("QX11")
+            || p.contains("AIR AMP")
+        {
+            SLOTS_160_169
+        } else {
+            SLOTS_160_162
+        };
         FiioModelSpec {
             report_id: rid,
             max_bands: 10,
@@ -257,10 +390,14 @@ fn match_fiio_spec(product: Option<&str>, hid: &HidDeviceInfo) -> Option<FiioMod
             save_cmd: CMD_SAVE_V1,
             gain_min: -24.0,
             gain_max: 12.0,
+            q_min: 0.1,
             q_max: 8.0,
             has_global_gain: true,
             supports_lp_hp,
+            supports_hsq: true,
             rbj_q_comp: false,
+            shelf_q_comp: false,
+            user_slots,
         }
     };
 
@@ -296,10 +433,14 @@ impl FiioDriver {
                 save_cmd: CMD_SAVE_V1,
                 gain_min: -24.0,
                 gain_max: 12.0,
+                q_min: 0.1,
                 q_max: 8.0,
                 has_global_gain: true,
                 supports_lp_hp: true,
+                supports_hsq: true,
                 rbj_q_comp: false,
+                shelf_q_comp: false,
+                user_slots: SLOTS_160_162,
             })
     }
 
@@ -322,7 +463,11 @@ impl FiioDriver {
                 .max(1) as u32;
             let rx = ch.read_input_vec(rem)?;
             // Win32 input report starts with report_id at rx[0], protocol header at rx[1..]
-            let body = if rx.first() == Some(&report_id) { &rx[1..] } else { &rx[..] };
+            let body = if rx.first() == Some(&report_id) {
+                &rx[1..]
+            } else {
+                &rx[..]
+            };
             if body.len() >= 8 && body[0] == GET_H1 && body[1] == GET_H2 && body[4] == cmd {
                 return Ok(body.to_vec());
             }
@@ -355,7 +500,11 @@ impl DacDriver for FiioDriver {
         // Never claim 0x0A12 unless the product/manufacturer explicitly identifies FiiO / JadeAudio / Snowsky.
         if hid.vid == 0x0A12 {
             let p_up = hid.product.as_deref().unwrap_or("").to_ascii_uppercase();
-            let m_up = hid.manufacturer.as_deref().unwrap_or("").to_ascii_uppercase();
+            let m_up = hid
+                .manufacturer
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_uppercase();
             if p_up.contains("QUDELIX") || m_up.contains("QUDELIX") {
                 return None;
             }
@@ -376,17 +525,14 @@ impl DacDriver for FiioDriver {
         let spec = match_fiio_spec(hid.product.as_deref(), hid)?;
         lock_unpoison(&self.specs).insert(hid.path.to_ascii_lowercase(), spec);
 
-        let filter_types = if spec.supports_lp_hp {
-            vec![
-                FilterType::PK,
-                FilterType::LSQ,
-                FilterType::HSQ,
-                FilterType::LP,
-                FilterType::HP,
-            ]
-        } else {
-            vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ]
-        };
+        let mut filter_types = vec![FilterType::PK, FilterType::LSQ];
+        if spec.supports_hsq {
+            filter_types.push(FilterType::HSQ);
+        }
+        if spec.supports_lp_hp {
+            filter_types.push(FilterType::LP);
+            filter_types.push(FilterType::HP);
+        }
 
         Some(DriverCapabilities {
             driver_id: self.id().to_string(),
@@ -400,6 +546,7 @@ impl DacDriver for FiioDriver {
             supports_ram_preview: true,
             has_peq_toggle: true,
             has_global_gain: spec.has_global_gain,
+            global_gain_range_db: None,
             has_gain_mode: false,
             has_medium_gain: false,
             has_dac_filter: true,
@@ -412,19 +559,15 @@ impl DacDriver for FiioDriver {
             has_led_switch: true,
             has_dre_switch: false,
             has_depop_switch: false,
-            peq_slots: if matches!(spec.writable_slot, 160 | 4 | 7) {
-                (0u8..3)
-                    .map(|i| {
-                        let slot_val = i32::from(spec.writable_slot.saturating_add(i));
-                        crate::model::ExtraControlOption {
-                            value: slot_val,
-                            label: format!("USER {}", i + 1),
-                        }
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            },
+            peq_slots: spec
+                .user_slots
+                .iter()
+                .enumerate()
+                .map(|(i, &slot)| ExtraControlOption {
+                    value: i32::from(slot),
+                    label: format!("USER {}", i + 1),
+                })
+                .collect(),
             extra_controls: vec![ExtraControlSpec::hw_volume(
                 0,
                 i32::from(spec.max_hw_volume()),
@@ -452,7 +595,11 @@ impl DacDriver for FiioDriver {
             .and_then(|b| b.get(6).copied())
             .unwrap_or(spec.writable_slot);
         let peq_enabled = preset_id != spec.disabled_slot;
-        let peq_slot = if peq_enabled { preset_id } else { spec.writable_slot };
+        let peq_slot = if peq_enabled {
+            preset_id
+        } else {
+            spec.writable_slot
+        };
 
         let global_gain_db = if spec.has_global_gain {
             Self::query(&ch, spec.report_id, CMD_GLOBAL_GAIN, &[], 500)
@@ -581,10 +728,13 @@ impl DacDriver for FiioDriver {
         {
             let spec = self.spec_for(path);
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-            let target_slot = if slot == spec.disabled_slot {
-                spec.writable_slot
-            } else {
+            let target_slot = if spec.user_slots.contains(&slot) {
                 slot
+            } else {
+                spec.user_slots
+                    .first()
+                    .copied()
+                    .unwrap_or(spec.writable_slot)
             };
             thread::sleep(Duration::from_millis(60));
             ch.send_output_payload(
@@ -592,7 +742,11 @@ impl DacDriver for FiioDriver {
                 &build_fiio_packet(true, spec.save_cmd, &[target_slot]),
                 600,
             )?;
-            let active_slot = if enabled { target_slot } else { spec.disabled_slot };
+            let active_slot = if enabled {
+                target_slot
+            } else {
+                spec.disabled_slot
+            };
             ch.send_output_payload(
                 spec.report_id,
                 &build_fiio_packet(true, CMD_PRESET_SWITCH, &[active_slot]),
@@ -612,7 +766,14 @@ impl DacDriver for FiioDriver {
             let spec = self.spec_for(path);
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
             let target = if enabled {
-                if slot == spec.disabled_slot { spec.writable_slot } else { slot }
+                if spec.user_slots.contains(&slot) {
+                    slot
+                } else {
+                    spec.user_slots
+                        .first()
+                        .copied()
+                        .unwrap_or(spec.writable_slot)
+                }
             } else {
                 spec.disabled_slot
             };
@@ -633,8 +794,14 @@ impl DacDriver for FiioDriver {
         #[cfg(windows)]
         {
             let spec = self.spec_for(path);
-            let max_slot = spec.writable_slot.saturating_add(2);
-            let target = slot.clamp(spec.writable_slot, max_slot);
+            let target = if spec.user_slots.contains(&slot) {
+                slot
+            } else {
+                spec.user_slots
+                    .first()
+                    .copied()
+                    .unwrap_or(spec.writable_slot)
+            };
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
             ch.send_output_payload(
                 spec.report_id,
@@ -842,18 +1009,30 @@ fn build_fiio_band_packet_with_spec(index: u8, band: &PeqBand, spec: &FiioModelS
         0.0
     };
     let freq = band.freq.round().clamp(20.0, 20000.0) as u16;
-    let q_eff = if spec.rbj_q_comp {
-        compensate_q_rbj_write(band.q, gain, band.filter_type, 0.1, spec.q_max.min(10.0))
+    let mut q_eff = if spec.rbj_q_comp {
+        compensate_q_rbj_write(
+            band.q,
+            gain,
+            band.filter_type,
+            spec.q_min,
+            spec.q_max.min(10.0),
+        )
     } else {
-        band.q.clamp(0.1, spec.q_max)
+        band.q.clamp(spec.q_min, spec.q_max)
     };
+    if spec.shelf_q_comp
+        && matches!(band.filter_type, FilterType::LSQ | FilterType::HSQ)
+        && band.enabled
+    {
+        q_eff = compensate_shelf_q_write(band.q, gain, spec.q_min, spec.q_max);
+    }
     let q_raw = (q_eff * 100.0).round() as u16;
     let ftype = if !band.enabled {
         0u8 // Disabled LP/HP must collapse to 0 dB PK so they don't keep filtering audio
     } else {
         match band.filter_type {
             FilterType::LSQ => 1u8,
-            FilterType::HSQ => 2u8,
+            FilterType::HSQ if spec.supports_hsq => 2u8,
             FilterType::LP if spec.supports_lp_hp => 4u8,
             FilterType::HP if spec.supports_lp_hp => 5u8,
             _ => 0u8,
@@ -879,10 +1058,14 @@ pub fn build_fiio_band_packet(index: u8, band: &PeqBand, rbj_q_comp: bool) -> Ve
         save_cmd: CMD_SAVE_V1,
         gain_min: -12.0,
         gain_max: 12.0,
+        q_min: 0.1,
         q_max: 16.0,
         has_global_gain: true,
         supports_lp_hp: true,
+        supports_hsq: true,
         rbj_q_comp,
+        shelf_q_comp: false,
+        user_slots: SLOTS_160_162,
     };
     build_fiio_band_packet_with_spec(index, band, &spec)
 }
@@ -907,7 +1090,9 @@ fn parse_fiio_band_with_spec(
         return default_peq_band(index, fallback_freq);
     }
     let q_base = if q_stored < 0.1 { 1.0 } else { q_stored };
-    let q = if spec.rbj_q_comp {
+    let q = if spec.shelf_q_comp && matches!(filter_type, FilterType::LSQ | FilterType::HSQ) {
+        decompensate_shelf_q_read(q_base, gain)
+    } else if spec.rbj_q_comp {
         decompensate_q_rbj_read(q_base, gain, filter_type)
     } else {
         q_base
@@ -918,7 +1103,7 @@ fn parse_fiio_band_with_spec(
         filter_type,
         freq: freq.clamp(20.0, 20000.0),
         gain: gain.clamp(spec.gain_min, spec.gain_max),
-        q: q.clamp(0.1, spec.q_max),
+        q: q.clamp(spec.q_min, spec.q_max),
     }
 }
 
@@ -932,10 +1117,14 @@ pub fn parse_fiio_band(index: u8, body: &[u8], rbj_q_comp: bool, fallback_freq: 
         save_cmd: CMD_SAVE_V1,
         gain_min: -12.0,
         gain_max: 12.0,
+        q_min: 0.1,
         q_max: 16.0,
         has_global_gain: true,
         supports_lp_hp: true,
+        supports_hsq: true,
         rbj_q_comp,
+        shelf_q_comp: false,
+        user_slots: SLOTS_160_162,
     };
     parse_fiio_band_with_spec(index, body, &spec, fallback_freq)
 }
@@ -1002,7 +1191,10 @@ mod tests {
         };
         let hp_pkt = build_fiio_band_packet(0, &hp, false);
         assert_eq!(hp_pkt[13], 5);
-        assert_eq!(parse_fiio_band(0, &hp_pkt, false, 30.0).filter_type, FilterType::HP);
+        assert_eq!(
+            parse_fiio_band(0, &hp_pkt, false, 30.0).filter_type,
+            FilterType::HP
+        );
     }
 
     #[test]
@@ -1042,13 +1234,35 @@ mod tests {
         let ka17 = match_fiio_spec(Some("FIIO KA17"), &mock_fiio_hid("FIIO KA17", &[1])).unwrap();
         assert_eq!(ka17.writable_slot, 4);
         assert_eq!(ka17.disabled_slot, 10);
+        assert_eq!(ka17.user_slots, &[4, 8, 9]);
         assert!(ka17.rbj_q_comp);
 
-        let k17 = match_fiio_spec(Some("FIIO K17 R2R"), &mock_fiio_hid("FIIO K17 R2R", &[7])).unwrap();
+        let k17 =
+            match_fiio_spec(Some("FIIO K17 R2R"), &mock_fiio_hid("FIIO K17 R2R", &[7])).unwrap();
         assert_eq!(k17.max_bands, 31);
         assert_eq!(k17.q_max, 128.0);
         assert!(!k17.has_global_gain);
         assert_eq!(k17.gain_min, -24.0);
+        assert_eq!(k17.user_slots.len(), 10);
+        assert_eq!(k17.user_slots[0], 7);
+        assert_eq!(k17.user_slots[9], 16);
+
+        let qx13 = match_fiio_spec(Some("FIIO QX13"), &mock_fiio_hid("FIIO QX13", &[7])).unwrap();
+        assert_eq!(qx13.save_cmd, CMD_SAVE_V1);
+        assert!(qx13.rbj_q_comp);
+        assert!(qx13.shelf_q_comp);
+        assert_eq!(qx13.user_slots.len(), 10);
+
+        let k15 = match_fiio_spec(Some("FIIO K15"), &mock_fiio_hid("FIIO K15", &[7])).unwrap();
+        assert_eq!(k15.save_cmd, CMD_SAVE_V1);
+        assert_eq!(k15.user_slots, SLOTS_160_169);
+        assert_eq!(k15.disabled_slot, 255);
+
+        let roo =
+            match_fiio_spec(Some("JadeAudio ROO"), &mock_fiio_hid("JadeAudio ROO", &[7])).unwrap();
+        assert_eq!(roo.user_slots, SLOTS_160_169);
+        assert!(!roo.supports_lp_hp);
+        assert!(roo.supports_hsq);
 
         let drv = FiioDriver::new();
         let caps = drv.probe(&mock_fiio_hid("SNOWSKY Melody", &[7])).unwrap();
@@ -1061,5 +1275,91 @@ mod tests {
 
         let ls_tc2 = drv.probe(&mock_fiio_hid("FIIO DSP Audio", &[7])).unwrap();
         assert_eq!(ls_tc2.peq_bands, 5);
+        assert_eq!(
+            ls_tc2.peq_slots.iter().map(|s| s.value).collect::<Vec<_>>(),
+            vec![160]
+        );
+        let ka17_caps = drv.probe(&mock_fiio_hid("FIIO KA17", &[1])).unwrap();
+        assert_eq!(
+            ka17_caps
+                .peq_slots
+                .iter()
+                .map(|s| s.value)
+                .collect::<Vec<_>>(),
+            vec![4, 8, 9]
+        );
+
+        let mage_caps = drv.probe(&mock_fiio_hid("SNOWSKY MAGE", &[7])).unwrap();
+        assert!(!mage_caps.filter_types.contains(&FilterType::HSQ));
+        assert!(mage_caps.filter_types.contains(&FilterType::LP));
+        assert!(mage_caps.filter_types.contains(&FilterType::HP));
+        assert_eq!(
+            mage_caps
+                .peq_slots
+                .iter()
+                .map(|s| s.value)
+                .collect::<Vec<_>>(),
+            vec![160, 161, 162]
+        );
+
+        // Retro Nano disabled_slot=11 (confirmed by both official Web & upstream devicePEQ)
+        let retro = match_fiio_spec(Some("SNOWSKY RETRO NANO"), &mock_fiio_hid("SNOWSKY RETRO NANO", &[7])).unwrap();
+        assert_eq!(retro.disabled_slot, 11);
+        assert_eq!(retro.user_slots, SLOTS_160_162);
+
+        // BTR17 uses 0x21 save_cmd; BTR19 / BTR25 / MAGE conservatively use official default 0x19
+        let btr17 = match_fiio_spec(Some("FIIO BTR17"), &mock_fiio_hid("FIIO BTR17", &[7])).unwrap();
+        assert_eq!(btr17.save_cmd, CMD_SAVE_V2);
+        for name in ["FIIO BTR19", "FIIO BTR25", "SNOWSKY MAGE"] {
+            let s = match_fiio_spec(Some(name), &mock_fiio_hid(name, &[7])).unwrap();
+            assert_eq!(s.save_cmd, CMD_SAVE_V1, "{name} should use CMD_SAVE_V1");
+        }
+
+        // SNOWSKY MAGE must fall back unsupported HSQ to PK (0) on write
+        let mage_spec = match_fiio_spec(Some("SNOWSKY MAGE"), &mock_fiio_hid("SNOWSKY MAGE", &[7])).unwrap();
+        let hsq_band = PeqBand {
+            index: 0,
+            enabled: true,
+            filter_type: FilterType::HSQ,
+            freq: 8000.0,
+            gain: 2.0,
+            q: 0.71,
+        };
+        let mage_pkt = build_fiio_band_packet_with_spec(0, &hsq_band, &mage_spec);
+        assert_eq!(mage_pkt[13], 0, "SNOWSKY MAGE must encode HSQ as PK (0)");
+
+        // K17 / K19 enforce q_min = 0.4 on write and readback
+        assert_eq!(k17.q_min, 0.4);
+        let low_q_band = PeqBand {
+            index: 0,
+            enabled: true,
+            filter_type: FilterType::PK,
+            freq: 1000.0,
+            gain: 2.0,
+            q: 0.2,
+        };
+        let k17_pkt = build_fiio_band_packet_with_spec(0, &low_q_band, &k17);
+        assert_eq!(u16::from_be_bytes([k17_pkt[11], k17_pkt[12]]), 40);
+        let mut low_q_rx = k17_pkt;
+        low_q_rx[11..13].copy_from_slice(&20u16.to_be_bytes());
+        assert!((parse_fiio_band_with_spec(0, &low_q_rx, &k17, 1000.0).q - 0.4).abs() < 0.001);
+    }
+
+    #[test]
+    fn fiio_qx13_shelf_q_compensation_roundtrips() {
+        let spec = match_fiio_spec(Some("FIIO QX13"), &mock_fiio_hid("FIIO QX13", &[7])).unwrap();
+        let band = PeqBand {
+            index: 0,
+            enabled: true,
+            filter_type: FilterType::LSQ,
+            freq: 105.0,
+            gain: 6.0,
+            q: 1.0,
+        };
+        let pkt = build_fiio_band_packet_with_spec(0, &band, &spec);
+        let q_raw = u16::from_be_bytes([pkt[11], pkt[12]]);
+        assert_eq!(q_raw, 71);
+        let parsed = parse_fiio_band_with_spec(0, &pkt, &spec, 100.0);
+        assert!((parsed.q - 1.0).abs() < 0.02, "parsed q {}", parsed.q);
     }
 }

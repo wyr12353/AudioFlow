@@ -41,6 +41,7 @@ const ShareCardModal = lazy(() =>
   import('./components/ShareCardModal').then((m) => ({ default: m.ShareCardModal })),
 );
 import {
+  clampGlobalGainDb,
   computeCombinedCurve,
   recommendedPreampDb,
 } from './lib/biquad';
@@ -888,10 +889,11 @@ export function App() {
     const targetDev = activeDevice;
     const caps = targetDev?.capabilities;
     if (!targetDev || !caps) return false;
+    const targetBands = draftHwRef.current?.bands.length || caps.peqBands;
     try {
       const res = await ipc.fetchAutoEqProfile(
         entry.relPath,
-        caps.peqBands,
+        targetBands,
         caps.peqGainMin,
         caps.peqGainMax,
       );
@@ -910,7 +912,10 @@ export function App() {
     if (!activeDevice || !curDraft) return;
     const targetDev = activeDevice;
     const ep = targetDev.endpointId;
-    const gain = autoPreamp ? fit.recommendedPreampDb : Math.round(fit.recommendedPreampDb);
+    const gain = clampGlobalGainDb(
+      autoPreamp ? fit.recommendedPreampDb : Math.round(fit.recommendedPreampDb),
+      targetDev.capabilities,
+    );
     const needsEnable = !curDraft.peqEnabled;
     let enabledAfter = curDraft.peqEnabled;
     if (needsEnable) {
@@ -975,9 +980,15 @@ export function App() {
     const curDraft = draftHwRef.current;
     if (!targetDev || !curDraft || selectedIdRef.current !== targetDev.endpointId) return;
     const ep = targetDev.endpointId;
-    const gain = autoPreamp
-      ? recommendedPreampDb(computeCombinedCurve(res.bands).maxPositiveDb)
-      : Math.round(res.preampDb);
+    const gain = clampGlobalGainDb(
+      autoPreamp
+        ? recommendedPreampDb(
+            computeCombinedCurve(res.bands).maxPositiveDb,
+            targetDev.capabilities,
+          )
+        : Math.round(res.preampDb),
+      targetDev.capabilities,
+    );
     const needsEnable = !curDraft.peqEnabled;
     let enabledAfter = curDraft.peqEnabled;
     if (needsEnable) {
@@ -1015,10 +1026,11 @@ export function App() {
     const targetDev = activeDevice;
     const caps = targetDev?.capabilities;
     if (!targetDev || !caps) return false;
+    const targetBands = draftHwRef.current?.bands.length || caps.peqBands;
     try {
       const res = await ipc.parseAutoEqText(
         text,
-        caps.peqBands,
+        targetBands,
         caps.peqGainMin,
         caps.peqGainMax,
       );
@@ -1045,9 +1057,10 @@ export function App() {
     }
     if (!fileToken || selectedIdRef.current !== targetDev.endpointId) return;
     try {
+      const targetBands = draftHwRef.current?.bands.length || caps.peqBands;
       const res = await ipc.importAutoEqFile(
         fileToken,
-        caps.peqBands,
+        targetBands,
         caps.peqGainMin,
         caps.peqGainMax,
       );
@@ -2007,6 +2020,7 @@ export function App() {
             mode={autoEqMode}
             initialText={autoEqText}
             caps={activeDevice?.capabilities ?? null}
+            bandCount={draftHw?.bands.length ?? activeDevice?.capabilities?.peqBands ?? 0}
             onClose={() => setAutoEqMode(null)}
             onImportText={handleImportAutoEqText}
             onImportFromFile={handleImportAutoEqFromFile}

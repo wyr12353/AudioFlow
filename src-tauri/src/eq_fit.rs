@@ -581,7 +581,7 @@ pub fn fit_peq_from_fr(req: &EqFitRequest) -> Result<EqFitResult, String> {
     let recommended_preamp_db = if max_pos <= 0.05 {
         0.0
     } else {
-        (-max_pos.ceil()).clamp(-12.0, 0.0) as f32
+        (-max_pos.ceil()).clamp(-30.0, 0.0) as f32
     };
 
     let overlay = CurveOverlayData {

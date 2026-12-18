@@ -25,8 +25,11 @@ const CMD_CONNECT_STATE: u16 = 0x1101;
 const CMD_UPLOAD: u16 = 0x1106;
 const CMD_SWITCH_MCU_CONFIG: u16 = 0x110E;
 const CMD_EQ_PREVIEW: u16 = 0x111B;
+const CMD_HEARTBEAT: u16 = 0x111A;
+const CMD_E50II_HEARTBEAT: u16 = 0x7136;
 const CMD_AGREEMENT_CFG: u16 = 0x1120;
 const CMD_CURRENT_CONFIG: u16 = 0x1206;
+const CMD_MCU_EQ_ENABLE_STATE: u16 = 0x1204;
 const CMD_DX1_MUTE: u16 = 0x7200;
 const CMD_DX1_FILTER: u16 = 0x7300;
 const CMD_DX1_OUTPUT_ROUTE: u16 = 0x7400;
@@ -47,6 +50,7 @@ struct ToppingSpec {
     bands: u8,
     has_hw_controls: bool,
     profile_switch: bool,
+    heartbeat_cmd: u16,
     model_label: &'static str,
 }
 
@@ -83,6 +87,7 @@ fn match_topping_spec(hid: &HidDeviceInfo) -> Option<ToppingSpec> {
             bands: 10,
             has_hw_controls: false,
             profile_switch: false,
+            heartbeat_cmd: CMD_E50II_HEARTBEAT,
             model_label: "Topping E50 II",
         });
     }
@@ -91,6 +96,7 @@ fn match_topping_spec(hid: &HidDeviceInfo) -> Option<ToppingSpec> {
             bands: 10,
             has_hw_controls: false,
             profile_switch: true,
+            heartbeat_cmd: CMD_HEARTBEAT,
             model_label: "Topping D50 III",
         });
     }
@@ -99,6 +105,7 @@ fn match_topping_spec(hid: &HidDeviceInfo) -> Option<ToppingSpec> {
             bands: 10,
             has_hw_controls: false,
             profile_switch: true,
+            heartbeat_cmd: CMD_HEARTBEAT,
             model_label: "Topping D90 III",
         });
     }
@@ -107,6 +114,7 @@ fn match_topping_spec(hid: &HidDeviceInfo) -> Option<ToppingSpec> {
             bands: 10,
             has_hw_controls: false,
             profile_switch: true,
+            heartbeat_cmd: CMD_HEARTBEAT,
             model_label: "Topping Centaurus",
         });
     }
@@ -115,6 +123,7 @@ fn match_topping_spec(hid: &HidDeviceInfo) -> Option<ToppingSpec> {
             bands: 10,
             has_hw_controls: false,
             profile_switch: true,
+            heartbeat_cmd: CMD_HEARTBEAT,
             model_label: "Topping DX9",
         });
     }
@@ -123,6 +132,7 @@ fn match_topping_spec(hid: &HidDeviceInfo) -> Option<ToppingSpec> {
             bands: 11,
             has_hw_controls: true,
             profile_switch: true,
+            heartbeat_cmd: CMD_HEARTBEAT,
             model_label: "Topping DX1 II",
         });
     }
@@ -131,6 +141,7 @@ fn match_topping_spec(hid: &HidDeviceInfo) -> Option<ToppingSpec> {
             bands: 11,
             has_hw_controls: false,
             profile_switch: true,
+            heartbeat_cmd: CMD_HEARTBEAT,
             model_label: "Topping DX5 II",
         });
     }
@@ -139,6 +150,7 @@ fn match_topping_spec(hid: &HidDeviceInfo) -> Option<ToppingSpec> {
             bands: 11,
             has_hw_controls: false,
             profile_switch: true,
+            heartbeat_cmd: CMD_HEARTBEAT,
             model_label: "Topping HID",
         });
     }
@@ -164,6 +176,7 @@ impl ToppingDriver {
                 bands: 11,
                 has_hw_controls: false,
                 profile_switch: true,
+                heartbeat_cmd: CMD_HEARTBEAT,
                 model_label: "Topping HID",
             })
     }
@@ -177,6 +190,11 @@ impl ToppingDriver {
     ) -> Result<(), String> {
         let frame = build_topping_frame(cmd, data, proto);
         ch.send_output_payload(REPORT_ID, &frame, 600)
+    }
+
+    #[cfg(windows)]
+    fn send_heartbeat(ch: &crate::drivers::win_hid::HidChannel, spec: &ToppingSpec) {
+        let _ = Self::send_frame(ch, spec.heartbeat_cmd, 1, PROTO_WRITE_NACK);
     }
 
     #[cfg(windows)]
@@ -195,7 +213,11 @@ impl ToppingDriver {
                 .as_millis()
                 .max(1) as u32;
             let rx = ch.read_input_vec(rem)?;
-            let body = if rx.len() > 16 && rx[0] == REPORT_ID { &rx[1..] } else { &rx[..] };
+            let body = if rx.len() >= 16 && rx[0] == REPORT_ID && rx[1] == 0x22 && rx[2] == 0x33 {
+                &rx[1..]
+            } else {
+                &rx[..]
+            };
             if let Some(frame) = parse_topping_frame(body) {
                 if frame.cmd == cmd {
                     return Ok(frame);
@@ -203,6 +225,62 @@ impl ToppingDriver {
             }
         }
         Err(format!("Timeout waiting for Topping CMD 0x{cmd:04X}"))
+    }
+
+    #[cfg(windows)]
+    fn switch_eq_and_wait(
+        ch: &crate::drivers::win_hid::HidChannel,
+        profile: i32,
+        expected_enabled: bool,
+    ) -> Result<(), String> {
+        Self::send_frame(
+            ch,
+            CMD_SWITCH_MCU_CONFIG,
+            profile,
+            PROTO_WRITE_NACK,
+        )?;
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        let mut command_ack = false;
+        let mut last_reported = None;
+        while Instant::now() < deadline {
+            let rem = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .max(1) as u32;
+            let rx = match ch.read_input_vec(rem) {
+                Ok(rx) => rx,
+                Err(err) if err.contains("timed out") => continue,
+                Err(err) => return Err(err),
+            };
+            let body = if rx.len() >= 16 && rx[0] == REPORT_ID && rx[1] == 0x22 && rx[2] == 0x33 {
+                &rx[1..]
+            } else {
+                &rx[..]
+            };
+            let Some(frame) = parse_topping_frame(body) else {
+                continue;
+            };
+            if frame.cmd == CMD_SWITCH_MCU_CONFIG {
+                command_ack = true;
+            }
+            if frame.cmd == CMD_MCU_EQ_ENABLE_STATE {
+                let reported = decode_topping_eq_enabled(frame.data as u32);
+                last_reported = Some(reported);
+                if reported == expected_enabled {
+                    return Ok(());
+                }
+            }
+        }
+        // When the command itself was ACKed and no contradicting 0x1204 arrived (e.g. re-saving
+        // the already active profile or E50 II where 0x110E does not broadcast a state transition),
+        // treat the passive 0x1204 confirmation as best-effort matching upstream toppingUsbHidHandler.js.
+        if command_ack && last_reported.is_none() {
+            return Ok(());
+        }
+        Err(format!(
+            "Timeout waiting for Topping 0x1204 EQ state={expected_enabled} \
+             (last={last_reported:?}, switch_ack={command_ack})"
+        ))
     }
 }
 
@@ -241,6 +319,7 @@ impl DacDriver for ToppingDriver {
             supports_ram_preview: false,
             has_peq_toggle: true,
             has_global_gain: true,
+            global_gain_range_db: None,
             has_gain_mode: spec.has_hw_controls,
             has_medium_gain: false,
             // DX1 II exposes full 8-mode DAC filter in `extra_controls` (`dx1_filter`) to avoid truncating modes 5..7.
@@ -327,15 +406,18 @@ impl DacDriver for ToppingDriver {
         thread::sleep(Duration::from_millis(80));
         let _ = Self::send_frame(&ch, CMD_AGREEMENT_CFG, 1, PROTO_WRITE_NACK);
         thread::sleep(Duration::from_millis(80));
-        let live_slot = Self::send_and_ack(&ch, CMD_CURRENT_CONFIG, 0, PROTO_READ_NACK, 350)
-            .ok()
-            .filter(|f| (0..=2).contains(&f.data))
-            .map(|f| f.data as u8)
+        let current_cfg_raw =
+            Self::send_and_ack(&ch, CMD_CURRENT_CONFIG, 0, PROTO_READ_NACK, 350)
+                .ok()
+                .map(|f| f.data);
+        let live_slot = current_cfg_raw
+            .filter(|v| (0..=2).contains(v))
+            .map(|v| v as u8)
             .unwrap_or(0);
         let _ = Self::send_frame(&ch, CMD_UPLOAD, 0, PROTO_READ_NACK);
 
         // Collect at least the live profile from the 0x1106 upload stream, plus passive
-        // state broadcasts (DX1 II DAC filter / gain) emitted right after connectState.
+        // state broadcasts (DX1 II DAC filter / gain / 0x1204 EQ state) emitted right after connectState.
         let mut configs: Vec<HashMap<u8, u32>> = Vec::new();
         let mut current: HashMap<u8, u32> = HashMap::new();
         let mut header_seen = false;
@@ -343,6 +425,7 @@ impl DacDriver for ToppingDriver {
         let mut passive_filter: Option<DacFilter> = None;
         let mut passive_gain: Option<GainMode> = None;
         let mut passive_balance: Option<i8> = None;
+        let mut passive_eq_enabled: Option<bool> = None;
         let mut extra_values: BTreeMap<String, i32> = BTreeMap::new();
         if spec.has_hw_controls {
             extra_values.insert("dx1_output_route".to_string(), 0);
@@ -355,14 +438,35 @@ impl DacDriver for ToppingDriver {
         }
 
         let deadline = Instant::now() + Duration::from_millis(5500);
+        let mut next_hb = Instant::now();
         while Instant::now() < deadline {
-            let rem = deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis()
-                .max(1) as u32;
-            let Ok(rx) = ch.read_input_vec(rem) else { break };
-            let body = if rx.len() > 16 && rx[0] == REPORT_ID { &rx[1..] } else { &rx[..] };
-            let Some(frame) = parse_topping_frame(body) else { continue };
+            if Instant::now() >= next_hb {
+                Self::send_heartbeat(&ch, &spec);
+                next_hb = Instant::now() + Duration::from_millis(900);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let wait = (deadline - now).min(next_hb.saturating_duration_since(now));
+            let rem = wait.as_millis().max(1) as u32;
+            let rx = match ch.read_input_vec(rem) {
+                Ok(rx) => rx,
+                Err(err) if err.contains("timed out") => continue,
+                Err(_) => break,
+            };
+            let body = if rx.len() >= 16 && rx[0] == REPORT_ID && rx[1] == 0x22 && rx[2] == 0x33 {
+                &rx[1..]
+            } else {
+                &rx[..]
+            };
+            let Some(frame) = parse_topping_frame(body) else {
+                continue;
+            };
+            if frame.cmd == CMD_MCU_EQ_ENABLE_STATE {
+                passive_eq_enabled = Some(decode_topping_eq_enabled(frame.data as u32));
+                continue;
+            }
             if spec.has_hw_controls {
                 match frame.cmd {
                     CMD_DX1_FILTER => {
@@ -371,7 +475,11 @@ impl DacDriver for ToppingDriver {
                         continue;
                     }
                     CMD_HIGH_GAIN => {
-                        passive_gain = Some(if frame.data == 1 { GainMode::High } else { GainMode::Low });
+                        passive_gain = Some(if frame.data == 1 {
+                            GainMode::High
+                        } else {
+                            GainMode::Low
+                        });
                         continue;
                     }
                     CMD_CHANNEL_BAL => {
@@ -396,7 +504,8 @@ impl DacDriver for ToppingDriver {
                     }
                     CMD_DX1_AUTO_STANDBY => {
                         // Sent/reported inverted (+!enabled per toppingUsbHidHandler.js)
-                        extra_values.insert("dx1_auto_standby".to_string(), i32::from(frame.data == 0));
+                        extra_values
+                            .insert("dx1_auto_standby".to_string(), i32::from(frame.data == 0));
                         continue;
                     }
                     CMD_DX1_MUTE => {
@@ -437,12 +546,12 @@ impl DacDriver for ToppingDriver {
             }
         }
 
-        let chosen = configs
-            .get(live_slot as usize)
-            .or_else(|| configs.first());
+        let chosen = configs.get(live_slot as usize).or_else(|| configs.first());
 
         let (peq_enabled, global_gain_db, bands) = if let Some(words) = chosen {
-            let enabled = words.get(&4).copied().unwrap_or(1) == 1;
+            let enabled = passive_eq_enabled
+                .or_else(|| (current_cfg_raw == Some(-1)).then_some(false))
+                .unwrap_or_else(|| words.get(&4).copied().unwrap_or(1) == 1);
             let preamp = decode_topping_preamp(words.get(&5).copied().unwrap_or(0));
             let mut out = Vec::with_capacity(spec.bands as usize);
             for i in 0..spec.bands {
@@ -496,7 +605,7 @@ impl DacDriver for ToppingDriver {
     fn apply_peq_ram(
         &self,
         path: &str,
-        _slot: u8,
+        slot: u8,
         global_gain_db: f32,
         bands: &[PeqBand],
     ) -> Result<(), String> {
@@ -505,9 +614,29 @@ impl DacDriver for ToppingDriver {
             let spec = self.spec_for(path);
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
 
+            if spec.profile_switch && slot <= 2 {
+                let live = Self::send_and_ack(&ch, CMD_CURRENT_CONFIG, 0, PROTO_READ_NACK, 350)
+                    .ok()
+                    .and_then(|f| (0..=2).contains(&f.data).then_some(f.data));
+                if live != Some(i32::from(slot)) {
+                    let _ = Self::send_and_ack(
+                        &ch,
+                        CMD_SWITCH_MCU_CONFIG,
+                        i32::from(slot),
+                        PROTO_WRITE_NACK,
+                        800,
+                    );
+                    thread::sleep(Duration::from_millis(400));
+                }
+            }
+            Self::send_heartbeat(&ch, &spec);
+
             let preamp_raw = encode_topping_preamp(global_gain_db);
             let _ = Self::send_and_ack(&ch, CMD_PREAMP_L, preamp_raw, PROTO_WRITE_NACK, 800);
+            let _ = Self::send_and_ack(&ch, CMD_ENABLE_L, 1, PROTO_WRITE_NACK, 800);
             let _ = Self::send_and_ack(&ch, CMD_PREAMP_R, preamp_raw, PROTO_WRITE_NACK, 800);
+            let _ = Self::send_and_ack(&ch, CMD_ENABLE_R, 1, PROTO_WRITE_NACK, 800);
+            Self::send_heartbeat(&ch, &spec);
 
             for (idx, band) in bands.iter().take(spec.bands as usize).enumerate() {
                 let base = 0x9000u16 | (((idx as u16) + 1) << 8);
@@ -530,6 +659,7 @@ impl DacDriver for ToppingDriver {
                     Self::send_and_ack(&ch, base | (4 + ch_off), q_raw, PROTO_WRITE_NACK, 800)?;
                     Self::send_and_ack(&ch, base | (5 + ch_off), en, PROTO_WRITE_NACK, 800)?;
                 }
+                Self::send_heartbeat(&ch, &spec);
             }
             let _ = Self::send_and_ack(&ch, CMD_CONFIG_SWITCH, 0, PROTO_WRITE_NACK, 1000);
             let _ = Self::send_frame(&ch, CMD_EQ_PREVIEW, 1, PROTO_WRITE_NACK);
@@ -537,7 +667,7 @@ impl DacDriver for ToppingDriver {
         }
         #[cfg(not(windows))]
         {
-            let _ = (path, global_gain_db, bands);
+            let _ = (path, slot, global_gain_db, bands);
             Err("Topping HID requires Windows".to_string())
         }
     }
@@ -551,19 +681,8 @@ impl DacDriver for ToppingDriver {
         {
             let spec = self.spec_for(path);
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-            let v = if enabled { 1 } else { 0 };
-            let _ = Self::send_and_ack(&ch, CMD_ENABLE_L, v, PROTO_WRITE_NACK, 600);
-            let _ = Self::send_and_ack(&ch, CMD_ENABLE_R, v, PROTO_WRITE_NACK, 600);
-            let profile = if !enabled {
-                -1
-            } else if !spec.profile_switch {
-                0
-            } else {
-                (slot as i32).clamp(0, 2)
-            };
-            let _ = Self::send_and_ack(&ch, CMD_SWITCH_MCU_CONFIG, profile, PROTO_WRITE_NACK, 800);
-            let _ = Self::send_and_ack(&ch, CMD_CONFIG_SWITCH, 0, PROTO_WRITE_NACK, 1000);
-            Ok(())
+            let profile = topping_switch_profile(spec.profile_switch, slot, enabled);
+            Self::switch_eq_and_wait(&ch, profile, enabled)
         }
         #[cfg(not(windows))]
         {
@@ -597,7 +716,12 @@ impl DacDriver for ToppingDriver {
         #[cfg(windows)]
         {
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-            Self::send_frame(&ch, CMD_DX1_FILTER, encode_topping_filter(filter), PROTO_WRITE_NACK)
+            Self::send_frame(
+                &ch,
+                CMD_DX1_FILTER,
+                encode_topping_filter(filter),
+                PROTO_WRITE_NACK,
+            )
         }
         #[cfg(not(windows))]
         {
@@ -674,8 +798,8 @@ pub struct ToppingFrame {
     pub data: i32,
 }
 
-pub fn build_topping_frame(cmd: u16, data: i32, proto: u8) -> [u8; 16] {
-    let mut f = [0u8; 16];
+pub fn build_topping_frame(cmd: u16, data: i32, proto: u8) -> [u8; 15] {
+    let mut f = [0u8; 15];
     f[0] = 0x22;
     f[1] = 0x33;
     f[2] = proto;
@@ -711,6 +835,24 @@ pub fn decode_topping_preamp(raw: u32) -> f32 {
     }
     let db = 20.0 * ((raw as f64) / 33_554_432.0).log10();
     ((db * 10.0).round() / 10.0).clamp(-12.0, 12.0) as f32
+}
+
+fn decode_topping_eq_enabled(raw: u32) -> bool {
+    if raw & 4 != 0 {
+        raw & 2 != 0
+    } else {
+        raw & 1 != 0
+    }
+}
+
+fn topping_switch_profile(can_switch_profile: bool, slot: u8, enabled: bool) -> i32 {
+    if !enabled {
+        -1
+    } else if !can_switch_profile {
+        0
+    } else {
+        i32::from(slot).clamp(0, 2)
+    }
 }
 
 pub fn decode_topping_packed_band(index: u8, packed: u32, freq: u32, q_raw: u32) -> PeqBand {
@@ -783,6 +925,9 @@ mod tests {
     #[test]
     fn topping_frame_and_preamp_roundtrip() {
         let f = build_topping_frame(CMD_CONFIG_SWITCH, -42, PROTO_WRITE_NACK);
+        assert_eq!(f.len(), 15);
+        assert_eq!(&f[..7], &[0x22, 0x33, PROTO_WRITE_NACK, 1, 1, 0x9E, 0x01]);
+        assert_eq!(&f[11..], &[0x00, 0x00, 0x66, 0x77]);
         let parsed = parse_topping_frame(&f).unwrap();
         assert_eq!(parsed.cmd, CMD_CONFIG_SWITCH);
         assert_eq!(parsed.data, -42);
@@ -798,6 +943,22 @@ mod tests {
         assert_eq!(band.freq, 6000.0);
         assert!((band.gain + 2.5).abs() < 0.05);
         assert!((band.q - 0.71).abs() < 0.01);
+    }
+
+    #[test]
+    fn topping_eq_selector_and_passive_state_match_official_workflow() {
+        assert!(!decode_topping_eq_enabled(0x00));
+        assert!(decode_topping_eq_enabled(0x01));
+        assert!(decode_topping_eq_enabled(0xC1));
+        assert!(!decode_topping_eq_enabled(0xC0));
+        assert!(!decode_topping_eq_enabled(0x04));
+        assert!(decode_topping_eq_enabled(0x06));
+
+        assert_eq!(topping_switch_profile(true, 2, true), 2);
+        assert_eq!(topping_switch_profile(true, 9, true), 2);
+        assert_eq!(topping_switch_profile(true, 2, false), -1);
+        assert_eq!(topping_switch_profile(false, 2, true), 0);
+        assert_eq!(topping_switch_profile(false, 2, false), -1);
     }
 
     #[test]
@@ -826,11 +987,25 @@ mod tests {
         }
 
         // Pure non-PEQ Topping DACs must NEVER be claimed even on shared PID 0x8750
-        for excluded in ["E70 VELVET", "E70", "E30 II", "D10 Balanced", "DX3 Pro+", "E50"] {
+        for excluded in [
+            "E70 VELVET",
+            "E70",
+            "E30 II",
+            "D10 Balanced",
+            "DX3 Pro+",
+            "E50",
+        ] {
             assert!(
                 drv.probe(&mk_topping(0x8750, excluded)).is_none(),
                 "{excluded} must not match Topping PEQ driver"
             );
         }
+
+        let e50ii = match_topping_spec(&mk_topping(0x8750, "E50 II")).unwrap();
+        assert_eq!(e50ii.bands, 10);
+        assert!(!e50ii.profile_switch);
+        assert_eq!(e50ii.heartbeat_cmd, CMD_E50II_HEARTBEAT);
+        let dx1 = match_topping_spec(&mk_topping(0x8750, "DX1 II")).unwrap();
+        assert_eq!(dx1.heartbeat_cmd, CMD_HEARTBEAT);
     }
 }

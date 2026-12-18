@@ -218,11 +218,11 @@
 
 ## 六、弗西 Fosi Audio
 
-- **驱动模块**：`fosi`（`VID 0x152A` 且设备名含 `FOSI` 或 `DS3`，需暴露 Report ID `0x01` 或 ≥ 22 字节 Feature Report；Feature + Output Report）
+- **驱动模块**：`fosi`（`VID 0x152A` 且设备名含 `FOSI` 或 `DS3`，兼容 `0x8751` / `0x88DB`，自动排除 `0x80D5` UAC1、`0x8750` Topping 与 `0x88FA` JDS；需暴露 Report ID `0x01` 或 ≥ 22 字节 Feature Report；Feature + Output Report）
 
 | 品牌 | 型号 | PEQ 段数 | 支持能力 | 验证状态 |
 |---|---|:---:|---|:---:|
-| **弗西 Fosi Audio** | DS3 | 8 段 | 浮点 PEQ（`PK / LSQ / HSQ`，±12 dB，RBJ Q 值补偿）、EQ 开关、Flash 保存（不支持 RAM 实时预览） | 🟡 |
+| **弗西 Fosi Audio** | DS3 | 8 / 32 段 | 浮点 PEQ（`PK / LSQ / HSQ`，±12 dB，Q ≤ 10，RBJ Q 补偿 + 架式频率预畸变；`0xA6` 固件版本查询 + `0x91` 模式计数，v1.4.15+ 自定义模式自动解锁 32 段）、Custom 1–5 槽位、EQ 开关（含 `0x9D` 状态校验）、Flash 保存（不支持 RAM 实时预览） | 🟡 |
 
 ---
 
@@ -287,7 +287,7 @@
 ## 十、Audeze / AKG（Airoha RACE USB HID）
 
 - **驱动模块**：`airoha` / `airoha_hid`（USB HID 62 字节报告封装 Airoha RACE 帧：`OUT = 0x06 / IN = 0x07`，输出报告 ≥ 62B；Audeze 按 `VID 0x3329` 或产品名含 `Maxwell` 匹配，AKG 仅按 `0ECB:20D9` 精确匹配，不按名称匹配 `N9`）
-- **支持能力**：10 段参数均衡（`PK / LSQ / HSQ`，±12 dB，同步写入 6 组采样率 biquad 系数；EQ 索引 `0–104`，其中 `101–104` 为 4 个自定义槽 Custom 1–4）；写入即时生效（无独立保存按钮；无 EQ 开关与全局前级）。
+- **支持能力**：10 段参数均衡（保守仅开放 `PK`，±12 dB，Q ≤ 10，原厂 `AirohaPeqLibrary.dll` 仅实现 Type 0 PK 与 XPF；同步写入 4 组采样率 `44.1 / 48 / 88.2 / 96 kHz` biquad 系数；EQ 索引 `0–104`，其中 `101–104` 为 4 个自定义槽 Custom 1–4）；写帧 `0x4F` 与保存帧 `0x50` 按 Audeze 抓包重建（具体语义与槽位字节仍待真机确认；无 EQ 开关与全局前级）。
 
 | 品牌 | 型号 | VID : PID | PEQ 段数 | 验证状态 |
 |---|---|---|:---:|:---:|
@@ -326,8 +326,8 @@
 
 | 品牌 | 型号 | VID : PID | 波特率 | 协议与能力 | 验证状态 |
 |---|---|---|:---:|---|:---:|
-| **JDS Labs** | Element IV | `152A:88FA` | 115200 | NUL 结尾 JSON RPC，10 段（±12 dB，`PK / LSQ / HSQ`，Q≤20）+ PreAmp + EQ 开关 + EQ 输出通道（Headphone / RCA），即时保存 | 🟡 |
-| **飞傲 FiiO** | USB Audio DSP 串口小尾巴 | `1A86:55D3` + 名称双条件 | 57600 | `AA 0A / BB 0B ... EE` 10 段 PEQ（±12 dB，`PK / LSQ / HSQ`，Q≤20）+ PreAmp + EQ 开关 + RAM 实时预览 + Flash 保存 | 🟡 |
+| **JDS Labs** | Element IV | `152A:88FA` | 19200 | NUL 结尾 JSON RPC，12 段（支持逐段自由切换 `PK / LSQ / HSQ` 并兼容旧固件 10 段布局，±30 dB，Q ≤ 50 / 架式二段 Q ≤ 3）+ PreAmp（`-30..+3 dB`）+ EQ 开关 + EQ 输出通道（Headphone / RCA），即时保存 | 🟡 |
+| **飞傲 FiiO** | USB Audio DSP 串口小尾巴 | `1A86:55D3` + 名称双条件 | 57600 | `AA 0A / BB 0B ... EE` 10 段 PEQ（±12 dB，`PK / LSQ / HSQ`，Q ≤ 10）+ PreAmp + EQ 开关 + RAM 实时预览 + Flash 保存 | 🟡 |
 
 ---
 
@@ -349,7 +349,7 @@
 | **EarFun** | Tune Pro | 标准 SPP (`00001101-...`) | 115200 | 10 段 ±12 dB | **仅支持写入（Write-Only）**，固定 Q，UI 自动隐藏读回按钮 | 🟡 |
 | **漫步者 Edifier** | W830NB | 标准 SPP (`00001101-...`) | 115200 | 4 段 ±6 dB | **仅支持写入（Write-Only）**，频点吸附至 21 点验证表 | 🟡 |
 
-> **通用说明**：除 FiiO EH11/EH13 与 Nothing Headphone (1) 支持 `PK / LSQ / HSQ` 外，其余 SPP 驱动仅支持 `PK` 滤波器；RITA / SOVA / REVO / MINO / FiiO EH11·EH13 / Nothing 的 Q 上限为 20，ECHO 为 15，Edge 为 15.9，EarFun 为 10，Edifier 为 5；非只写机型支持 RAM 实时预览并在修改后即时写入生效（无独立保存按钮）；EarFun / Edifier 为只写模式，读取时返回平直基线，保存前 UI 会二次确认。
+> **通用说明**：除 FiiO EH11/EH13 与 Nothing Headphone (1) 支持 `PK / LSQ / HSQ` 外，其余 SPP 驱动仅支持 `PK` 滤波器；RITA / SOVA / REVO / MINO / Nothing 的 Q 上限为 20，ECHO 为 15，Edge 为 15.9，FiiO EH11·EH13 / EarFun 为 10，Edifier 为 5；非只写机型支持 RAM 实时预览并在修改后即时写入生效（无独立保存按钮）；EarFun / Edifier 为只写模式，读取时返回平直基线，保存前 UI 会二次确认。
 
 ---
 

@@ -26,6 +26,7 @@ interface AutoEqModalProps {
   mode: 'import' | 'export' | null;
   initialText: string;
   caps: DriverCapabilities | null;
+  bandCount?: number;
   onClose: () => void;
   onImportText: (text: string) => Promise<boolean>;
   onImportFromFile: () => void;
@@ -42,6 +43,7 @@ export function AutoEqModal({
   mode,
   initialText,
   caps,
+  bandCount,
   onClose,
   onImportText,
   onImportFromFile,
@@ -138,12 +140,14 @@ export function AutoEqModal({
     };
   }, [mode, activeTab, lang, measureTabIndicator]);
 
+  const effectiveBands = bandCount && bandCount > 0 ? bandCount : (caps?.peqBands ?? 0);
+
   // Invalidate stale Auto-Fit result whenever target device capabilities change
   useEffect(() => {
     fitSeqRef.current++;
     setFitResult(null);
     setFitError(null);
-  }, [caps?.driverId, caps?.peqBands, caps?.peqGainMin, caps?.peqGainMax, caps?.peqQMax]);
+  }, [caps?.driverId, effectiveBands, caps?.peqGainMin, caps?.peqGainMax, caps?.peqQMax]);
 
   const runSearch = useCallback(async (q: string) => {
     const seq = ++searchSeqRef.current;
@@ -259,7 +263,7 @@ export function AutoEqModal({
           targetPreset,
           targetCsv: targetPreset === 'custom' ? customTargetCsv : null,
           targetLabel: targetPreset === 'custom' ? customTargetLabel.trim() || null : null,
-          maxBands: caps.peqBands,
+          maxBands: effectiveBands,
           gainMin: caps.peqGainMin,
           gainMax: caps.peqGainMax,
           qMax: caps.peqQMax ?? 10.0,

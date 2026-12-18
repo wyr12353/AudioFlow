@@ -174,6 +174,7 @@
           "driver_id": "fosi",
           "peq_bands": 8,
           "match_rules": [
+            { "vids": ["0x152A"], "pids": ["0x8751", "0x88DB"], "product_any": ["fosi", "ds3"] },
             { "vids": ["0x152A"], "product_any": ["fosi", "ds3"] }
           ],
           "sources": ["src-tauri/src/drivers/fosi.rs#FosiDriver::probe"],
@@ -274,7 +275,7 @@
           "id": "usb_serial",
           "transport": "usb_serial",
           "driver_id": "jds_labs",
-          "peq_bands": 10,
+          "peq_bands": 12,
           "match_rules": [
             { "vids": ["0x152A"], "pids": ["0x88FA"] }
           ],

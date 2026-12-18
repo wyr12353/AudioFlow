@@ -538,6 +538,7 @@ mod tests {
             supports_ram_preview: false,
             has_peq_toggle: false,
             has_global_gain: false,
+            global_gain_range_db: None,
             has_gain_mode,
             has_medium_gain: false,
             has_dac_filter: false,

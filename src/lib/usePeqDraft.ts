@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { t, type Lang } from '../i18n';
 import {
+  clampGlobalGainDb,
   computeCombinedCurve,
   computePerceptualLoudnessDb,
   recommendedPreampDb,
@@ -150,12 +151,18 @@ export function usePeqDraft({
   }, [loudnessMatch, draftHw, abOtherSlot]);
 
   const effectiveLiveGain = useCallback(
-    (rawGain: number, bands: PeqBand[], other: PeqSlotSnapshot | null, matchOn: boolean): number => {
+    (
+      rawGain: number,
+      bands: PeqBand[],
+      other: PeqSlotSnapshot | null,
+      matchOn: boolean,
+      caps?: UnifiedDevice['capabilities'],
+    ): number => {
       if (!matchOn || !other) return rawGain;
       const curL = computePerceptualLoudnessDb(bands, rawGain);
       const otherL = computePerceptualLoudnessDb(other.bands, other.globalGainDb);
       const delta = Math.min(0, Math.min(curL, otherL) - curL);
-      return Math.max(-12, Math.min(12, Math.round((rawGain + delta) * 10) / 10));
+      return clampGlobalGainDb(Math.round((rawGain + delta) * 10) / 10, caps);
     },
     [],
   );
@@ -169,7 +176,7 @@ export function usePeqDraft({
       matchOn: boolean,
     ) => {
       if (!dev.capabilities?.supportsRamPreview || !settingsRef.current.peqLiveRamPreview) return;
-      const sendGain = effectiveLiveGain(rawGain, bands, other, matchOn);
+      const sendGain = effectiveLiveGain(rawGain, bands, other, matchOn, dev.capabilities);
       scheduleRamPreview(
         dev.endpointId,
         sendGain,
@@ -267,7 +274,7 @@ export function usePeqDraft({
     let nextGain = explicitGain ?? draftHw.globalGainDb;
     if (autoPreamp && explicitGain === undefined) {
       const { maxPositiveDb } = computeCombinedCurve(nextBands);
-      nextGain = recommendedPreampDb(maxPositiveDb);
+      nextGain = recommendedPreampDb(maxPositiveDb, activeDevice.capabilities);
     }
     setDraftHw({ ...draftHw, bands: nextBands, globalGainDb: nextGain });
     setActiveProfileId(null);
@@ -276,17 +283,18 @@ export function usePeqDraft({
 
   const handleChangeGlobalGain = (gainDb: number) => {
     if (!activeDevice || !draftHw) return;
+    const clampedGain = clampGlobalGainDb(gainDb, activeDevice.capabilities);
     recordPeqHistory(draftHw.bands, draftHw.globalGainDb, true);
-    setDraftHw({ ...draftHw, globalGainDb: gainDb });
+    setDraftHw({ ...draftHw, globalGainDb: clampedGain });
     setActiveProfileId(null);
-    triggerLiveRamPreview(activeDevice, gainDb, draftHw.bands, abOtherSlot, loudnessMatch);
+    triggerLiveRamPreview(activeDevice, clampedGain, draftHw.bands, abOtherSlot, loudnessMatch);
   };
 
   const handleToggleAutoPreamp = (nextAuto: boolean) => {
     setAutoPreamp(nextAuto);
     if (nextAuto && activeDevice && draftHw) {
       const { maxPositiveDb } = computeCombinedCurve(draftHw.bands);
-      const nextGain = recommendedPreampDb(maxPositiveDb);
+      const nextGain = recommendedPreampDb(maxPositiveDb, activeDevice.capabilities);
       if (nextGain !== draftHw.globalGainDb) {
         setDraftHw({ ...draftHw, globalGainDb: nextGain });
         setActiveProfileId(null);

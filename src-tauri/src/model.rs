@@ -231,6 +231,8 @@ pub struct DriverCapabilities {
     pub supports_ram_preview: bool,
     pub has_peq_toggle: bool,
     pub has_global_gain: bool,
+    #[serde(default)]
+    pub global_gain_range_db: Option<(f32, f32)>,
     pub has_gain_mode: bool,
     #[serde(default)]
     pub has_medium_gain: bool,

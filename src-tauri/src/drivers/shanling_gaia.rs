@@ -333,6 +333,7 @@ impl DacDriver for ShanlingGaiaDriver {
             supports_ram_preview: true,
             has_peq_toggle: true,
             has_global_gain: false,
+            global_gain_range_db: None,
             has_gain_mode: model.has_gain(),
             has_medium_gain: model.gain_three_level_one_based(),
             has_dac_filter: true,

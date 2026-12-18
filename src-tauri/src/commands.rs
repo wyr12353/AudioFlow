@@ -192,7 +192,10 @@ fn validate_peq_floats(global_gain_db: f32, bands: &[PeqBand]) -> Result<(), Str
     }
     for b in bands {
         if !b.freq.is_finite() || !b.gain.is_finite() || !b.q.is_finite() {
-            return Err(format!("Invalid non-finite PEQ parameter on band {}", b.index));
+            return Err(format!(
+                "Invalid non-finite PEQ parameter on band {}",
+                b.index
+            ));
         }
     }
     Ok(())
@@ -270,7 +273,9 @@ pub async fn apply_peq_ram(
     generation: Option<u64>,
 ) -> Result<bool, String> {
     validate_peq_floats(global_gain_db, &bands)?;
-    let Some((expected_epoch, gen)) = state.peq_epochs.register_ram_write(&endpoint_id, generation)
+    let Some((expected_epoch, gen)) = state
+        .peq_epochs
+        .register_ram_write(&endpoint_id, generation)
     else {
         return Ok(false);
     };
@@ -328,9 +333,12 @@ pub async fn commit_peq_flash(
         let lock = state.registry.device_lock(&resolved.hid_path);
         let _g = lock_unpoison(&lock);
         state.peq_epochs.invalidate_endpoint(&endpoint_id);
-        resolved
-            .driver
-            .apply_peq_ram(&resolved.hid_path, resolved.peq_slot, global_gain_db, &bands)?;
+        resolved.driver.apply_peq_ram(
+            &resolved.hid_path,
+            resolved.peq_slot,
+            global_gain_db,
+            &bands,
+        )?;
         resolved
             .driver
             .commit_peq_flash(&resolved.hid_path, resolved.peq_slot, enabled)?;
@@ -576,10 +584,7 @@ pub fn update_settings(
 }
 
 #[tauri::command]
-pub fn reset_settings(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<AppSettings, String> {
+pub fn reset_settings(app: AppHandle, state: State<'_, AppState>) -> Result<AppSettings, String> {
     let saved = {
         let mut guard = lock_unpoison(&state.settings);
         let defaults = AppSettings {
@@ -596,10 +601,7 @@ pub fn reset_settings(
 }
 
 #[tauri::command]
-pub fn export_backup_file(
-    state: State<'_, AppState>,
-    file_token: String,
-) -> Result<(), String> {
+pub fn export_backup_file(state: State<'_, AppState>, file_token: String) -> Result<(), String> {
     let valid = consume_authorized_path(&state, &file_token, FileGrantPurpose::ExportBackup)?;
     let settings = lock_unpoison(&state.settings).clone();
     let profiles = lock_unpoison(&state.profiles).clone();
@@ -625,7 +627,11 @@ pub fn import_backup_file(
         *settings_guard = backup.settings.clone();
         *profiles_guard = backup.profiles.clone();
     }
-    apply_window_appearance(&app, &backup.settings.theme, &backup.settings.chrome_material);
+    apply_window_appearance(
+        &app,
+        &backup.settings.theme,
+        &backup.settings.chrome_material,
+    );
     tray::rebuild_tray_menu(&app);
     Ok(backup)
 }
@@ -671,7 +677,9 @@ fn finish_soft_eq_install_pipeline(
     // Verify engine is now visible and non-destructively wire `Include: audioflow.txt`
     let status = soft_eq::detect_engine_status();
     if !status.installed {
-        return Err("Equalizer APO installation completed, but engine files were not detected".to_string());
+        return Err(
+            "Equalizer APO installation completed, but engine files were not detected".to_string(),
+        );
     }
     {
         let st = app.state::<AppState>();
@@ -874,12 +882,7 @@ pub fn download_and_install_update(
                     emit_prog("downloading", dl, total, None);
                 }
             })?;
-            updater::verify_update_checksum(
-                &dest,
-                &asset_name,
-                checksum_url.as_deref(),
-                &current,
-            )?;
+            updater::verify_update_checksum(&dest, &asset_name, checksum_url.as_deref(), &current)?;
             emit_prog("launching", 0, 0, None);
             updater::launch_update_installer(&dest)?;
             Ok(())
@@ -1106,9 +1109,9 @@ pub fn get_diagnostics(app: AppHandle, state: State<'_, AppState>) -> AppDiagnos
         DriverBrandInfo {
             id: "usb_serial".into(),
             name: "USB Serial (JDS Labs / FiiO DSP)".into(),
-            brands_zh: "JDS Labs Element IV (10段 JSON RPC)、飞傲 USB DSP 串口小尾巴 (0x1A86:0x55D3)".into(),
-            brands_en: "JDS Labs Element IV (10B JSON RPC), FiiO USB DSP serial dongle (0x1A86:0x55D3)".into(),
-            protocol: "USB Serial CDC-ACM · 10B PEQ".into(),
+            brands_zh: "JDS Labs Element IV (12段 JSON RPC)、飞傲 USB DSP 串口小尾巴 (0x1A86:0x55D3)".into(),
+            brands_en: "JDS Labs Element IV (12B JSON RPC), FiiO USB DSP serial dongle (0x1A86:0x55D3)".into(),
+            protocol: "USB Serial CDC-ACM · 12B / 10B PEQ".into(),
         },
         DriverBrandInfo {
             id: "bluetooth_spp".into(),
@@ -1164,11 +1167,8 @@ pub async fn set_custom_device_image(
     device_name: String,
     file_token: String,
 ) -> Result<DeviceImageResult, String> {
-    let valid = consume_authorized_path(
-        &state,
-        &file_token,
-        FileGrantPurpose::SetCustomDeviceImage,
-    )?;
+    let valid =
+        consume_authorized_path(&state, &file_token, FileGrantPurpose::SetCustomDeviceImage)?;
     tauri::async_runtime::spawn_blocking(move || {
         device_images::save_custom_device_image(vid, pid, &device_name, &valid)
     })

@@ -151,6 +151,7 @@ impl DacDriver for QudelixDriver {
             supports_ram_preview: true,
             has_peq_toggle: true,
             has_global_gain: true,
+            global_gain_range_db: None,
             has_gain_mode: false,
             has_medium_gain: false,
             has_dac_filter: false,

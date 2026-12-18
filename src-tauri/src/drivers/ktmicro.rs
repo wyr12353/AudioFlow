@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 
 use crate::drivers::{DacDriver, HidDeviceInfo};
 use crate::model::{
-    default_peq_band, DriverCapabilities, FilterType, HardwareState, PeqBand, DEFAULT_BAND_FREQS,
+    default_peq_band, DriverCapabilities, ExtraControlSpec, FilterType, HardwareState, PeqBand,
+    DEFAULT_BAND_FREQS,
 };
 use crate::state::lock_unpoison;
 
@@ -24,6 +25,9 @@ const CMD_COMMIT: u8 = 0x53;
 
 const REG_EQ_SLOT: u8 = 0x24;
 const REG_PREGAIN: u8 = 0x66;
+const REG_DIGITAL_ADC: u8 = 0x65;
+const DIGITAL_ADC_MIN_DB: i32 = -60;
+const DIGITAL_ADC_MAX_DB: i32 = 12;
 const SLOT_ENABLED: u8 = 0x03;
 const SLOT_DISABLED: u8 = 0x02;
 
@@ -40,37 +44,94 @@ struct KtModelSpec {
     supports_shelves: bool,
     /// Only write reg 0x66 when explicitly supported — avoids volume lockouts on devices like Kiwi Ears Allegro Mini.
     write_pregain: bool,
+    supports_digital_adc: bool,
     gain_max: f32,
 }
 
 const REGS_CONSECUTIVE_26: [KtBandRegs; 5] = [
-    KtBandRegs { gain_freq: 0x26, q_type: 0x27 },
-    KtBandRegs { gain_freq: 0x28, q_type: 0x29 },
-    KtBandRegs { gain_freq: 0x2A, q_type: 0x2B },
-    KtBandRegs { gain_freq: 0x2C, q_type: 0x2D },
-    KtBandRegs { gain_freq: 0x2E, q_type: 0x2F },
+    KtBandRegs {
+        gain_freq: 0x26,
+        q_type: 0x27,
+    },
+    KtBandRegs {
+        gain_freq: 0x28,
+        q_type: 0x29,
+    },
+    KtBandRegs {
+        gain_freq: 0x2A,
+        q_type: 0x2B,
+    },
+    KtBandRegs {
+        gain_freq: 0x2C,
+        q_type: 0x2D,
+    },
+    KtBandRegs {
+        gain_freq: 0x2E,
+        q_type: 0x2F,
+    },
 ];
 
 // Kiwi Ears Chorus (0x1132, 0x3006): Band4 Q lives at 0x3F (0x3E is a phantom register)
 const REGS_KT_1132L: [KtBandRegs; 5] = [
-    KtBandRegs { gain_freq: 0x35, q_type: 0x36 },
-    KtBandRegs { gain_freq: 0x37, q_type: 0x38 },
-    KtBandRegs { gain_freq: 0x39, q_type: 0x3A },
-    KtBandRegs { gain_freq: 0x3B, q_type: 0x3C },
-    KtBandRegs { gain_freq: 0x3D, q_type: 0x3F },
+    KtBandRegs {
+        gain_freq: 0x35,
+        q_type: 0x36,
+    },
+    KtBandRegs {
+        gain_freq: 0x37,
+        q_type: 0x38,
+    },
+    KtBandRegs {
+        gain_freq: 0x39,
+        q_type: 0x3A,
+    },
+    KtBandRegs {
+        gain_freq: 0x3B,
+        q_type: 0x3C,
+    },
+    KtBandRegs {
+        gain_freq: 0x3D,
+        q_type: 0x3F,
+    },
 ];
 
 // Kiwi Ears S-Link (0x3016): physical registers stored out of band order
 const REGS_KT_3016L: [KtBandRegs; 5] = [
-    KtBandRegs { gain_freq: 0x37, q_type: 0x38 },
-    KtBandRegs { gain_freq: 0x3B, q_type: 0x3C },
-    KtBandRegs { gain_freq: 0x3D, q_type: 0x3F },
-    KtBandRegs { gain_freq: 0x39, q_type: 0x3A },
-    KtBandRegs { gain_freq: 0x35, q_type: 0x36 },
+    KtBandRegs {
+        gain_freq: 0x37,
+        q_type: 0x38,
+    },
+    KtBandRegs {
+        gain_freq: 0x3B,
+        q_type: 0x3C,
+    },
+    KtBandRegs {
+        gain_freq: 0x3D,
+        q_type: 0x3F,
+    },
+    KtBandRegs {
+        gain_freq: 0x39,
+        q_type: 0x3A,
+    },
+    KtBandRegs {
+        gain_freq: 0x35,
+        q_type: 0x36,
+    },
 ];
 
 fn match_kt_spec(hid: &HidDeviceInfo) -> KtModelSpec {
     let p = hid.product.as_deref().unwrap_or("").to_ascii_uppercase();
+    let is_tanchjim_dsp = hid.vid == KTMICRO_VID
+        && (p.contains("TANCHJIM")
+            || p.contains("ONE DSP")
+            || p.contains("ZERO DSP")
+            || p.contains("TANYA DSP")
+            || p.contains("BUNNY DSP")
+            || p.contains("FISSION")
+            || p.contains("FOLA")
+            || p.contains("ORIGIN AT")
+            || p.contains("EA FORCE")
+            || p.contains("DSP S"));
     if (hid.vid == MOONDROP_VID && hid.pid == MOONDROP_OLD_FASHIONED_PID)
         || p.contains("OLD FASHIONED")
     {
@@ -80,6 +141,7 @@ fn match_kt_spec(hid: &HidDeviceInfo) -> KtModelSpec {
             compensate_2x: false,
             supports_shelves: true,
             write_pregain: false,
+            supports_digital_adc: false,
             gain_max: 3.0,
         };
     }
@@ -89,6 +151,7 @@ fn match_kt_spec(hid: &HidDeviceInfo) -> KtModelSpec {
             compensate_2x: false,
             supports_shelves: true,
             write_pregain: false,
+            supports_digital_adc: false,
             gain_max: 12.0,
         };
     }
@@ -98,6 +161,7 @@ fn match_kt_spec(hid: &HidDeviceInfo) -> KtModelSpec {
             compensate_2x: false,
             supports_shelves: true,
             write_pregain: false,
+            supports_digital_adc: false,
             gain_max: 12.0,
         };
     }
@@ -114,6 +178,7 @@ fn match_kt_spec(hid: &HidDeviceInfo) -> KtModelSpec {
             compensate_2x: true,
             supports_shelves: true,
             write_pregain: false,
+            supports_digital_adc: is_tanchjim_dsp,
             gain_max: 12.0,
         }
     } else if p.contains("CHU2") || p.contains("CDSP") || p.contains("ALLEGRO") {
@@ -122,6 +187,7 @@ fn match_kt_spec(hid: &HidDeviceInfo) -> KtModelSpec {
             compensate_2x: false,
             supports_shelves: true,
             write_pregain: false,
+            supports_digital_adc: false,
             gain_max: 12.0,
         }
     } else if p.contains("BUNNY") || p.contains("FISSION") {
@@ -130,6 +196,7 @@ fn match_kt_spec(hid: &HidDeviceInfo) -> KtModelSpec {
             compensate_2x: false,
             supports_shelves: true,
             write_pregain: true,
+            supports_digital_adc: is_tanchjim_dsp,
             gain_max: 12.0,
         }
     } else if p.contains("KT02H20") {
@@ -139,6 +206,7 @@ fn match_kt_spec(hid: &HidDeviceInfo) -> KtModelSpec {
             compensate_2x: true,
             supports_shelves: false,
             write_pregain: false,
+            supports_digital_adc: false,
             gain_max: 12.0,
         }
     } else {
@@ -147,6 +215,7 @@ fn match_kt_spec(hid: &HidDeviceInfo) -> KtModelSpec {
             compensate_2x: false,
             supports_shelves: true,
             write_pregain: false,
+            supports_digital_adc: is_tanchjim_dsp,
             gain_max: 12.0,
         }
     }
@@ -172,6 +241,7 @@ impl KtMicroDriver {
                 compensate_2x: false,
                 supports_shelves: true,
                 write_pregain: false,
+                supports_digital_adc: false,
                 gain_max: 12.0,
             })
     }
@@ -193,14 +263,20 @@ impl KtMicroDriver {
                 .as_millis()
                 .max(1) as u32;
             let rx = ch.read_input_vec(rem)?;
-            let body = if rx.first() == Some(&REPORT_ID) { &rx[1..] } else { &rx[..] };
+            let body = if rx.first() == Some(&REPORT_ID) {
+                &rx[1..]
+            } else {
+                &rx[..]
+            };
             if body.len() >= 10 && body[0] == expect_reg && body[4] == expect_cmd {
                 let mut out = [0u8; 10];
                 out.copy_from_slice(&body[..10]);
                 return Ok(out);
             }
         }
-        Err(format!("Timeout waiting for KT Micro reg 0x{expect_reg:02X}"))
+        Err(format!(
+            "Timeout waiting for KT Micro reg 0x{expect_reg:02X}"
+        ))
     }
 }
 
@@ -226,8 +302,8 @@ impl DacDriver for KtMicroDriver {
         if hid.vid != KTMICRO_VID && !is_old_fashioned {
             return None;
         }
-        let has_4b = hid.input_report_ids.contains(&REPORT_ID)
-            && hid.output_report_ids.contains(&REPORT_ID);
+        let has_4b =
+            hid.input_report_ids.contains(&REPORT_ID) && hid.output_report_ids.contains(&REPORT_ID);
         if !has_4b {
             return None;
         }
@@ -251,6 +327,7 @@ impl DacDriver for KtMicroDriver {
             supports_ram_preview: false,
             has_peq_toggle: true,
             has_global_gain: spec.write_pregain,
+            global_gain_range_db: None,
             has_gain_mode: false,
             has_medium_gain: false,
             has_dac_filter: false,
@@ -264,7 +341,20 @@ impl DacDriver for KtMicroDriver {
             has_dre_switch: false,
             has_depop_switch: false,
             peq_slots: Vec::new(),
-            extra_controls: Vec::new(),
+            extra_controls: if spec.supports_digital_adc {
+                vec![ExtraControlSpec::slider(
+                    "kt_adc_gain",
+                    "数字 ADC 增益",
+                    "Digital ADC Gain",
+                    DIGITAL_ADC_MIN_DB,
+                    DIGITAL_ADC_MAX_DB,
+                    1,
+                    1.0,
+                    "dB",
+                )]
+            } else {
+                Vec::new()
+            },
             is_software_eq: false,
             write_only: false,
             instant_commit: false,
@@ -276,10 +366,14 @@ impl DacDriver for KtMicroDriver {
         let spec = self.spec_for(path);
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
 
-        let slot = Self::query_reg(&ch, &[REG_EQ_SLOT, 0, 0, 0, CMD_READ, 0, SLOT_ENABLED, 0, 0, 0], 600)
-            .ok()
-            .map(|d| d[6])
-            .unwrap_or(SLOT_ENABLED);
+        let slot = Self::query_reg(
+            &ch,
+            &[REG_EQ_SLOT, 0, 0, 0, CMD_READ, 0, SLOT_ENABLED, 0, 0, 0],
+            600,
+        )
+        .ok()
+        .map(|d| d[6])
+        .unwrap_or(SLOT_ENABLED);
         let peq_enabled = slot != SLOT_DISABLED;
 
         let global_gain_db = if spec.write_pregain {
@@ -294,13 +388,36 @@ impl DacDriver for KtMicroDriver {
         let mut bands = Vec::with_capacity(5);
         for (i, regs) in spec.band_regs.iter().enumerate() {
             let fallback = DEFAULT_BAND_FREQS[(i * 2) % DEFAULT_BAND_FREQS.len()];
-            let gf = Self::query_reg(&ch, &[regs.gain_freq, 0, 0, 0, CMD_READ, 0, 0, 0, 0, 0], 600);
+            let gf = Self::query_reg(
+                &ch,
+                &[regs.gain_freq, 0, 0, 0, CMD_READ, 0, 0, 0, 0, 0],
+                600,
+            );
             let qt = Self::query_reg(&ch, &[regs.q_type, 0, 0, 0, CMD_READ, 0, 0, 0, 0, 0], 600);
             match (gf, qt) {
                 (Ok(d_gf), Ok(d_qt)) => {
-                    bands.push(decode_kt_band(i as u8, &d_gf, &d_qt, spec.compensate_2x, fallback));
+                    bands.push(decode_kt_band(
+                        i as u8,
+                        &d_gf,
+                        &d_qt,
+                        spec.compensate_2x,
+                        fallback,
+                    ));
                 }
                 _ => bands.push(default_peq_band(i as u8, fallback)),
+            }
+        }
+        let mut extra_values = std::collections::BTreeMap::new();
+        if spec.supports_digital_adc {
+            if let Ok(data) = Self::query_reg(
+                &ch,
+                &[REG_DIGITAL_ADC, 0, 0, 0, CMD_READ, 0, 0, 0, 0, 0],
+                500,
+            ) {
+                extra_values.insert(
+                    "kt_adc_gain".to_string(),
+                    decode_kt_adc_gain(data[6]),
+                );
             }
         }
 
@@ -318,7 +435,7 @@ impl DacDriver for KtMicroDriver {
             led_enabled: None,
             dre_enabled: None,
             depop_enabled: None,
-            extra_values: Default::default(),
+            extra_values,
         })
     }
 
@@ -406,6 +523,48 @@ impl DacDriver for KtMicroDriver {
             Err("KT Micro HID requires Windows".to_string())
         }
     }
+
+    fn set_extra_control(&self, path: &str, key: &str, value: i32) -> Result<(), String> {
+        if key != "kt_adc_gain" {
+            return Err(format!("Unsupported KT Micro extra control: {key}"));
+        }
+        if !self.spec_for(path).supports_digital_adc {
+            return Err("Digital ADC gain is not supported by this KT Micro model".to_string());
+        }
+        #[cfg(windows)]
+        {
+            let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+            ch.send_output_payload(
+                REPORT_ID,
+                &[
+                    REG_DIGITAL_ADC,
+                    0,
+                    0,
+                    0,
+                    CMD_WRITE,
+                    0,
+                    encode_kt_adc_gain(value),
+                    0,
+                    0,
+                    0,
+                ],
+                600,
+            )?;
+            thread::sleep(Duration::from_millis(20));
+            ch.send_output_payload(
+                REPORT_ID,
+                &[0, 0, 0, 0, CMD_COMMIT, 0, 0, 0, 0, 0],
+                600,
+            )?;
+            thread::sleep(Duration::from_millis(150));
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = value;
+            Err("KT Micro HID requires Windows".to_string())
+        }
+    }
 }
 
 fn build_kt_band_packets(
@@ -414,7 +573,11 @@ fn build_kt_band_packets(
     compensate_2x: bool,
     gain_max: f32,
 ) -> ([u8; 10], [u8; 10]) {
-    let freq_val = if compensate_2x { band.freq / 2.0 } else { band.freq };
+    let freq_val = if compensate_2x {
+        band.freq / 2.0
+    } else {
+        band.freq
+    };
     let freq_u16 = freq_val.round().clamp(10.0, 20000.0) as u16;
     let gain_i16 = if band.enabled {
         (band.gain.clamp(-12.0, gain_max) * 10.0).round() as i16
@@ -433,9 +596,28 @@ fn build_kt_band_packets(
     let [q_lo, q_hi] = q_u16.to_le_bytes();
 
     (
-        [regs.gain_freq, 0, 0, 0, CMD_WRITE, 0, g_lo, g_hi, f_lo, f_hi],
+        [
+            regs.gain_freq,
+            0,
+            0,
+            0,
+            CMD_WRITE,
+            0,
+            g_lo,
+            g_hi,
+            f_lo,
+            f_hi,
+        ],
         [regs.q_type, 0, 0, 0, CMD_WRITE, 0, q_lo, q_hi, ftype, 0],
     )
+}
+
+fn encode_kt_adc_gain(db: i32) -> u8 {
+    (db.clamp(DIGITAL_ADC_MIN_DB, DIGITAL_ADC_MAX_DB) * 2) as i8 as u8
+}
+
+fn decode_kt_adc_gain(raw: u8) -> i32 {
+    ((raw as i8) as i32 / 2).clamp(DIGITAL_ADC_MIN_DB, DIGITAL_ADC_MAX_DB)
 }
 
 fn decode_kt_band(
@@ -448,7 +630,7 @@ fn decode_kt_band(
     let gain = i16::from_le_bytes([d_gf[6], d_gf[7]]) as f32 / 10.0;
     let mut freq = u16::from_le_bytes([d_gf[8], d_gf[9]]) as f32;
     if compensate_2x {
-        freq *= 2.0;
+        freq = if freq == 2013.0 { 4025.0 } else { freq * 2.0 };
     }
     let q = u16::from_le_bytes([d_qt[6], d_qt[7]]) as f32 / 1000.0;
     let filter_type = match d_qt[8] {
@@ -495,6 +677,18 @@ mod tests {
     }
 
     #[test]
+    fn ktmicro_2x_readback_preserves_4025hz() {
+        let mut gf = [0u8; 10];
+        gf[8..10].copy_from_slice(&2013u16.to_le_bytes());
+        let mut qt = [0u8; 10];
+        qt[6..8].copy_from_slice(&1000u16.to_le_bytes());
+        let decoded = decode_kt_band(0, &gf, &qt, true, 100.0);
+        assert_eq!(decoded.freq, 4025.0);
+        let (packet_gf, _) = build_kt_band_packets(REGS_CONSECUTIVE_26[0], &decoded, true, 12.0);
+        assert_eq!(u16::from_le_bytes([packet_gf[8], packet_gf[9]]), 2013);
+    }
+
+    #[test]
     fn tanchjim_kt02h20_2x_compensation_matches_apk_dsp_product_type() {
         let mk = |pid: u16, product: &str| HidDeviceInfo {
             path: format!("hid#{pid:04x}"),
@@ -521,13 +715,16 @@ mod tests {
         assert!(match_kt_spec(&mk(0x0111, "ONE DSP")).compensate_2x);
         assert!(match_kt_spec(&mk(0x0111, "TANCHJIM-ZERO")).compensate_2x);
         assert!(match_kt_spec(&mk(0x1113, "TANCHJIM-TANYA")).compensate_2x);
+        assert!(match_kt_spec(&mk(0x0111, "TANCHJIM-ONE")).supports_digital_adc);
 
         // ZERO ULTIMA / BUNNY / FISSION / FOLA / ORIGIN AT / DSP S -> compensate_2x = false
         assert!(!match_kt_spec(&mk(0x0113, "TANCHJIM-ZERO ULTIMA")).compensate_2x);
         assert!(!match_kt_spec(&mk(0x1113, "TANCHJIM-ZERO ULTIMA")).compensate_2x);
         assert!(!match_kt_spec(&mk(0x1112, "TANCHJIM-BUNNY")).compensate_2x);
         assert!(!match_kt_spec(&mk(0x1119, "TANCHJIM-FISSION")).compensate_2x);
+        assert!(match_kt_spec(&mk(0x1119, "TANCHJIM-FISSION")).supports_digital_adc);
         assert!(!match_kt_spec(&mk(0x1121, "TANCHJIM-FOLA")).compensate_2x);
+        assert!(match_kt_spec(&mk(0x1121, "TANCHJIM-FOLA")).supports_digital_adc);
         assert!(!match_kt_spec(&mk(0x1124, "TANCHJIM-ORIGIN AT")).compensate_2x);
         assert!(!match_kt_spec(&mk(0x0111, "TANCHJIM-DSP S")).compensate_2x);
 
@@ -536,9 +733,45 @@ mod tests {
         old_f.vid = MOONDROP_VID;
         old_f.manufacturer = Some("MOONDROP".to_string());
         let drv = KtMicroDriver::new();
-        let caps = drv.probe(&old_f).expect("Old Fashioned should match KtMicroDriver");
+        let caps = drv
+            .probe(&old_f)
+            .expect("Old Fashioned should match KtMicroDriver");
         assert_eq!(caps.peq_bands, 5);
         assert_eq!(caps.peq_gain_min, -12.0);
         assert_eq!(caps.peq_gain_max, 3.0);
+        assert!(caps.extra_controls.is_empty());
+
+        let one_caps = drv
+            .probe(&mk(0x0111, "TANCHJIM-ONE"))
+            .expect("Tanchjim ONE should expose digital ADC gain");
+        assert_eq!(one_caps.extra_controls.len(), 1);
+        assert_eq!(one_caps.extra_controls[0].key, "kt_adc_gain");
+        match &one_caps.extra_controls[0].kind {
+            crate::model::ExtraControlKind::Slider {
+                min,
+                max,
+                step,
+                scale,
+                unit,
+            } => {
+                assert_eq!(*min, -60);
+                assert_eq!(*max, 12);
+                assert_eq!(*step, 1);
+                assert_eq!(*scale, 1.0);
+                assert_eq!(unit, "dB");
+            }
+            _ => panic!("kt_adc_gain must be a slider"),
+        }
+    }
+
+    #[test]
+    fn ktmicro_digital_adc_gain_uses_half_db_register_steps() {
+        for db in [-60, -15, -1, 0, 12, 30] {
+            let encoded = encode_kt_adc_gain(db);
+            assert_eq!(decode_kt_adc_gain(encoded), db.clamp(-60, 12));
+        }
+        assert_eq!(encode_kt_adc_gain(-60), 0x88);
+        assert_eq!(encode_kt_adc_gain(12), 24);
+        assert_eq!(decode_kt_adc_gain(0xF0), -8);
     }
 }

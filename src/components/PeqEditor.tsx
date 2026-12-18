@@ -25,6 +25,7 @@ import {
   computeDeviationCurve,
   computeSingleBandCurve,
   freqToNormX,
+  globalGainRange,
   normXToFreq,
   recommendedPreampDb,
   SAMPLE_FREQS,
@@ -373,6 +374,7 @@ export const PeqEditor = memo(function PeqEditor({
   );
 
   const peqDisabled = caps.hasPeqToggle && !enabled;
+  const [globalGainMin, globalGainMax] = globalGainRange(caps);
 
   const updateBand = useCallback(
     (idx: number, patch: Partial<PeqBand>) => {
@@ -439,7 +441,7 @@ export const PeqEditor = memo(function PeqEditor({
     });
   };
 
-  const suggestedPreamp = recommendedPreampDb(maxPositiveDb);
+  const suggestedPreamp = recommendedPreampDb(maxPositiveDb, caps);
 
   const handleToggleTonePanel = () => {
     setToneOpen((prev) => {
@@ -710,8 +712,8 @@ export const PeqEditor = memo(function PeqEditor({
             <div className="peq-preamp-slider">
               <RangeSlider
                 id="af-preamp-slider"
-                min={-12}
-                max={12}
+                min={globalGainMin}
+                max={globalGainMax}
                 step={0.5}
                 value={globalGainDb}
                 disabled={autoPreamp}

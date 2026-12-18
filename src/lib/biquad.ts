@@ -1,8 +1,31 @@
-import type { FilterType, PeqBand } from '../types';
+import type { DriverCapabilities, FilterType, PeqBand } from '../types';
 
 const FS = 96_000;
 const MIN_FREQ = 20;
 const MAX_FREQ = 20_000;
+const DEFAULT_GLOBAL_GAIN_RANGE: [number, number] = [-12, 12];
+
+export function globalGainRange(caps?: Pick<DriverCapabilities, 'globalGainRangeDb'> | null): [number, number] {
+  const range = caps?.globalGainRangeDb;
+  if (
+    Array.isArray(range) &&
+    range.length === 2 &&
+    Number.isFinite(range[0]) &&
+    Number.isFinite(range[1]) &&
+    range[0] < range[1]
+  ) {
+    return range;
+  }
+  return DEFAULT_GLOBAL_GAIN_RANGE;
+}
+
+export function clampGlobalGainDb(
+  db: number,
+  caps?: Pick<DriverCapabilities, 'globalGainRangeDb'> | null,
+): number {
+  const [min, max] = globalGainRange(caps);
+  return Math.min(max, Math.max(min, db));
+}
 
 interface BiquadCoeffs {
   b0: number;
@@ -180,9 +203,13 @@ export function computeSingleBandCurve(band: PeqBand, freqs: readonly number[] =
   return freqs.map((f) => magDbAtFreq(c, f));
 }
 
-export function recommendedPreampDb(maxPositiveDb: number): number {
+export function recommendedPreampDb(
+  maxPositiveDb: number,
+  caps?: Pick<DriverCapabilities, 'globalGainRangeDb'> | null,
+): number {
   if (maxPositiveDb <= 0.05) return 0;
-  return Math.max(-12, -Math.ceil(maxPositiveDb));
+  const [minGain, maxGain] = globalGainRange(caps);
+  return Math.max(minGain, Math.min(maxGain, -Math.ceil(maxPositiveDb)));
 }
 
 export function freqToNormX(freq: number): number {

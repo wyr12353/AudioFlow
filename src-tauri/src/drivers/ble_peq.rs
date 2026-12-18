@@ -161,6 +161,7 @@ impl DacDriver for QudelixBleDriver {
             supports_ram_preview: true,
             has_peq_toggle: true,
             has_global_gain: true,
+            global_gain_range_db: None,
             has_gain_mode: false,
             has_medium_gain: false,
             has_dac_filter: false,
@@ -263,8 +264,18 @@ impl DacDriver for QudelixBleDriver {
             QUDELIX_BLE_RX_CHAR,
         )?;
         let vendor = self.vendor_for(path, &ch);
-        Self::send_cmd(&ch, vendor, qudelix::CMD_SET_EQ_ENABLE, &[qudelix::GROUP_USR, 1])?;
-        Self::send_cmd(&ch, vendor, qudelix::CMD_SET_EQ_TYPE, &[qudelix::GROUP_USR, 1])?;
+        Self::send_cmd(
+            &ch,
+            vendor,
+            qudelix::CMD_SET_EQ_ENABLE,
+            &[qudelix::GROUP_USR, 1],
+        )?;
+        Self::send_cmd(
+            &ch,
+            vendor,
+            qudelix::CMD_SET_EQ_TYPE,
+            &[qudelix::GROUP_USR, 1],
+        )?;
 
         let pregain_scaled =
             (global_gain_db.clamp(-12.0, 12.0) * qudelix::GAIN_SCALE).round() as i16;
@@ -417,11 +428,12 @@ impl DacDriver for FiioBleDriver {
             peq_bands: 10,
             peq_gain_min: -20.0,
             peq_gain_max: 20.0,
-            peq_q_max: None,
+            peq_q_max: Some(10.0),
             filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
             supports_ram_preview: true,
             has_peq_toggle: true,
             has_global_gain: false,
+            global_gain_range_db: None,
             has_gain_mode: false,
             has_medium_gain: false,
             has_dac_filter: false,
@@ -444,12 +456,7 @@ impl DacDriver for FiioBleDriver {
 
     #[cfg(windows)]
     fn read_state(&self, path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
-        let ch = BleChannel::open(
-            path,
-            FIIO_BLE_SERVICE,
-            FIIO_BLE_TX_CHAR,
-            FIIO_BLE_RX_CHAR,
-        )?;
+        let ch = BleChannel::open(path, FIIO_BLE_SERVICE, FIIO_BLE_TX_CHAR, FIIO_BLE_RX_CHAR)?;
         // Best-effort handshake (EH11/EH13 firmware init)
         let _ = ch.write(
             &spp_peq::build_fiio_spp_packet(0x00, 0x02, &[0x01]),
@@ -516,12 +523,7 @@ impl DacDriver for FiioBleDriver {
         _global_gain_db: f32,
         bands: &[PeqBand],
     ) -> Result<(), String> {
-        let ch = BleChannel::open(
-            path,
-            FIIO_BLE_SERVICE,
-            FIIO_BLE_TX_CHAR,
-            FIIO_BLE_RX_CHAR,
-        )?;
+        let ch = BleChannel::open(path, FIIO_BLE_SERVICE, FIIO_BLE_TX_CHAR, FIIO_BLE_RX_CHAR)?;
         for (i, band) in bands.iter().take(10).enumerate() {
             let pkt = spp_peq::build_fiio_spp_band_write(i as u8, band);
             ch.write(&pkt, BleWriteMode::PreferWithResponse)?;
@@ -547,12 +549,7 @@ impl DacDriver for FiioBleDriver {
 
     #[cfg(windows)]
     fn set_peq_enabled(&self, path: &str, _slot: u8, enabled: bool) -> Result<(), String> {
-        let ch = BleChannel::open(
-            path,
-            FIIO_BLE_SERVICE,
-            FIIO_BLE_TX_CHAR,
-            FIIO_BLE_RX_CHAR,
-        )?;
+        let ch = BleChannel::open(path, FIIO_BLE_SERVICE, FIIO_BLE_TX_CHAR, FIIO_BLE_RX_CHAR)?;
         ch.write(
             &build_fiio_ble_eq_enabled_set(enabled),
             BleWriteMode::PreferWithResponse,
@@ -578,7 +575,18 @@ const AIROHA_BLE_RSP_LEN: usize = 193;
 
 /// Builds Airoha BLE preset read packet (`05 5A 06 00 00 0A <slot> EF E8 03`).
 pub fn build_airoha_ble_read(slot: u8) -> [u8; 10] {
-    [0x05, 0x5A, 0x06, 0x00, 0x00, 0x0A, slot.min(3), 0xEF, 0xE8, 0x03]
+    [
+        0x05,
+        0x5A,
+        0x06,
+        0x00,
+        0x00,
+        0x0A,
+        slot.min(3),
+        0xEF,
+        0xE8,
+        0x03,
+    ]
 }
 
 /// Builds Airoha BLE 193-byte 10-band PEQ write packet (`05 5A BD 00 01 0A 00 EF 01 00 00 00 00 ...`).
@@ -632,18 +640,10 @@ pub fn parse_airoha_ble_response(buf: &[u8]) -> Option<(bool, Vec<PeqBand>)> {
             4 => FilterType::HSQ,
             _ => FilterType::PK,
         };
-        let freq_raw = u32::from_le_bytes([
-            data[off + 2],
-            data[off + 3],
-            data[off + 4],
-            data[off + 5],
-        ]);
-        let gain_raw = i32::from_le_bytes([
-            data[off + 6],
-            data[off + 7],
-            data[off + 8],
-            data[off + 9],
-        ]);
+        let freq_raw =
+            u32::from_le_bytes([data[off + 2], data[off + 3], data[off + 4], data[off + 5]]);
+        let gain_raw =
+            i32::from_le_bytes([data[off + 6], data[off + 7], data[off + 8], data[off + 9]]);
         let q_raw = u32::from_le_bytes([
             data[off + 14],
             data[off + 15],
@@ -721,6 +721,7 @@ impl DacDriver for AirohaBleDriver {
             supports_ram_preview: true,
             has_peq_toggle: false,
             has_global_gain: false,
+            global_gain_range_db: None,
             has_gain_mode: false,
             has_medium_gain: false,
             has_dac_filter: false,
@@ -750,7 +751,10 @@ impl DacDriver for AirohaBleDriver {
             AIROHA_BLE_RX_CHAR,
         )?;
         ch.drain_rx();
-        ch.write(&build_airoha_ble_read(0), BleWriteMode::PreferWithoutResponse)?;
+        ch.write(
+            &build_airoha_ble_read(0),
+            BleWriteMode::PreferWithoutResponse,
+        )?;
         let raw = ch.read_until_pred(4000, |b| parse_airoha_ble_response(b).is_some())?;
         let (peq_enabled, bands) = parse_airoha_ble_response(&raw)
             .ok_or_else(|| "Invalid Airoha BLE PEQ response".to_string())?;
@@ -853,8 +857,12 @@ pub fn build_walkplay_ble_frame(direction: u8, cmd: u8, payload: &[u8]) -> Vec<u
 }
 
 /// Builds the 64B WalkPlay BLE PEQ band write frame (`cmd=0x09`, 58B zero-padded payload).
-pub fn build_walkplay_ble_band_write(band: &PeqBand, slot: u8) -> Vec<u8> {
-    let usb_pkt = walkplay::build_peq_write_packet(band, slot);
+pub fn build_walkplay_ble_band_write_for_scheme(
+    band: &PeqBand,
+    slot: u8,
+    scheme: Option<u8>,
+) -> Vec<u8> {
+    let usb_pkt = walkplay::build_peq_write_packet_for_scheme(band, slot, scheme);
     let mut payload = vec![0u8; WP_BLE_EQ_GROUP_PAYLOAD];
     let src = usb_pkt.get(3..).unwrap_or(&[]);
     let copy_len = src.len().min(WP_BLE_EQ_GROUP_PAYLOAD);
@@ -924,11 +932,15 @@ pub fn parse_walkplay_ble_chip_id(frame: &[u8]) -> Option<(u16, u16)> {
     Some((vid, pid))
 }
 
-pub struct WalkPlayBleDriver;
+pub struct WalkPlayBleDriver {
+    schemes: Mutex<HashMap<String, u8>>,
+}
 
 impl WalkPlayBleDriver {
     pub fn new() -> Self {
-        Self
+        Self {
+            schemes: Mutex::new(HashMap::new()),
+        }
     }
 
     #[cfg(windows)]
@@ -960,7 +972,12 @@ impl DacDriver for WalkPlayBleDriver {
         if hid.transport != TransportKind::BluetoothBle {
             return None;
         }
-        let up = hid.product.as_deref().unwrap_or("").trim().to_ascii_uppercase();
+        let up = hid
+            .product
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_uppercase();
         if !(up == "AUDIO_BLE"
             || up.contains("-BLE")
             || up.contains("WITH BLE")
@@ -980,6 +997,7 @@ impl DacDriver for WalkPlayBleDriver {
             supports_ram_preview: true,
             has_peq_toggle: false,
             has_global_gain: true,
+            global_gain_range_db: None,
             has_gain_mode: true,
             has_medium_gain: false,
             has_dac_filter: true,
@@ -1018,16 +1036,24 @@ impl DacDriver for WalkPlayBleDriver {
         let ch = Self::open_channel(path)?;
         let chip_req = build_walkplay_ble_frame(WP_BLE_READ, 0x0E, &[0, 0, 0, 0]);
         let mut fw_hint = None;
+        let mut detected_scheme = None;
         for _ in 0..2 {
             ch.drain_rx();
-            if ch.write(&chip_req, BleWriteMode::PreferWithResponse).is_ok() {
+            if ch
+                .write(&chip_req, BleWriteMode::PreferWithResponse)
+                .is_ok()
+            {
                 if let Some(rsp) = ch.read_chunk(350) {
                     if let Some((vid, pid)) = parse_walkplay_ble_chip_id(&rsp) {
                         fw_hint = Some(format!("BLE {vid:04X}:{pid:04X}"));
+                        detected_scheme = walkplay::classify_scheme(vid, pid, None).0;
                         break;
                     }
                 }
             }
+        }
+        if let Some(scheme) = detected_scheme {
+            lock_unpoison(&self.schemes).insert(path.to_ascii_lowercase(), scheme);
         }
         let target = caps.peq_bands as usize;
         let bands = (0..target)
@@ -1066,17 +1092,23 @@ impl DacDriver for WalkPlayBleDriver {
     ) -> Result<(), String> {
         let ch = Self::open_channel(path)?;
         let effective_slot = if slot == 0 { WP_BLE_DEFAULT_SLOT } else { slot };
+        let scheme = lock_unpoison(&self.schemes)
+            .get(&path.to_ascii_lowercase())
+            .copied();
         ch.write(
             &build_walkplay_ble_global_gain(global_gain_db),
             BleWriteMode::PreferWithResponse,
         )?;
         thread::sleep(Duration::from_millis(25));
         for band in bands.iter().take(8) {
-            let frame = build_walkplay_ble_band_write(band, effective_slot);
+            let frame = build_walkplay_ble_band_write_for_scheme(band, effective_slot, scheme);
             ch.write(&frame, BleWriteMode::PreferWithResponse)?;
             thread::sleep(Duration::from_millis(30));
         }
-        ch.write(&build_walkplay_ble_apply(), BleWriteMode::PreferWithResponse)
+        ch.write(
+            &build_walkplay_ble_apply(),
+            BleWriteMode::PreferWithResponse,
+        )
     }
 
     #[cfg(not(windows))]
@@ -1093,7 +1125,10 @@ impl DacDriver for WalkPlayBleDriver {
     #[cfg(windows)]
     fn commit_peq_flash(&self, path: &str, _slot: u8, _enabled: bool) -> Result<(), String> {
         let ch = Self::open_channel(path)?;
-        ch.write(&build_walkplay_ble_apply(), BleWriteMode::PreferWithResponse)?;
+        ch.write(
+            &build_walkplay_ble_apply(),
+            BleWriteMode::PreferWithResponse,
+        )?;
         thread::sleep(Duration::from_millis(25));
         ch.write(&build_walkplay_ble_save(), BleWriteMode::PreferWithResponse)
     }
@@ -1159,7 +1194,9 @@ mod tests {
         assert_eq!(tx, vec![0xF0, 0x01, 0x07, 0x0F, 0x00, 0x03, 0x02]);
 
         // Simulated GAIA response for RspEqPreset (0x0128) with status=0 and 7-byte payload
-        let raw_rx = [0xF0, 0x01, 0x81, 0x28, 0x00, 0x00, 0x11, 0x00, 0x00, 0x00, 0x00, 0xAA];
+        let raw_rx = [
+            0xF0, 0x01, 0x81, 0x28, 0x00, 0x00, 0x11, 0x00, 0x00, 0x00, 0x00, 0xAA,
+        ];
         let (vendor, rep, status) = decode_qudelix_ble_frame(&raw_rx).unwrap();
         assert_eq!(vendor, 0xF001);
         assert_eq!(status, 0);
@@ -1188,7 +1225,9 @@ mod tests {
             vec![0xF1, 0x10, 0x00, 0x09, 0x13, 0x01, 0x01, 0x00, 0xFF]
         );
 
-        let stream = [0x00, 0xAA, 0xF1, 0x10, 0x00, 0x09, 0x03, 0x01, 0x01, 0x01, 0xFF];
+        let stream = [
+            0x00, 0xAA, 0xF1, 0x10, 0x00, 0x09, 0x03, 0x01, 0x01, 0x01, 0xFF,
+        ];
         let f = extract_fiio_ble_frame(&stream, 0x03, 0x01).unwrap();
         assert_eq!(f[7], 0x01);
     }
@@ -1196,7 +1235,10 @@ mod tests {
     #[test]
     fn airoha_ble_read_write_and_parse_roundtrip() {
         let rd = build_airoha_ble_read(2);
-        assert_eq!(rd, [0x05, 0x5A, 0x06, 0x00, 0x00, 0x0A, 0x02, 0xEF, 0xE8, 0x03]);
+        assert_eq!(
+            rd,
+            [0x05, 0x5A, 0x06, 0x00, 0x00, 0x0A, 0x02, 0xEF, 0xE8, 0x03]
+        );
 
         let bands = vec![
             PeqBand {
@@ -1245,7 +1287,7 @@ mod tests {
             gain: 2.0,
             q: 1.41,
         };
-        let frame = build_walkplay_ble_band_write(&band, 101);
+        let frame = build_walkplay_ble_band_write_for_scheme(&band, 101, None);
         assert_eq!(frame.len(), 64);
         assert_eq!(&frame[0..4], &[0x4B, 0x01, 0x09, 60]); // 58 + 2 = 60
         assert_eq!(frame[5], 3); // band index preserved at payload[1]
@@ -1264,8 +1306,14 @@ mod tests {
         assert_eq!(&hi[0..5], &[0x4B, 0x01, 0x18, 3, 2]);
 
         // Mic denoise uses 0x31 inverted (0=On, 1=Off)
-        assert_eq!(&build_walkplay_ble_denoise(true)[0..5], &[0x4B, 0x01, 0x31, 3, 0]);
-        assert_eq!(&build_walkplay_ble_denoise(false)[0..5], &[0x4B, 0x01, 0x31, 3, 1]);
+        assert_eq!(
+            &build_walkplay_ble_denoise(true)[0..5],
+            &[0x4B, 0x01, 0x31, 3, 0]
+        );
+        assert_eq!(
+            &build_walkplay_ble_denoise(false)[0..5],
+            &[0x4B, 0x01, 0x31, 3, 1]
+        );
 
         // CHIP_ID parser (0x3302:0xB301 CB1300-BLE)
         let mut chip = [0u8; 64];
@@ -1276,5 +1324,22 @@ mod tests {
         chip[4..6].copy_from_slice(&0x3302u16.to_le_bytes());
         chip[6..8].copy_from_slice(&0xB301u16.to_le_bytes());
         assert_eq!(parse_walkplay_ble_chip_id(&chip), Some((0x3302, 0xB301)));
+    }
+
+    #[test]
+    fn walkplay_ble_scheme11_forwards_frequency_and_q_compensation() {
+        let band = PeqBand {
+            index: 0,
+            enabled: true,
+            filter_type: FilterType::PK,
+            freq: 12_000.0,
+            gain: 6.0,
+            q: 2.0,
+        };
+        let frame = build_walkplay_ble_band_write_for_scheme(&band, 101, Some(11));
+        assert_eq!(frame.len(), 64);
+        assert_eq!(u16::from_le_bytes([frame[28], frame[29]]), 12_276);
+        let q_sent = u16::from_le_bytes([frame[30], frame[31]]) as f64 / 256.0;
+        assert!(q_sent > 2.5 && q_sent < 3.0);
     }
 }

@@ -12,7 +12,7 @@
 
 use crate::drivers::{DacDriver, HidDeviceInfo, TransportKind};
 use crate::model::{
-    DacFilter, DacWorkMode, DriverCapabilities, GainMode, HardwareState, PeqBand,
+    DacFilter, DacWorkMode, DriverCapabilities, ExtraControlSpec, GainMode, HardwareState, PeqBand,
 };
 
 pub const TANCHJIM_COMTRUE_VID: u16 = 0x2FC6;
@@ -22,6 +22,7 @@ pub const PID_LUNA_AT: u16 = 0xF0F0;
 
 const CMD_SET_FILTER: u8 = 0x01;
 const CMD_SET_GAIN: u8 = 0x02;
+const CMD_SET_VOLUME: u8 = 0x04;
 const CMD_SET_BALANCE: u8 = 0x05;
 const CMD_SET_LED: u8 = 0x06;
 const CMD_SET_DEPOP: u8 = 0x07;
@@ -34,6 +35,14 @@ const CMD_GET_FGLD: u8 = 0xA3;
 const CMD_GET_DAC_DRE: u8 = 0xA4;
 
 const BALANCE_MAX_STEPS: i8 = 30;
+const VOLUME_MAX_LEVEL: i32 = 60;
+
+const VOLUME_RAW_BY_LEVEL: [u8; 61] = [
+    0xFF, 0xDC, 0xC8, 0xBE, 0xB6, 0xAE, 0xA6, 0x9E, 0x96, 0x90, 0x8A, 0x84, 0x7E, 0x78, 0x72, 0x6E,
+    0x6C, 0x6A, 0x68, 0x66, 0x64, 0x63, 0x62, 0x61, 0x60, 0x5F, 0x5E, 0x5D, 0x5C, 0x5B, 0x5A, 0x59,
+    0x58, 0x57, 0x56, 0x55, 0x54, 0x53, 0x52, 0x51, 0x50, 0x4E, 0x4C, 0x4A, 0x48, 0x46, 0x44, 0x40,
+    0x3C, 0x38, 0x34, 0x30, 0x2C, 0x28, 0x24, 0x1E, 0x18, 0x12, 0x0C, 0x06, 0x00,
+];
 
 pub fn match_luna_model(vid: u16, pid: u16) -> Option<&'static str> {
     if vid != TANCHJIM_COMTRUE_VID {
@@ -131,6 +140,17 @@ pub fn encode_balance(balance: i8) -> (u8, u8) {
 /// Decodes `A1 A5 A2` balance bytes (`rx[6]` = L attenuation, `rx[5]` = R attenuation).
 pub fn decode_balance(bal_l: u8, bal_r: u8) -> i8 {
     (bal_l as i16 - bal_r as i16).clamp(-BALANCE_MAX_STEPS as i16, BALANCE_MAX_STEPS as i16) as i8
+}
+
+pub fn encode_volume_level(level: u8) -> u8 {
+    VOLUME_RAW_BY_LEVEL[(level as usize).min(VOLUME_MAX_LEVEL as usize)]
+}
+
+pub fn decode_volume_raw(raw: u8) -> Option<u8> {
+    VOLUME_RAW_BY_LEVEL
+        .iter()
+        .position(|candidate| *candidate == raw)
+        .map(|level| level as u8)
 }
 
 /// Passive enumeration of `libusb0`-filtered Tanchjim LUNA/SPACE devices.
@@ -459,6 +479,7 @@ impl DacDriver for TanchjimLunaDriver {
             supports_ram_preview: false,
             has_peq_toggle: false,
             has_global_gain: false,
+            global_gain_range_db: None,
             has_gain_mode: true,
             has_medium_gain: false,
             has_dac_filter: true,
@@ -478,7 +499,13 @@ impl DacDriver for TanchjimLunaDriver {
             has_dre_switch: true,
             has_depop_switch: true,
             peq_slots: Vec::new(),
-            extra_controls: Vec::new(),
+            extra_controls: vec![ExtraControlSpec::hw_volume(
+                0,
+                VOLUME_MAX_LEVEL,
+                1,
+                1.0,
+                "",
+            )],
             is_software_eq: false,
             write_only: false,
             instant_commit: true,
@@ -491,9 +518,17 @@ impl DacDriver for TanchjimLunaDriver {
             .ok()
             .map(|rx| format!("V{}", rx[3]));
 
-        let dac_balance = win_libusb0::query_cmd(path, build_cmd(CMD_GET_VOL_BAL, 0, 0))
-            .ok()
+        let volume_balance = win_libusb0::query_cmd(path, build_cmd(CMD_GET_VOL_BAL, 0, 0)).ok();
+        let dac_balance = volume_balance
+            .as_ref()
             .map(|rx| decode_balance(rx[6], rx[5]));
+        let mut extra_values = std::collections::BTreeMap::new();
+        if let Some(level) = volume_balance
+            .as_ref()
+            .and_then(|rx| decode_volume_raw(rx[3]))
+        {
+            extra_values.insert("hw_volume".to_string(), i32::from(level));
+        }
 
         let fgld = win_libusb0::query_cmd(path, build_cmd(CMD_GET_FGLD, 0, 0))?;
         let dac_filter = decode_filter(fgld[3]);
@@ -521,7 +556,7 @@ impl DacDriver for TanchjimLunaDriver {
             led_enabled,
             dre_enabled,
             depop_enabled,
-            extra_values: Default::default(),
+            extra_values,
         })
     }
 
@@ -632,6 +667,22 @@ impl DacDriver for TanchjimLunaDriver {
             Err("Tanchjim LUNA libusb0 requires Windows".to_string())
         }
     }
+
+    fn set_extra_control(&self, path: &str, key: &str, value: i32) -> Result<(), String> {
+        if key != "hw_volume" {
+            return Err(format!("Unsupported Tanchjim LUNA extra control: {key}"));
+        }
+        #[cfg(windows)]
+        {
+            let raw = encode_volume_level(value.clamp(0, VOLUME_MAX_LEVEL) as u8);
+            win_libusb0::send_cmd(path, build_cmd(CMD_SET_VOLUME, raw, 0))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = value;
+            Err("Tanchjim LUNA libusb0 requires Windows".to_string())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -669,5 +720,16 @@ mod tests {
         let (l2, r2) = encode_balance(8);
         assert_eq!((l2, r2), (8, 0));
         assert_eq!(decode_balance(l2, r2), 8);
+
+        for level in 0..=60u8 {
+            assert_eq!(decode_volume_raw(encode_volume_level(level)), Some(level));
+        }
+        assert_eq!(encode_volume_level(0), 0xFF);
+        assert_eq!(encode_volume_level(60), 0x00);
+        assert_eq!(
+            build_cmd(CMD_SET_VOLUME, encode_volume_level(60), 0),
+            [0xC1, 0xA5, 0x04, 0x00, 0, 0, 0]
+        );
+        assert_eq!(decode_volume_raw(0xFE), None);
     }
 }

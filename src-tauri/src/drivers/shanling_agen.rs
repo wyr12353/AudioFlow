@@ -264,6 +264,7 @@ impl DacDriver for ShanlingAGenDriver {
             supports_ram_preview: false,
             has_peq_toggle: false,
             has_global_gain: false,
+            global_gain_range_db: None,
             has_gain_mode: true,
             has_medium_gain: false,
             has_dac_filter: true,

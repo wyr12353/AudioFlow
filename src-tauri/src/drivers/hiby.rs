@@ -138,6 +138,7 @@ impl DacDriver for HibyDriver {
             supports_ram_preview: false,
             has_peq_toggle: true,
             has_global_gain: true,
+            global_gain_range_db: None,
             has_gain_mode: false,
             has_medium_gain: false,
             has_dac_filter: false,
@@ -213,8 +214,16 @@ impl DacDriver for HibyDriver {
                         extra_values.insert("hiby_fan".to_string(), i32::from(f));
                     }
                     (
-                        if (func_mask & FUNC_BIT_POWER_MODE) != 0 { Some(wm) } else { None },
-                        if (func_mask & FUNC_BIT_LIGHT_AND_SCREEN) != 0 { Some(led) } else { None },
+                        if (func_mask & FUNC_BIT_POWER_MODE) != 0 {
+                            Some(wm)
+                        } else {
+                            None
+                        },
+                        if (func_mask & FUNC_BIT_LIGHT_AND_SCREEN) != 0 {
+                            Some(led)
+                        } else {
+                            None
+                        },
                     )
                 }
                 Err(_) => (None, None),
@@ -226,12 +235,7 @@ impl DacDriver for HibyDriver {
         let preamp_db = Self::send_and_read(&ch, CMD_GET_PEQ_PARAMS, &[GET_IDX_PREAMP], 400)
             .ok()
             .map(|r| {
-                let raw = i32::from_le_bytes([
-                    r[base + 1],
-                    r[base + 2],
-                    r[base + 3],
-                    r[base + 4],
-                ]);
+                let raw = i32::from_le_bytes([r[base + 1], r[base + 2], r[base + 3], r[base + 4]]);
                 ((raw as f32) / 100.0).clamp(-12.0, 12.0)
             })
             .unwrap_or(0.0);
@@ -350,7 +354,12 @@ impl DacDriver for HibyDriver {
     #[cfg(windows)]
     fn set_dac_work_mode(&self, path: &str, mode: DacWorkMode) -> Result<(), String> {
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-        let _ = Self::send_and_read(&ch, CMD_SET_POWER_MODE, &[encode_hiby_power_mode(mode)], 500)?;
+        let _ = Self::send_and_read(
+            &ch,
+            CMD_SET_POWER_MODE,
+            &[encode_hiby_power_mode(mode)],
+            500,
+        )?;
         Ok(())
     }
 
@@ -392,7 +401,16 @@ impl DacDriver for HibyDriver {
                 }
                 let mode = (value.clamp(0, 2)) as u8;
                 let _ = Self::send_and_read(&ch, CMD_SET_FAN_MODE, &[mode], 500)?;
-                Ok(())
+                for attempt in 0..6 {
+                    if attempt > 0 {
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    let status = Self::send_and_read(&ch, CMD_GET_POWER_MODE, &[], 350)?;
+                    if parse_hiby_extra_status(&status, false).2 == Some(mode) {
+                        return Ok(());
+                    }
+                }
+                Err("HiBy device did not confirm the requested fan mode".to_string())
             }
             _ => Err(format!("Unsupported HiBy extra control: {key}")),
         }
@@ -458,7 +476,8 @@ pub fn encode_hiby_band_payload(band: &PeqBand) -> [u8; 25] {
     out[9..13].copy_from_slice(&encode_hiby_filter_type(band.filter_type).to_le_bytes());
     out[13..17].copy_from_slice(&(band.freq.clamp(20.0, 20_000.0).round() as u32).to_le_bytes());
     out[17..21].copy_from_slice(&((band.q.clamp(0.2, 16.0) * 100.0).round() as u32).to_le_bytes());
-    out[21..25].copy_from_slice(&((band.gain.clamp(-12.0, 12.0) * 100.0).round() as i32).to_le_bytes());
+    out[21..25]
+        .copy_from_slice(&((band.gain.clamp(-12.0, 12.0) * 100.0).round() as i32).to_le_bytes());
     out
 }
 
@@ -470,9 +489,24 @@ pub fn parse_hiby_band(pkt: &[u8], index: u8, is_v1: bool, fallback_freq: f32) -
     }
     let freq_raw = u32::from_le_bytes([pkt[base + 1], pkt[base + 2], pkt[base + 3], pkt[base + 4]]);
     let on_raw = u32::from_le_bytes([pkt[base + 5], pkt[base + 6], pkt[base + 7], pkt[base + 8]]);
-    let ft_raw = u32::from_le_bytes([pkt[base + 9], pkt[base + 10], pkt[base + 11], pkt[base + 12]]);
-    let q_raw = u32::from_le_bytes([pkt[base + 17], pkt[base + 18], pkt[base + 19], pkt[base + 20]]);
-    let gain_raw = i32::from_le_bytes([pkt[base + 21], pkt[base + 22], pkt[base + 23], pkt[base + 24]]);
+    let ft_raw = u32::from_le_bytes([
+        pkt[base + 9],
+        pkt[base + 10],
+        pkt[base + 11],
+        pkt[base + 12],
+    ]);
+    let q_raw = u32::from_le_bytes([
+        pkt[base + 17],
+        pkt[base + 18],
+        pkt[base + 19],
+        pkt[base + 20],
+    ]);
+    let gain_raw = i32::from_le_bytes([
+        pkt[base + 21],
+        pkt[base + 22],
+        pkt[base + 23],
+        pkt[base + 24],
+    ]);
 
     PeqBand {
         index,
@@ -544,7 +578,8 @@ pub fn hiby_band_matches(expected: &PeqBand, actual: &PeqBand) -> bool {
     let exp_gain = expected.gain.clamp(-12.0, 12.0);
     let exp_q = expected.q.clamp(0.2, 16.0);
     expected.enabled == actual.enabled
-        && encode_hiby_filter_type(expected.filter_type) == encode_hiby_filter_type(actual.filter_type)
+        && encode_hiby_filter_type(expected.filter_type)
+            == encode_hiby_filter_type(actual.filter_type)
         && (exp_freq - actual.freq.round()).abs() < 1.0
         && ((exp_gain * 100.0).round() - (actual.gain * 100.0).round()).abs() < 1.0
         && ((exp_q * 100.0).round() - (actual.q * 100.0).round()).abs() < 1.0
@@ -629,14 +664,26 @@ mod tests {
         let mut pm_rx = [0u8; REPORT_LEN];
         pm_rx[6] = 1; // POWER_SAVE -> ClassH
         pm_rx[7] = 1; // auto-off ON -> led_enabled = false
-        assert_eq!(parse_hiby_power_status(&pm_rx, false), (DacWorkMode::ClassH, false));
+        assert_eq!(
+            parse_hiby_power_status(&pm_rx, false),
+            (DacWorkMode::ClassH, false)
+        );
         pm_rx[6] = 0; // NORMAL -> ClassAB
         pm_rx[7] = 0; // auto-off OFF -> led_enabled = true
-        assert_eq!(parse_hiby_power_status(&pm_rx, false), (DacWorkMode::ClassAB, true));
+        assert_eq!(
+            parse_hiby_power_status(&pm_rx, false),
+            (DacWorkMode::ClassAB, true)
+        );
 
-        let set_pm = build_hiby_packet(CMD_SET_POWER_MODE, &[encode_hiby_power_mode(DacWorkMode::ClassH)]);
+        let set_pm = build_hiby_packet(
+            CMD_SET_POWER_MODE,
+            &[encode_hiby_power_mode(DacWorkMode::ClassH)],
+        );
         assert!(verify_hiby_checksum(&set_pm));
-        assert_eq!(u32::from_le_bytes([set_pm[0], set_pm[1], set_pm[2], set_pm[3]]), CMD_SET_POWER_MODE);
+        assert_eq!(
+            u32::from_le_bytes([set_pm[0], set_pm[1], set_pm[2], set_pm[3]]),
+            CMD_SET_POWER_MODE
+        );
         assert_eq!(set_pm[4], 1);
 
         let set_led = build_hiby_packet(CMD_SET_LIGHT_SCREEN_AUTO_OFF, &[0]);
