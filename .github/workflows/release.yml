@@ -26,13 +26,6 @@ jobs:
           $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
           $ver = $tag.TrimStart("v")
           $isPre = $tag.Contains("-")
-          $manifest = Get-Content Cargo.toml -Raw -Encoding UTF8
-          if ($manifest -notmatch '(?m)^version = "([^"]+)"') {
-            throw "Workspace version is missing from Cargo.toml"
-          }
-          if ($Matches[1] -ne $ver) {
-            throw "Tag version v$ver does not match Cargo.toml version $($Matches[1])"
-          }
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "prerelease=$isPre" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -41,6 +34,18 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ steps.meta.outputs.tag }}
+
+      - name: Verify Workspace Version
+        shell: pwsh
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          $manifest = Get-Content Cargo.toml -Raw -Encoding UTF8
+          if ($manifest -notmatch '(?m)^version = "([^"]+)"') {
+            throw "Workspace version is missing from Cargo.toml"
+          }
+          if ($Matches[1] -ne $version) {
+            throw "Tag version v$version does not match Cargo.toml version $($Matches[1])"
+          }
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
