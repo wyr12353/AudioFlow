@@ -1,0 +1,247 @@
+use audioflow_core::storage;
+use gpui_kit::{hsla, rgb, rgba, transparent_black, Hsla};
+
+// Unified Corner Radius System (concentric, consistent across every view)
+pub const RADIUS_CARD: f32 = 18.0;
+pub const RADIUS_POPOVER: f32 = 14.0;
+pub const RADIUS_INNER: f32 = 12.0;
+pub const RADIUS_CONTROL: f32 = 10.0;
+pub const RADIUS_MINI: f32 = 8.0;
+pub const RADIUS_CHECK: f32 = 6.0;
+pub const RADIUS_PILL: f32 = 999.0;
+
+// Unified Typography Scale (7 clear visual hierarchy tiers)
+pub const FONT_HERO: f32 = 34.0;
+pub const FONT_PAGE: f32 = 26.0;
+pub const FONT_SECTION: f32 = 18.0;
+pub const FONT_BODY: f32 = 15.0;
+pub const FONT_SUB: f32 = 14.0;
+pub const FONT_CAPTION: f32 = 13.0;
+pub const FONT_MICRO: f32 = 12.0;
+pub const FONT_MONO: &str = "Consolas";
+
+#[derive(Debug, Clone, Copy)]
+pub struct AppPalette {
+    pub dark: bool,
+    pub translucent: bool,
+    pub workspace_bg: Hsla,
+    pub bg_chrome: Hsla,
+    pub bg_canvas: Hsla,
+    pub bg_surface: Hsla,
+    pub bg_surface_hover: Hsla,
+    pub bg_recessed: Hsla,
+    pub bg_elevated: Hsla,
+    pub bg_elevated_hover: Hsla,
+    pub bg_active_rail: Hsla,
+    // Clean semi-transparent frosted glass tokens
+    pub glass_surface: Hsla,
+    pub glass_border: Hsla,
+    pub glass_recessed: Hsla,
+    pub glass_btn_bg: Hsla,
+    pub glass_btn_hover: Hsla,
+    pub glass_btn_border: Hsla,
+    pub popover_bg: Hsla,
+    pub modal_bg: Hsla,
+    pub modal_backdrop: Hsla,
+    pub border_subtle: Hsla,
+    pub border_strong: Hsla,
+    pub text_primary: Hsla,
+    pub text_secondary: Hsla,
+    pub text_muted: Hsla,
+    pub accent: Hsla,
+    pub accent_hover: Hsla,
+    pub accent_soft: Hsla,
+    pub accent_contrast: Hsla,
+    pub ok: Hsla,
+    pub ok_soft: Hsla,
+    pub led_green: Hsla,
+    pub warn: Hsla,
+    pub warn_soft: Hsla,
+    pub danger: Hsla,
+    pub danger_soft: Hsla,
+    pub soft_eq: Hsla,
+    pub soft_eq_soft: Hsla,
+}
+
+impl AppPalette {
+    pub fn resolve(theme_pref: &str, chrome_material: &str, backdrop_active: bool) -> Self {
+        let dark = match theme_pref {
+            "light" => false,
+            "dark" => true,
+            _ => storage::is_windows_dark_theme(),
+        };
+        // Only expose transparent chrome when the OS backdrop is actually active;
+        // if DWM/transparency is unavailable, fall back cleanly to solid chrome.
+        let translucent = backdrop_active && chrome_material != "none";
+        let is_acrylic = translucent && chrome_material == "acrylic";
+
+        if dark {
+            // Native Win11 Mica / Mica Alt / Acrylic applies ONLY to TitleBar & Sidebar chrome.
+            let bg_chrome = if !translucent {
+                rgb(0x181a1f).into()
+            } else if is_acrylic {
+                rgba(0x14182038).into()
+            } else {
+                transparent_black()
+            };
+            // Main workspace canvas & standard cards stay 100% solid opaque (never leaking desktop);
+            // internal cards & popovers blur internal workspace content independently.
+            let bg_canvas: Hsla = rgb(0x121417).into();
+            let workspace_bg = bg_canvas;
+            let bg_surface: Hsla = rgb(0x1e2127).into();
+            let glass_surface: Hsla = rgba(0x181c26ad).into();
+            let popover_bg: Hsla = rgba(0x181c26b8).into();
+            let modal_bg: Hsla = rgba(0x181c26cc).into();
+            Self {
+                dark: true,
+                translucent,
+                workspace_bg,
+                bg_chrome,
+                bg_canvas,
+                bg_surface,
+                bg_surface_hover: rgb(0x252931).into(),
+                bg_recessed: rgb(0x121417).into(),
+                bg_elevated: rgb(0x272b33).into(),
+                bg_elevated_hover: rgb(0x303540).into(),
+                bg_active_rail: rgba(0xffffff16).into(),
+                // Internal frosted glass card tokens (blurs internal Hero backdrop / photo)
+                glass_surface,
+                glass_border: rgba(0xffffff22).into(),
+                glass_recessed: rgba(0x0d101696).into(),
+                glass_btn_bg: rgba(0x232a38a8).into(),
+                glass_btn_hover: rgba(0x2e3748d4).into(),
+                glass_btn_border: rgba(0xffffff2b).into(),
+                popover_bg,
+                modal_bg,
+                modal_backdrop: rgba(0x05070ca3).into(),
+                border_subtle: rgba(0xffffff15).into(),
+                border_strong: rgba(0xffffff29).into(),
+                text_primary: rgb(0xf2f4f8).into(),
+                text_secondary: rgb(0x9ca5b5).into(),
+                text_muted: rgb(0x70798b).into(),
+                accent: rgb(0x3b82f6).into(),
+                accent_hover: rgb(0x4f90ff).into(),
+                accent_soft: rgba(0x3b82f62e).into(),
+                accent_contrast: rgb(0xffffff).into(),
+                ok: rgb(0x4ade80).into(),
+                ok_soft: rgba(0x4ade8026).into(),
+                led_green: rgb(0x4ade80).into(),
+                warn: rgb(0xfbbf24).into(),
+                warn_soft: rgba(0xfbbf2426).into(),
+                danger: rgb(0xf87171).into(),
+                danger_soft: rgba(0xf8717129).into(),
+                soft_eq: rgb(0xa78bfa).into(),
+                soft_eq_soft: rgba(0xa78bfa2b).into(),
+            }
+        } else {
+            let bg_chrome = if !translucent {
+                rgb(0xeef1f5).into()
+            } else if is_acrylic {
+                rgba(0xf7faff3d).into()
+            } else {
+                transparent_black()
+            };
+            let bg_canvas: Hsla = rgb(0xf5f7fb).into();
+            let workspace_bg = bg_canvas;
+            let bg_surface: Hsla = rgb(0xffffff).into();
+            let glass_surface: Hsla = rgba(0xffffffbf).into();
+            let popover_bg: Hsla = rgba(0xffffffc4).into();
+            let modal_bg: Hsla = rgba(0xffffffd4).into();
+            Self {
+                dark: false,
+                translucent,
+                workspace_bg,
+                bg_chrome,
+                bg_canvas,
+                bg_surface,
+                bg_surface_hover: rgb(0xf2f5fa).into(),
+                bg_recessed: rgb(0xf4f6fa).into(),
+                bg_elevated: rgb(0xedf0f5).into(),
+                bg_elevated_hover: rgb(0xe2e7f0).into(),
+                bg_active_rail: rgba(0x2563eb1e).into(),
+                // Internal frosted light glass card tokens
+                glass_surface,
+                glass_border: rgba(0x0f172a1c).into(),
+                glass_recessed: rgba(0x0f172a10).into(),
+                glass_btn_bg: rgba(0xffffffba).into(),
+                glass_btn_hover: rgba(0xffffffe8).into(),
+                glass_btn_border: rgba(0x0f172a24).into(),
+                popover_bg,
+                modal_bg,
+                modal_backdrop: rgba(0x0f172a7a).into(),
+                border_subtle: rgba(0x0f172a16).into(),
+                border_strong: rgba(0x0f172a2b).into(),
+                text_primary: rgb(0x111827).into(),
+                text_secondary: rgb(0x4b5563).into(),
+                text_muted: rgb(0x6b7280).into(),
+                accent: rgb(0x2563eb).into(),
+                accent_hover: rgb(0x1d4ed8).into(),
+                accent_soft: rgba(0x2563eb1c).into(),
+                accent_contrast: rgb(0xffffff).into(),
+                ok: rgb(0x16a34a).into(),
+                ok_soft: rgba(0x16a34a1f).into(),
+                led_green: rgb(0x16a34a).into(),
+                warn: rgb(0xd97706).into(),
+                warn_soft: rgba(0xd977061f).into(),
+                danger: rgb(0xdc2626).into(),
+                danger_soft: rgba(0xdc26261f).into(),
+                soft_eq: rgb(0x7c3aed).into(),
+                soft_eq_soft: rgba(0x7c3aed1c).into(),
+            }
+        }
+    }
+
+    pub fn chart_grid(&self) -> Hsla {
+        if self.dark {
+            hsla(0.60, 0.08, 0.95, 0.065)
+        } else {
+            hsla(0.60, 0.25, 0.14, 0.08)
+        }
+    }
+
+    pub fn chart_zero_line(&self) -> Hsla {
+        if self.dark {
+            hsla(0.60, 0.08, 0.95, 0.14)
+        } else {
+            hsla(0.60, 0.25, 0.14, 0.18)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppPalette;
+
+    #[test]
+    fn inactive_backdrop_falls_back_to_solid_chrome() {
+        for theme in ["dark", "light"] {
+            let pal = AppPalette::resolve(theme, "mica", false);
+            assert!(!pal.translucent);
+            assert_eq!(pal.bg_chrome.a, 1.0);
+            assert_eq!(pal.workspace_bg.a, 1.0);
+            assert_eq!(pal.bg_canvas.a, 1.0);
+            assert_eq!(pal.bg_surface.a, 1.0);
+        }
+    }
+
+    #[test]
+    fn active_backdrop_applies_only_to_chrome_while_workspace_stays_solid() {
+        for theme in ["dark", "light"] {
+            let mica = AppPalette::resolve(theme, "mica", true);
+            assert!(mica.translucent);
+            assert_eq!(mica.bg_chrome.a, 0.0);
+            assert_eq!(mica.workspace_bg.a, 1.0);
+            assert_eq!(mica.bg_canvas.a, 1.0);
+            assert_eq!(mica.bg_surface.a, 1.0);
+            assert!(mica.popover_bg.a >= 0.68 && mica.popover_bg.a <= 0.82);
+            assert!(mica.modal_bg.a >= 0.75 && mica.modal_bg.a <= 0.88);
+
+            let acrylic = AppPalette::resolve(theme, "acrylic", true);
+            assert!(acrylic.translucent);
+            assert!(acrylic.bg_chrome.a > 0.15 && acrylic.bg_chrome.a < 0.30);
+            assert_eq!(acrylic.workspace_bg.a, 1.0);
+            assert_eq!(acrylic.bg_canvas.a, 1.0);
+            assert_eq!(acrylic.bg_surface.a, 1.0);
+        }
+    }
+}

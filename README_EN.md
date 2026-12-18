@@ -10,8 +10,7 @@
     <img src="https://img.shields.io/github/actions/workflow/status/wyr12353/AudioFlow/ci.yml?logo=githubactions&logoColor=white&label=CI" alt="CI Status" />
   </a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078d4" alt="Platform" />
-  <img src="https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white" alt="Tauri v2" />
-  <img src="https://img.shields.io/badge/React-19-149eca?logo=react&logoColor=white" alt="React 19" />
+  <img src="https://img.shields.io/badge/UI-GPUI%20%2B%20gpui--kit-24C8DB" alt="GPUI" />
   <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=white" alt="Rust 2021" />
   <a href="./LICENSE">
     <img src="https://img.shields.io/badge/License-GPL--3.0-97ca00" alt="License" />
@@ -37,7 +36,7 @@
 
 # AudioFlow
 
-A lightweight, native **Windows desktop control center for USB DACs, dongles, desktop amps, DSP IEMs, and wireless headphones** built with **Tauri v2 + Rust + React 19**. Control hardware Parametric EQ (PEQ), DAC chip registers, wireless Bluetooth EQ, PCM sample rates, scene profiles, and system-wide software EQ in a single ~1.7 MB native app — zero bloated vendor suites required, with **8 built-in UI languages**.
+A lightweight, native **Windows GPU-accelerated control center for USB DACs, dongles, desktop amps, DSP IEMs, wireless headphones, and system audio**, built entirely with **Rust, GPUI, and `gpui-kit`** with zero WebView2 dependency. Starting with v0.6.0, AudioFlow no longer uses Tauri, React, or a web frontend. Control hardware Parametric EQ (PEQ), DAC chip registers, Bluetooth EQ, PCM sample rates, scene profiles, and system-wide software EQ in one native app — with **8 built-in UI languages**.
 
 ---
 
@@ -73,7 +72,7 @@ A lightweight, native **Windows desktop control center for USB DACs, dongles, de
   - **Loudness-Matched A/B Compare**: perceptually level-match curve A against curve B (or flat bypass) to prevent loudness bias
   - **One-Click PNG Share Cards**: export clean, publication-ready EQ curve & parameter cards
 - **Built-In Acoustic Test Tone Generator**
-  - Collapsible toolbar inside the PEQ card powered by zero-dependency Web Audio: **Sine Sweep (20 Hz–20 kHz)**, **Pink Noise**, **Left / Right Channel Isolation**, and **Out-of-Phase Polarity Check**
+  - Collapsible toolbar inside the PEQ card powered by the native Rust audio engine: **Sine Sweep (20 Hz–20 kHz)**, **Pink Noise**, **Left / Right Channel Isolation**, and **Out-of-Phase Polarity Check**
   - Live vertical frequency cursor synced on the PEQ graph with **one-click "-3 dB Notch Here"** to immediately tame sibilance or ear-canal resonances
   - Ear-safe defaults: starts at `-24 dBFS` with smooth 45 ms gain ramping and auto-stops on device switch or panel close
 - **Online AutoEQ Library (8,850+ Headphones) & Measured FR Auto-Fit**
@@ -89,7 +88,7 @@ A lightweight, native **Windows desktop control center for USB DACs, dongles, de
   - **DAC-Only Safe Volume Ceiling**: protects sensitive IEMs on hardware DACs without limiting speakers or monitors
   - **One-Click Equalizer APO Integration**: unlocks the exact same 10-band PEQ studio for pure DACs (e.g. Topping E70 VELVET), Apple dongles, onboard audio, and generic Bluetooth headphones
 - **Fast, Clean Native UX & Multi-Language Support**
-  - ~1.7 MB NSIS installer, async non-blocking startup discovery, frameless titlebar with Always-on-Top, flicker-free Dark / Light / System themes, tray quick menu, JSON backup/restore, and SHA-256 verified auto-updates
+  - Native NSIS installer, asynchronous device discovery, frameless titlebar with Always-on-Top, flicker-free Dark / Light / System themes, tray quick menu, JSON backup/restore, and SHA-256 verified auto-updates
   - **8 UI Languages**: 简体中文, 繁體中文, English, 日本語, 한국어, Deutsch, Français, Español
 
 ---
@@ -121,7 +120,7 @@ A lightweight, native **Windows desktop control center for USB DACs, dongles, de
 
 ## 📦 Download & Quick Start
 
-1. Download the latest Windows installer (`AudioFlow_x.x.x_x64-setup.exe`, ~1.7 MB, with SHA-256 verified auto-updates) from [GitHub Releases](https://github.com/wyr12353/AudioFlow/releases/latest).
+1. Download the latest Windows installer (`AudioFlow_x.x.x_x64-setup.exe`, with SHA-256 verified auto-updates) from [GitHub Releases](https://github.com/wyr12353/AudioFlow/releases/latest).
 2. Plug in your USB DAC / dongle or connect your Bluetooth headphones — AudioFlow automatically discovers your device and reads its current hardware state.
 3. For devices without built-in hardware EQ (pure DACs, onboard audio, or standard Bluetooth headphones), enable **Equalizer APO** in one click from the device card to unlock the same 10-band PEQ studio.
 
@@ -132,22 +131,32 @@ A lightweight, native **Windows desktop control center for USB DACs, dongles, de
 ### Prerequisites
 - Windows 10 / 11 (x64)
 - [Rust](https://www.rust-lang.org/) (stable MSVC toolchain)
-- [Node.js](https://nodejs.org/) 20+ & [pnpm](https://pnpm.io/)
+- Optional: [NSIS](https://nsis.sourceforge.io/) (`makensis`) for building the installer
 
 ```powershell
-pnpm install
-pnpm typecheck
-pnpm test
-pnpm build
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml
-pnpm tauri dev
-pnpm tauri build
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+cargo run -p audioflow-gpui
+cargo build --release -p audioflow-gpui
+
+New-Item -ItemType Directory -Force -Path installer\out
+makensis /DAPP_VERSION="0.6.0" installer\audioflow.nsi
 ```
+
+The workspace contains two crates:
+
+- `audioflow-core`: device protocols and transports, Windows audio control, PEQ DSP, profiles, persistence, diagnostics, and updates.
+- `audioflow-gpui`: the native GPUI application, views, platform integration, and background UI schedulers.
+
+No Node.js, pnpm, Tauri CLI, React toolchain, or WebView2 runtime is required.
+
+Settings and profiles remain in `%APPDATA%\AudioFlow`, so existing v0.5.x user data is reused by the native edition.
 
 ---
 
 ## 🤝 Acknowledgements & License
 
-- Open hardware protocol research builds upon community efforts including [jeromeof/devicePEQ](https://github.com/jeromeof/devicePEQ), [minidsp-rs](https://github.com/mrene/minidsp-rs), and [AutoEQ](https://github.com/jaakkopasanen/AutoEq).
+- Open hardware protocol research builds upon community efforts including [jeromeof/devicePEQ](https://github.com/jeromeof/devicePEQ), [minidsp-rs](https://github.com/mrene/minidsp-rs), and [AutoEQ](https://github.com/jaakkopasanen/AutoEQ).
+- The native interface is built with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) and `gpui-kit`.
 - Licensed under [GPL-3.0](./LICENSE).

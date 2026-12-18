@@ -10,8 +10,7 @@
     <img src="https://img.shields.io/github/actions/workflow/status/wyr12353/AudioFlow/ci.yml?logo=githubactions&logoColor=white&label=CI" alt="CI Status" />
   </a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078d4" alt="Platform" />
-  <img src="https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white" alt="Tauri v2" />
-  <img src="https://img.shields.io/badge/React-19-149eca?logo=react&logoColor=white" alt="React 19" />
+  <img src="https://img.shields.io/badge/UI-GPUI%20%2B%20gpui--kit-24C8DB" alt="GPUI" />
   <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=white" alt="Rust 2021" />
   <a href="../LICENSE">
     <img src="https://img.shields.io/badge/License-GPL--3.0-97ca00" alt="License" />
@@ -37,7 +36,7 @@
 
 # AudioFlow
 
-輕量級 **Windows 原生 DAC 耳擴 / 小尾巴 / 無線耳機控制中心**（基於 **Tauri v2 + Rust + React 19** 建置）。無需安裝原廠臃腫套件，僅約 **1.7 MB** 的原生桌面應用程式即可一站式管理 **20+ 品牌、300+ 型號** 的硬體參數等化器（PEQ）、晶片專屬功能開關、藍牙無線調音、取樣率 / 位元深度、場景預設與系統軟 EQ，並原生支援 **8 種介面語言**。
+輕量級 **Windows 原生 GPU 加速 DAC 耳擴 / 小尾巴 / 無線耳機控制中心**（基於 **GPUI + `gpui-kit` + Rust** 建置，零 WebView2 依賴）。從 **v0.6.0** 起，介面與桌面宿主已由 Tauri + React 完整遷移為原生 GPUI，不再需要 Node.js、pnpm 或 Web 前端建置鏈。無需安裝原廠臃腫套件，一個原生桌面應用程式即可一站式管理 **20+ 品牌、300+ 型號** 的硬體參數等化器（PEQ）、晶片專屬功能開關、藍牙無線調音、取樣率 / 位元深度、場景預設與系統軟 EQ，並原生支援 **8 種介面語言**。
 
 ---
 
@@ -89,7 +88,7 @@
   - **DAC 專屬安全音量上限保護**：僅保護硬體 DAC 防炸耳，不影響喇叭與顯示器
   - **一鍵接入開源 Equalizer APO 軟 EQ**：無硬體 EQ 的入門小尾巴、純解碼、內建音效卡與一般藍牙耳機也能享有同款 10 段參數等化器
 - **輕量原生桌面體驗 & 多語言支援**
-  - 僅約 **1.7 MB** 安裝檔、秒開視窗非同步掃描、無邊框自繪標題列（支援視窗置頂）、深淺主題自適應（零白畫面閃爍）
+  - 原生 NSIS 安裝檔、非同步裝置掃描、無邊框自繪標題列（支援視窗置頂）、深淺主題自適應（零白畫面閃爍）
   - 內建 **8 種介面語言**（简体中文 / 繁體中文 / English / 日本語 / 한국어 / Deutsch / Français / Español）
 
 ---
@@ -99,13 +98,11 @@
 前往 [Releases](https://github.com/wyr12353/AudioFlow/releases/latest) 下載最新 Windows 安裝檔（`AudioFlow_x.x.x_x64-setup.exe`），或使用以下指令建置：
 
 ```powershell
-pnpm install
-pnpm typecheck
-pnpm test
-pnpm build
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml
-pnpm tauri build
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --release -p audioflow-gpui
+New-Item -ItemType Directory -Force -Path installer\out
+makensis /DAPP_VERSION="0.6.0" installer\audioflow.nsi
 ```
 
 ---

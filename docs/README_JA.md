@@ -10,8 +10,7 @@
     <img src="https://img.shields.io/github/actions/workflow/status/wyr12353/AudioFlow/ci.yml?logo=githubactions&logoColor=white&label=CI" alt="CI Status" />
   </a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078d4" alt="Platform" />
-  <img src="https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white" alt="Tauri v2" />
-  <img src="https://img.shields.io/badge/React-19-149eca?logo=react&logoColor=white" alt="React 19" />
+  <img src="https://img.shields.io/badge/UI-GPUI%20%2B%20gpui--kit-24C8DB" alt="GPUI" />
   <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=white" alt="Rust 2021" />
   <a href="../LICENSE">
     <img src="https://img.shields.io/badge/License-GPL--3.0-97ca00" alt="License" />
@@ -37,7 +36,7 @@
 
 # AudioFlow
 
-**Tauri v2 + Rust + React 19** で構築された、軽量な **Windows ネイティブ USB DAC・ポータブルアンプ・DSP イヤホン・ワイヤレスヘッドホン統合コントロールセンター**です。メーカー製の肥大化したソフトをインストールすることなく、わずか約 **1.7 MB** のネイティブアプリ1つで **20 以上のブランド・300 機種以上** のハードウェア PEQ、DAC チップ設定、Bluetooth EQ、PCM サンプルレート、シーンプリセット、システム全体のソフト EQ を一元管理できます（**8 言語 UI 対応**）。
+**GPUI + `gpui-kit` + Rust** で構築された、軽量な **Windows GPU アクセラレーション対応の USB DAC・ポータブルアンプ・DSP イヤホン・ワイヤレスヘッドホン統合コントロールセンター**です。**v0.6.0** から、UI とデスクトップホストを Tauri + React から完全にネイティブ GPUI へ移行し、Node.js、pnpm、Web フロントエンドビルド、WebView2 は不要になりました。メーカー製の肥大化したソフトをインストールすることなく、1 つのネイティブアプリで **20 以上のブランド・300 機種以上** のハードウェア PEQ、DAC チップ設定、Bluetooth EQ、PCM サンプルレート、シーンプリセット、システム全体のソフト EQ を一元管理できます（**8 言語 UI 対応**）。
 
 ---
 
@@ -89,7 +88,7 @@
   - **DAC 専用セーフティ音量上限**：スピーカー等には影響せず、高感度イヤホンを接続した DAC のみ爆音を防止
   - **ワンクリック Equalizer APO 連携**：ハードウェア EQ 非搭載の純 DAC、Apple ドングル、オンボード音声、標準 Bluetooth ヘッドホンでも同じ 10 バンド PEQ を利用可能
 - **軽量ネイティブ UX ＆ 8 言語対応**
-  - 約 **1.7 MB** の NSIS インストーラー、非同期高速起動、最前面固定可能なフレームレスウィンドウ、ダーク/ライトテーマ、システムトレイメニュー、SHA-256 検証付き自動アップデート
+  - ネイティブ NSIS インストーラー、非同期デバイス検出、最前面固定可能なフレームレスウィンドウ、ダーク/ライトテーマ、システムトレイメニュー、SHA-256 検証付き自動アップデート
 
 ---
 
@@ -98,13 +97,11 @@
 [GitHub Releases](https://github.com/wyr12353/AudioFlow/releases/latest) から最新の Windows インストーラー（`AudioFlow_x.x.x_x64-setup.exe`）をダウンロードするか、以下のコマンドでビルドしてください：
 
 ```powershell
-pnpm install
-pnpm typecheck
-pnpm test
-pnpm build
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml
-pnpm tauri build
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --release -p audioflow-gpui
+New-Item -ItemType Directory -Force -Path installer\out
+makensis /DAPP_VERSION="0.6.0" installer\audioflow.nsi
 ```
 
 ---

@@ -10,8 +10,7 @@
     <img src="https://img.shields.io/github/actions/workflow/status/wyr12353/AudioFlow/ci.yml?logo=githubactions&logoColor=white&label=CI" alt="CI Status" />
   </a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078d4" alt="Platform" />
-  <img src="https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white" alt="Tauri v2" />
-  <img src="https://img.shields.io/badge/React-19-149eca?logo=react&logoColor=white" alt="React 19" />
+  <img src="https://img.shields.io/badge/UI-GPUI%20%2B%20gpui--kit-24C8DB" alt="GPUI" />
   <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=white" alt="Rust 2021" />
   <a href="../LICENSE">
     <img src="https://img.shields.io/badge/License-GPL--3.0-97ca00" alt="License" />
@@ -37,7 +36,7 @@
 
 # AudioFlow
 
-Un **centre de contrôle Windows natif et léger pour DAC USB, dongles, amplificateurs de bureau, écouteurs DSP et casques sans fil**, propulsé par **Tauri v2 + Rust + React 19**. Pilotez l'égaliseur paramétrique matériel (PEQ), les registres de puce DAC, l'EQ Bluetooth, les fréquences d'échantillonnage PCM, les profils et l'EQ logiciel système depuis une seule application native de ~1,7 Mo — sans logiciels constructeurs lourds, avec **8 langues d'interface**.
+Un **centre de contrôle Windows natif et léger, accéléré par GPU, pour DAC USB, dongles, amplificateurs de bureau, écouteurs DSP et casques sans fil**, développé avec **Rust, GPUI et `gpui-kit`**, sans dépendance à WebView2. Depuis **v0.6.0**, AudioFlow n'utilise plus Tauri, React ni de frontend web ; Node.js, pnpm et une chaîne de build web ne sont pas nécessaires. Pilotez l'égaliseur paramétrique matériel (PEQ), les registres de puce DAC, l'EQ Bluetooth, les fréquences d'échantillonnage PCM, les profils et l'EQ logiciel système depuis une seule application native, avec **8 langues d'interface**.
 
 ---
 
@@ -96,13 +95,11 @@ Un **centre de contrôle Windows natif et léger pour DAC USB, dongles, amplific
 Téléchargez le dernier installateur Windows (`AudioFlow_x.x.x_x64-setup.exe`) depuis [GitHub Releases](https://github.com/wyr12353/AudioFlow/releases/latest) ou compilez depuis les sources :
 
 ```powershell
-pnpm install
-pnpm typecheck
-pnpm test
-pnpm build
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml
-pnpm tauri build
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --release -p audioflow-gpui
+New-Item -ItemType Directory -Force -Path installer\out
+makensis /DAPP_VERSION="0.6.0" installer\audioflow.nsi
 ```
 
 ---

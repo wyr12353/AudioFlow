@@ -1,0 +1,762 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+pub const DEFAULT_BAND_FREQS: [f32; 10] = [
+    31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
+];
+
+/// Standard ISO 1/3-octave 31-band graphic EQ center frequencies (20 Hz – 20 kHz).
+pub const DEFAULT_31_BAND_FREQS: [f32; 31] = [
+    20.0, 25.0, 31.5, 40.0, 50.0, 63.0, 80.0, 100.0, 125.0, 160.0, 200.0, 250.0, 315.0, 400.0,
+    500.0, 630.0, 800.0, 1000.0, 1250.0, 1600.0, 2000.0, 2500.0, 3150.0, 4000.0, 5000.0, 6300.0,
+    8000.0, 10000.0, 12500.0, 16000.0, 20000.0,
+];
+
+/// Returns a unique, monotonically increasing default center frequency for band `idx` out of
+/// `total_bands` (10-band octave table, 31-band ISO 1/3-octave table, or log-spaced fallback).
+pub fn default_band_freq(idx: usize, total_bands: usize) -> f32 {
+    if total_bands <= DEFAULT_BAND_FREQS.len() && idx < DEFAULT_BAND_FREQS.len() {
+        return DEFAULT_BAND_FREQS[idx];
+    }
+    if total_bands == DEFAULT_31_BAND_FREQS.len() && idx < DEFAULT_31_BAND_FREQS.len() {
+        return DEFAULT_31_BAND_FREQS[idx];
+    }
+    let denom = total_bands.saturating_sub(1).max(1) as f64;
+    let ratio = (idx.min(total_bands.saturating_sub(1)) as f64) / denom;
+    let freq = 20.0 * (20_000.0_f64 / 20.0).powf(ratio);
+    (freq.round() as f32).clamp(20.0, 20_000.0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::upper_case_acronyms)]
+pub enum FilterType {
+    PK,
+    LSQ,
+    HSQ,
+    LP,
+    HP,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DacFilter {
+    FastLL,
+    FastPC,
+    SlowLL,
+    SlowPC,
+    NonOS,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GainMode {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DacWorkMode {
+    ClassAB,
+    ClassH,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeqBand {
+    pub index: u8,
+    pub enabled: bool,
+    pub filter_type: FilterType,
+    pub freq: f32,
+    pub gain: f32,
+    pub q: f32,
+}
+
+pub fn default_peq_band(index: u8, freq: f32) -> PeqBand {
+    PeqBand {
+        index,
+        enabled: false,
+        filter_type: FilterType::PK,
+        freq,
+        gain: 0.0,
+        q: 0.75,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioFormat {
+    pub channels: u16,
+    pub bit_depth: u16,
+    pub sample_rate: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkModeLabels {
+    pub ab_zh: String,
+    pub ab_en: String,
+    pub h_zh: String,
+    pub h_en: String,
+}
+
+impl WorkModeLabels {
+    pub fn new(ab_zh: &str, ab_en: &str, h_zh: &str, h_en: &str) -> Self {
+        Self {
+            ab_zh: ab_zh.to_string(),
+            ab_en: ab_en.to_string(),
+            h_zh: h_zh.to_string(),
+            h_en: h_en.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtraControlOption {
+    pub value: i32,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ExtraControlKind {
+    Toggle,
+    Select {
+        options: Vec<ExtraControlOption>,
+    },
+    Slider {
+        min: i32,
+        max: i32,
+        step: i32,
+        scale: f32,
+        unit: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtraControlSpec {
+    pub key: String,
+    pub label_zh: String,
+    pub label_en: String,
+    #[serde(flatten)]
+    pub kind: ExtraControlKind,
+    #[serde(default)]
+    pub reloads_state: bool,
+}
+
+impl ExtraControlSpec {
+    pub fn toggle(key: &str, label_zh: &str, label_en: &str) -> Self {
+        Self {
+            key: key.to_string(),
+            label_zh: label_zh.to_string(),
+            label_en: label_en.to_string(),
+            kind: ExtraControlKind::Toggle,
+            reloads_state: false,
+        }
+    }
+
+    pub fn select(key: &str, label_zh: &str, label_en: &str, options: &[(i32, &str)]) -> Self {
+        Self {
+            key: key.to_string(),
+            label_zh: label_zh.to_string(),
+            label_en: label_en.to_string(),
+            kind: ExtraControlKind::Select {
+                options: options
+                    .iter()
+                    .map(|&(value, label)| ExtraControlOption {
+                        value,
+                        label: label.to_string(),
+                    })
+                    .collect(),
+            },
+            reloads_state: false,
+        }
+    }
+
+    pub fn select_reloading(
+        key: &str,
+        label_zh: &str,
+        label_en: &str,
+        options: &[(i32, &str)],
+    ) -> Self {
+        let mut s = Self::select(key, label_zh, label_en, options);
+        s.reloads_state = true;
+        s
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn slider(
+        key: &str,
+        label_zh: &str,
+        label_en: &str,
+        min: i32,
+        max: i32,
+        step: i32,
+        scale: f32,
+        unit: &str,
+    ) -> Self {
+        Self {
+            key: key.to_string(),
+            label_zh: label_zh.to_string(),
+            label_en: label_en.to_string(),
+            kind: ExtraControlKind::Slider {
+                min,
+                max,
+                step,
+                scale,
+                unit: unit.to_string(),
+            },
+            reloads_state: false,
+        }
+    }
+
+    pub fn hw_volume(min: i32, max: i32, step: i32, scale: f32, unit: &str) -> Self {
+        Self::slider(
+            "hw_volume",
+            "硬件音量",
+            "Hardware Volume",
+            min,
+            max,
+            step,
+            scale,
+            unit,
+        )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverCapabilities {
+    pub driver_id: String,
+    pub driver_name: String,
+    pub scheme_label: Option<String>,
+    pub peq_bands: u8,
+    pub peq_gain_min: f32,
+    pub peq_gain_max: f32,
+    #[serde(default)]
+    pub peq_q_max: Option<f32>,
+    pub filter_types: Vec<FilterType>,
+    pub supports_ram_preview: bool,
+    pub has_peq_toggle: bool,
+    pub has_global_gain: bool,
+    #[serde(default)]
+    pub global_gain_range_db: Option<(f32, f32)>,
+    pub has_gain_mode: bool,
+    #[serde(default)]
+    pub has_medium_gain: bool,
+    pub has_dac_filter: bool,
+    #[serde(default)]
+    pub dac_filters: Vec<DacFilter>,
+    pub has_dac_work_mode: bool,
+    #[serde(default)]
+    pub dac_work_mode_labels: Option<WorkModeLabels>,
+    pub has_dac_balance: bool,
+    #[serde(default)]
+    pub balance_max: Option<i8>,
+    pub has_mic_gain: bool,
+    #[serde(default)]
+    pub has_led_switch: bool,
+    #[serde(default)]
+    pub has_dre_switch: bool,
+    #[serde(default)]
+    pub has_depop_switch: bool,
+    #[serde(default)]
+    pub peq_slots: Vec<ExtraControlOption>,
+    #[serde(default)]
+    pub extra_controls: Vec<ExtraControlSpec>,
+    #[serde(default)]
+    pub is_software_eq: bool,
+    #[serde(default)]
+    pub write_only: bool,
+    #[serde(default)]
+    pub instant_commit: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareState {
+    pub firmware_version: Option<String>,
+    pub peq_slot: u8,
+    pub peq_enabled: bool,
+    pub global_gain_db: f32,
+    pub bands: Vec<PeqBand>,
+    pub gain_mode: Option<GainMode>,
+    pub dac_filter: Option<DacFilter>,
+    pub dac_work_mode: Option<DacWorkMode>,
+    /// -127..=127 (negative = favor left / attenuate right, positive = favor right / attenuate left, 0 = center)
+    pub dac_balance: Option<i8>,
+    pub mic_gain_db: Option<f32>,
+    #[serde(default)]
+    pub led_enabled: Option<bool>,
+    #[serde(default)]
+    pub dre_enabled: Option<bool>,
+    #[serde(default)]
+    pub depop_enabled: Option<bool>,
+    #[serde(default)]
+    pub extra_values: BTreeMap<String, i32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareControlsPatch {
+    pub gain_mode: Option<GainMode>,
+    pub dac_work_mode: Option<DacWorkMode>,
+    pub dac_filter: Option<DacFilter>,
+    pub dac_balance: Option<i8>,
+    pub mic_gain_db: Option<f32>,
+    #[serde(default)]
+    pub led_enabled: Option<bool>,
+    #[serde(default)]
+    pub dre_enabled: Option<bool>,
+    #[serde(default)]
+    pub depop_enabled: Option<bool>,
+    #[serde(default)]
+    pub extra_values: BTreeMap<String, i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoftEqEngineStatus {
+    pub installed: bool,
+    pub install_path: Option<String>,
+    pub config_path: Option<String>,
+    pub selector_exe: Option<String>,
+    pub include_active: bool,
+    pub installer_version: String,
+    pub download_url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoftEqDeviceStatus {
+    pub engine_installed: bool,
+    pub endpoint_enabled: bool,
+    pub enhancements_disabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoftEqInstallProgress {
+    /// "downloading" | "installing" | "selecting" | "done" | "error"
+    pub stage: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub percent: Option<u8>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceArtworkKind {
+    Dongle,
+    Desktop,
+    Overear,
+    Iem,
+    Wireless,
+    System,
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnifiedDevice {
+    /// Stable key used to bind default profiles (serial or VID:PID or endpoint ID)
+    pub device_key: String,
+    pub endpoint_id: String,
+    pub name: String,
+    pub is_default: bool,
+    pub volume: f32,
+    pub muted: bool,
+    pub current_format: Option<AudioFormat>,
+    pub supported_formats: Vec<AudioFormat>,
+    pub vid: Option<u16>,
+    pub pid: Option<u16>,
+    pub manufacturer: Option<String>,
+    pub product: Option<String>,
+    pub serial: Option<String>,
+    pub hid_path: Option<String>,
+    pub capabilities: Option<DriverCapabilities>,
+    pub hardware: Option<HardwareState>,
+    #[serde(default)]
+    pub soft_eq_status: Option<SoftEqDeviceStatus>,
+    #[serde(default)]
+    pub art_kind: DeviceArtworkKind,
+}
+
+impl UnifiedDevice {
+    pub fn is_hardware_dac(&self) -> bool {
+        self.capabilities
+            .as_ref()
+            .map(|c| !c.is_software_eq)
+            .unwrap_or(false)
+    }
+
+    pub fn is_software_eq(&self) -> bool {
+        self.capabilities
+            .as_ref()
+            .map(|c| c.is_software_eq)
+            .unwrap_or(false)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareSnapshot {
+    pub peq_enabled: bool,
+    pub global_gain_db: f32,
+    pub bands: Vec<PeqBand>,
+    pub gain_mode: Option<GainMode>,
+    pub dac_filter: Option<DacFilter>,
+    pub dac_work_mode: Option<DacWorkMode>,
+    pub dac_balance: Option<i8>,
+    pub mic_gain_db: Option<f32>,
+    #[serde(default)]
+    pub led_enabled: Option<bool>,
+    #[serde(default)]
+    pub dre_enabled: Option<bool>,
+    #[serde(default)]
+    pub depop_enabled: Option<bool>,
+    #[serde(default)]
+    pub extra_values: BTreeMap<String, i32>,
+}
+
+impl From<&HardwareState> for HardwareSnapshot {
+    fn from(s: &HardwareState) -> Self {
+        Self {
+            peq_enabled: s.peq_enabled,
+            global_gain_db: s.global_gain_db,
+            bands: s.bands.clone(),
+            gain_mode: s.gain_mode,
+            dac_filter: s.dac_filter,
+            dac_work_mode: s.dac_work_mode,
+            dac_balance: s.dac_balance,
+            mic_gain_db: s.mic_gain_db,
+            led_enabled: s.led_enabled,
+            dre_enabled: s.dre_enabled,
+            depop_enabled: s.depop_enabled,
+            extra_values: s.extra_values.clone(),
+        }
+    }
+}
+
+impl From<&HardwareSnapshot> for HardwareControlsPatch {
+    fn from(s: &HardwareSnapshot) -> Self {
+        Self {
+            gain_mode: s.gain_mode,
+            dac_work_mode: s.dac_work_mode,
+            dac_filter: s.dac_filter,
+            dac_balance: s.dac_balance,
+            mic_gain_db: s.mic_gain_db,
+            led_enabled: s.led_enabled,
+            dre_enabled: s.dre_enabled,
+            depop_enabled: s.depop_enabled,
+            extra_values: s.extra_values.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneProfile {
+    pub id: String,
+    pub name: String,
+    pub device_key: Option<String>,
+    pub auto_apply_on_connect: bool,
+    pub audio_format: Option<AudioFormat>,
+    pub hardware: Option<HardwareSnapshot>,
+    /// Optional system output volume snapshot (`0.0..=1.0`). When `Some`, applying the
+    /// profile restores this Windows endpoint volume (subject to the safe volume limit).
+    #[serde(default)]
+    pub volume: Option<f32>,
+    /// Optional executable names (lowercased basename, e.g. `["cs2.exe"]`) that
+    /// automatically activate this profile while running and restore on exit.
+    #[serde(default)]
+    pub trigger_processes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessSwitchEvent {
+    pub device_key: String,
+    pub endpoint_id: String,
+    pub profile_id: Option<String>,
+    pub profile_name: Option<String>,
+    pub process_name: String,
+    pub restored: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_theme() -> String {
+    "system".to_string()
+}
+
+fn default_language() -> String {
+    "zh-CN".to_string()
+}
+
+fn default_dashboard_layout() -> String {
+    "immersive".to_string()
+}
+
+fn default_chrome_material() -> String {
+    "none".to_string()
+}
+
+fn default_safe_volume_limit() -> u8 {
+    60
+}
+
+fn default_update_channel() -> String {
+    "stable".to_string()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    // Appearance & Display
+    /// "system" | "light" | "dark"
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    /// "zh-CN" | "zh-TW" | "en-US" | "ja-JP" | "ko-KR" | "de-DE" | "fr-FR" | "es-ES"
+    #[serde(default = "default_language")]
+    pub language: String,
+    /// "bento" | "immersive"
+    #[serde(default = "default_dashboard_layout")]
+    pub dashboard_layout: String,
+    /// "none" | "mica" | "tabbed" | "acrylic"
+    #[serde(default = "default_chrome_material")]
+    pub chrome_material: String,
+    #[serde(default = "default_true")]
+    pub show_system_audio_badge: bool,
+    #[serde(default)]
+    pub hide_non_hardware_devices: bool,
+    #[serde(default = "default_true")]
+    pub remember_window_bounds: bool,
+    #[serde(default)]
+    pub window_bounds: Option<WindowBounds>,
+    #[serde(default)]
+    pub start_always_on_top: bool,
+
+    // Dashboard visibility
+    #[serde(default = "default_true")]
+    pub dashboard_show_format: bool,
+    #[serde(default = "default_true")]
+    pub dashboard_show_amp: bool,
+    #[serde(default = "default_true")]
+    pub dashboard_show_dac_filter: bool,
+    #[serde(default = "default_true")]
+    pub dashboard_show_balance: bool,
+    #[serde(default = "default_true")]
+    pub dashboard_show_mic_gain: bool,
+    #[serde(default = "default_true")]
+    pub dashboard_show_peq: bool,
+
+    // General & Tray
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
+    #[serde(default)]
+    pub autostart: bool,
+    #[serde(default)]
+    pub start_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub tray_show_profiles: bool,
+    #[serde(default = "default_true")]
+    pub tray_show_gain: bool,
+    #[serde(default = "default_true")]
+    pub tray_show_led: bool,
+    #[serde(default = "default_true")]
+    pub tray_show_formats: bool,
+
+    // Audio & Hardware
+    #[serde(default = "default_true")]
+    pub auto_apply_on_connect: bool,
+    #[serde(default = "default_true")]
+    pub auto_switch_by_process: bool,
+    #[serde(default)]
+    pub auto_switch_default_on_dac_connect: bool,
+    #[serde(default = "default_true")]
+    pub auto_preamp_default: bool,
+    #[serde(default)]
+    pub safe_volume_limit_enabled: bool,
+    #[serde(default = "default_safe_volume_limit")]
+    pub safe_volume_limit_percent: u8,
+    #[serde(default = "default_true")]
+    pub peq_live_ram_preview: bool,
+
+    // Updates
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    /// "stable" | "prerelease"
+    #[serde(default = "default_update_channel")]
+    pub update_channel: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: default_theme(),
+            language: default_language(),
+            dashboard_layout: default_dashboard_layout(),
+            chrome_material: default_chrome_material(),
+            show_system_audio_badge: true,
+            hide_non_hardware_devices: false,
+            remember_window_bounds: true,
+            window_bounds: None,
+            start_always_on_top: false,
+            dashboard_show_format: true,
+            dashboard_show_amp: true,
+            dashboard_show_dac_filter: true,
+            dashboard_show_balance: true,
+            dashboard_show_mic_gain: true,
+            dashboard_show_peq: true,
+            close_to_tray: true,
+            autostart: false,
+            start_to_tray: false,
+            tray_show_profiles: true,
+            tray_show_gain: true,
+            tray_show_led: true,
+            tray_show_formats: true,
+            auto_apply_on_connect: true,
+            auto_switch_by_process: true,
+            auto_switch_default_on_dac_connect: false,
+            auto_preamp_default: true,
+            safe_volume_limit_enabled: false,
+            safe_volume_limit_percent: default_safe_volume_limit(),
+            peq_live_ram_preview: true,
+            auto_check_updates: true,
+            update_channel: default_update_channel(),
+        }
+    }
+}
+
+/// Clamps a Windows endpoint volume and applies the optional hardware-DAC safety
+/// ceiling. Non-finite input fails safe to silence instead of reaching WASAPI.
+pub fn effective_system_volume(volume: f32, is_hardware_dac: bool, settings: &AppSettings) -> f32 {
+    let mut target = if volume.is_finite() {
+        volume.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if is_hardware_dac && settings.safe_volume_limit_enabled {
+        let cap = f32::from(settings.safe_volume_limit_percent.clamp(20, 100)) / 100.0;
+        target = target.min(cap);
+    }
+    target
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub is_prerelease: bool,
+    pub release_notes: String,
+    pub release_url: String,
+    pub asset_name: Option<String>,
+    pub asset_url: Option<String>,
+    pub asset_size: u64,
+    #[serde(default)]
+    pub checksum_url: Option<String>,
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateProgress {
+    /// "downloading" | "launching" | "error"
+    pub stage: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub percent: Option<u8>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigBackup {
+    pub version: u32,
+    pub settings: AppSettings,
+    pub profiles: Vec<SceneProfile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverBrandInfo {
+    pub id: String,
+    pub name: String,
+    pub brands_zh: String,
+    pub brands_en: String,
+    pub protocol: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppDiagnostics {
+    pub app_version: String,
+    pub data_dir: String,
+    pub single_instance_active: bool,
+    pub supported_drivers: Vec<DriverBrandInfo>,
+    pub devices: Vec<UnifiedDevice>,
+    #[serde(default)]
+    pub recent_logs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoEqImportResult {
+    pub preamp_db: f32,
+    pub bands: Vec<PeqBand>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileApplyResult {
+    pub device: UnifiedDevice,
+    #[serde(default)]
+    pub skipped_parts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickedFileGrant {
+    pub token: String,
+    pub display_name: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effective_volume_clamps_only_hardware_dacs_and_rejects_non_finite_values() {
+        let mut settings = AppSettings {
+            safe_volume_limit_enabled: true,
+            safe_volume_limit_percent: 60,
+            ..AppSettings::default()
+        };
+        assert_eq!(effective_system_volume(0.9, true, &settings), 0.6);
+        assert_eq!(effective_system_volume(0.9, false, &settings), 0.9);
+        assert_eq!(effective_system_volume(f32::NAN, true, &settings), 0.0);
+
+        settings.safe_volume_limit_enabled = false;
+        assert_eq!(effective_system_volume(1.5, true, &settings), 1.0);
+        assert_eq!(effective_system_volume(-0.5, true, &settings), 0.0);
+    }
+}

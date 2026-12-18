@@ -1,0 +1,914 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::model::{
+    default_band_freq, default_peq_band, AppSettings, AutoEqImportResult, ConfigBackup, FilterType,
+    PeqBand, SceneProfile,
+};
+use crate::process_watcher::sanitize_trigger_processes;
+
+pub fn app_data_dir() -> PathBuf {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let p = PathBuf::from(appdata).join("AudioFlow");
+        let _ = fs::create_dir_all(&p);
+        return p;
+    }
+    let fallback = PathBuf::from(".audioflow");
+    let _ = fs::create_dir_all(&fallback);
+    fallback
+}
+
+pub(crate) fn write_staged_file(path: &Path, content: &[u8]) -> Result<PathBuf, String> {
+    use std::io::Write;
+
+    static NEXT_STAGE_ID: AtomicU64 = AtomicU64::new(1);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create_dir_all failed: {e}"))?;
+    }
+    let mut stage_os = path.as_os_str().to_os_string();
+    stage_os.push(format!(
+        ".{}.{}.stage",
+        std::process::id(),
+        NEXT_STAGE_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    let stage = PathBuf::from(stage_os);
+    {
+        let mut f = fs::File::create(&stage).map_err(|e| format!("create temp failed: {e}"))?;
+        f.write_all(content)
+            .map_err(|e| format!("write temp failed: {e}"))?;
+        f.sync_all().map_err(|e| format!("sync temp failed: {e}"))?;
+    }
+    Ok(stage)
+}
+
+pub(crate) fn snapshot_file_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Failed to snapshot {}: {e}", path.display())),
+    }
+}
+
+pub(crate) fn restore_file_snapshot(path: &Path, prev: Option<&[u8]>) {
+    match prev {
+        Some(bytes) => {
+            if let Ok(stage) = write_staged_file(path, bytes) {
+                let _ = fs::rename(&stage, path);
+            }
+        }
+        None => {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+pub fn write_bytes_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
+    let stage = write_staged_file(path, content)?;
+    if let Err(e) = fs::rename(&stage, path) {
+        let _ = fs::remove_file(&stage);
+        return Err(format!("rename failed: {e}"));
+    }
+    Ok(())
+}
+
+pub(crate) fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
+    write_bytes_atomic(path, content.as_bytes())
+}
+
+pub fn read_text_file_bounded(path: &str, max_bytes: u64) -> Result<String, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("Failed to inspect file: {e}"))?;
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "File is too large ({} bytes, limit {} MB)",
+            meta.len(),
+            max_bytes / (1024 * 1024)
+        ));
+    }
+    fs::read_to_string(path).map_err(|e| format!("Failed to read file: {e}"))
+}
+
+pub fn sanitize_settings(settings: &mut AppSettings) {
+    settings.safe_volume_limit_percent = settings.safe_volume_limit_percent.clamp(20, 100);
+    if !matches!(
+        settings.language.as_str(),
+        "zh-CN" | "zh-TW" | "en-US" | "ja-JP" | "ko-KR" | "de-DE" | "fr-FR" | "es-ES"
+    ) {
+        settings.language = "zh-CN".to_string();
+    }
+    if !matches!(settings.theme.as_str(), "system" | "light" | "dark") {
+        settings.theme = "system".to_string();
+    }
+    if settings.dashboard_layout != "bento" && settings.dashboard_layout != "immersive" {
+        settings.dashboard_layout = "immersive".to_string();
+    }
+    if !matches!(
+        settings.chrome_material.as_str(),
+        "none" | "mica" | "tabbed" | "acrylic"
+    ) {
+        settings.chrome_material = "none".to_string();
+    }
+    if settings.update_channel != "stable" && settings.update_channel != "prerelease" {
+        settings.update_channel = "stable".to_string();
+    }
+}
+
+/// Returns settings ready to persist while retaining runtime-owned window geometry.
+pub fn merge_runtime_settings(current: &AppSettings, next: &mut AppSettings) {
+    sanitize_settings(next);
+    next.window_bounds = if next.remember_window_bounds {
+        current.window_bounds
+    } else {
+        None
+    };
+}
+
+pub fn sanitize_profile(profile: &mut SceneProfile) {
+    profile.volume = profile
+        .volume
+        .filter(|volume| volume.is_finite())
+        .map(|volume| volume.clamp(0.0, 1.0));
+    profile.audio_format = profile.audio_format.filter(|format| {
+        (1..=8).contains(&format.channels)
+            && matches!(format.bit_depth, 16 | 24 | 32)
+            && (8_000..=768_000).contains(&format.sample_rate)
+    });
+    if let Some(hardware) = profile.hardware.as_mut() {
+        if hardware.global_gain_db.is_finite() {
+            hardware.global_gain_db = hardware.global_gain_db.clamp(-24.0, 24.0);
+        } else {
+            hardware.global_gain_db = 0.0;
+        }
+        hardware.mic_gain_db = hardware
+            .mic_gain_db
+            .filter(|gain| gain.is_finite())
+            .map(|gain| gain.clamp(-24.0, 24.0));
+        hardware.bands.truncate(64);
+        for band in &mut hardware.bands {
+            if !band.freq.is_finite() || !band.gain.is_finite() || !band.q.is_finite() {
+                band.enabled = false;
+                band.freq = 1_000.0;
+                band.gain = 0.0;
+                band.q = 0.75;
+            }
+            band.freq = band.freq.clamp(10.0, 30_000.0);
+            band.gain = band.gain.clamp(-24.0, 24.0);
+            band.q = band.q.clamp(0.1, 100.0);
+        }
+    }
+    profile.trigger_processes =
+        sanitize_trigger_processes(std::mem::take(&mut profile.trigger_processes));
+}
+
+pub fn load_settings() -> AppSettings {
+    let path = app_data_dir().join("settings.json");
+    let mut settings = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
+        .unwrap_or_default();
+    sanitize_settings(&mut settings);
+    settings.autostart = is_autostart_enabled();
+    settings
+}
+
+pub(crate) fn save_settings_in_dir<F>(
+    dir: &Path,
+    settings: &AppSettings,
+    sync_autostart: F,
+) -> Result<(), String>
+where
+    F: FnOnce(bool) -> Result<(), String>,
+{
+    let path = dir.join("settings.json");
+    let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    let prev_bytes = snapshot_file_bytes(&path)?;
+    write_atomic(&path, &json)?;
+    if let Err(e) = sync_autostart(settings.autostart) {
+        restore_file_snapshot(&path, prev_bytes.as_deref());
+        return Err(e);
+    }
+    Ok(())
+}
+
+pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
+    let dir = app_data_dir();
+    save_settings_in_dir(&dir, settings, |desired| {
+        if is_autostart_enabled() != desired {
+            set_autostart_enabled(desired)?;
+        }
+        Ok(())
+    })
+}
+
+/// Atomically restores both `settings.json` and `profiles.json` with staged files and
+/// compensating rollback if either rename or Windows autostart sync fails.
+pub(crate) fn restore_backup_in_dir<F>(
+    dir: &Path,
+    settings: &AppSettings,
+    profiles: &[SceneProfile],
+    sync_autostart: F,
+) -> Result<(), String>
+where
+    F: FnOnce(bool) -> Result<(), String>,
+{
+    let settings_path = dir.join("settings.json");
+    let profiles_path = dir.join("profiles.json");
+
+    let settings_json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    let profiles_json = serde_json::to_string_pretty(profiles).map_err(|e| e.to_string())?;
+
+    let prev_settings = snapshot_file_bytes(&settings_path)?;
+    let prev_profiles = snapshot_file_bytes(&profiles_path)?;
+
+    // Stage & fsync both files before committing either live file
+    let settings_stage = write_staged_file(&settings_path, settings_json.as_bytes())?;
+    let profiles_stage = match write_staged_file(&profiles_path, profiles_json.as_bytes()) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = fs::remove_file(&settings_stage);
+            return Err(e);
+        }
+    };
+
+    if let Err(e) = fs::rename(&settings_stage, &settings_path) {
+        let _ = fs::remove_file(&settings_stage);
+        let _ = fs::remove_file(&profiles_stage);
+        return Err(format!("Failed committing settings backup: {e}"));
+    }
+
+    if let Err(e) = fs::rename(&profiles_stage, &profiles_path) {
+        let _ = fs::remove_file(&profiles_stage);
+        restore_file_snapshot(&settings_path, prev_settings.as_deref());
+        return Err(format!("Failed committing profiles backup: {e}"));
+    }
+
+    if let Err(e) = sync_autostart(settings.autostart) {
+        restore_file_snapshot(&settings_path, prev_settings.as_deref());
+        restore_file_snapshot(&profiles_path, prev_profiles.as_deref());
+        return Err(e);
+    }
+
+    Ok(())
+}
+
+pub fn restore_backup_files(
+    settings: &AppSettings,
+    profiles: &[SceneProfile],
+) -> Result<(), String> {
+    let dir = app_data_dir();
+    restore_backup_in_dir(&dir, settings, profiles, |desired| {
+        if is_autostart_enabled() != desired {
+            set_autostart_enabled(desired)?;
+        }
+        Ok(())
+    })
+}
+
+pub fn export_backup_json(
+    settings: &AppSettings,
+    profiles: &[SceneProfile],
+) -> Result<String, String> {
+    let mut clean_settings = settings.clone();
+    clean_settings.window_bounds = None;
+    let backup = ConfigBackup {
+        version: 1,
+        settings: clean_settings,
+        profiles: profiles.to_vec(),
+    };
+    serde_json::to_string_pretty(&backup).map_err(|e| e.to_string())
+}
+
+pub fn parse_backup_json(text: &str) -> Result<ConfigBackup, String> {
+    let mut backup: ConfigBackup =
+        serde_json::from_str(text).map_err(|e| format!("Invalid backup file: {e}"))?;
+    sanitize_settings(&mut backup.settings);
+    for profile in &mut backup.profiles {
+        sanitize_profile(profile);
+    }
+    Ok(backup)
+}
+
+pub fn open_data_dir_in_explorer() -> Result<(), String> {
+    let dir = app_data_dir();
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("Failed to open Explorer: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Err("Open folder is only supported on Windows".to_string())
+    }
+}
+
+pub fn load_profiles() -> Vec<SceneProfile> {
+    let path = app_data_dir().join("profiles.json");
+    let mut profiles = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<SceneProfile>>(&s).ok())
+        .unwrap_or_default();
+    for profile in &mut profiles {
+        sanitize_profile(profile);
+    }
+    profiles
+}
+
+pub fn save_profiles(profiles: &[SceneProfile]) -> Result<(), String> {
+    let path = app_data_dir().join("profiles.json");
+    let mut clean = profiles.to_vec();
+    for profile in &mut clean {
+        sanitize_profile(profile);
+    }
+    let json = serde_json::to_string_pretty(&clean).map_err(|e| e.to_string())?;
+    write_atomic(&path, &json)
+}
+
+/// Parses standard AutoEQ / Equalizer APO / squig.link `.txt` parametric EQ files.
+pub fn parse_autoeq_txt(
+    text: &str,
+    max_bands: usize,
+    gain_min: f32,
+    gain_max: f32,
+) -> Result<AutoEqImportResult, String> {
+    let mut preamp_db: f32 = 0.0;
+    let mut parsed_bands: Vec<PeqBand> = Vec::new();
+    let mut truncated = false;
+
+    for raw_line in text.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+
+        if lower.starts_with("preamp:") {
+            let rest = line[7..].trim();
+            if let Some(num_tok) = rest.split_whitespace().next() {
+                if let Ok(v) = num_tok.replace(',', ".").parse::<f32>() {
+                    preamp_db = v.clamp(-30.0, 30.0);
+                }
+            }
+            continue;
+        }
+
+        if lower.starts_with("filter") {
+            let Some((_, after_colon)) = line.split_once(':') else {
+                continue;
+            };
+            let tokens: Vec<&str> = after_colon.split_whitespace().collect();
+            if tokens.len() < 4 {
+                continue;
+            }
+            let enabled = match tokens[0].to_ascii_uppercase().as_str() {
+                "ON" => true,
+                "OFF" => false,
+                _ => continue,
+            };
+            let filter_type = match tokens[1].to_ascii_uppercase().as_str() {
+                "PK" | "PEQ" | "PEAKING" => FilterType::PK,
+                "LS" | "LSC" | "LSQ" | "LOWSHELF" => FilterType::LSQ,
+                "HS" | "HSC" | "HSQ" | "HIGHSHELF" => FilterType::HSQ,
+                "LP" | "LPQ" | "LOWPASS" => FilterType::LP,
+                "HP" | "HPQ" | "HIGHPASS" => FilterType::HP,
+                _ => continue,
+            };
+
+            let mut freq: Option<f32> = None;
+            let mut gain: f32 = 0.0;
+            let mut q: f32 = 0.71;
+
+            let mut i = 2;
+            while i < tokens.len() {
+                let key = tokens[i].to_ascii_uppercase();
+                if key == "FC" && i + 1 < tokens.len() {
+                    if let Ok(v) = tokens[i + 1].replace(',', ".").parse::<f32>() {
+                        freq = Some(v.clamp(20.0, 20000.0));
+                    }
+                    i += 2;
+                } else if key == "GAIN" && i + 1 < tokens.len() {
+                    if let Ok(v) = tokens[i + 1].replace(',', ".").parse::<f32>() {
+                        gain = v.clamp(gain_min, gain_max);
+                    }
+                    i += 2;
+                } else if key == "Q" && i + 1 < tokens.len() {
+                    if let Ok(v) = tokens[i + 1].replace(',', ".").parse::<f32>() {
+                        q = v.clamp(0.1, 16.0);
+                    }
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+
+            if let Some(f) = freq {
+                if parsed_bands.len() >= max_bands {
+                    truncated = true;
+                    continue;
+                }
+                let idx = parsed_bands.len() as u8;
+                parsed_bands.push(PeqBand {
+                    index: idx,
+                    enabled,
+                    filter_type,
+                    freq: f,
+                    gain: if matches!(filter_type, FilterType::LP | FilterType::HP) {
+                        0.0
+                    } else {
+                        gain
+                    },
+                    q,
+                });
+            }
+        }
+    }
+
+    if parsed_bands.is_empty() {
+        return Err("No valid AutoEQ / Equalizer APO filter lines found".to_string());
+    }
+
+    // Pad remaining hardware slots with flat disabled bands using unique frequencies
+    while parsed_bands.len() < max_bands {
+        let idx = parsed_bands.len();
+        parsed_bands.push(default_peq_band(
+            idx as u8,
+            default_band_freq(idx, max_bands),
+        ));
+    }
+
+    Ok(AutoEqImportResult {
+        preamp_db,
+        bands: parsed_bands,
+        truncated,
+    })
+}
+
+pub fn export_autoeq_txt(preamp_db: f32, bands: &[PeqBand]) -> String {
+    let mut lines = Vec::with_capacity(bands.len() + 2);
+    lines.push(format!("Preamp: {:.1} dB", preamp_db));
+    for (i, b) in bands.iter().enumerate() {
+        let state = if b.enabled { "ON" } else { "OFF" };
+        let ftype = match b.filter_type {
+            FilterType::PK => "PK",
+            FilterType::LSQ => "LSC",
+            FilterType::HSQ => "HSC",
+            FilterType::LP => "LPQ",
+            FilterType::HP => "HPQ",
+        };
+        if matches!(b.filter_type, FilterType::LP | FilterType::HP) {
+            lines.push(format!(
+                "Filter {}: {} {} Fc {:.0} Hz Q {:.2}",
+                i + 1,
+                state,
+                ftype,
+                b.freq,
+                b.q
+            ));
+        } else {
+            lines.push(format!(
+                "Filter {}: {} {} Fc {:.0} Hz Gain {:.2} dB Q {:.2}",
+                i + 1,
+                state,
+                ftype,
+                b.freq,
+                b.gain,
+                b.q
+            ));
+        }
+    }
+    lines.join("\n")
+}
+
+#[cfg(windows)]
+mod win_reg {
+    use crate::drivers::win_hid::utf16_z;
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+        HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SAM_FLAGS, REG_SZ,
+    };
+
+    const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    const THEME_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+
+    struct RegKey(HKEY);
+
+    impl RegKey {
+        fn open_hkcu(subkey: &str, access: REG_SAM_FLAGS) -> Result<Self, String> {
+            let wide = utf16_z(subkey);
+            let mut hkey = HKEY::default();
+            unsafe {
+                RegOpenKeyExW(
+                    HKEY_CURRENT_USER,
+                    PCWSTR(wide.as_ptr()),
+                    0,
+                    access,
+                    &mut hkey,
+                )
+                .ok()
+                .map_err(|e| format!("RegOpenKeyExW({subkey}) failed: {e}"))?;
+            }
+            Ok(Self(hkey))
+        }
+    }
+
+    impl Drop for RegKey {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            }
+        }
+    }
+
+    pub fn is_windows_dark_theme() -> bool {
+        let Ok(key) = RegKey::open_hkcu(THEME_SUBKEY, KEY_READ) else {
+            return true;
+        };
+        let name = utf16_z("AppsUseLightTheme");
+        let mut val: u32 = 0;
+        let mut sz: u32 = std::mem::size_of::<u32>() as u32;
+        let ok = unsafe {
+            RegQueryValueExW(
+                key.0,
+                PCWSTR(name.as_ptr()),
+                None,
+                None,
+                Some(&mut val as *mut u32 as *mut u8),
+                Some(&mut sz),
+            )
+            .is_ok()
+        };
+        if ok {
+            val == 0
+        } else {
+            true
+        }
+    }
+
+    pub fn is_autostart_enabled() -> bool {
+        let Ok(key) = RegKey::open_hkcu(RUN_SUBKEY, KEY_READ) else {
+            return false;
+        };
+        let name = utf16_z("AudioFlow");
+        unsafe { RegQueryValueExW(key.0, PCWSTR(name.as_ptr()), None, None, None, None).is_ok() }
+    }
+
+    pub fn set_autostart_enabled(enable: bool) -> Result<(), String> {
+        let key = RegKey::open_hkcu(RUN_SUBKEY, KEY_SET_VALUE)?;
+        let name = utf16_z("AudioFlow");
+        unsafe {
+            if enable {
+                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                let wide = utf16_z(&format!("\"{}\" --minimized", exe.display()));
+                let bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
+                RegSetValueExW(key.0, PCWSTR(name.as_ptr()), 0, REG_SZ, Some(bytes))
+                    .ok()
+                    .map_err(|e| format!("RegSetValueExW failed: {e}"))
+            } else {
+                let _ = RegDeleteValueW(key.0, PCWSTR(name.as_ptr()));
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use win_reg::{is_autostart_enabled, is_windows_dark_theme, set_autostart_enabled};
+
+#[cfg(not(windows))]
+pub fn is_windows_dark_theme() -> bool {
+    true
+}
+#[cfg(not(windows))]
+pub fn is_autostart_enabled() -> bool {
+    false
+}
+#[cfg(not(windows))]
+pub fn set_autostart_enabled(_enable: bool) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_atomic_writes_use_independent_stage_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "audioflow_atomic_concurrency_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("shared.json");
+        let workers: Vec<_> = (0..8u8)
+            .map(|worker| {
+                let target = target.clone();
+                std::thread::spawn(move || {
+                    let content = vec![b'a' + worker; 32 * 1024];
+                    for _ in 0..32 {
+                        write_bytes_atomic(&target, &content).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+
+        let final_bytes = fs::read(&target).unwrap();
+        assert_eq!(final_bytes.len(), 32 * 1024);
+        assert!(final_bytes.iter().all(|byte| *byte == final_bytes[0]));
+        let stages: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".stage"))
+            .collect();
+        assert!(stages.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn autoeq_parse_and_export_roundtrip() {
+        let sample = "\
+# Harman IE 2019 target
+Preamp: -5.4 dB
+Filter 1: ON LSC Fc 105 Hz Gain 4.5 dB Q 0.71
+Filter 2: ON PK Fc 1250 Hz Gain -2.3 dB Q 1.80
+Filter 3: OFF HSC Fc 8000 Hz Gain 1.5 dB Q 0.70
+Filter 4: ON HPQ Fc 25 Hz Q 0.71
+";
+        let res = parse_autoeq_txt(sample, 10, -10.0, 10.0).unwrap();
+        assert!(!res.truncated);
+        assert!((res.preamp_db + 5.4).abs() < 0.01);
+        assert_eq!(res.bands.len(), 10);
+        assert_eq!(res.bands[0].filter_type, FilterType::LSQ);
+        assert_eq!(res.bands[0].freq, 105.0);
+        assert!((res.bands[0].gain - 4.5).abs() < 0.01);
+        assert_eq!(res.bands[1].filter_type, FilterType::PK);
+        assert!(!res.bands[2].enabled);
+        assert_eq!(res.bands[3].filter_type, FilterType::HP);
+
+        let exported = export_autoeq_txt(res.preamp_db, &res.bands[..4]);
+        let reparsed = parse_autoeq_txt(&exported, 4, -10.0, 10.0).unwrap();
+        assert!((reparsed.bands[1].gain + 2.3).abs() < 0.02);
+        assert_eq!(reparsed.bands[0].filter_type, FilterType::LSQ);
+    }
+
+    #[test]
+    fn settings_backwards_compat_and_backup_roundtrip() {
+        // Legacy 6-field settings.json must upgrade cleanly with all new defaults
+        let legacy = r#"{"theme":"dark","language":"zh-CN","closeToTray":true,"autostart":false,"autoApplyOnConnect":true,"autoPreampDefault":false}"#;
+        let upgraded: AppSettings = serde_json::from_str(legacy).unwrap();
+        assert_eq!(upgraded.theme, "dark");
+        assert!(!upgraded.auto_preamp_default);
+        assert!(upgraded.show_system_audio_badge);
+        assert!(!upgraded.hide_non_hardware_devices);
+        assert!(upgraded.remember_window_bounds);
+        assert_eq!(upgraded.safe_volume_limit_percent, 60);
+        assert!(upgraded.peq_live_ram_preview);
+        assert!(upgraded.dashboard_show_format);
+        assert!(upgraded.dashboard_show_amp);
+        assert!(upgraded.dashboard_show_dac_filter);
+        assert!(upgraded.dashboard_show_balance);
+        assert!(upgraded.dashboard_show_mic_gain);
+        assert!(upgraded.dashboard_show_peq);
+        assert!(upgraded.auto_switch_by_process);
+
+        // Legacy SceneProfile without `volume` / `triggerProcesses` must deserialize cleanly
+        let legacy_profile = r#"{"id":"p1","name":"Game","deviceKey":null,"autoApplyOnConnect":false,"audioFormat":null,"hardware":null}"#;
+        let parsed_profile: SceneProfile = serde_json::from_str(legacy_profile).unwrap();
+        assert!(parsed_profile.volume.is_none());
+        assert!(parsed_profile.trigger_processes.is_empty());
+
+        let with_vol = SceneProfile {
+            volume: Some(0.35),
+            trigger_processes: vec!["cs2.exe".into()],
+            ..parsed_profile
+        };
+        let json = export_backup_json(&upgraded, &[with_vol]).unwrap();
+        let restored = parse_backup_json(&json).unwrap();
+        assert_eq!(restored.version, 1);
+        assert_eq!(restored.settings.theme, "dark");
+        assert!(restored.settings.window_bounds.is_none());
+        assert_eq!(restored.profiles.len(), 1);
+        assert!((restored.profiles[0].volume.unwrap() - 0.35).abs() < 1e-6);
+        assert_eq!(restored.profiles[0].trigger_processes, vec!["cs2.exe"]);
+    }
+
+    #[test]
+    fn autoeq_padding_has_unique_monotonic_freqs_for_31_and_11_bands() {
+        let one_band = "Preamp: -1.0 dB\nFilter 1: ON PK Fc 100 Hz Gain 2.0 dB Q 1.0\n";
+        for total in [11usize, 31usize] {
+            let res = parse_autoeq_txt(one_band, total, -12.0, 12.0).unwrap();
+            assert_eq!(res.bands.len(), total);
+            for pair in res.bands[1..].windows(2) {
+                assert!(
+                    pair[1].freq > pair[0].freq,
+                    "expected strictly increasing padded freq for {total}-band: {} vs {}",
+                    pair[0].freq,
+                    pair[1].freq
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sanitize_settings_enforces_allowlists_and_bounds() {
+        let mut s = AppSettings {
+            language: "invalid-lang".into(),
+            theme: "neon".into(),
+            dashboard_layout: "legacy".into(),
+            chrome_material: "glass".into(),
+            update_channel: "nightly".into(),
+            safe_volume_limit_percent: 5,
+            ..AppSettings::default()
+        };
+        sanitize_settings(&mut s);
+        assert_eq!(s.language, "zh-CN");
+        assert_eq!(s.theme, "system");
+        assert_eq!(s.dashboard_layout, "immersive");
+        assert_eq!(s.chrome_material, "none");
+        assert_eq!(s.update_channel, "stable");
+        assert_eq!(s.safe_volume_limit_percent, 20);
+
+        for lang in [
+            "zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR", "de-DE", "fr-FR", "es-ES",
+        ] {
+            s.language = lang.into();
+            sanitize_settings(&mut s);
+            assert_eq!(s.language, lang);
+        }
+        s.safe_volume_limit_percent = 250;
+        sanitize_settings(&mut s);
+        assert_eq!(s.safe_volume_limit_percent, 100);
+    }
+
+    #[test]
+    fn runtime_settings_keep_window_geometry_until_remembering_is_disabled() {
+        let bounds = crate::model::WindowBounds {
+            x: 120,
+            y: 80,
+            width: 1280,
+            height: 720,
+            maximized: true,
+        };
+        let current = AppSettings {
+            window_bounds: Some(bounds),
+            ..AppSettings::default()
+        };
+        let mut next = AppSettings {
+            language: "invalid".into(),
+            window_bounds: Some(crate::model::WindowBounds {
+                x: 0,
+                y: 0,
+                width: 1100,
+                height: 700,
+                maximized: false,
+            }),
+            ..AppSettings::default()
+        };
+        merge_runtime_settings(&current, &mut next);
+        assert_eq!(next.window_bounds, Some(bounds));
+        assert_eq!(next.language, "zh-CN");
+
+        next.remember_window_bounds = false;
+        merge_runtime_settings(&current, &mut next);
+        assert_eq!(next.window_bounds, None);
+    }
+
+    #[test]
+    fn backup_profiles_are_sanitized_before_import() {
+        let mut profile = SceneProfile {
+            id: "p1".into(),
+            name: "Game".into(),
+            device_key: None,
+            auto_apply_on_connect: true,
+            audio_format: Some(crate::model::AudioFormat {
+                channels: 0,
+                bit_depth: 7,
+                sample_rate: 1,
+            }),
+            hardware: None,
+            volume: Some(2.5),
+            trigger_processes: vec![
+                "C:\\Games\\Arena\\Game.EXE".into(),
+                "game".into(),
+                "bad<name>".into(),
+            ],
+        };
+        sanitize_profile(&mut profile);
+        assert_eq!(profile.volume, Some(1.0));
+        assert_eq!(profile.audio_format, None);
+        assert_eq!(profile.trigger_processes, vec!["game.exe"]);
+
+        let backup = ConfigBackup {
+            version: 1,
+            settings: AppSettings::default(),
+            profiles: vec![profile],
+        };
+        let parsed = parse_backup_json(&serde_json::to_string(&backup).unwrap()).unwrap();
+        assert_eq!(parsed.profiles[0].volume, Some(1.0));
+    }
+
+    fn unique_test_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "audioflow_storage_test_{}_{}_{}",
+            tag,
+            std::process::id(),
+            nanos
+        ));
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn save_settings_rolls_back_file_when_autostart_fails() {
+        let dir = unique_test_dir("settings_rb");
+        let original = AppSettings {
+            language: "zh-CN".into(),
+            theme: "dark".into(),
+            autostart: false,
+            ..AppSettings::default()
+        };
+        save_settings_in_dir(&dir, &original, |_| Ok(())).unwrap();
+
+        let modified = AppSettings {
+            language: "en-US".into(),
+            theme: "light".into(),
+            autostart: true,
+            ..original.clone()
+        };
+        let err = save_settings_in_dir(&dir, &modified, |_| {
+            Err("simulated registry failure".to_string())
+        });
+        assert!(err.is_err());
+
+        let on_disk: AppSettings =
+            serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(on_disk.language, "zh-CN");
+        assert_eq!(on_disk.theme, "dark");
+        assert!(!on_disk.autostart);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_backup_rolls_back_both_files_when_autostart_fails() {
+        let dir = unique_test_dir("backup_rb");
+        let orig_settings = AppSettings {
+            language: "zh-CN".into(),
+            theme: "dark".into(),
+            autostart: false,
+            ..AppSettings::default()
+        };
+        let orig_profiles = vec![SceneProfile {
+            id: "orig-1".into(),
+            name: "Original".into(),
+            device_key: None,
+            auto_apply_on_connect: false,
+            audio_format: None,
+            hardware: None,
+            volume: None,
+            trigger_processes: Vec::new(),
+        }];
+        restore_backup_in_dir(&dir, &orig_settings, &orig_profiles, |_| Ok(())).unwrap();
+
+        let new_settings = AppSettings {
+            language: "fr-FR".into(),
+            theme: "light".into(),
+            autostart: true,
+            ..orig_settings.clone()
+        };
+        let new_profiles = vec![SceneProfile {
+            id: "new-2".into(),
+            name: "Restored".into(),
+            ..orig_profiles[0].clone()
+        }];
+
+        let err = restore_backup_in_dir(&dir, &new_settings, &new_profiles, |_| {
+            Err("simulated autostart error".to_string())
+        });
+        assert!(err.is_err());
+
+        let disk_settings: AppSettings =
+            serde_json::from_str(&fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
+        let disk_profiles: Vec<SceneProfile> =
+            serde_json::from_str(&fs::read_to_string(dir.join("profiles.json")).unwrap()).unwrap();
+        assert_eq!(disk_settings.language, "zh-CN");
+        assert_eq!(disk_profiles.len(), 1);
+        assert_eq!(disk_profiles[0].id, "orig-1");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

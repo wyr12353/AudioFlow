@@ -1,0 +1,110 @@
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+pub const LANGUAGE_OPTIONS: &[(&str, &str)] = &[
+    ("zh-CN", "简体中文"),
+    ("zh-TW", "繁體中文"),
+    ("en-US", "English"),
+    ("ja-JP", "日本語"),
+    ("ko-KR", "한국어"),
+    ("de-DE", "Deutsch"),
+    ("fr-FR", "Français"),
+    ("es-ES", "Español"),
+];
+
+pub fn is_chinese_lang(lang: &str) -> bool {
+    matches!(lang, "zh-CN" | "zh-TW")
+}
+
+struct LocaleTables {
+    by_lang: HashMap<&'static str, HashMap<String, String>>,
+}
+
+fn tables() -> &'static LocaleTables {
+    static TABLES: OnceLock<LocaleTables> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        let raw: &[(&'static str, &'static str)] = &[
+            ("zh-CN", include_str!("../assets/locales/zh-CN.json")),
+            ("zh-TW", include_str!("../assets/locales/zh-TW.json")),
+            ("en-US", include_str!("../assets/locales/en-US.json")),
+            ("ja-JP", include_str!("../assets/locales/ja-JP.json")),
+            ("ko-KR", include_str!("../assets/locales/ko-KR.json")),
+            ("de-DE", include_str!("../assets/locales/de-DE.json")),
+            ("fr-FR", include_str!("../assets/locales/fr-FR.json")),
+            ("es-ES", include_str!("../assets/locales/es-ES.json")),
+        ];
+        let mut by_lang = HashMap::with_capacity(raw.len());
+        for &(code, json) in raw {
+            let map: HashMap<String, String> =
+                serde_json::from_str(json).expect("embedded locale JSON must be valid");
+            by_lang.insert(code, map);
+        }
+        LocaleTables { by_lang }
+    })
+}
+
+pub fn t(lang: &str, key: &str) -> String {
+    let tbl = tables();
+    if let Some(dict) = tbl.by_lang.get(lang) {
+        if let Some(v) = dict.get(key) {
+            return v.clone();
+        }
+    }
+    if let Some(dict) = tbl.by_lang.get("en-US") {
+        if let Some(v) = dict.get(key) {
+            return v.clone();
+        }
+    }
+    if let Some(dict) = tbl.by_lang.get("zh-CN") {
+        if let Some(v) = dict.get(key) {
+            return v.clone();
+        }
+    }
+    key.to_string()
+}
+
+pub fn t_fmt(lang: &str, key: &str, replacements: &[(&str, &str)]) -> String {
+    let mut s = t(lang, key);
+    for (needle, val) in replacements {
+        s = s.replace(needle, val);
+    }
+    s
+}
+
+pub fn t_refresh_success(lang: &str, count: usize) -> String {
+    match lang {
+        "zh-CN" => format!("已刷新设备列表（检测到 {count} 台设备）"),
+        "zh-TW" => format!("已重新整理裝置清單（偵測到 {count} 台裝置）"),
+        "ja-JP" => format!("デバイス一覧を更新しました（{count} 台検出）"),
+        "ko-KR" => format!("장치 목록을 새로 고쳤습니다 ({count}대 감지)"),
+        "de-DE" => format!("Geräteliste aktualisiert ({count} Geräte)"),
+        "fr-FR" => format!("Liste des appareils actualisée ({count} appareils)"),
+        "es-ES" => format!("Lista de dispositivos actualizada ({count} dispositivos)"),
+        _ => format!("Device list refreshed ({count} devices)"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_eight_locales_have_complete_matching_keys() {
+        let tbl = tables();
+        let base = tbl.by_lang.get("zh-CN").expect("zh-CN missing");
+        assert!(base.len() >= 350);
+        for &(code, _) in LANGUAGE_OPTIONS {
+            let dict = tbl.by_lang.get(code).expect("locale missing");
+            assert_eq!(
+                dict.len(),
+                base.len(),
+                "locale {code} key count mismatch ({} vs {})",
+                dict.len(),
+                base.len()
+            );
+            for k in base.keys() {
+                assert!(dict.contains_key(k), "locale {code} missing key {k}");
+            }
+        }
+    }
+}

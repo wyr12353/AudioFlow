@@ -1,0 +1,2051 @@
+use std::cell::Cell;
+use std::f32::consts::PI;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use audioflow_core::biquad::{compute_combined_curve, freq_to_norm_x, sample_freqs};
+use audioflow_core::model::{
+    AudioFormat, DacFilter, DacWorkMode, DeviceArtworkKind, FilterType, GainMode, HardwareState,
+    PeqBand, SceneProfile, UnifiedDevice,
+};
+use gpui_kit::assets::IconName;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use crate::anim::{lerp_f32, lerp_hsla, AnimState, Easing};
+use crate::backdrop_blur;
+use crate::i18n::{is_chinese_lang, t};
+use crate::theme::{
+    AppPalette, FONT_BODY, FONT_CAPTION, FONT_SUB, RADIUS_CARD, RADIUS_CHECK, RADIUS_CONTROL,
+    RADIUS_MINI, RADIUS_PILL, RADIUS_POPOVER,
+};
+
+pub fn lucide_icon(icon: IconName, size_px: f32, color: Hsla) -> AnyElement {
+    svg()
+        .path(icon.path())
+        .flex_shrink_0()
+        .size(px(size_px))
+        .text_color(color)
+        .into_any_element()
+}
+
+/// Smoothly rotated Lucide `RefreshCw`-style dual-arc icon rendered on GPU canvas for 60fps spin.
+pub fn refresh_icon_canvas(angle_rad: f32, size_px: f32, color: Hsla) -> AnyElement {
+    canvas(
+        |bounds, _, _| bounds,
+        move |bounds, _, window, _| {
+            let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+            let r = (size_px * 0.36).max(3.0);
+            let stroke_w = (size_px * 0.105).clamp(1.4, 2.2);
+            let rot = |theta: f32, rad: f32| {
+                let a = theta + angle_rad;
+                point(px(cx + rad * a.cos()), px(cy + rad * a.sin()))
+            };
+
+            // Two opposite 145-degree arcs matching Lucide RefreshCw geometry
+            for half in 0..2 {
+                let base = if half == 0 { -2.55_f32 } else { PI - 2.55_f32 };
+                let span = 2.25_f32;
+                let steps = 16usize;
+                let mut arc = PathBuilder::stroke(px(stroke_w));
+                arc.move_to(rot(base, r));
+                for i in 1..=steps {
+                    let t = i as f32 / steps as f32;
+                    arc.line_to(rot(base + span * t, r));
+                }
+                if let Ok(path) = arc.build() {
+                    window.paint_path(path, color);
+                }
+
+                // Arrowhead at the leading tip of each arc
+                let tip_theta = base + span;
+                let tip = rot(tip_theta, r);
+                let tangent = tip_theta + angle_rad + PI * 0.5;
+                let head_len = r * 0.46;
+                let wing1 = point(
+                    px(f32::from(tip.x) - head_len * (tangent - 0.65).cos()),
+                    px(f32::from(tip.y) - head_len * (tangent - 0.65).sin()),
+                );
+                let wing2 = point(
+                    px(f32::from(tip.x) - head_len * (tangent + 0.65).cos()),
+                    px(f32::from(tip.y) - head_len * (tangent + 0.65).sin()),
+                );
+                let mut head = PathBuilder::stroke(px(stroke_w));
+                head.move_to(wing1);
+                head.line_to(tip);
+                head.line_to(wing2);
+                if let Ok(path) = head.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .flex_shrink_0()
+    .size(px(size_px))
+    .into_any_element()
+}
+
+pub fn format_audio_format(f: AudioFormat) -> String {
+    let khz = if f.sample_rate.is_multiple_of(1000) {
+        format!("{}", f.sample_rate / 1000)
+    } else {
+        format!("{:.1}", f.sample_rate as f32 / 1000.0)
+    };
+    format!("{}-bit · {} kHz", f.bit_depth, khz)
+}
+
+pub fn format_gain_mode(mode: GainMode, lang: &str) -> String {
+    match mode {
+        GainMode::Low => t(lang, "lowGain"),
+        GainMode::Medium => t(lang, "mediumGain"),
+        GainMode::High => t(lang, "highGain"),
+    }
+}
+
+pub fn format_dac_filter_short(filter: DacFilter) -> &'static str {
+    match filter {
+        DacFilter::FastLL => "FAST-LL",
+        DacFilter::FastPC => "FAST-PC",
+        DacFilter::SlowLL => "SLOW-LL",
+        DacFilter::SlowPC => "SLOW-PC",
+        DacFilter::NonOS => "NON-OS",
+    }
+}
+
+pub fn format_dac_filter_desc(filter: DacFilter, lang: &str) -> String {
+    match filter {
+        DacFilter::FastLL => t(lang, "filterDescFastLL"),
+        DacFilter::FastPC => t(lang, "filterDescFastPC"),
+        DacFilter::SlowLL => t(lang, "filterDescSlowLL"),
+        DacFilter::SlowPC => t(lang, "filterDescSlowPC"),
+        DacFilter::NonOS => t(lang, "filterDescNonOS"),
+    }
+}
+
+pub fn format_work_mode(mode: DacWorkMode, dev: &UnifiedDevice, lang: &str) -> String {
+    if let Some(labels) = dev
+        .capabilities
+        .as_ref()
+        .and_then(|c| c.dac_work_mode_labels.as_ref())
+    {
+        let zh = is_chinese_lang(lang);
+        return match mode {
+            DacWorkMode::ClassAB => {
+                if zh {
+                    labels.ab_zh.clone()
+                } else {
+                    labels.ab_en.clone()
+                }
+            }
+            DacWorkMode::ClassH => {
+                if zh {
+                    labels.h_zh.clone()
+                } else {
+                    labels.h_en.clone()
+                }
+            }
+        };
+    }
+    match mode {
+        DacWorkMode::ClassAB => "Class AB".into(),
+        DacWorkMode::ClassH => "Class H".into(),
+    }
+}
+
+pub fn is_peq_dirty(committed: Option<&HardwareState>, draft: Option<&HardwareState>) -> bool {
+    let (Some(c), Some(d)) = (committed, draft) else {
+        return false;
+    };
+    if c.peq_enabled != d.peq_enabled {
+        return true;
+    }
+    if (c.global_gain_db - d.global_gain_db).abs() > 0.05 {
+        return true;
+    }
+    if c.bands.len() != d.bands.len() {
+        return true;
+    }
+    for (a, b) in c.bands.iter().zip(&d.bands) {
+        if a.enabled != b.enabled
+            || a.filter_type != b.filter_type
+            || a.freq.round() as i32 != b.freq.round() as i32
+            || (a.gain - b.gain).abs() > 0.02
+            || (a.q - b.q).abs() > 0.02
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn device_matches_profile(profile: &SceneProfile, device_key: Option<&str>) -> bool {
+    match (&profile.device_key, device_key) {
+        (Some(pk), Some(dk)) => pk == dk,
+        _ => true,
+    }
+}
+
+pub fn needs_tanchjim_libusb0_guide(dev: &UnifiedDevice) -> bool {
+    if dev.capabilities.as_ref().is_some_and(|c| !c.is_software_eq) {
+        return false;
+    }
+    if dev.vid == Some(0x2fc6) && matches!(dev.pid, Some(0xf0f0) | Some(0xf072) | Some(0xf070)) {
+        return true;
+    }
+    let u = dev.name.to_ascii_uppercase();
+    if !u.contains("TANCHJIM") {
+        return false;
+    }
+    if u.contains("LUNA") && !u.contains("LUNA II") && !u.contains("LUNA2") {
+        return true;
+    }
+    u.contains("SPACE")
+        && !u.contains("SPACE II")
+        && !u.contains("SPACE2")
+        && !u.contains("SPACE PRO")
+        && !u.contains("SPACE LITE")
+}
+
+pub fn format_profile_summary(p: &SceneProfile, lang: &str) -> String {
+    let mut parts = Vec::new();
+    if let Some(fmt) = p.audio_format {
+        parts.push(format_audio_format(fmt));
+    }
+    if let Some(vol) = p.volume {
+        if vol.is_finite() {
+            parts.push(format!("Vol {}%", (vol * 100.0).round() as i32));
+        }
+    }
+    if let Some(hw) = &p.hardware {
+        if let Some(gm) = hw.gain_mode {
+            parts.push(format_gain_mode(gm, lang));
+        }
+        if let Some(wm) = hw.dac_work_mode {
+            parts.push(if wm == DacWorkMode::ClassH {
+                "Class H".into()
+            } else {
+                "Class AB".into()
+            });
+        }
+        if let Some(flt) = hw.dac_filter {
+            parts.push(format_dac_filter_short(flt).into());
+        }
+        parts.push(if hw.peq_enabled {
+            "PEQ ON".into()
+        } else {
+            "PEQ OFF".into()
+        });
+    }
+    if !p.trigger_processes.is_empty() {
+        if p.trigger_processes.len() == 1 {
+            parts.push(p.trigger_processes[0].clone());
+        } else {
+            parts.push(format!(
+                "{} +{}",
+                p.trigger_processes[0],
+                p.trigger_processes.len() - 1
+            ));
+        }
+    }
+    parts.join(" · ")
+}
+
+/// Standard 18px Soft Carbon / Layered Frosted Card.
+pub fn card_box(pal: &AppPalette) -> Div {
+    let border_hover = pal.border_strong;
+    div()
+        .bg(pal.bg_surface)
+        .border_1()
+        .border_color(pal.border_subtle)
+        .hover(move |s| s.border_color(border_hover))
+        .rounded(px(RADIUS_CARD))
+        .px(px(20.0))
+        .py(px(18.0))
+}
+
+/// Clean silky frosted glass card with optional GPU-clipped Gaussian backdrop blur
+/// (used over custom device photos or opaque Hero atmosphere; omitted on plain
+/// translucent Acrylic/Mica so live OS desktop blur shines cleanly through).
+pub fn immersive_glass_box_blurred(
+    pal: &AppPalette,
+    backdrop_bounds: Rc<Cell<Bounds<Pixels>>>,
+    blurred_backdrop: Option<Arc<RenderImage>>,
+) -> Div {
+    let border_hover = pal.border_strong;
+    let glaze = pal.glass_surface;
+
+    if let Some(blurred) = blurred_backdrop {
+        let bg_layer = canvas(
+            |bounds, _, _| bounds,
+            move |card_bounds, _, window, _| {
+                let radii = Corners::all(px(RADIUS_CARD));
+                let bg_bounds = backdrop_bounds.get();
+                if bg_bounds.size.width > Pixels::ZERO && bg_bounds.size.height > Pixels::ZERO {
+                    let img_bounds = backdrop_blur::padded_image_bounds(bg_bounds, &blurred);
+                    let _ = window.paint_image(
+                        card_bounds,
+                        img_bounds,
+                        radii,
+                        blurred.clone(),
+                        0,
+                        false,
+                    );
+                }
+                window.paint_quad(fill(card_bounds, glaze).corner_radii(px(RADIUS_CARD)));
+            },
+        )
+        .size_full();
+
+        div()
+            .relative()
+            .border_1()
+            .border_color(pal.glass_border)
+            .hover(move |s| s.border_color(border_hover))
+            .rounded(px(RADIUS_CARD))
+            .child(div().absolute().inset_0().child(bg_layer))
+    } else {
+        div()
+            .bg(glaze)
+            .border_1()
+            .border_color(pal.glass_border)
+            .hover(move |s| s.border_color(border_hover))
+            .rounded(px(RADIUS_CARD))
+    }
+}
+
+/// Frosted floating popover container (`RADIUS_POPOVER = 14px`) that clips and
+/// paints a real Gaussian-blurred slice of AudioFlow's own internal content
+/// directly underneath it (`backdrop-filter: blur(22px)` equivalent).
+pub fn frosted_popover_box(
+    pal: &AppPalette,
+    blur_snapshot: Option<Arc<RenderImage>>,
+) -> Div {
+    let fallback_solid: Hsla = if pal.dark {
+        rgb(0x1d212b).into()
+    } else {
+        rgb(0xffffff).into()
+    };
+    let glaze = pal.popover_bg;
+
+    if let Some(snapshot) = blur_snapshot {
+        let bg_layer = canvas(
+            |bounds, _, _| bounds,
+            move |pop_bounds, _, window, _| {
+                let radii = Corners::all(px(RADIUS_POPOVER));
+                let viewport = Bounds::new(Point::default(), window.viewport_size());
+                let img_bounds = backdrop_blur::padded_image_bounds(viewport, &snapshot);
+                let _ = window.paint_image(pop_bounds, img_bounds, radii, snapshot.clone(), 0, false);
+                window.paint_quad(fill(pop_bounds, glaze).corner_radii(px(RADIUS_POPOVER)));
+            },
+        )
+        .size_full();
+
+        div()
+            .relative()
+            .rounded(px(RADIUS_POPOVER))
+            .border_1()
+            .border_color(pal.border_strong)
+            .shadow_lg()
+            .child(div().absolute().inset_0().child(bg_layer))
+    } else {
+        div()
+            .rounded(px(RADIUS_POPOVER))
+            .bg(fallback_solid)
+            .border_1()
+            .border_color(pal.border_strong)
+            .shadow_lg()
+    }
+}
+
+/// Standard 26px pill badge (height 26px, padding 0 11px, font-size 12.5px).
+pub fn pill(text: impl Into<SharedString>, bg: Hsla, fg: Hsla) -> Div {
+    div()
+        .h(px(26.0))
+        .px(px(10.0))
+        .rounded(px(RADIUS_PILL))
+        .bg(bg)
+        .text_color(fg)
+        .text_size(px(FONT_CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .child(text.into())
+}
+
+pub fn pill_with_icon(icon: IconName, text: impl Into<SharedString>, bg: Hsla, fg: Hsla) -> Div {
+    div()
+        .h(px(26.0))
+        .px(px(10.0))
+        .rounded(px(RADIUS_PILL))
+        .bg(bg)
+        .text_color(fg)
+        .text_size(px(FONT_CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .child(lucide_icon(icon, 12.5, fg))
+        .child(text.into())
+}
+
+/// Standard `.btn.btn-sm` (height 36px, padding 0 14px, radius 10px, font-size 14px).
+pub fn action_btn(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    primary: bool,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    let (bg, hover_bg, fg, border, border_hover) = if primary {
+        (
+            pal.accent,
+            pal.accent_hover,
+            pal.accent_contrast,
+            transparent_black(),
+            transparent_black(),
+        )
+    } else {
+        (
+            pal.bg_elevated,
+            pal.bg_elevated_hover,
+            pal.text_primary,
+            pal.border_subtle,
+            pal.border_strong,
+        )
+    };
+    div()
+        .id(id)
+        .cursor_pointer()
+        .h(px(36.0))
+        .px(px(14.0))
+        .rounded(px(RADIUS_CONTROL))
+        .bg(bg)
+        .hover(move |s| s.bg(hover_bg).border_color(border_hover))
+        .border_1()
+        .border_color(border)
+        .text_color(fg)
+        .text_size(px(FONT_BODY))
+        .font_weight(FontWeight::MEDIUM)
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0))
+        .child(label.into())
+}
+
+/// Semi-transparent frosted hero button matching `.immersive-hero-actions .btn`.
+pub fn glass_btn(
+    id: impl Into<ElementId>,
+    icon: Option<IconName>,
+    label: impl Into<SharedString>,
+    trailing_chevron: bool,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    let hover_bg = pal.glass_btn_hover;
+    let border = pal.glass_btn_border;
+    let hover_border = pal.border_strong;
+    let fg = pal.text_primary;
+    let muted = pal.text_secondary;
+    div()
+        .id(id)
+        .cursor_pointer()
+        .h(px(38.0))
+        .px(px(14.0))
+        .rounded(px(RADIUS_CONTROL))
+        .bg(pal.glass_btn_bg)
+        .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+        .border_1()
+        .border_color(border)
+        .text_color(fg)
+        .text_size(px(FONT_BODY))
+        .font_weight(FontWeight::MEDIUM)
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .when_some(icon, |el, ic| el.child(lucide_icon(ic, 14.0, muted)))
+        .child(label.into())
+        .when(trailing_chevron, |el| {
+            el.child(lucide_icon(IconName::ChevronDown, 13.0, pal.text_muted))
+        })
+}
+
+/// Compact semi-transparent frosted pill chip button.
+pub fn glass_pill_btn(id: impl Into<ElementId>, pal: &AppPalette) -> Stateful<Div> {
+    let hover_bg = pal.glass_btn_hover;
+    let hover_border = pal.border_strong;
+    div()
+        .id(id)
+        .cursor_pointer()
+        .rounded(px(RADIUS_PILL))
+        .bg(pal.glass_btn_bg)
+        .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+        .border_1()
+        .border_color(pal.glass_btn_border)
+}
+
+pub fn danger_btn(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .h(px(36.0))
+        .px(px(14.0))
+        .rounded(px(RADIUS_CONTROL))
+        .bg(pal.danger_soft)
+        .hover({
+            let danger = pal.danger;
+            move |s| s.bg(danger).text_color(rgb(0xffffff))
+        })
+        .border_1()
+        .border_color(pal.danger.opacity(0.35))
+        .text_color(pal.danger)
+        .text_size(px(FONT_BODY))
+        .font_weight(FontWeight::MEDIUM)
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0))
+        .child(label.into())
+}
+
+/// Compact mini segmented control matching `.peq-mini-seg`.
+pub fn segmented_option(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    let text_hover = pal.text_primary;
+    div()
+        .id(id)
+        .cursor_pointer()
+        .px(px(11.0))
+        .py(px(5.0))
+        .rounded(px(RADIUS_MINI))
+        .bg(if active {
+            pal.accent
+        } else {
+            transparent_black()
+        })
+        .hover(move |s| if active { s } else { s.text_color(text_hover) })
+        .text_color(if active {
+            pal.accent_contrast
+        } else {
+            pal.text_secondary
+        })
+        .text_size(px(FONT_SUB))
+        .font_weight(FontWeight::MEDIUM)
+        .child(label.into())
+}
+
+pub fn segmented_container(pal: &AppPalette) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(2.0))
+        .p(px(2.0))
+        .rounded(px(RADIUS_CONTROL))
+        .bg(pal.bg_surface)
+        .border_1()
+        .border_color(pal.border_subtle)
+}
+
+/// Exact `.segmented` with GPU-painted sliding pill thumb (`240ms cubic-bezier(0.22,1,0.36,1)`).
+#[allow(clippy::too_many_arguments)]
+pub fn animated_pill_segmented<F>(
+    anim_key: &str,
+    labels: &[(String, SharedString)],
+    active_idx: usize,
+    glass: bool,
+    compact: bool,
+    green_on_index1: bool,
+    anim: &AnimState,
+    pal: &AppPalette,
+    on_select: F,
+) -> Div
+where
+    F: Fn(usize, &mut Window, &mut App) + 'static,
+{
+    let count = labels.len().max(1);
+    let clamped_idx = active_idx.min(count - 1);
+    let slide = anim.sample(anim_key, clamped_idx as f32, 240, Easing::EaseOut);
+    let thumb_color = if green_on_index1 {
+        lerp_hsla(pal.accent, pal.led_green, slide.clamp(0.0, 1.0))
+    } else {
+        pal.accent
+    };
+    let track_bg = if glass {
+        pal.glass_recessed
+    } else {
+        pal.bg_canvas
+    };
+    let track_border = if glass {
+        pal.glass_border
+    } else {
+        pal.border_subtle
+    };
+
+    let thumb_canvas = canvas(
+        |bounds, _, _| bounds,
+        move |bounds, _, window, _| {
+            let pad = 3.0_f32;
+            let inner_w = (f32::from(bounds.size.width) - pad * 2.0).max(1.0);
+            let inner_h = (f32::from(bounds.size.height) - pad * 2.0).max(1.0);
+            let seg_w = inner_w / count as f32;
+            let tx = f32::from(bounds.origin.x) + pad + slide * seg_w;
+            let ty = f32::from(bounds.origin.y) + pad;
+            let r = inner_h * 0.5;
+            window.paint_quad(
+                fill(
+                    Bounds::new(point(px(tx), px(ty)), size(px(seg_w), px(inner_h))),
+                    thumb_color,
+                )
+                .corner_radii(px(r)),
+            );
+        },
+    )
+    .size_full();
+
+    let on_select = Rc::new(on_select);
+    let mut row = div().relative().size_full().flex().items_stretch();
+    let text_hover = pal.text_primary;
+    for (idx, (id_str, label)) in labels.iter().enumerate() {
+        let is_active = idx == clamped_idx;
+        let cb = Rc::clone(&on_select);
+        row = row.child(
+            div()
+                .id(SharedString::from(id_str.clone()))
+                .cursor_pointer()
+                .flex_1()
+                .min_w(px(0.0))
+                .h_full()
+                .px(px(if compact { 6.0 } else { 10.0 }))
+                .rounded(px(999.0))
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(if compact { 13.0 } else { 14.0 }))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if is_active {
+                    pal.accent_contrast
+                } else {
+                    pal.text_secondary
+                })
+                .hover(move |s| {
+                    if is_active {
+                        s
+                    } else {
+                        s.text_color(text_hover)
+                    }
+                })
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cb(idx, window, cx);
+                })
+                .child(div().truncate().child(label.clone())),
+        );
+    }
+
+    div()
+        .relative()
+        .h(px(38.0))
+        .p(px(3.0))
+        .rounded(px(999.0))
+        .bg(track_bg)
+        .border_1()
+        .border_color(track_border)
+        .overflow_hidden()
+        .child(div().absolute().inset_0().child(thumb_canvas))
+        .child(row)
+}
+
+/// Exact `.af-switch` plump pill switch with spring knob slide (`220ms cubic-bezier(0.34,1.35,0.64,1)`).
+pub fn animated_toggle_switch(
+    id: &'static str,
+    checked: bool,
+    anim: &AnimState,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    let p = anim.sample(id, if checked { 1.0 } else { 0.0 }, 220, Easing::Spring);
+    let track_bg = lerp_hsla(pal.bg_elevated_hover, pal.accent, p);
+    let knob_bg = lerp_hsla(pal.text_secondary, rgb(0xffffff).into(), p);
+    let knob_left = 3.0 + p * 20.0;
+    div()
+        .id(id)
+        .cursor_pointer()
+        .relative()
+        .w(px(46.0))
+        .h(px(26.0))
+        .rounded(px(999.0))
+        .bg(track_bg)
+        .flex_shrink_0()
+        .child(
+            div()
+                .absolute()
+                .top(px(3.0))
+                .left(px(knob_left))
+                .w(px(20.0))
+                .h(px(20.0))
+                .rounded(px(10.0))
+                .bg(knob_bg)
+                .shadow_sm(),
+        )
+}
+
+/// Exact `.af-checkbox` (20x20px, radius 6px, 1.5px border, 12px white checkmark).
+pub fn check_box(id: impl Into<ElementId>, checked: bool, pal: &AppPalette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .w(px(20.0))
+        .h(px(20.0))
+        .rounded(px(RADIUS_CHECK))
+        .bg(if checked { pal.accent } else { pal.bg_canvas })
+        .border_1()
+        .border_color(if checked {
+            pal.accent
+        } else {
+            pal.border_strong
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(checked, |el| {
+            el.child(lucide_icon(IconName::Check, 12.0, rgb(0xffffff).into()))
+        })
+}
+
+/// Exact `.af-slider` (height 28px, track 7px, thumb 17px white circle with 2px accent border).
+#[allow(clippy::too_many_arguments)]
+pub fn interactive_slider(
+    id: impl Into<ElementId>,
+    value: f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    safe_cap_norm: Option<f32>,
+    pal: &AppPalette,
+    on_change: impl Fn(f32, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    interactive_slider_opts(
+        id,
+        value,
+        min,
+        max,
+        step,
+        safe_cap_norm,
+        false,
+        false,
+        pal,
+        on_change,
+    )
+}
+
+/// Slider with balance tick-marks behind the track (`.immersive-balance-slider-track`).
+#[allow(clippy::too_many_arguments)]
+pub fn interactive_slider_with_ticks(
+    id: impl Into<ElementId>,
+    value: f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    pal: &AppPalette,
+    on_change: impl Fn(f32, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    interactive_slider_opts(id, value, min, max, step, None, true, false, pal, on_change)
+}
+
+/// Slider with optional disabled state and mouse-up commit callback (for Windows volume chime).
+#[allow(clippy::too_many_arguments)]
+pub fn interactive_slider_opts(
+    id: impl Into<ElementId>,
+    value: f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    safe_cap_norm: Option<f32>,
+    show_ticks: bool,
+    disabled: bool,
+    pal: &AppPalette,
+    on_change: impl Fn(f32, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    interactive_slider_full(
+        id,
+        value,
+        min,
+        max,
+        step,
+        safe_cap_norm,
+        show_ticks,
+        disabled,
+        pal,
+        on_change,
+        None::<fn(f32, &mut Window, &mut App)>,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn interactive_slider_full(
+    id: impl Into<ElementId>,
+    value: f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    safe_cap_norm: Option<f32>,
+    show_ticks: bool,
+    disabled: bool,
+    pal: &AppPalette,
+    on_change: impl Fn(f32, &mut Window, &mut App) + 'static,
+    on_commit: Option<impl Fn(f32, &mut Window, &mut App) + 'static>,
+) -> AnyElement {
+    let norm = if max > min {
+        ((value - min) / (max - min)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let on_change = Rc::new(on_change);
+    let on_commit = on_commit.map(Rc::new);
+    let bounds_cell = Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+    let dragging = Rc::new(std::cell::Cell::new(false));
+    let last_val = Rc::new(std::cell::Cell::new(value));
+
+    let compute_val = move |pos: Point<Pixels>, b: Bounds<Pixels>| -> f32 {
+        let w = f32::from(b.size.width).max(1.0);
+        let rel = ((f32::from(pos.x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0);
+        let raw = min + rel * (max - min);
+        let stepped = if step > 0.0 {
+            ((raw - min) / step).round() * step + min
+        } else {
+            raw
+        };
+        stepped.clamp(min, max)
+    };
+
+    let track_bg = pal.bg_elevated_hover;
+    let fill_color = if disabled {
+        pal.text_muted.opacity(0.45)
+    } else {
+        pal.accent
+    };
+    let thumb_bg: Hsla = if disabled {
+        pal.text_muted.opacity(0.75)
+    } else {
+        rgb(0xffffff).into()
+    };
+    let thumb_border = fill_color;
+    let tick_color = pal.border_strong.opacity(0.55);
+    let warn_color = pal.warn;
+    let bounds_paint = Rc::clone(&bounds_cell);
+
+    let bar = canvas(
+        move |bounds, _, _| {
+            bounds_paint.set(bounds);
+            bounds
+        },
+        move |bounds, _, window, _| {
+            let cy = bounds.origin.y + bounds.size.height * 0.5;
+            let track_h = px(7.0);
+            let track_y = cy - track_h * 0.5;
+
+            if show_ticks {
+                let left_x = f32::from(bounds.origin.x) + 8.0;
+                let usable_w = (f32::from(bounds.size.width) - 16.0).max(1.0);
+                for i in 0..=10 {
+                    let tx = left_x + usable_w * (i as f32 / 10.0);
+                    let tick_b = Bounds::new(point(px(tx), cy - px(5.0)), size(px(1.0), px(10.0)));
+                    window.paint_quad(fill(tick_b, tick_color));
+                }
+            }
+
+            let track_bounds = Bounds::new(
+                point(bounds.origin.x, track_y),
+                size(bounds.size.width, track_h),
+            );
+            window.paint_quad(fill(track_bounds, track_bg).corner_radii(px(3.5)));
+
+            let fill_w = bounds.size.width * norm;
+            if fill_w > px(1.0) {
+                let fill_bounds =
+                    Bounds::new(point(bounds.origin.x, track_y), size(fill_w, track_h));
+                window.paint_quad(fill(fill_bounds, fill_color).corner_radii(px(3.5)));
+            }
+
+            if let Some(cap) = safe_cap_norm {
+                let cap_x = bounds.origin.x + bounds.size.width * cap.clamp(0.0, 1.0);
+                let marker = Bounds::new(
+                    point(cap_x - px(1.0), cy - px(6.0)),
+                    size(px(2.0), px(12.0)),
+                );
+                window.paint_quad(fill(marker, warn_color).corner_radii(px(1.0)));
+            }
+
+            // 17px thumb with 2px accent border (exact `.af-slider::-webkit-slider-thumb`)
+            let thumb_r = px(8.5);
+            let thumb_x = (bounds.origin.x + fill_w - thumb_r)
+                .max(bounds.origin.x)
+                .min(bounds.origin.x + bounds.size.width - thumb_r * 2.0);
+            let thumb_bounds = Bounds::new(
+                point(thumb_x, cy - thumb_r),
+                size(thumb_r * 2.0, thumb_r * 2.0),
+            );
+            window.paint_quad(quad(
+                thumb_bounds,
+                thumb_r,
+                thumb_bg,
+                px(2.0),
+                thumb_border,
+                BorderStyle::Solid,
+            ));
+        },
+    )
+    .w_full()
+    .h(px(28.0));
+
+    let b_down = Rc::clone(&bounds_cell);
+    let d_down = Rc::clone(&dragging);
+    let lv_down = Rc::clone(&last_val);
+    let cb_down = Rc::clone(&on_change);
+
+    let b_move = Rc::clone(&bounds_cell);
+    let d_move = Rc::clone(&dragging);
+    let lv_move = Rc::clone(&last_val);
+    let cb_move = Rc::clone(&on_change);
+
+    let d_up = Rc::clone(&dragging);
+    let lv_up = Rc::clone(&last_val);
+    let cb_up = on_commit;
+
+    let mut root = div().id(id).w_full().h(px(28.0));
+    if disabled {
+        root = root.opacity(0.45);
+    } else {
+        root = root
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                d_down.set(true);
+                let v = compute_val(ev.position, b_down.get());
+                lv_down.set(v);
+                cb_down(v, window, cx);
+            })
+            .on_mouse_move(move |ev, window, cx| {
+                if d_move.get() && ev.pressed_button == Some(MouseButton::Left) {
+                    let v = compute_val(ev.position, b_move.get());
+                    lv_move.set(v);
+                    cb_move(v, window, cx);
+                } else if ev.pressed_button != Some(MouseButton::Left) {
+                    d_move.set(false);
+                }
+            })
+            .on_mouse_up(MouseButton::Left, move |_, window, cx| {
+                let was_dragging = d_up.replace(false);
+                if was_dragging {
+                    if let Some(commit) = &cb_up {
+                        commit(lv_up.get(), window, cx);
+                    }
+                }
+            });
+    }
+    root.child(bar).into_any_element()
+}
+
+/// Silky-smooth GPU-sampled Immersive Hero atmosphere (zero concentric banding)
+/// that also publishes its painted screen-space bounds so frosted glass cards
+/// clip and sample their exact Gaussian-blurred slice in real time while scrolling.
+pub fn immersive_backdrop_canvas(
+    pal: &AppPalette,
+    sharp_img: Option<Arc<RenderImage>>,
+    record_bounds: Option<Rc<Cell<Bounds<Pixels>>>>,
+) -> AnyElement {
+    let fallback_bg = pal.bg_canvas;
+    canvas(
+        |bounds, _, _| bounds,
+        move |bounds, _, window, _| {
+            if let Some(ref slot) = record_bounds {
+                slot.set(bounds);
+            }
+            if let Some(ref img) = sharp_img {
+                let img_bounds = backdrop_blur::padded_image_bounds(bounds, img);
+                let _ = window.paint_image(
+                    bounds,
+                    img_bounds,
+                    Corners::default(),
+                    img.clone(),
+                    0,
+                    false,
+                );
+            } else {
+                window.paint_quad(fill(bounds, fallback_bg));
+            }
+        },
+    )
+    .size_full()
+    .into_any_element()
+}
+
+/// Bento hero left media spotlight backdrop (silky GPU-sampled smooth radial glow).
+pub fn bento_media_backdrop_canvas(pal: &AppPalette, cx: &App) -> AnyElement {
+    let spotlight = backdrop_blur::bento_spotlight_texture(pal.dark, cx);
+    let fallback = pal.bg_recessed;
+    canvas(
+        |bounds, _, _| bounds,
+        move |bounds, _, window, _| {
+            let radii = Corners {
+                top_left: px(RADIUS_CARD - 1.0),
+                top_right: px(0.0),
+                bottom_right: px(0.0),
+                bottom_left: px(RADIUS_CARD - 1.0),
+            };
+            if let Some(ref img) = spotlight {
+                let img_bounds = backdrop_blur::padded_image_bounds(bounds, img);
+                let _ = window.paint_image(
+                    bounds,
+                    img_bounds,
+                    radii,
+                    img.clone(),
+                    0,
+                    false,
+                );
+            } else {
+                window.paint_quad(fill(bounds, fallback).corner_radii(radii));
+            }
+        },
+    )
+    .size_full()
+    .into_any_element()
+}
+
+/// Exact port of all 7 vector illustrations in `src/components/DeviceArtwork.tsx`
+/// using the original `360 x 180` viewBox coordinates and dual-theme industrial hardware palette.
+pub fn device_vector_artwork_canvas(
+    kind: DeviceArtworkKind,
+    pal: &AppPalette,
+    width_px: f32,
+    height_px: f32,
+) -> AnyElement {
+    let dark = pal.dark;
+    let accent = pal.accent;
+
+    canvas(
+        |bounds, _, _| bounds,
+        move |bounds, _, window, _| {
+            let bw = f32::from(bounds.size.width).max(1.0);
+            let bh = f32::from(bounds.size.height).max(1.0);
+            let scale = (bw / 360.0).min(bh / 180.0);
+            let ox = f32::from(bounds.origin.x) + (bw - 360.0 * scale) * 0.5;
+            let oy = f32::from(bounds.origin.y) + (bh - 180.0 * scale) * 0.5;
+
+            let sx = |x: f32| ox + x * scale;
+            let sy = |y: f32| oy + y * scale;
+            let ss = |v: f32| v * scale;
+
+            // Exact CSS variables from `.device-artwork` (app.css lines 3598-3608)
+            let art_body: Hsla = if dark {
+                rgba(0xf2f4f824).into()
+            } else {
+                rgba(0xf4f8fff0).into()
+            };
+            let art_stroke: Hsla = if dark {
+                rgba(0xf2f4f852).into()
+            } else {
+                rgba(0x1e293b3d).into()
+            };
+            let art_window: Hsla = if dark {
+                rgba(0x1214178f).into()
+            } else {
+                rgba(0xeef4ffeb).into()
+            };
+            let art_window_stroke: Hsla = if dark {
+                rgba(0xf2f4f829).into()
+            } else {
+                rgba(0x2563eb38).into()
+            };
+            let art_detail: Hsla = if dark {
+                rgba(0xf2f4f857).into()
+            } else {
+                rgba(0x3341555c).into()
+            };
+            let art_detail_soft: Hsla = if dark {
+                rgba(0xf2f4f83d).into()
+            } else {
+                rgba(0x4755693d).into()
+            };
+            let art_accent_fill: Hsla = if dark {
+                rgba(0x3b82f636).into()
+            } else {
+                rgba(0x2563eb26).into()
+            };
+
+            let paint_rect = |window: &mut Window,
+                              x: f32,
+                              y: f32,
+                              w: f32,
+                              h: f32,
+                              rx: f32,
+                              bg: Hsla,
+                              stroke_w: f32,
+                              stroke_c: Hsla| {
+                let b = Bounds::new(point(px(sx(x)), px(sy(y))), size(px(ss(w)), px(ss(h))));
+                if stroke_w > 0.0 {
+                    window.paint_quad(quad(
+                        b,
+                        px(ss(rx)),
+                        bg,
+                        px((ss(stroke_w)).max(1.0)),
+                        stroke_c,
+                        BorderStyle::Solid,
+                    ));
+                } else {
+                    window.paint_quad(fill(b, bg).corner_radii(px(ss(rx))));
+                }
+            };
+
+            let paint_circle = |window: &mut Window,
+                                cx: f32,
+                                cy: f32,
+                                r: f32,
+                                bg: Hsla,
+                                stroke_w: f32,
+                                stroke_c: Hsla| {
+                paint_rect(
+                    window,
+                    cx - r,
+                    cy - r,
+                    r * 2.0,
+                    r * 2.0,
+                    r,
+                    bg,
+                    stroke_w,
+                    stroke_c,
+                );
+            };
+
+            match kind {
+                DeviceArtworkKind::Dongle => {
+                    // Output jacks (x=64 y=72 6x14, x=64 y=96 6x16)
+                    paint_rect(
+                        window,
+                        64.0,
+                        72.0,
+                        6.0,
+                        14.0,
+                        2.0,
+                        art_detail,
+                        0.0,
+                        transparent_black(),
+                    );
+                    paint_rect(
+                        window,
+                        64.0,
+                        96.0,
+                        6.0,
+                        16.0,
+                        2.0,
+                        accent.opacity(0.72),
+                        0.0,
+                        transparent_black(),
+                    );
+                    // Main body (x=70 y=48 164x84 rx=18)
+                    paint_rect(
+                        window, 70.0, 48.0, 164.0, 84.0, 18.0, art_body, 1.6, art_stroke,
+                    );
+                    // Glass window (x=88 y=62 128x56 rx=11)
+                    paint_rect(
+                        window,
+                        88.0,
+                        62.0,
+                        128.0,
+                        56.0,
+                        11.0,
+                        art_window,
+                        1.2,
+                        art_window_stroke,
+                    );
+                    // DAC core square (x=134 y=72 36x36 rx=8) + center LED circle (cx=152 cy=90 r=4.5)
+                    paint_rect(
+                        window,
+                        134.0,
+                        72.0,
+                        36.0,
+                        36.0,
+                        8.0,
+                        art_accent_fill,
+                        1.3,
+                        accent.opacity(0.58),
+                    );
+                    paint_circle(window, 152.0, 90.0, 4.5, accent, 0.0, transparent_black());
+                    // Cubic Bezier pigtail cable: M 234 90 C 260 90 264 114 286 114
+                    let mut pb = PathBuilder::stroke(px((ss(4.5)).max(2.0)));
+                    pb.move_to(point(px(sx(234.0)), px(sy(90.0))));
+                    for i in 1..=20 {
+                        let t = i as f32 / 20.0;
+                        let mt = 1.0 - t;
+                        let x = mt * mt * mt * 234.0
+                            + 3.0 * mt * mt * t * 260.0
+                            + 3.0 * mt * t * t * 264.0
+                            + t * t * t * 286.0;
+                        let y = mt * mt * mt * 90.0
+                            + 3.0 * mt * mt * t * 90.0
+                            + 3.0 * mt * t * t * 114.0
+                            + t * t * t * 114.0;
+                        pb.line_to(point(px(sx(x)), px(sy(y))));
+                    }
+                    if let Ok(p) = pb.build() {
+                        window.paint_path(p, art_detail);
+                    }
+                    // USB-C plug (x=284 y=105 18x18 rx=5)
+                    paint_rect(
+                        window, 284.0, 105.0, 18.0, 18.0, 5.0, art_body, 1.4, art_stroke,
+                    );
+                }
+                DeviceArtworkKind::Desktop => {
+                    paint_rect(
+                        window, 46.0, 54.0, 268.0, 74.0, 14.0, art_body, 1.6, art_stroke,
+                    );
+                    paint_rect(
+                        window,
+                        64.0,
+                        68.0,
+                        108.0,
+                        46.0,
+                        8.0,
+                        art_window,
+                        1.2,
+                        art_window_stroke,
+                    );
+                    // OLED wave curve
+                    let pts = [
+                        (76.0_f32, 96.0_f32),
+                        (94.0, 89.0),
+                        (114.0, 84.0),
+                        (134.0, 91.0),
+                        (148.0, 84.0),
+                        (160.0, 86.0),
+                    ];
+                    let mut pb = PathBuilder::stroke(px((ss(2.2)).max(1.5)));
+                    for (i, &(x, y)) in pts.iter().enumerate() {
+                        if i == 0 {
+                            pb.move_to(point(px(sx(x)), px(sy(y))));
+                        } else {
+                            pb.line_to(point(px(sx(x)), px(sy(y))));
+                        }
+                    }
+                    if let Ok(p) = pb.build() {
+                        window.paint_path(p, accent);
+                    }
+                    // Balanced & SE jacks
+                    paint_circle(
+                        window,
+                        204.0,
+                        91.0,
+                        8.0,
+                        transparent_black(),
+                        1.6,
+                        art_detail,
+                    );
+                    paint_circle(
+                        window,
+                        228.0,
+                        91.0,
+                        5.5,
+                        transparent_black(),
+                        1.5,
+                        accent.opacity(0.72),
+                    );
+                    // Volume wheel
+                    paint_circle(window, 276.0, 91.0, 21.0, art_body, 1.6, art_stroke);
+                    let mut needle = PathBuilder::stroke(px((ss(2.4)).max(1.6)));
+                    needle.move_to(point(px(sx(276.0)), px(sy(91.0))));
+                    needle.line_to(point(px(sx(286.0)), px(sy(81.0))));
+                    if let Ok(p) = needle.build() {
+                        window.paint_path(p, accent);
+                    }
+                }
+                DeviceArtworkKind::Overear => {
+                    // Headband arc M 114 96 C 114 34 246 34 246 96
+                    let mut pb = PathBuilder::stroke(px((ss(7.0)).max(3.0)));
+                    pb.move_to(point(px(sx(114.0)), px(sy(96.0))));
+                    for i in 1..=24 {
+                        let t = i as f32 / 24.0;
+                        let mt = 1.0 - t;
+                        let x = mt * mt * mt * 114.0
+                            + 3.0 * mt * mt * t * 114.0
+                            + 3.0 * mt * t * t * 246.0
+                            + t * t * t * 246.0;
+                        let y = mt * mt * mt * 96.0
+                            + 3.0 * mt * mt * t * 34.0
+                            + 3.0 * mt * t * t * 34.0
+                            + t * t * t * 96.0;
+                        pb.line_to(point(px(sx(x)), px(sy(y))));
+                    }
+                    if let Ok(p) = pb.build() {
+                        window.paint_path(p, art_detail);
+                    }
+                    paint_rect(
+                        window, 98.0, 88.0, 32.0, 58.0, 15.0, art_body, 1.6, art_stroke,
+                    );
+                    paint_rect(
+                        window, 230.0, 88.0, 32.0, 58.0, 15.0, art_body, 1.6, art_stroke,
+                    );
+                    paint_rect(
+                        window,
+                        106.5,
+                        106.0,
+                        3.0,
+                        22.0,
+                        1.5,
+                        accent.opacity(0.82),
+                        0.0,
+                        transparent_black(),
+                    );
+                    paint_rect(
+                        window,
+                        250.5,
+                        106.0,
+                        3.0,
+                        22.0,
+                        1.5,
+                        accent.opacity(0.82),
+                        0.0,
+                        transparent_black(),
+                    );
+                }
+                DeviceArtworkKind::Iem => {
+                    // Ear-hook cables
+                    for flip in [1.0_f32, -1.0] {
+                        let mx = |v: f32| 180.0 + (v - 180.0) * flip;
+                        let mut pb = PathBuilder::stroke(px((ss(2.6)).max(1.5)));
+                        let pts = [
+                            (134.0, 72.0),
+                            (116.0, 52.0),
+                            (96.0, 58.0),
+                            (92.0, 78.0),
+                            (98.0, 108.0),
+                            (106.0, 146.0),
+                        ];
+                        for (i, &(x, y)) in pts.iter().enumerate() {
+                            if i == 0 {
+                                pb.move_to(point(px(sx(mx(x))), px(sy(y))));
+                            } else {
+                                pb.line_to(point(px(sx(mx(x))), px(sy(y))));
+                            }
+                        }
+                        if let Ok(p) = pb.build() {
+                            window.paint_path(p, art_detail);
+                        }
+                    }
+                    // Left & right ergonomic shells
+                    paint_rect(
+                        window, 114.0, 68.0, 48.0, 56.0, 22.0, art_body, 1.6, art_stroke,
+                    );
+                    paint_rect(
+                        window, 198.0, 68.0, 48.0, 56.0, 22.0, art_body, 1.6, art_stroke,
+                    );
+                    // Nozzle tips & faceplate dots
+                    paint_rect(
+                        window,
+                        160.5,
+                        91.0,
+                        11.0,
+                        18.0,
+                        5.5,
+                        art_detail_soft,
+                        0.0,
+                        transparent_black(),
+                    );
+                    paint_rect(
+                        window,
+                        188.5,
+                        91.0,
+                        11.0,
+                        18.0,
+                        5.5,
+                        art_detail_soft,
+                        0.0,
+                        transparent_black(),
+                    );
+                    paint_circle(
+                        window,
+                        136.0,
+                        96.0,
+                        4.5,
+                        accent.opacity(0.9),
+                        0.0,
+                        transparent_black(),
+                    );
+                    paint_circle(
+                        window,
+                        224.0,
+                        96.0,
+                        4.5,
+                        accent.opacity(0.9),
+                        0.0,
+                        transparent_black(),
+                    );
+                }
+                DeviceArtworkKind::Wireless => {
+                    paint_rect(
+                        window, 116.0, 46.0, 128.0, 92.0, 28.0, art_body, 1.6, art_stroke,
+                    );
+                    paint_rect(
+                        window,
+                        118.0,
+                        81.5,
+                        124.0,
+                        1.4,
+                        0.7,
+                        art_detail_soft,
+                        0.0,
+                        transparent_black(),
+                    );
+                    paint_circle(window, 156.0, 70.0, 10.0, art_window, 1.5, art_stroke);
+                    paint_rect(
+                        window,
+                        153.0,
+                        80.0,
+                        6.0,
+                        22.0,
+                        3.0,
+                        art_detail,
+                        0.0,
+                        transparent_black(),
+                    );
+                    paint_circle(window, 204.0, 70.0, 10.0, art_window, 1.5, art_stroke);
+                    paint_rect(
+                        window,
+                        201.0,
+                        80.0,
+                        6.0,
+                        22.0,
+                        3.0,
+                        art_detail,
+                        0.0,
+                        transparent_black(),
+                    );
+                    paint_circle(window, 180.0, 116.0, 4.0, accent, 0.0, transparent_black());
+                }
+                DeviceArtworkKind::System => {
+                    // Acoustic waves
+                    for (cx_w, dir) in [(116.0_f32, -1.0_f32), (244.0, 1.0)] {
+                        let mut pb = PathBuilder::stroke(px((ss(2.0)).max(1.4)));
+                        pb.move_to(point(px(sx(cx_w)), px(sy(74.0))));
+                        pb.line_to(point(px(sx(cx_w + dir * 6.0)), px(sy(90.0))));
+                        pb.line_to(point(px(sx(cx_w)), px(sy(106.0))));
+                        if let Ok(p) = pb.build() {
+                            window.paint_path(p, accent.opacity(0.48));
+                        }
+                    }
+                    paint_rect(
+                        window, 136.0, 32.0, 88.0, 116.0, 18.0, art_body, 1.6, art_stroke,
+                    );
+                    paint_circle(
+                        window,
+                        180.0,
+                        60.0,
+                        9.0,
+                        transparent_black(),
+                        1.5,
+                        art_detail,
+                    );
+                    paint_circle(
+                        window,
+                        180.0,
+                        60.0,
+                        3.0,
+                        art_detail,
+                        0.0,
+                        transparent_black(),
+                    );
+                    paint_circle(window, 180.0, 108.0, 24.0, art_window, 1.6, art_stroke);
+                    paint_circle(
+                        window,
+                        180.0,
+                        108.0,
+                        9.0,
+                        art_accent_fill,
+                        1.6,
+                        accent.opacity(0.82),
+                    );
+                }
+                DeviceArtworkKind::Unknown => {
+                    paint_rect(
+                        window,
+                        142.0,
+                        76.0,
+                        8.0,
+                        28.0,
+                        4.0,
+                        art_detail_soft,
+                        0.0,
+                        transparent_black(),
+                    );
+                    paint_rect(
+                        window,
+                        159.0,
+                        60.0,
+                        8.0,
+                        60.0,
+                        4.0,
+                        art_detail,
+                        0.0,
+                        transparent_black(),
+                    );
+                    paint_rect(
+                        window,
+                        176.0,
+                        48.0,
+                        8.0,
+                        84.0,
+                        4.0,
+                        accent.opacity(0.9),
+                        0.0,
+                        transparent_black(),
+                    );
+                    paint_rect(
+                        window,
+                        193.0,
+                        64.0,
+                        8.0,
+                        52.0,
+                        4.0,
+                        art_detail,
+                        0.0,
+                        transparent_black(),
+                    );
+                    paint_rect(
+                        window,
+                        210.0,
+                        78.0,
+                        8.0,
+                        24.0,
+                        4.0,
+                        art_detail_soft,
+                        0.0,
+                        transparent_black(),
+                    );
+                }
+            }
+        },
+    )
+    .w(px(width_px))
+    .h(px(height_px))
+    .into_any_element()
+}
+
+/// Live miniature PEQ curve preview matching `PeqMiniPreviewChart` (both compact Bento & wide Immersive modes).
+pub fn peq_mini_curve_canvas_ext(
+    bands: Vec<PeqBand>,
+    global_gain_db: f32,
+    enabled: bool,
+    height_px: f32,
+    wide: bool,
+    pal: &AppPalette,
+) -> AnyElement {
+    let combined = compute_combined_curve(&bands);
+    let active_pts: Vec<(f32, f32)> = bands
+        .iter()
+        .filter(|b| b.enabled && (b.gain.abs() >= 0.05 || b.filter_type != FilterType::PK))
+        .map(|b| {
+            (
+                freq_to_norm_x(b.freq as f64) as f32,
+                b.gain + global_gain_db,
+            )
+        })
+        .collect();
+
+    let accent = pal.accent;
+    let cyan: Hsla = rgb(0x38bdf8).into();
+    let ok = pal.ok;
+    let surface_c = pal.bg_surface;
+    let zero_color = pal.chart_zero_line();
+    let grid_color = pal.chart_grid();
+
+    let pad_l = if wide { 34.0_f32 } else { 12.0 };
+    let pad_r = if wide { 16.0_f32 } else { 12.0 };
+    let pad_t = if wide { 14.0_f32 } else { 12.0 };
+    let pad_b = if wide { 24.0_f32 } else { 12.0 };
+
+    let plot = canvas(
+        |bounds, _, _| bounds,
+        move |bounds, _, window, _| {
+            let w = (f32::from(bounds.size.width) - pad_l - pad_r).max(20.0);
+            let h = (f32::from(bounds.size.height) - pad_t - pad_b).max(20.0);
+            let x0 = f32::from(bounds.origin.x) + pad_l;
+            let y0 = f32::from(bounds.origin.y) + pad_t;
+            let db_to_y = |db: f32| {
+                let c = db.clamp(-12.0, 12.0);
+                y0 + ((12.0 - c) / 24.0) * h
+            };
+            let zero_y = db_to_y(0.0);
+
+            // Horizontal grid
+            let h_ticks: &[f32] = if wide {
+                &[12.0, 6.0, 0.0, -6.0, -12.0]
+            } else {
+                &[6.0, 0.0, -6.0]
+            };
+            for &db in h_ticks {
+                let gy = db_to_y(db);
+                let mut g = PathBuilder::stroke(px(1.0));
+                g.move_to(point(px(x0), px(gy)));
+                g.line_to(point(px(x0 + w), px(gy)));
+                if let Ok(p) = g.build() {
+                    window.paint_path(p, if db == 0.0 { zero_color } else { grid_color });
+                }
+            }
+
+            // Vertical grid
+            let v_freqs: &[f64] = if wide {
+                &[
+                    32.0, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
+                ]
+            } else {
+                &[100.0, 1000.0, 10000.0]
+            };
+            for &f in v_freqs {
+                let gx = x0 + (freq_to_norm_x(f) as f32) * w;
+                let mut g = PathBuilder::stroke(px(1.0));
+                g.move_to(point(px(gx), px(y0)));
+                g.line_to(point(px(gx), px(y0 + h)));
+                if let Ok(p) = g.build() {
+                    window.paint_path(p, grid_color);
+                }
+            }
+
+            // Translucent fill area under curve
+            let freqs = sample_freqs();
+            let mut area = PathBuilder::fill();
+            area.move_to(point(px(x0), px(zero_y)));
+            for (i, &f) in freqs.iter().enumerate() {
+                let x = x0 + (freq_to_norm_x(f) as f32) * w;
+                let db = combined.total_db[i] as f32 + global_gain_db;
+                area.line_to(point(px(x), px(db_to_y(db))));
+            }
+            area.line_to(point(px(x0 + w), px(zero_y)));
+            area.close();
+            if let Ok(p) = area.build() {
+                window.paint_path(p, accent.opacity(0.14));
+            }
+
+            // Multi-stop gradient stroke approximation (accent -> cyan -> ok)
+            let segs = 3;
+            let n = freqs.len();
+            let stroke_w = if wide { px(2.4) } else { px(2.2) };
+            for s in 0..segs {
+                let start = (s * (n - 1)) / segs;
+                let end = ((s + 1) * (n - 1)) / segs;
+                let c = match s {
+                    0 => accent,
+                    1 => cyan,
+                    _ => ok,
+                };
+                let mut pb = PathBuilder::stroke(stroke_w);
+                for (k, i) in (start..=end).enumerate() {
+                    let x = x0 + (freq_to_norm_x(freqs[i]) as f32) * w;
+                    let db = combined.total_db[i] as f32 + global_gain_db;
+                    let pt = point(px(x), px(db_to_y(db)));
+                    if k == 0 {
+                        pb.move_to(pt);
+                    } else {
+                        pb.line_to(pt);
+                    }
+                }
+                if let Ok(p) = pb.build() {
+                    window.paint_path(p, c);
+                }
+            }
+
+            // Active band nodes with translucent halo
+            let halo_r = if wide { 7.5_f32 } else { 6.0 };
+            let dot_r = if wide { 3.6_f32 } else { 3.0 };
+            for &(nx, gain) in &active_pts {
+                let px_x = x0 + nx * w;
+                let px_y = db_to_y(gain);
+                window.paint_quad(
+                    fill(
+                        Bounds::new(
+                            point(px(px_x - halo_r), px(px_y - halo_r)),
+                            size(px(halo_r * 2.0), px(halo_r * 2.0)),
+                        ),
+                        accent.opacity(0.22),
+                    )
+                    .corner_radii(px(halo_r)),
+                );
+                window.paint_quad(quad(
+                    Bounds::new(
+                        point(px(px_x - dot_r), px(px_y - dot_r)),
+                        size(px(dot_r * 2.0), px(dot_r * 2.0)),
+                    ),
+                    px(dot_r),
+                    cyan,
+                    px(1.2),
+                    surface_c,
+                    BorderStyle::Solid,
+                ));
+            }
+        },
+    )
+    .w_full()
+    .h(px(height_px));
+
+    let mut container = div()
+        .relative()
+        .w_full()
+        .h(px(height_px))
+        .when(!enabled, |el| el.opacity(0.36))
+        .child(plot);
+
+    if wide {
+        let plot_h = (height_px - pad_t - pad_b).max(20.0);
+        for (lbl, frac) in [("+12", 0.0_f32), ("0", 0.5), ("-12", 1.0)] {
+            container = container.child(
+                div()
+                    .absolute()
+                    .left(px(4.0))
+                    .w(px(24.0))
+                    .top(px(pad_t + plot_h * frac - 7.0))
+                    .text_right()
+                    .text_size(px(10.5))
+                    .text_color(pal.text_muted)
+                    .child(lbl),
+            );
+        }
+        let mut x_axis = div()
+            .absolute()
+            .left(px(pad_l))
+            .right(px(pad_r))
+            .bottom(px(4.0))
+            .h(px(14.0));
+        for &(hz, lbl) in &[
+            (32.0_f64, "32"),
+            (64.0, "64"),
+            (125.0, "125"),
+            (250.0, "250"),
+            (500.0, "500"),
+            (1000.0, "1k"),
+            (2000.0, "2k"),
+            (4000.0, "4k"),
+            (8000.0, "8k"),
+            (16000.0, "16k"),
+        ] {
+            let nx = freq_to_norm_x(hz) as f32;
+            x_axis = x_axis.child(
+                div()
+                    .absolute()
+                    .left(relative(nx))
+                    .ml(px(-14.0))
+                    .w(px(28.0))
+                    .text_center()
+                    .text_size(px(10.5))
+                    .text_color(pal.text_muted)
+                    .child(lbl),
+            );
+        }
+        container = container.child(x_axis);
+    }
+
+    container.into_any_element()
+}
+
+fn sinc(x: f32) -> f32 {
+    if x.abs() < 1e-5 {
+        return 1.0;
+    }
+    let px = PI * x;
+    px.sin() / px
+}
+
+fn sample_filter_impulse(filter: DacFilter, sample: f32) -> f32 {
+    match filter {
+        DacFilter::FastLL => {
+            let t0 = 42.0;
+            if sample <= t0 {
+                return 0.0;
+            }
+            let s = sample - t0;
+            let onset = 1.0 - (-(s / 11.0).powi(2)).exp();
+            1.38 * onset * (2.0 * PI * s / 34.0).sin() * (-s / 64.0).exp()
+        }
+        DacFilter::FastPC => {
+            let d = sample - 220.0;
+            0.98 * sinc(d / 16.0) * (-(d / 110.0).powi(2)).exp()
+        }
+        DacFilter::SlowLL => {
+            let t0 = 42.0;
+            if sample <= t0 {
+                return 0.0;
+            }
+            let s = sample - t0;
+            let onset = 1.0 - (-(s / 11.0).powi(2)).exp();
+            1.72 * onset * (2.0 * PI * s / 36.0).sin() * (-s / 24.0).exp()
+        }
+        DacFilter::SlowPC => {
+            let d = sample - 220.0;
+            0.98 * sinc(d / 16.0) * (-(d / 36.0).powi(2)).exp()
+        }
+        DacFilter::NonOS => {
+            let d = sample - 230.0;
+            0.92 * (-(d / 34.0).powi(2)).exp() - 0.05 * (-((d - 64.0) / 24.0).powi(2)).exp()
+        }
+    }
+}
+
+/// Exact port of `DeviceBentoDashboard.tsx` time-domain DAC impulse response oscilloscope
+/// with smooth 280ms point-by-point curve morphing between filters (`transition: d 280ms var(--ease-out)`).
+pub fn dac_filter_impulse_canvas_morph(
+    prev_filter: DacFilter,
+    cur_filter: DacFilter,
+    morph_t: f32,
+    pal: &AppPalette,
+) -> AnyElement {
+    let curve_color = pal.accent;
+    let fill_color = pal.accent.opacity(0.18);
+    let zero_color = pal.chart_zero_line();
+    let grid_color = pal.chart_grid();
+    let chart_h = 138.0_f32;
+    let pad_l = 30.0_f32;
+    let pad_r = 12.0_f32;
+    let pad_t = 10.0_f32;
+    let pad_b = 20.0_f32;
+    let t_clamped = morph_t.clamp(0.0, 1.0);
+
+    let plot = canvas(
+        |bounds, _, _| bounds,
+        move |bounds, _, window, _| {
+            let w = (f32::from(bounds.size.width) - pad_l - pad_r).max(16.0);
+            let h = (f32::from(bounds.size.height) - pad_t - pad_b).max(16.0);
+            let x0 = f32::from(bounds.origin.x) + pad_l;
+            let y0 = f32::from(bounds.origin.y) + pad_t;
+
+            let val_to_y = |v: f32| {
+                let norm = (v - (-0.8)) / (1.2 - (-0.8));
+                y0 + (1.0 - norm) * h
+            };
+            let zero_y = val_to_y(0.0);
+
+            for tick in [1.2_f32, 0.8, 0.4, 0.0, -0.4, -0.8] {
+                let ty = val_to_y(tick);
+                let mut g = PathBuilder::stroke(px(1.0));
+                g.move_to(point(px(x0), px(ty)));
+                g.line_to(point(px(x0 + w), px(ty)));
+                if let Ok(p) = g.build() {
+                    window.paint_path(p, if tick == 0.0 { zero_color } else { grid_color });
+                }
+            }
+
+            // Vertical dashed grid at 100..500
+            for step in 1..6 {
+                let gx = x0 + (step as f32 / 6.0) * w;
+                let mut y_cur = y0;
+                while y_cur < y0 + h {
+                    let y_end = (y_cur + 3.0).min(y0 + h);
+                    let mut g = PathBuilder::stroke(px(1.0));
+                    g.move_to(point(px(gx), px(y_cur)));
+                    g.line_to(point(px(gx), px(y_end)));
+                    if let Ok(p) = g.build() {
+                        window.paint_path(p, grid_color);
+                    }
+                    y_cur += 7.0;
+                }
+            }
+
+            let sample_blended = |s: f32| {
+                if (t_clamped - 1.0).abs() < 1e-4 || prev_filter == cur_filter {
+                    sample_filter_impulse(cur_filter, s)
+                } else {
+                    lerp_f32(
+                        sample_filter_impulse(prev_filter, s),
+                        sample_filter_impulse(cur_filter, s),
+                        t_clamped,
+                    )
+                }
+            };
+
+            let n = 160;
+            let mut area = PathBuilder::fill();
+            area.move_to(point(px(x0), px(zero_y)));
+            for i in 0..n {
+                let frac = i as f32 / (n - 1) as f32;
+                let x = x0 + frac * w;
+                let y = val_to_y(sample_blended(frac * 600.0));
+                area.line_to(point(px(x), px(y)));
+            }
+            area.line_to(point(px(x0 + w), px(zero_y)));
+            area.close();
+            if let Ok(p) = area.build() {
+                window.paint_path(p, fill_color);
+            }
+
+            let mut pb = PathBuilder::stroke(px(2.2));
+            for i in 0..n {
+                let frac = i as f32 / (n - 1) as f32;
+                let x = x0 + frac * w;
+                let y = val_to_y(sample_blended(frac * 600.0));
+                if i == 0 {
+                    pb.move_to(point(px(x), px(y)));
+                } else {
+                    pb.line_to(point(px(x), px(y)));
+                }
+            }
+            if let Ok(p) = pb.build() {
+                window.paint_path(p, curve_color);
+            }
+        },
+    )
+    .w_full()
+    .h(px(chart_h));
+
+    let plot_h = chart_h - pad_t - pad_b;
+    let mut wrap = div().relative().w_full().h(px(chart_h)).child(plot);
+
+    for (val, lbl) in [
+        (1.2_f32, "1.2"),
+        (0.8, "0.8"),
+        (0.4, "0.4"),
+        (0.0, "0"),
+        (-0.4, "-0.4"),
+        (-0.8, "-0.8"),
+    ] {
+        let norm = (val - (-0.8)) / 2.0;
+        let y = pad_t + (1.0 - norm) * plot_h;
+        wrap = wrap.child(
+            div()
+                .absolute()
+                .left(px(2.0))
+                .w(px(24.0))
+                .top(px(y - 6.5))
+                .text_right()
+                .text_size(px(10.0))
+                .text_color(pal.text_muted)
+                .child(lbl),
+        );
+    }
+
+    let mut x_axis = div()
+        .absolute()
+        .left(px(pad_l))
+        .right(px(pad_r))
+        .bottom(px(3.0))
+        .h(px(13.0));
+    for (idx, lbl) in ["0", "100", "200", "300", "400", "500", "600"]
+        .iter()
+        .enumerate()
+    {
+        let frac = idx as f32 / 6.0;
+        x_axis = x_axis.child(
+            div()
+                .absolute()
+                .left(relative(frac))
+                .ml(px(-14.0))
+                .w(px(28.0))
+                .text_center()
+                .text_size(px(10.0))
+                .text_color(pal.text_muted)
+                .child(*lbl),
+        );
+    }
+    wrap.child(x_axis).into_any_element()
+}
+
+/// Exact `.volume-arc-gauge` (60x60px, r=24, strokeWidth=4.5, 240° sweep 150°..390°)
+/// with smooth 180ms animated arc sweep.
+pub fn volume_arc_canvas(
+    animated_percent: f32,
+    display_percent: i32,
+    muted: bool,
+    pal: &AppPalette,
+) -> AnyElement {
+    let track_color = pal.bg_elevated;
+    let active_color = if muted { pal.text_muted } else { pal.accent };
+    let pct = animated_percent.clamp(0.0, 100.0);
+
+    let arc = canvas(
+        |bounds, _, _| bounds,
+        move |bounds, _, window, _| {
+            let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+            let r = (f32::from(bounds.size.width).min(f32::from(bounds.size.height)) * 0.5 - 6.0)
+                .max(8.0);
+            let start_deg = 150.0_f32;
+            let sweep_deg = 240.0_f32;
+
+            let paint_arc = |window: &mut Window, end_frac: f32, color: Hsla| {
+                let stroke_w = 4.5_f32;
+                let cap_r = stroke_w * 0.5;
+                let steps = ((end_frac * 64.0).ceil() as usize).max(2);
+                let mut pb = PathBuilder::stroke(px(stroke_w));
+                for i in 0..=steps {
+                    let frac = (i as f32 / steps as f32) * end_frac;
+                    let rad = (start_deg + sweep_deg * frac).to_radians();
+                    let pt = point(px(cx + r * rad.cos()), px(cy + r * rad.sin()));
+                    if i == 0 {
+                        pb.move_to(pt);
+                    } else {
+                        pb.line_to(pt);
+                    }
+                }
+                if let Ok(p) = pb.build() {
+                    window.paint_path(p, color);
+                }
+                // Rounded semicircular end-caps matching SVG `stroke-linecap="round"`
+                for cap_deg in [start_deg, start_deg + sweep_deg * end_frac] {
+                    let rad = cap_deg.to_radians();
+                    let cap_x = cx + r * rad.cos();
+                    let cap_y = cy + r * rad.sin();
+                    window.paint_quad(
+                        fill(
+                            Bounds::new(
+                                point(px(cap_x - cap_r), px(cap_y - cap_r)),
+                                size(px(stroke_w), px(stroke_w)),
+                            ),
+                            color,
+                        )
+                        .corner_radii(px(cap_r)),
+                    );
+                }
+            };
+
+            paint_arc(window, 1.0, track_color);
+            if !muted && pct > 0.5 {
+                paint_arc(window, pct / 100.0, active_color);
+            }
+        },
+    )
+    .w(px(60.0))
+    .h(px(60.0));
+
+    div()
+        .relative()
+        .w(px(60.0))
+        .h(px(60.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(arc)
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if muted {
+                    pal.text_muted
+                } else {
+                    pal.text_primary
+                })
+                .child(if muted {
+                    "—".to_string()
+                } else {
+                    format!("{display_percent}%")
+                }),
+        )
+        .into_any_element()
+}

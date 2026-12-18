@@ -1,0 +1,1544 @@
+pub mod airoha;
+pub mod ble_io;
+pub mod ble_peq;
+pub mod fiio;
+pub mod fosi;
+pub mod hiby;
+pub mod ibasso;
+pub mod ktmicro;
+pub mod minidsp;
+pub mod moondrop;
+pub mod qudelix;
+pub mod rme;
+pub mod serial_io;
+pub mod shanling;
+pub mod shanling_agen;
+pub mod shanling_gaia;
+pub mod spp_peq;
+pub mod tanchjim_luna;
+pub mod topping;
+pub mod usb_serial;
+pub mod walkplay;
+
+use std::collections::HashMap;
+use std::f64::consts::TAU;
+use std::sync::{Arc, Mutex, Weak};
+
+use crate::model::{
+    DacFilter, DacWorkMode, DriverCapabilities, FilterType, GainMode, HardwareState, PeqBand,
+};
+use crate::state::lock_unpoison;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TransportKind {
+    #[default]
+    Hid,
+    Midi,
+    Serial,
+    BluetoothSpp,
+    BluetoothBle,
+    LibUsb0,
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct HidDeviceInfo {
+    pub path: String,
+    pub transport: TransportKind,
+    pub vid: u16,
+    pub pid: u16,
+    pub version: u16,
+    pub manufacturer: Option<String>,
+    pub product: Option<String>,
+    pub serial: Option<String>,
+    pub container_id: Option<String>,
+    pub bt_service_uuid: Option<String>,
+    pub usage_page: u16,
+    pub usage: u16,
+    pub input_report_len: u16,
+    pub output_report_len: u16,
+    pub feature_report_len: u16,
+    pub input_report_ids: Vec<u8>,
+    pub output_report_ids: Vec<u8>,
+}
+
+/// Unified hardware protocol trait for multi-brand DAC / amp drivers.
+/// Adding a new brand requires implementing this trait in a module and registering it in `DriverRegistry::new()`.
+pub trait DacDriver: Send + Sync {
+    fn id(&self) -> &'static str;
+    fn display_name(&self) -> &'static str;
+    fn transport(&self) -> TransportKind {
+        TransportKind::Hid
+    }
+    fn probe(&self, hid: &HidDeviceInfo) -> Option<DriverCapabilities>;
+
+    fn read_state(&self, path: &str, caps: &DriverCapabilities) -> Result<HardwareState, String>;
+    fn apply_peq_ram(
+        &self,
+        path: &str,
+        slot: u8,
+        global_gain_db: f32,
+        bands: &[PeqBand],
+    ) -> Result<(), String>;
+    fn commit_peq_flash(&self, path: &str, slot: u8, enabled: bool) -> Result<(), String>;
+    fn set_peq_enabled(&self, path: &str, slot: u8, enabled: bool) -> Result<(), String>;
+    fn select_peq_slot(&self, _path: &str, _slot: u8) -> Result<(), String> {
+        Err("PEQ slot selection is not supported by this device".to_string())
+    }
+
+    // Optional hardware register controls (override when supported by the device protocol)
+    fn set_gain_mode(&self, _path: &str, _mode: GainMode) -> Result<(), String> {
+        Err("Gain mode control is not supported by this device".to_string())
+    }
+    fn set_dac_filter(&self, _path: &str, _filter: DacFilter) -> Result<(), String> {
+        Err("DAC filter control is not supported by this device".to_string())
+    }
+    fn set_dac_work_mode(&self, _path: &str, _mode: DacWorkMode) -> Result<(), String> {
+        Err("DAC work mode control is not supported by this device".to_string())
+    }
+    fn set_dac_balance(&self, _path: &str, _balance: i8) -> Result<(), String> {
+        Err("Channel balance control is not supported by this device".to_string())
+    }
+    fn set_mic_gain(&self, _path: &str, _gain_db: f32) -> Result<(), String> {
+        Err("Mic gain control is not supported by this device".to_string())
+    }
+    fn set_led_enabled(&self, _path: &str, _enabled: bool) -> Result<(), String> {
+        Err("LED indicator control is not supported by this device".to_string())
+    }
+    fn set_dre_enabled(&self, _path: &str, _enabled: bool) -> Result<(), String> {
+        Err("DRE control is not supported by this device".to_string())
+    }
+    fn set_depop_enabled(&self, _path: &str, _enabled: bool) -> Result<(), String> {
+        Err("DEPOP control is not supported by this device".to_string())
+    }
+    fn set_extra_control(&self, _path: &str, key: &str, _value: i32) -> Result<(), String> {
+        Err(format!(
+            "Extra control '{key}' is not supported by this device"
+        ))
+    }
+}
+
+pub struct DriverRegistry {
+    drivers: Vec<Arc<dyn DacDriver>>,
+    device_locks: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+}
+
+/// Returns true for standard OS input HID collections that must never be claimed as vendor DAC
+/// control pipes:
+/// - Generic Desktop (`0x0001`: keyboard, mouse, joystick, system power)
+/// - Pure Consumer Control (`0x000C`) media/volume keys with no >=8B vendor output/feature pipe.
+///
+/// Note: Many TTGK / WalkPlay / Moondrop / KT02H20 USB DACs (including EPZ TP35 Pro, Tanchjim
+/// SPACE PRO, etc.) expose a SINGLE HID collection on `usage_page = 0x000C` that carries their
+/// 64-byte bidirectional vendor reports (`Report ID 0x4B`) alongside inline media buttons. Those
+/// collections have `output_report_len >= 8` (64 bytes) and must NOT be rejected.
+pub fn is_standard_input_hid(hid: &HidDeviceInfo) -> bool {
+    match hid.usage_page {
+        0x0001 => true,
+        0x000C => hid.output_report_len < 8 && hid.feature_report_len < 8,
+        _ => false,
+    }
+}
+
+impl DriverRegistry {
+    pub fn new() -> Self {
+        // Order matters when multiple brands share a USB VID:
+        // - Moondrop precedes WalkPlay (shares VID 0x3302/0x0762/0x2FC6, matched by exact product name)
+        // - Topping precedes Fosi (shares VID 0x152A, matched by PID 0x8750 / model name; both exclude JDS 0x88FA)
+        // - FiiO excludes WalkPlay-SchemeNo10 PID 0x0104
+        // - iBasso non-PEQ (Family B/C, reportId=0) precedes WalkPlay; iBasso Family A (0x0661:0881..0884, 0x4B) runs in WalkPlay IBASSO_SCHEME
+        // - Non-HID transports (MIDI, USB Serial, Bluetooth SPP) are gated by `d.transport() == hid.transport`
+        Self {
+            drivers: vec![
+                // USB HID drivers
+                Arc::new(fiio::FiioDriver::new()),
+                Arc::new(moondrop::MoondropDriver::new()),
+                Arc::new(ktmicro::KtMicroDriver::new()),
+                Arc::new(topping::ToppingDriver::new()),
+                Arc::new(fosi::FosiDriver::new()),
+                Arc::new(shanling::ShanlingDriver::new()),
+                Arc::new(shanling::ShanlingLegacy41Driver::new()),
+                Arc::new(shanling::ShanlingBGenDriver::new()),
+                Arc::new(ibasso::IbassoDriver::new()),
+                Arc::new(airoha::AirohaHidDriver::new()),
+                Arc::new(hiby::HibyDriver::new()),
+                Arc::new(qudelix::QudelixDriver::new()),
+                Arc::new(minidsp::MiniDspDriver::new()),
+                Arc::new(walkplay::WalkPlayDriver::new()),
+                // USB-MIDI driver
+                Arc::new(rme::RmeDriver::new()),
+                // USB Serial drivers
+                Arc::new(usb_serial::JdsLabsElementDriver::new()),
+                Arc::new(usb_serial::FiioSerialDriver::new()),
+                // Classic Bluetooth SPP drivers
+                Arc::new(spp_peq::NothingHeadphoneDriver::new()),
+                Arc::new(spp_peq::TanchjimRitaDriver::new()),
+                Arc::new(spp_peq::TanchjimMinoDriver::new()),
+                Arc::new(spp_peq::TanchjimEchoDriver::new()),
+                Arc::new(spp_peq::MoondropEdgeDriver::new()),
+                Arc::new(spp_peq::EarFunTuneProDriver::new()),
+                Arc::new(spp_peq::EdifierSppDriver::new()),
+                Arc::new(spp_peq::FiioSppDriver::new()),
+                Arc::new(shanling_gaia::ShanlingGaiaDriver::new()),
+                // Bluetooth Low Energy (BLE GATT) drivers
+                Arc::new(ble_peq::QudelixBleDriver::new()),
+                Arc::new(ble_peq::FiioBleDriver::new()),
+                Arc::new(ble_peq::AirohaBleDriver::new()),
+                Arc::new(ble_peq::WalkPlayBleDriver::new()),
+                // Passive libusb0 filter drivers (EP0 Vendor Control Transfer — zero bundled .sys)
+                Arc::new(tanchjim_luna::TanchjimLunaDriver::new()),
+                Arc::new(shanling_agen::ShanlingAGenDriver::new()),
+            ],
+            device_locks: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn match_device(
+        &self,
+        hid: &HidDeviceInfo,
+    ) -> Option<(Arc<dyn DacDriver>, DriverCapabilities)> {
+        if hid.transport == TransportKind::Hid && is_standard_input_hid(hid) {
+            return None;
+        }
+        for d in &self.drivers {
+            if d.transport() != hid.transport {
+                continue;
+            }
+            if let Some(caps) = d.probe(hid) {
+                return Some((Arc::clone(d), caps));
+            }
+        }
+        None
+    }
+
+    pub fn by_id(&self, id: &str) -> Option<Arc<dyn DacDriver>> {
+        self.drivers.iter().find(|d| d.id() == id).cloned()
+    }
+
+    /// Per-device serial lock so HID commands for one USB dongle never interleave.
+    pub fn device_lock(&self, hid_path: &str) -> Arc<Mutex<()>> {
+        let mut map = lock_unpoison(&self.device_locks);
+        let key = hid_path.to_ascii_lowercase();
+        if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+            return existing;
+        }
+        map.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(Mutex::new(()));
+        map.insert(key, Arc::downgrade(&lock));
+        lock
+    }
+}
+
+/// Shared RBJ Audio EQ Cookbook biquad calculator returning normalized `[b0/a0, b1/a0, b2/a0, -a1/a0, -a2/a0]`.
+/// Degenerate, NaN/Inf, or >= Nyquist inputs always return unity passthrough `[1, 0, 0, 0, 0]` (never silence).
+pub fn compute_rbj_biquad_f64(
+    freq: f64,
+    gain_db: f64,
+    q: f64,
+    ftype: FilterType,
+    sample_rate: f64,
+) -> [f64; 5] {
+    if !(freq.is_finite()
+        && gain_db.is_finite()
+        && q.is_finite()
+        && sample_rate.is_finite()
+        && freq > 0.0
+        && sample_rate > 0.0
+        && freq < sample_rate * 0.499
+        && q > 0.0)
+    {
+        return [1.0, 0.0, 0.0, 0.0, 0.0];
+    }
+
+    let a_lin = 10.0_f64.powf(gain_db / 40.0);
+    let w0 = (freq * TAU) / sample_rate;
+    let sin_w0 = w0.sin();
+    let cos_w0 = w0.cos();
+    let alpha = sin_w0 / (2.0 * q);
+
+    let (b0, b1, b2, a0, a1, a2) = match ftype {
+        FilterType::LSQ => {
+            let inner = ((a_lin + 1.0 / a_lin) * (1.0 / q - 1.0) + 2.0).max(0.0);
+            let shelf_alpha = (sin_w0 / 2.0) * inner.sqrt();
+            let two_sqrt_a_alpha = 2.0 * a_lin.sqrt() * shelf_alpha;
+            (
+                a_lin * ((a_lin + 1.0) - (a_lin - 1.0) * cos_w0 + two_sqrt_a_alpha),
+                2.0 * a_lin * ((a_lin - 1.0) - (a_lin + 1.0) * cos_w0),
+                a_lin * ((a_lin + 1.0) - (a_lin - 1.0) * cos_w0 - two_sqrt_a_alpha),
+                (a_lin + 1.0) + (a_lin - 1.0) * cos_w0 + two_sqrt_a_alpha,
+                -2.0 * ((a_lin - 1.0) + (a_lin + 1.0) * cos_w0),
+                (a_lin + 1.0) + (a_lin - 1.0) * cos_w0 - two_sqrt_a_alpha,
+            )
+        }
+        FilterType::HSQ => {
+            let inner = ((a_lin + 1.0 / a_lin) * (1.0 / q - 1.0) + 2.0).max(0.0);
+            let shelf_alpha = (sin_w0 / 2.0) * inner.sqrt();
+            let two_sqrt_a_alpha = 2.0 * a_lin.sqrt() * shelf_alpha;
+            (
+                a_lin * ((a_lin + 1.0) + (a_lin - 1.0) * cos_w0 + two_sqrt_a_alpha),
+                -2.0 * a_lin * ((a_lin - 1.0) + (a_lin + 1.0) * cos_w0),
+                a_lin * ((a_lin + 1.0) + (a_lin - 1.0) * cos_w0 - two_sqrt_a_alpha),
+                (a_lin + 1.0) - (a_lin - 1.0) * cos_w0 + two_sqrt_a_alpha,
+                2.0 * ((a_lin - 1.0) - (a_lin + 1.0) * cos_w0),
+                (a_lin + 1.0) - (a_lin - 1.0) * cos_w0 - two_sqrt_a_alpha,
+            )
+        }
+        FilterType::LP => {
+            let k = 1.0 - cos_w0;
+            (k / 2.0, k, k / 2.0, 1.0 + alpha, -2.0 * cos_w0, 1.0 - alpha)
+        }
+        FilterType::HP => {
+            let k = 1.0 + cos_w0;
+            (
+                k / 2.0,
+                -k,
+                k / 2.0,
+                1.0 + alpha,
+                -2.0 * cos_w0,
+                1.0 - alpha,
+            )
+        }
+        FilterType::PK => (
+            1.0 + alpha * a_lin,
+            -2.0 * cos_w0,
+            1.0 - alpha * a_lin,
+            1.0 + alpha / a_lin,
+            -2.0 * cos_w0,
+            1.0 - alpha / a_lin,
+        ),
+    };
+
+    if !a0.is_finite() || a0.abs() < 1e-18 {
+        return [1.0, 0.0, 0.0, 0.0, 0.0];
+    }
+    [b0 / a0, b1 / a0, b2 / a0, -(a1 / a0), -(a2 / a0)]
+}
+
+/// Shared RBJ Audio EQ Cookbook biquad calculator quantized into 2.30 signed fixed-point `[b0, b1, b2, -a1, -a2]`.
+/// Used by WalkPlay (96 kHz), Moondrop (96 kHz), and Conexant FreeDSP (44.1/48/96/192 kHz).
+pub fn compute_biquad_q30(
+    freq: f64,
+    gain_db: f64,
+    q: f64,
+    ftype: FilterType,
+    sample_rate: f64,
+) -> [i32; 5] {
+    const SCALE: f64 = 1_073_741_824.0; // 2^30
+    let c = compute_rbj_biquad_f64(freq, gain_db, q, ftype, sample_rate);
+    let q30 =
+        |v: f64| -> i32 { (v * SCALE).round().clamp(i32::MIN as f64, i32::MAX as f64) as i32 };
+    [q30(c[0]), q30(c[1]), q30(c[2]), q30(c[3]), q30(c[4])]
+}
+
+pub fn encode_biquad_q30_le(coeffs: [i32; 5]) -> [u8; 20] {
+    let mut out = [0u8; 20];
+    for (idx, v) in coeffs.iter().enumerate() {
+        out[idx * 4..idx * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+/// Shared RBJ gain-Q compensation (`Q_realised = Q_requested / A`) used by FiiO QX13/KA17 and Fosi DS3.
+pub fn compensate_q_rbj_write(
+    q: f32,
+    gain_db: f32,
+    ftype: FilterType,
+    min_q: f32,
+    max_q: f32,
+) -> f32 {
+    if ftype != FilterType::PK || gain_db.abs() < 1e-4 {
+        return q.clamp(min_q, max_q);
+    }
+    let a = 10.0_f32.powf(gain_db.abs() / 40.0);
+    (q * a).clamp(min_q, max_q)
+}
+
+pub fn decompensate_q_rbj_read(q: f32, gain_db: f32, ftype: FilterType) -> f32 {
+    if ftype != FilterType::PK || gain_db.abs() < 1e-4 {
+        return q;
+    }
+    let a = 10.0_f32.powf(gain_db.abs() / 40.0);
+    ((q / a) * 100.0).round() / 100.0
+}
+
+pub fn compensate_shelf_q_write(q: f32, gain_db: f32, min_q: f32, max_q: f32) -> f32 {
+    if !q.is_finite() || q <= 0.0 {
+        return min_q;
+    }
+    if !gain_db.is_finite() || gain_db.abs() < 1e-4 {
+        return q.clamp(min_q, max_q);
+    }
+    let a = 10.0_f32.powf(gain_db.abs() / 40.0);
+    let radicand = (a + 1.0 / a) * (1.0 / q - 1.0) + 2.0;
+    // As requested shelf slope q exceeds the realizable asymptote S_max, radicand -> 0+ and
+    // Q_sent = 1 / sqrt(radicand) -> +inf, so saturate continuously to max_q (never min_q).
+    if !radicand.is_finite() || radicand <= 0.0 {
+        return max_q;
+    }
+    (1.0 / radicand.sqrt()).clamp(min_q, max_q)
+}
+
+pub fn decompensate_shelf_q_read(q_stored: f32, gain_db: f32) -> f32 {
+    if !q_stored.is_finite() || q_stored <= 0.0 || !gain_db.is_finite() || gain_db.abs() < 1e-4 {
+        return q_stored;
+    }
+    let a = 10.0_f32.powf(gain_db.abs() / 40.0);
+    let denom = 1.0 + (1.0 / (q_stored * q_stored) - 2.0) / (a + 1.0 / a);
+    if !denom.is_finite() || denom <= 0.0 {
+        return q_stored;
+    }
+    1.0 / denom
+}
+
+fn shelf_dir(gain_db: f32, ftype: FilterType) -> Option<f64> {
+    if !gain_db.is_finite() {
+        return None;
+    }
+    let a = 10.0_f64.powf(f64::from(gain_db.abs()) / 40.0);
+    let m = a.sqrt();
+    match ftype {
+        FilterType::LSQ => Some(m),
+        FilterType::HSQ => Some(1.0 / m),
+        _ => None,
+    }
+}
+
+pub fn compensate_shelf_freq_write(freq: f32, gain_db: f32, ftype: FilterType, fs: f32) -> f32 {
+    if !freq.is_finite() || freq <= 0.0 || !fs.is_finite() || fs <= 0.0 {
+        return freq;
+    }
+    let Some(dir) = shelf_dir(gain_db, ftype) else {
+        return freq;
+    };
+    let f = f64::from(freq);
+    let rate = f64::from(fs);
+    let stored = if f >= rate / 2.0 {
+        f / dir
+    } else {
+        let warped = (std::f64::consts::PI * f / rate).tan();
+        (rate / std::f64::consts::PI) * (warped / dir).atan()
+    };
+    stored.clamp(20.0, 20000.0) as f32
+}
+
+pub fn decompensate_shelf_freq_read(freq: f32, gain_db: f32, ftype: FilterType, fs: f32) -> f32 {
+    if !freq.is_finite() || freq <= 0.0 || !fs.is_finite() || fs <= 0.0 {
+        return freq;
+    }
+    let Some(dir) = shelf_dir(gain_db, ftype) else {
+        return freq;
+    };
+    let f = f64::from(freq);
+    let rate = f64::from(fs);
+    let realised = if f >= rate / 2.0 {
+        f * dir
+    } else {
+        let warped = (std::f64::consts::PI * f / rate).tan();
+        (rate / std::f64::consts::PI) * (warped * dir).atan()
+    };
+    realised as f32
+}
+
+#[cfg(windows)]
+pub fn enumerate_hid_devices() -> Vec<HidDeviceInfo> {
+    win_hid::enumerate_filtered(None)
+}
+
+#[cfg(not(windows))]
+pub fn enumerate_hid_devices() -> Vec<HidDeviceInfo> {
+    Vec::new()
+}
+
+pub fn enumerate_hid_devices_filtered(
+    allowed_containers: Option<&std::collections::HashSet<String>>,
+) -> Vec<HidDeviceInfo> {
+    #[cfg(windows)]
+    {
+        win_hid::enumerate_filtered(allowed_containers)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = allowed_containers;
+        Vec::new()
+    }
+}
+
+/// Enumerate all hardware control interfaces across USB HID, USB-MIDI, USB Serial,
+/// Bluetooth SPP, Bluetooth LE GATT, and passive libusb0.
+pub fn enumerate_all_control_devices() -> Vec<HidDeviceInfo> {
+    enumerate_all_control_devices_for_containers(None)
+}
+
+/// Parallel control-device enumeration; when `allowed_containers` is provided from
+/// active Windows audio endpoints, unrelated USB HID peripherals (mice, keyboards, RGB)
+/// are skipped before calling `CreateFileW` or USB string descriptor IOCTLs.
+pub fn enumerate_all_control_devices_for_containers(
+    allowed_containers: Option<&std::collections::HashSet<String>>,
+) -> Vec<HidDeviceInfo> {
+    std::thread::scope(|scope| {
+        let h_hid = scope.spawn(move || enumerate_hid_devices_filtered(allowed_containers));
+        let h_ble = scope.spawn(ble_io::enumerate_ble_devices);
+        let h_other = scope.spawn(|| {
+            let mut v = rme::enumerate_midi_devices();
+            v.extend(serial_io::enumerate_serial_and_spp_devices());
+            v.extend(tanchjim_luna::enumerate_libusb0_devices());
+            v
+        });
+        let mut all = h_hid.join().unwrap_or_default();
+        all.extend(h_other.join().unwrap_or_default());
+        all.extend(h_ble.join().unwrap_or_default());
+        all
+    })
+}
+
+#[cfg(windows)]
+pub mod win_hid {
+    use super::{HidDeviceInfo, TransportKind};
+    use std::ffi::{c_void, OsStr};
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::{GUID, PCWSTR};
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW,
+        SetupDiGetDeviceInterfaceDetailW, SetupDiGetDevicePropertyW, DIGCF_DEVICEINTERFACE,
+        DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA, SP_DEVICE_INTERFACE_DETAIL_DATA_W,
+        SP_DEVINFO_DATA,
+    };
+    use windows::Win32::Devices::HumanInterfaceDevice::{
+        HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetFeature, HidD_GetHidGuid,
+        HidD_GetManufacturerString, HidD_GetPreparsedData, HidD_GetProductString,
+        HidD_GetSerialNumberString, HidD_SetFeature, HidP_GetCaps, HidP_GetValueCaps, HidP_Input,
+        HidP_Output, HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS, HIDP_VALUE_CAPS,
+        PHIDP_PREPARSED_DATA,
+    };
+    use windows::Win32::Devices::Properties::{DEVPKEY_Device_ContainerId, DEVPROPTYPE};
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_IO_PENDING, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED,
+        FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
+    use windows::Win32::System::IO::{CancelIo, GetOverlappedResult, OVERLAPPED};
+
+    pub(crate) fn format_guid(g: &GUID) -> String {
+        format!(
+            "{{{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}}}",
+            g.data1,
+            g.data2,
+            g.data3,
+            g.data4[0],
+            g.data4[1],
+            g.data4[2],
+            g.data4[3],
+            g.data4[4],
+            g.data4[5],
+            g.data4[6],
+            g.data4[7],
+        )
+    }
+
+    pub(crate) fn utf16_z(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(Some(0)).collect()
+    }
+
+    fn read_wide_z(buf: &[u16]) -> Option<String> {
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        if len == 0 {
+            return None;
+        }
+        let s = String::from_utf16_lossy(&buf[..len]).trim().to_string();
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
+    }
+
+    unsafe fn collect_report_ids(
+        report_type: windows::Win32::Devices::HumanInterfaceDevice::HIDP_REPORT_TYPE,
+        count: u16,
+        ppd: PHIDP_PREPARSED_DATA,
+    ) -> Vec<u8> {
+        let mut ids = Vec::new();
+        if count == 0 {
+            return ids;
+        }
+        let mut vcaps = vec![HIDP_VALUE_CAPS::default(); count as usize];
+        let mut len = count;
+        if HidP_GetValueCaps(report_type, vcaps.as_mut_ptr(), &mut len, ppd) == HIDP_STATUS_SUCCESS
+        {
+            for c in &vcaps[..len as usize] {
+                if !ids.contains(&c.ReportID) {
+                    ids.push(c.ReportID);
+                }
+            }
+        }
+        ids
+    }
+
+    pub fn enumerate_filtered(
+        allowed_containers: Option<&std::collections::HashSet<String>>,
+    ) -> Vec<HidDeviceInfo> {
+        let mut results = Vec::new();
+        unsafe {
+            let hid_guid = HidD_GetHidGuid();
+            let dev_info = match SetupDiGetClassDevsW(
+                Some(&hid_guid),
+                PCWSTR::null(),
+                None,
+                DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
+            ) {
+                Ok(h) => h,
+                Err(_) => return results,
+            };
+
+            let detail_min = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>();
+            let path_offset = std::mem::offset_of!(SP_DEVICE_INTERFACE_DETAIL_DATA_W, DevicePath);
+
+            let mut idx = 0u32;
+            loop {
+                let mut if_data = SP_DEVICE_INTERFACE_DATA {
+                    cbSize: std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
+                    ..Default::default()
+                };
+                if SetupDiEnumDeviceInterfaces(dev_info, None, &hid_guid, idx, &mut if_data)
+                    .is_err()
+                {
+                    break;
+                }
+                idx += 1;
+
+                let mut req_size = 0u32;
+                let _ = SetupDiGetDeviceInterfaceDetailW(
+                    dev_info,
+                    &if_data,
+                    None,
+                    0,
+                    Some(&mut req_size),
+                    None,
+                );
+                if (req_size as usize) < detail_min {
+                    continue;
+                }
+
+                let mut detail_buf = vec![0u32; (req_size as usize).div_ceil(4)];
+                let detail_ptr = detail_buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
+                (*detail_ptr).cbSize = detail_min as u32;
+
+                let mut dev_node = SP_DEVINFO_DATA {
+                    cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+                    ..Default::default()
+                };
+
+                if SetupDiGetDeviceInterfaceDetailW(
+                    dev_info,
+                    &if_data,
+                    Some(detail_ptr),
+                    req_size,
+                    None,
+                    Some(&mut dev_node),
+                )
+                .is_err()
+                {
+                    continue;
+                }
+
+                let path_ptr = std::ptr::addr_of!((*detail_ptr).DevicePath) as *const u16;
+                let max_u16s = (req_size as usize - path_offset) / 2;
+                let path_slice = std::slice::from_raw_parts(path_ptr, max_u16s);
+                let Some(path) = read_wide_z(path_slice) else {
+                    continue;
+                };
+
+                let mut prop_type = DEVPROPTYPE::default();
+                let mut guid_buf = [0u8; 16];
+                let mut prop_req = 0u32;
+                let container_id = if SetupDiGetDevicePropertyW(
+                    dev_info,
+                    &dev_node,
+                    &DEVPKEY_Device_ContainerId,
+                    &mut prop_type,
+                    Some(&mut guid_buf),
+                    Some(&mut prop_req),
+                    0,
+                )
+                .is_ok()
+                    && prop_req == 16
+                {
+                    let g = std::ptr::read_unaligned(guid_buf.as_ptr() as *const GUID);
+                    Some(format_guid(&g))
+                } else {
+                    None
+                };
+
+                if let (Some(allowed), Some(cid)) = (allowed_containers, container_id.as_deref()) {
+                    if !allowed.contains(cid) {
+                        continue;
+                    }
+                }
+
+                let wide_path = utf16_z(&path);
+                let handle = match CreateFileW(
+                    PCWSTR(wide_path.as_ptr()),
+                    0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    None,
+                    OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL,
+                    None,
+                ) {
+                    Ok(h) if h != INVALID_HANDLE_VALUE => h,
+                    _ => continue,
+                };
+
+                let mut attrs = HIDD_ATTRIBUTES {
+                    Size: std::mem::size_of::<HIDD_ATTRIBUTES>() as u32,
+                    ..Default::default()
+                };
+                if !HidD_GetAttributes(handle, &mut attrs).as_bool() {
+                    let _ = CloseHandle(handle);
+                    continue;
+                }
+
+                let mut str_buf = [0u16; 128];
+                let str_bytes = (str_buf.len() * 2) as u32;
+                let manufacturer = if HidD_GetManufacturerString(
+                    handle,
+                    str_buf.as_mut_ptr() as *mut _,
+                    str_bytes,
+                )
+                .as_bool()
+                {
+                    read_wide_z(&str_buf)
+                } else {
+                    None
+                };
+
+                str_buf.fill(0);
+                let product =
+                    if HidD_GetProductString(handle, str_buf.as_mut_ptr() as *mut _, str_bytes)
+                        .as_bool()
+                    {
+                        read_wide_z(&str_buf)
+                    } else {
+                        None
+                    };
+
+                str_buf.fill(0);
+                let serial = if HidD_GetSerialNumberString(
+                    handle,
+                    str_buf.as_mut_ptr() as *mut _,
+                    str_bytes,
+                )
+                .as_bool()
+                {
+                    read_wide_z(&str_buf)
+                } else {
+                    None
+                };
+
+                let mut ppd = PHIDP_PREPARSED_DATA::default();
+                let mut usage_page = 0u16;
+                let mut usage = 0u16;
+                let mut input_len = 0u16;
+                let mut output_len = 0u16;
+                let mut feature_len = 0u16;
+                let mut in_ids = Vec::new();
+                let mut out_ids = Vec::new();
+
+                if HidD_GetPreparsedData(handle, &mut ppd).as_bool() {
+                    let mut caps = HIDP_CAPS::default();
+                    if HidP_GetCaps(ppd, &mut caps) == HIDP_STATUS_SUCCESS {
+                        usage_page = caps.UsagePage;
+                        usage = caps.Usage;
+                        input_len = caps.InputReportByteLength;
+                        output_len = caps.OutputReportByteLength;
+                        feature_len = caps.FeatureReportByteLength;
+                        in_ids = collect_report_ids(HidP_Input, caps.NumberInputValueCaps, ppd);
+                        out_ids = collect_report_ids(HidP_Output, caps.NumberOutputValueCaps, ppd);
+                    }
+                    let _ = HidD_FreePreparsedData(ppd);
+                }
+
+                let _ = CloseHandle(handle);
+
+                results.push(HidDeviceInfo {
+                    path,
+                    transport: TransportKind::Hid,
+                    vid: attrs.VendorID,
+                    pid: attrs.ProductID,
+                    version: attrs.VersionNumber,
+                    manufacturer,
+                    product,
+                    serial,
+                    container_id,
+                    bt_service_uuid: None,
+                    usage_page,
+                    usage,
+                    input_report_len: input_len,
+                    output_report_len: output_len,
+                    feature_report_len: feature_len,
+                    input_report_ids: in_ids,
+                    output_report_ids: out_ids,
+                });
+            }
+
+            let _ = SetupDiDestroyDeviceInfoList(dev_info);
+        }
+        results
+    }
+
+    pub struct HidChannel {
+        handle: HANDLE,
+        io_event: HANDLE,
+        pub input_len: usize,
+        pub output_len: usize,
+        pub feature_len: usize,
+    }
+
+    impl HidChannel {
+        pub fn open(path: &str) -> Result<Self, String> {
+            let wide = utf16_z(path);
+            let handle = unsafe {
+                CreateFileW(
+                    PCWSTR(wide.as_ptr()),
+                    (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    None,
+                    OPEN_EXISTING,
+                    FILE_FLAG_OVERLAPPED,
+                    None,
+                )
+            }
+            .map_err(|e| format!("Failed to open HID device: {e}"))?;
+
+            if handle == INVALID_HANDLE_VALUE {
+                return Err("Invalid HID handle".to_string());
+            }
+
+            let io_event = match unsafe { CreateEventW(None, true, false, PCWSTR::null()) } {
+                Ok(e) => e,
+                Err(e) => {
+                    unsafe {
+                        let _ = CloseHandle(handle);
+                    }
+                    return Err(format!("CreateEventW failed: {e}"));
+                }
+            };
+
+            let (mut input_len, mut output_len, mut feature_len) = (64usize, 64usize, 64usize);
+            unsafe {
+                let mut ppd = PHIDP_PREPARSED_DATA::default();
+                if HidD_GetPreparsedData(handle, &mut ppd).as_bool() {
+                    let mut caps = HIDP_CAPS::default();
+                    if HidP_GetCaps(ppd, &mut caps) == HIDP_STATUS_SUCCESS {
+                        if caps.InputReportByteLength > 0 {
+                            input_len = caps.InputReportByteLength as usize;
+                        }
+                        if caps.OutputReportByteLength > 0 {
+                            output_len = caps.OutputReportByteLength as usize;
+                        }
+                        if caps.FeatureReportByteLength > 0 {
+                            feature_len = caps.FeatureReportByteLength as usize;
+                        }
+                    }
+                    let _ = HidD_FreePreparsedData(ppd);
+                }
+            }
+
+            Ok(Self {
+                handle,
+                io_event,
+                input_len,
+                output_len,
+                feature_len,
+            })
+        }
+
+        /// Awaits a pending overlapped I/O request, safely draining kernel cancellation on timeout
+        /// before the caller's stack `OVERLAPPED` and data buffer go out of scope.
+        unsafe fn finish_overlapped(
+            &self,
+            io_res: windows::core::Result<()>,
+            ov: &mut OVERLAPPED,
+            transferred: &mut u32,
+            timeout_ms: u32,
+            op: &str,
+        ) -> Result<usize, String> {
+            if io_res.is_ok() {
+                Ok(*transferred as usize)
+            } else {
+                let err = GetLastError();
+                if err != ERROR_IO_PENDING {
+                    Err(format!("HID {op} error: {err:?}"))
+                } else if WaitForSingleObject(self.io_event, timeout_ms) != WAIT_OBJECT_0 {
+                    let _ = CancelIo(self.handle);
+                    // Wait until the kernel finishes cancelling so `ov` and buffer are no longer referenced
+                    let _ = GetOverlappedResult(self.handle, ov, transferred, true);
+                    Err(format!("HID {op} timed out"))
+                } else {
+                    GetOverlappedResult(self.handle, ov, transferred, false)
+                        .map(|()| *transferred as usize)
+                        .map_err(|e| format!("HID {op} overlapped error: {e}"))
+                }
+            }
+        }
+
+        pub fn write_report(&self, report: &[u8], timeout_ms: u32) -> Result<(), String> {
+            unsafe {
+                let _ = ResetEvent(self.io_event);
+                let mut ov = OVERLAPPED {
+                    hEvent: self.io_event,
+                    ..Default::default()
+                };
+                let mut written = 0u32;
+                let res = WriteFile(self.handle, Some(report), Some(&mut written), Some(&mut ov));
+                self.finish_overlapped(res, &mut ov, &mut written, timeout_ms, "write")
+                    .map(|_| ())
+            }
+        }
+
+        /// Formats `[report_id, payload...]` padded to the HID descriptor's `output_len` and sends it.
+        pub fn send_output_payload(
+            &self,
+            report_id: u8,
+            payload: &[u8],
+            timeout_ms: u32,
+        ) -> Result<(), String> {
+            let len = self.output_len.max(payload.len() + 1);
+            let mut tx = vec![0u8; len];
+            tx[0] = report_id;
+            let n = payload.len().min(len - 1);
+            tx[1..1 + n].copy_from_slice(&payload[..n]);
+            self.write_report(&tx, timeout_ms)
+        }
+
+        pub fn read_report(&self, buf: &mut [u8], timeout_ms: u32) -> Result<usize, String> {
+            unsafe {
+                let _ = ResetEvent(self.io_event);
+                let mut ov = OVERLAPPED {
+                    hEvent: self.io_event,
+                    ..Default::default()
+                };
+                let mut read_len = 0u32;
+                let res = ReadFile(self.handle, Some(buf), Some(&mut read_len), Some(&mut ov));
+                self.finish_overlapped(res, &mut ov, &mut read_len, timeout_ms, "read")
+            }
+        }
+
+        /// Reads one input report sized to the HID descriptor's `input_len`.
+        pub fn read_input_vec(&self, timeout_ms: u32) -> Result<Vec<u8>, String> {
+            let mut rx = vec![0u8; self.input_len.max(64)];
+            let got = self.read_report(&mut rx, timeout_ms)?;
+            rx.truncate(got);
+            Ok(rx)
+        }
+
+        pub fn set_feature_payload(&self, report_id: u8, payload: &[u8]) -> Result<(), String> {
+            let len = self.feature_len.max(payload.len() + 1);
+            let mut buf = vec![0u8; len];
+            buf[0] = report_id;
+            let n = payload.len().min(len - 1);
+            buf[1..1 + n].copy_from_slice(&payload[..n]);
+            let ok =
+                unsafe { HidD_SetFeature(self.handle, buf.as_ptr() as *const c_void, len as u32) };
+            if ok.as_bool() {
+                Ok(())
+            } else {
+                Err(format!("HidD_SetFeature failed: {:?}", unsafe {
+                    GetLastError()
+                }))
+            }
+        }
+
+        pub fn get_feature_report(&self, report_id: u8) -> Result<Vec<u8>, String> {
+            let len = self.feature_len.max(64);
+            let mut buf = vec![0u8; len];
+            buf[0] = report_id;
+            let ok = unsafe {
+                HidD_GetFeature(self.handle, buf.as_mut_ptr() as *mut c_void, len as u32)
+            };
+            if ok.as_bool() {
+                Ok(buf)
+            } else {
+                Err(format!("HidD_GetFeature failed: {:?}", unsafe {
+                    GetLastError()
+                }))
+            }
+        }
+    }
+
+    impl Drop for HidChannel {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.io_event);
+                let _ = CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod registry_tests {
+    use super::*;
+
+    #[test]
+    fn released_device_locks_are_not_retained_after_hotplug() {
+        let registry = DriverRegistry::new();
+        let first = registry.device_lock(r"\?\hid#test&instance");
+        let same = registry.device_lock(r"\?\HID#TEST&INSTANCE");
+        assert!(Arc::ptr_eq(&first, &same));
+        drop(first);
+        drop(same);
+
+        let replacement = registry.device_lock(r"\?\hid#test&instance");
+        assert_eq!(Arc::strong_count(&replacement), 1);
+        assert_eq!(registry.device_locks.lock().unwrap().len(), 1);
+    }
+
+    fn mock_hid(
+        vid: u16,
+        pid: u16,
+        product: &str,
+        in_ids: &[u8],
+        out_ids: &[u8],
+        report_len: u16,
+    ) -> HidDeviceInfo {
+        HidDeviceInfo {
+            path: format!(r"\\?\hid#vid_{vid:04x}&pid_{pid:04x}#{product}"),
+            transport: TransportKind::Hid,
+            vid,
+            pid,
+            version: 0x0100,
+            manufacturer: None,
+            product: Some(product.to_string()),
+            serial: None,
+            container_id: None,
+            bt_service_uuid: None,
+            usage_page: 0xFF00,
+            usage: 0x01,
+            input_report_len: report_len,
+            output_report_len: report_len,
+            feature_report_len: report_len,
+            input_report_ids: in_ids.to_vec(),
+            output_report_ids: out_ids.to_vec(),
+        }
+    }
+
+    #[test]
+    fn degenerate_biquad_inputs_fall_back_to_unity_not_silence() {
+        // All-zero coefficients mean b0 == 0, which would mute the DAC. Must stay unity.
+        let unity = [1_073_741_824, 0, 0, 0, 0];
+        assert_eq!(
+            compute_biquad_q30(0.0, 3.0, 1.0, FilterType::PK, 96_000.0),
+            unity
+        );
+        assert_eq!(
+            compute_biquad_q30(1000.0, 3.0, 0.0, FilterType::PK, 96_000.0),
+            unity
+        );
+        assert_eq!(
+            compute_biquad_q30(1000.0, 3.0, 1.0, FilterType::PK, 0.0),
+            unity
+        );
+        assert_eq!(
+            compute_biquad_q30(-50.0, 3.0, 1.0, FilterType::PK, 96_000.0),
+            unity
+        );
+        // NaN must not slip through the guard and produce garbage coefficients
+        assert_eq!(
+            compute_biquad_q30(f64::NAN, 3.0, 1.0, FilterType::PK, 96_000.0),
+            unity
+        );
+        assert_eq!(
+            compute_biquad_q30(1000.0, 3.0, f64::NAN, FilterType::PK, 96_000.0),
+            unity
+        );
+    }
+
+    #[test]
+    fn shelf_compensation_roundtrips_q_and_prewarped_frequency() {
+        let q_sent = compensate_shelf_q_write(1.0, 6.0, 0.1, 10.0);
+        assert!((q_sent - 0.70710677).abs() < 0.001);
+        assert!((decompensate_shelf_q_read(q_sent, 6.0) - 1.0).abs() < 0.001);
+
+        let stored_low = compensate_shelf_freq_write(10_000.0, 12.0, FilterType::LSQ, 48_000.0);
+        assert!(stored_low < 10_000.0);
+        assert!(
+            (decompensate_shelf_freq_read(stored_low, 12.0, FilterType::LSQ, 48_000.0) - 10_000.0)
+                .abs()
+                < 0.5
+        );
+
+        let stored_high = compensate_shelf_freq_write(10_000.0, 12.0, FilterType::HSQ, 48_000.0);
+        assert!(stored_high > 10_000.0);
+        assert!(
+            (decompensate_shelf_freq_read(stored_high, 12.0, FilterType::HSQ, 48_000.0) - 10_000.0)
+                .abs()
+                < 0.5
+        );
+
+        assert_eq!(
+            compensate_shelf_freq_write(1000.0, 9.0, FilterType::PK, 48_000.0),
+            1000.0
+        );
+
+        // Steep shelf beyond the realizable asymptote must saturate to max_q (never collapse to min_q)
+        assert_eq!(compensate_shelf_q_write(6.0, 12.0, 0.1, 10.0), 10.0);
+        assert_eq!(compensate_shelf_q_write(2.5, -24.0, 0.1, 10.0), 10.0);
+        assert_eq!(compensate_shelf_q_write(f32::NAN, 12.0, 0.1, 10.0), 0.1);
+        assert_eq!(
+            compensate_shelf_freq_write(1000.0, f32::NAN, FilterType::LSQ, 48_000.0),
+            1000.0
+        );
+    }
+
+    #[test]
+    fn multi_brand_registry_routes_without_vid_collision() {
+        let reg = DriverRegistry::new();
+
+        // EPZ TP35 Pro -> WalkPlay Scheme 16 (10 bands, gain mode)
+        let (d, c) = reg
+            .match_device(&mock_hid(0x3302, 0x43E6, "TP35 Pro", &[0x4B], &[0x4B], 64))
+            .unwrap();
+        assert_eq!(d.id(), "walkplay");
+        assert_eq!(c.peq_bands, 10);
+        assert!(c.has_gain_mode);
+
+        // FiiO KA17 & JA11 & BTR17 -> FiiO
+        let (d, c) = reg
+            .match_device(&mock_hid(0x2972, 0x0081, "FIIO KA17", &[1], &[1], 64))
+            .unwrap();
+        assert_eq!(d.id(), "fiio");
+        assert_eq!(c.peq_bands, 10);
+        let (d, c) = reg
+            .match_device(&mock_hid(0x2972, 0x0082, "JadeAudio JA11", &[2], &[2], 64))
+            .unwrap();
+        assert_eq!(d.id(), "fiio");
+        assert_eq!(c.peq_bands, 5);
+        // WalkPlay-SchemeNo10 under FiiO VID 0x2972 / PID 0x0104 -> WalkPlay
+        let (d, _) = reg
+            .match_device(&mock_hid(
+                0x2972,
+                0x0104,
+                "HiFi Audio",
+                &[0x4B],
+                &[0x4B],
+                64,
+            ))
+            .unwrap();
+        assert_eq!(d.id(), "walkplay");
+
+        // Moondrop FreeDSP Pro (shares VID 0x3302) -> Moondrop HID, NOT WalkPlay
+        let (d, c) = reg
+            .match_device(&mock_hid(
+                0x3302,
+                0x1234,
+                "FreeDSP Pro",
+                &[0x4B],
+                &[0x4B],
+                64,
+            ))
+            .unwrap();
+        assert_eq!(d.id(), "moondrop");
+        assert_eq!(c.peq_bands, 8);
+        assert!(!c.has_global_gain); // device handles pregain
+
+        // Moondrop FreeDSP Conexant -> Moondrop Conexant DSP (9 bands)
+        let (d, c) = reg
+            .match_device(&mock_hid(0x3302, 0x1235, "FreeDSP", &[1], &[1], 64))
+            .unwrap();
+        assert_eq!(d.id(), "moondrop");
+        assert_eq!(c.peq_bands, 9);
+        assert!(!c.supports_ram_preview);
+
+        // Moondrop VID 0x35D8 new WebHID models: Old Fashioned -> ktmicro (-12..+3 dB),
+        // Echo-BP -> moondrop Plain4b (32B), ddHiFi BLUE ROSE -> moondrop Hid4b (-15..+12 dB)
+        let (d, c) = reg
+            .match_device(&mock_hid(
+                0x35D8,
+                0x0122,
+                "Old Fashioned",
+                &[0x4B],
+                &[0x4B],
+                64,
+            ))
+            .unwrap();
+        assert_eq!(d.id(), "ktmicro");
+        assert_eq!(c.peq_bands, 5);
+        assert_eq!(c.peq_gain_max, 3.0);
+        let (d, c) = reg
+            .match_device(&mock_hid(0x35D8, 0x0F05, "Echo-BP", &[0x4B], &[0x4B], 64))
+            .unwrap();
+        assert_eq!(d.id(), "moondrop");
+        assert_eq!(c.peq_bands, 32);
+        let (d, c) = reg
+            .match_device(&mock_hid(
+                0x35D8,
+                0x0131,
+                "ddHiFi BLUE ROSE",
+                &[0x4B],
+                &[0x4B],
+                64,
+            ))
+            .unwrap();
+        assert_eq!(d.id(), "moondrop");
+        assert_eq!(c.peq_gain_min, -15.0);
+
+        // KT Micro (Chu2 DSP, Tanchjim ONE DSP, Kiwi Ears Chorus) -> KT Micro (5 bands)
+        let (d, c) = reg
+            .match_device(&mock_hid(0x31B2, 0x0011, "Chu2 DSP", &[0x4B], &[0x4B], 64))
+            .unwrap();
+        assert_eq!(d.id(), "ktmicro");
+        assert_eq!(c.peq_bands, 5);
+        assert!(!c.supports_ram_preview);
+        let (d, _) = reg
+            .match_device(&mock_hid(0x31B2, 0x1132, "Kiwi Ears", &[0x4B], &[0x4B], 64))
+            .unwrap();
+        assert_eq!(d.id(), "ktmicro");
+
+        // Shared VID 0x152A: Topping DX1 II -> Topping, Fosi Audio DS3 -> Fosi
+        let (d, c) = reg
+            .match_device(&mock_hid(0x152A, 0x8750, "DX1 II", &[0], &[0], 64))
+            .unwrap();
+        assert_eq!(d.id(), "topping");
+        assert_eq!(c.peq_bands, 11);
+        assert!(c.has_gain_mode);
+        let (d, c) = reg
+            .match_device(&mock_hid(0x152A, 0x8751, "Fosi Audio DS3", &[1], &[1], 64))
+            .unwrap();
+        assert_eq!(d.id(), "fosi");
+        assert_eq!(c.peq_bands, 8);
+
+        // Shanling C-Gen (EH50 / YBA P1 / dedicated P1) -> Shanling (31 bands, Q max 10)
+        let (d, c) = reg
+            .match_device(&mock_hid(0x20B1, 0x301F, "Shanling EH50", &[1], &[1], 64))
+            .unwrap();
+        assert_eq!(d.id(), "shanling");
+        assert_eq!(c.peq_bands, 31);
+        assert_eq!(c.peq_q_max, Some(10.0));
+        let (d, _) = reg
+            .match_device(&mock_hid(0x20B1, 0x301F, "YBA P1", &[1], &[1], 64))
+            .unwrap();
+        assert_eq!(d.id(), "shanling");
+        let (d, _) = reg
+            .match_device(&mock_hid(0x2E3C, 0x5745, "Shanling P1", &[1], &[1], 64))
+            .unwrap();
+        assert_eq!(d.id(), "shanling");
+
+        // Shared 20B1:301F collision safety: B-Gen routes to shanling_bgen, OTA-only EH2 & A-Gen UA1s do NOT match HID
+        let (d, c) = reg
+            .match_device(&mock_hid(0x20B1, 0x301F, "Shanling EH3", &[0], &[0], 8))
+            .unwrap();
+        assert_eq!(d.id(), "shanling_bgen");
+        assert_eq!(c.peq_bands, 0);
+        assert!(c.has_medium_gain);
+        let (d, c) = reg
+            .match_device(&mock_hid(0x20B1, 0x301F, "Shanling H2", &[0], &[0], 8))
+            .unwrap();
+        assert_eq!(d.id(), "shanling_bgen");
+        assert!(!c.has_medium_gain);
+        assert!(reg
+            .match_device(&mock_hid(0x20B1, 0x301F, "Shanling EH2", &[1], &[1], 64))
+            .is_none());
+        assert!(reg
+            .match_device(&mock_hid(0x20B1, 0x301F, "Shanling UA1s", &[1], &[1], 64))
+            .is_none());
+
+        // Shanling Legacy41 HID (UA6 / UA6 II / UA7 / ONIX Beta XI2 / UA1 II)
+        let (d, c) = reg
+            .match_device(&mock_hid(0x20B1, 0x303A, "Shanling UA6", &[1], &[1], 41))
+            .unwrap();
+        assert_eq!(d.id(), "shanling_legacy41");
+        assert_eq!(c.peq_bands, 0);
+        assert!(c.has_dac_work_mode && !c.has_dre_switch);
+        let (d, c) = reg
+            .match_device(&mock_hid(0x26B6, 0x60C1, "ONIX XI2", &[1], &[1], 41))
+            .unwrap();
+        assert_eq!(d.id(), "shanling_legacy41");
+        assert!(c.has_dac_work_mode && c.has_dre_switch);
+
+        // Shanling Bluetooth Classic GAIA (UP4 5B, UP6 10B)
+        let mut up6 = mock_hid(0, 0, "Shanling UP6", &[], &[], 0);
+        up6.transport = TransportKind::BluetoothSpp;
+        up6.bt_service_uuid = Some(serial_io::GAIA_SPP_UUID.to_string());
+        let (d, c) = reg.match_device(&up6).unwrap();
+        assert_eq!(d.id(), "shanling_gaia");
+        assert_eq!(c.peq_bands, 10);
+        assert!(c.has_dac_work_mode && c.has_dac_balance);
+        assert_eq!(c.balance_max, Some(6));
+
+        // Shanling A-Gen passive libusb0 (UA4, UA1s, EarFun UA100) without colliding with Tanchjim LUNA
+        let mut ua4 = mock_hid(0x20B1, 0x3026, "Shanling UA4", &[], &[], 0);
+        ua4.transport = TransportKind::LibUsb0;
+        let (d, c) = reg.match_device(&ua4).unwrap();
+        assert_eq!(d.id(), "shanling_agen");
+        assert_eq!(c.peq_bands, 0);
+        assert!(!c.write_only);
+        let mut ua100 = mock_hid(0x2FC6, 0xF0C0, "EarFun UA100", &[], &[], 0);
+        ua100.transport = TransportKind::LibUsb0;
+        let (d, _) = reg.match_device(&ua100).unwrap();
+        assert_eq!(d.id(), "shanling_agen");
+
+        // iBasso Family A (DC04 Ultra 0x0661:0x0883) -> WalkPlay IBASSO_SCHEME (10 bands, global gain)
+        let (d, c) = reg
+            .match_device(&mock_hid(
+                0x0661,
+                0x0883,
+                "DC04 Ultra",
+                &[0x4B],
+                &[0x4B],
+                64,
+            ))
+            .unwrap();
+        assert_eq!(d.id(), "walkplay");
+        assert_eq!(c.peq_bands, 10);
+        assert!(c.has_global_gain);
+
+        // iBasso Family B/C (DC07 Pro / Macaron) -> iBasso non-PEQ (strictly 0 PEQ bands!)
+        let (d, c) = reg
+            .match_device(&mock_hid(0x2FC6, 0xF0B7, "DC07PRO", &[0], &[0], 8))
+            .unwrap();
+        assert_eq!(d.id(), "ibasso");
+        assert_eq!(c.peq_bands, 0);
+        assert!(c.has_dac_filter && c.has_gain_mode);
+        let (d, c) = reg
+            .match_device(&mock_hid(0x262A, 0x1A0B, "Macaron", &[0], &[0], 16))
+            .unwrap();
+        assert_eq!(d.id(), "ibasso");
+        assert_eq!(c.peq_bands, 0);
+
+        // Audeze Maxwell (USB HID Airoha RACE, OUT=6 / IN=7, 62B) -> airoha_hid
+        let (d, c) = reg
+            .match_device(&mock_hid(0x3329, 0x4B18, "Audeze Maxwell", &[7], &[6], 62))
+            .unwrap();
+        assert_eq!(d.id(), "airoha_hid");
+        assert_eq!(c.peq_bands, 10);
+
+        // HiBy FC4 (VID 0x32BB PID 5, usagePage 0xFF32, usage 3, reportId 5, 61B) -> hiby
+        let mut hiby_dev = mock_hid(0x32BB, 0x0005, "HiBy FC4", &[5], &[5], 61);
+        hiby_dev.usage_page = 0xFF32;
+        hiby_dev.usage = 3;
+        let (d, c) = reg.match_device(&hiby_dev).unwrap();
+        assert_eq!(d.id(), "hiby");
+        assert_eq!(c.peq_bands, 10);
+
+        // Qudelix 5K (VID 0x0A12 PID 0x4005, usagePage 0xFF00, TX 8 / RX 9) -> qudelix
+        let mut q5k = mock_hid(0x0A12, 0x4005, "Qudelix-5K USB DAC", &[9], &[8], 64);
+        q5k.usage_page = 0xFF00;
+        let (d, c) = reg.match_device(&q5k).unwrap();
+        assert_eq!(d.id(), "qudelix");
+        assert_eq!(c.peq_bands, 10);
+
+        // JDS Labs Element IV (0x152A:0x88FA) must NOT be claimed by Topping/Fosi on HID,
+        // and MUST match jds_labs on Serial!
+        assert!(reg
+            .match_device(&mock_hid(
+                0x152A,
+                0x88FA,
+                "JDS Labs Element IV",
+                &[0],
+                &[0],
+                64
+            ))
+            .is_none());
+        let mut jds_serial = mock_hid(0x152A, 0x88FA, "JDS Labs Element IV", &[], &[], 0);
+        jds_serial.transport = TransportKind::Serial;
+        let (d, c) = reg.match_device(&jds_serial).unwrap();
+        assert_eq!(d.id(), "jds_labs");
+        assert_eq!(c.peq_bands, 12);
+        assert!(c.instant_commit);
+
+        // Generic WCH 0x1A86:0x55D3 must NOT match; FiiO Audio DSP serial MUST match
+        let mut generic_wch = mock_hid(0x1A86, 0x55D3, "USB-ENHANCED-SERIAL CH343", &[], &[], 0);
+        generic_wch.transport = TransportKind::Serial;
+        assert!(reg.match_device(&generic_wch).is_none());
+        let mut fiio_ser = mock_hid(0x1A86, 0x55D3, "FiiO Audio DSP", &[], &[], 0);
+        fiio_ser.transport = TransportKind::Serial;
+        let (d, c) = reg.match_device(&fiio_ser).unwrap();
+        assert_eq!(d.id(), "fiio_serial");
+        assert_eq!(c.peq_bands, 10);
+
+        // RME ADI-2 DAC (USB-MIDI) -> rme (instant_commit, 7 bands)
+        let mut rme_midi = mock_hid(0x2A39, 0x0071, "ADI-2 DAC (52401234)", &[], &[], 0);
+        rme_midi.transport = TransportKind::Midi;
+        let (d, c) = reg.match_device(&rme_midi).unwrap();
+        assert_eq!(d.id(), "rme");
+        assert_eq!(c.peq_bands, 7);
+        assert!(c.instant_commit);
+
+        // Bluetooth SPP devices (Rita, Moondrop Edge, EarFun write-only, Edifier write-only, FiiO EH11, Nothing private UUID)
+        let make_spp = |name: &str, uuid: &str| {
+            let mut h = mock_hid(0, 0, name, &[], &[], 0);
+            h.transport = TransportKind::BluetoothSpp;
+            h.bt_service_uuid = Some(uuid.to_string());
+            h
+        };
+        let (d, c) = reg
+            .match_device(&make_spp("Tanchjim Rita", serial_io::STANDARD_SPP_UUID))
+            .unwrap();
+        assert_eq!(d.id(), "tanchjim_rita");
+        assert_eq!(c.peq_bands, 12);
+        let (d, c) = reg
+            .match_device(&make_spp("TANCHJIM-ECHO", serial_io::STANDARD_SPP_UUID))
+            .unwrap();
+        assert_eq!(d.id(), "tanchjim_echo");
+        assert_eq!(c.peq_bands, 5);
+        assert!(c.has_peq_toggle);
+        let (d, c) = reg
+            .match_device(&make_spp("MOONDROP EDGE", serial_io::STANDARD_SPP_UUID))
+            .unwrap();
+        assert_eq!(d.id(), "moondrop_edge");
+        assert_eq!(c.peq_bands, 5);
+        let (d, c) = reg
+            .match_device(&make_spp("EarFun Tune Pro", serial_io::STANDARD_SPP_UUID))
+            .unwrap();
+        assert_eq!(d.id(), "earfun_spp");
+        assert_eq!(c.peq_bands, 10);
+        assert!(c.write_only);
+        let (d, c) = reg
+            .match_device(&make_spp("EDIFIER W830NB", serial_io::STANDARD_SPP_UUID))
+            .unwrap();
+        assert_eq!(d.id(), "edifier_spp");
+        assert_eq!(c.peq_bands, 4);
+        assert!(c.write_only);
+        let (d, c) = reg
+            .match_device(&make_spp("FiiO EH13", serial_io::STANDARD_SPP_UUID))
+            .unwrap();
+        assert_eq!(d.id(), "fiio_spp");
+        assert_eq!(c.peq_bands, 10);
+        let (d, c) = reg
+            .match_device(&make_spp(
+                "Nothing Headphone (1)",
+                serial_io::NOTHING_SPP_UUID,
+            ))
+            .unwrap();
+        assert_eq!(d.id(), "nothing_spp");
+        assert_eq!(c.peq_bands, 8);
+
+        // Topping Tune desktop models (D50 III / D90 III Discrete / Centaurus) match;
+        // non-PEQ Topping DACs (E70 VELVET / E70 / D90SE) must be rejected even on PID 0x8750.
+        for name in ["D50 III", "D90 III Discrete", "Centaurus", "DX9 Discrete"] {
+            let (d, c) = reg
+                .match_device(&mock_hid(0x152A, 0x8750, name, &[0], &[0], 64))
+                .unwrap();
+            assert_eq!(d.id(), "topping");
+            assert_eq!(c.peq_bands, 10);
+        }
+        assert!(reg
+            .match_device(&mock_hid(0x152A, 0x8750, "E70 VELVET", &[0], &[0], 64))
+            .is_none());
+
+        // miniDSP 2x4 HD & Flex (VID 0x2752, Report ID 0, 64B) -> minidsp
+        let (d, c) = reg
+            .match_device(&mock_hid(0x2752, 0x0011, "miniDSP 2x4HD", &[0], &[0], 64))
+            .unwrap();
+        assert_eq!(d.id(), "minidsp");
+        assert_eq!(c.peq_bands, 10);
+        let (d, c) = reg
+            .match_device(&mock_hid(0x2752, 0x0044, "miniDSP Flex", &[0], &[0], 64))
+            .unwrap();
+        assert_eq!(d.id(), "minidsp");
+        assert_eq!(c.peq_bands, 10);
+
+        // Bluetooth LE GATT devices (Qudelix 5K, FiiO EH13, Audeze Maxwell, WalkPlay BLE)
+        let make_ble = |name: &str| {
+            let mut h = mock_hid(0, 0, name, &[], &[], 0);
+            h.path = format!("ble://BluetoothLE#{name}");
+            h.transport = TransportKind::BluetoothBle;
+            h
+        };
+        let (d, c) = reg.match_device(&make_ble("Qudelix-5K")).unwrap();
+        assert_eq!(d.id(), "qudelix_ble");
+        assert_eq!(c.peq_bands, 10);
+        let (d, c) = reg.match_device(&make_ble("FIIO EH13")).unwrap();
+        assert_eq!(d.id(), "fiio_ble");
+        assert_eq!(c.peq_bands, 10);
+        let (d, c) = reg.match_device(&make_ble("Audeze Maxwell")).unwrap();
+        assert_eq!(d.id(), "airoha_ble");
+        assert_eq!(c.peq_bands, 10);
+        let (d, c) = reg.match_device(&make_ble("Audio_BLE")).unwrap();
+        assert_eq!(d.id(), "walkplay_ble");
+        assert_eq!(c.peq_bands, 8);
+        assert!(c.write_only);
+    }
+
+    #[test]
+    fn all_hid_drivers_reject_keyboard_and_consumer_media_keys() {
+        let reg = DriverRegistry::new();
+        let samples = [
+            mock_hid(0x3302, 0x43E6, "TP35 Pro", &[0x4B], &[0x4B], 64),
+            mock_hid(0x2972, 0x0081, "FIIO KA17", &[1], &[1], 64),
+            mock_hid(0x3302, 0x1234, "FreeDSP Pro", &[0x4B], &[0x4B], 64),
+            mock_hid(0x31B2, 0x0011, "Chu2 DSP", &[0x4B], &[0x4B], 64),
+            mock_hid(0x152A, 0x8750, "DX1 II", &[0], &[0], 64),
+            mock_hid(0x152A, 0x8751, "Fosi Audio DS3", &[1], &[1], 64),
+            mock_hid(0x20B1, 0x301F, "Shanling EH50", &[1], &[1], 64),
+            mock_hid(0x20B1, 0x303A, "Shanling UA6", &[1], &[1], 41),
+            mock_hid(0x20B1, 0x301F, "Shanling EH3", &[0], &[0], 8),
+            mock_hid(0x2FC6, 0xF0B7, "DC07PRO", &[0], &[0], 8),
+            mock_hid(0x3329, 0x4B18, "Audeze Maxwell", &[7], &[6], 62),
+            mock_hid(0x32BB, 0x0005, "HiBy FC4", &[5], &[5], 61),
+            mock_hid(0x0A12, 0x4005, "Qudelix-5K USB DAC", &[9], &[8], 64),
+            mock_hid(0x2752, 0x0011, "miniDSP 2x4HD", &[0], &[0], 64),
+        ];
+
+        for base in samples {
+            // 1. Generic Desktop (0x0001: keyboard/mouse) is unconditionally rejected
+            let mut kbd = base.clone();
+            kbd.usage_page = 0x0001;
+            assert!(
+                reg.match_device(&kbd).is_none(),
+                "registry must reject {:?} on usage_page 0x0001",
+                kbd.product
+            );
+            for drv in &reg.drivers {
+                if drv.transport() == TransportKind::Hid {
+                    assert!(
+                        drv.probe(&kbd).is_none(),
+                        "driver {} must reject {:?} on usage_page 0x0001",
+                        drv.id(),
+                        kbd.product
+                    );
+                }
+            }
+
+            // 2. Pure Consumer Control (0x000C input-only media/volume keys: no >=8B output/feature)
+            let mut media = base.clone();
+            media.usage_page = 0x000C;
+            media.input_report_len = 2;
+            media.output_report_len = 0;
+            media.feature_report_len = 0;
+            media.input_report_ids = vec![1];
+            media.output_report_ids = Vec::new();
+            assert!(
+                reg.match_device(&media).is_none(),
+                "registry must reject {:?} pure consumer media-key collection",
+                media.product
+            );
+            for drv in &reg.drivers {
+                if drv.transport() == TransportKind::Hid {
+                    assert!(
+                        drv.probe(&media).is_none(),
+                        "driver {} must reject {:?} pure consumer media-key collection",
+                        drv.id(),
+                        media.product
+                    );
+                }
+            }
+        }
+
+        // 3. Real EPZ TP35 Pro / TTGK composite HID collection: UsagePage 0x000C WITH 64-byte
+        //    bidirectional vendor report 0x4B/0x54 MUST match WalkPlay Scheme 16!
+        let mut tp35_real = mock_hid(0x3302, 0x43E6, "TP35 Pro", &[0x4B, 0x54], &[0x4B, 0x54], 64);
+        tp35_real.usage_page = 0x000C;
+        tp35_real.usage = 0x0001;
+        let (drv, caps) = reg
+            .match_device(&tp35_real)
+            .expect("TP35 Pro composite 0x000C+0x4B HID must match WalkPlay");
+        assert_eq!(drv.id(), "walkplay");
+        assert_eq!(caps.peq_bands, 10);
+        assert_eq!(caps.scheme_label.as_deref(), Some("WalkPlay Scheme 16"));
+    }
+}

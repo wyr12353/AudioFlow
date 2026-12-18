@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to build and release (e.g. v0.5.0)"
+        description: "Tag to build and release (e.g. v0.6.0)"
         required: true
         type: string
 
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build-and-release:
-    name: Build NSIS Installer & Publish Release
+    name: Build GPUI NSIS Installer & Publish Release
     runs-on: windows-latest
     steps:
       - name: Resolve release tag
@@ -24,25 +24,23 @@ jobs:
         shell: pwsh
         run: |
           $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $ver = $tag.TrimStart("v")
           $isPre = $tag.Contains("-")
+          $manifest = Get-Content Cargo.toml -Raw -Encoding UTF8
+          if ($manifest -notmatch '(?m)^version = "([^"]+)"') {
+            throw "Workspace version is missing from Cargo.toml"
+          }
+          if ($Matches[1] -ne $ver) {
+            throw "Tag version v$ver does not match Cargo.toml version $($Matches[1])"
+          }
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "prerelease=$isPre" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Checkout tag
         uses: actions/checkout@v4
         with:
           ref: ${{ steps.meta.outputs.tag }}
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 12
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: pnpm
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -51,26 +49,27 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
-
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
 
       - name: Verify Clippy & Tests
         shell: pwsh
         run: |
-          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-          cargo test --manifest-path src-tauri/Cargo.toml
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
 
-      - name: Build Tauri NSIS installer
-        run: pnpm tauri build
+      - name: Build Release Binary (GPUI)
+        run: cargo build --release -p audioflow-gpui
+
+      - name: Build NSIS Installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "installer\out" | Out-Null
+          makensis /DAPP_VERSION="${{ steps.meta.outputs.version }}" installer\audioflow.nsi
 
       - name: Generate SHA256SUMS.txt
         id: bundle
         shell: pwsh
         run: |
-          $exe = Get-ChildItem -Path "src-tauri\target\release\bundle\nsis\*-setup.exe" | Select-Object -First 1
+          $exe = Get-ChildItem -Path "installer\out\*-setup.exe" | Select-Object -First 1
           if (-not $exe) { throw "NSIS installer not found" }
           $hash = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           $sumsPath = Join-Path $exe.DirectoryName "SHA256SUMS.txt"
@@ -78,6 +77,25 @@ jobs:
           "exe=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "sums=$sumsPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           Write-Host "Prepared $($exe.Name) ($hash)"
+
+      - name: Extract Release Notes
+        id: notes
+        shell: pwsh
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          $content = Get-Content CHANGELOG.md -Raw -Encoding UTF8
+          $pattern = '(?ms)^## \[' + [regex]::Escape($version) + '\].*?(?=^## \[|\z)'
+          $match = [regex]::Match($content, $pattern)
+          if (-not $match.Success) {
+            throw "CHANGELOG.md does not contain a section for $version"
+          }
+          $notes = Join-Path $env:RUNNER_TEMP "audioflow-release-$version.md"
+          [System.IO.File]::WriteAllText(
+            $notes,
+            $match.Value.Trim() + "`n",
+            (New-Object System.Text.UTF8Encoding($false))
+          )
+          "file=$notes" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Publish GitHub Release
         env:
@@ -87,6 +105,7 @@ jobs:
           $tag = "${{ steps.meta.outputs.tag }}"
           $exe = "${{ steps.bundle.outputs.exe }}"
           $sums = "${{ steps.bundle.outputs.sums }}"
+          $notes = "${{ steps.notes.outputs.file }}"
           $exists = $true
           try {
             gh release view $tag *> $null
@@ -97,8 +116,9 @@ jobs:
 
           if ($exists) {
             gh release upload $tag $exe $sums --clobber
+            gh release edit $tag --title "AudioFlow $tag" --notes-file $notes
           } else {
-            $args = @("release", "create", $tag, $exe, $sums, "--title", "AudioFlow $tag", "--generate-notes")
+            $args = @("release", "create", $tag, $exe, $sums, "--title", "AudioFlow $tag", "--notes-file", $notes)
             if ("${{ steps.meta.outputs.prerelease }}" -eq "True") {
               $args += "--prerelease"
             } else {

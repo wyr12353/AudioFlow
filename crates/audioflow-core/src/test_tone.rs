@@ -1,0 +1,383 @@
+use std::f64::consts::TAU;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{SampleFormat, Stream, StreamConfig};
+
+const MIN_LEVEL_DB: f32 = -48.0;
+const MAX_LEVEL_DB: f32 = -6.0;
+const RAMP_SEC: f32 = 0.045;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum TestToneMode {
+    Sine = 0,
+    Pink = 1,
+    Left = 2,
+    Right = 3,
+    Phase = 4,
+}
+
+impl TestToneMode {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Pink,
+            2 => Self::Left,
+            3 => Self::Right,
+            4 => Self::Phase,
+            _ => Self::Sine,
+        }
+    }
+}
+
+struct SharedParams {
+    playing: AtomicBool,
+    playback_epoch: AtomicU64,
+    mode: AtomicU8,
+    freq_hz_bits: AtomicU32,
+    level_linear_bits: AtomicU32,
+}
+
+fn db_to_linear(db: f32) -> f32 {
+    let clamped = db.clamp(MIN_LEVEL_DB, MAX_LEVEL_DB);
+    10.0_f32.powf(clamped / 20.0)
+}
+
+fn generate_pink_buffer(sample_rate: u32, seconds: usize) -> Vec<f32> {
+    let len = (sample_rate as usize * seconds).max(1);
+    let mut data = vec![0.0_f32; len];
+
+    // Deterministic xorshift64 PRNG so pink noise has zero external crate deps
+    let mut rng: u64 = 0x5EED_CAFE_1234_5678;
+    let mut next_white = || -> f64 {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        ((rng >> 11) as f64 / ((1u64 << 53) as f64)) * 2.0 - 1.0
+    };
+
+    // Paul Kellet's refined 7-stage pink noise filter
+    let (mut b0, mut b1, mut b2, mut b3, mut b4, mut b5, mut b6) =
+        (0.0_f64, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    let mut peak = 1e-6_f64;
+
+    for sample in &mut data {
+        let white = next_white();
+        b0 = 0.99886 * b0 + white * 0.0555179;
+        b1 = 0.99332 * b1 + white * 0.0750759;
+        b2 = 0.96900 * b2 + white * 0.1538520;
+        b3 = 0.86650 * b3 + white * 0.3104856;
+        b4 = 0.55000 * b4 + white * 0.5329522;
+        b5 = -0.7616 * b5 - white * 0.0168980;
+        let pink = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362;
+        b6 = white * 0.115926;
+        *sample = pink as f32;
+        peak = peak.max(pink.abs());
+    }
+
+    let norm = (0.89 / peak) as f32;
+    for s in &mut data {
+        *s *= norm;
+    }
+
+    let fade = (len / 16).min(512);
+    for i in 0..fade {
+        let t = i as f32 / fade as f32;
+        let end_idx = len - fade + i;
+        data[end_idx] = data[end_idx] * (1.0 - t) + data[i] * t;
+    }
+
+    data
+}
+
+struct SynthState {
+    sample_rate: f64,
+    phase: f64,
+    current_freq: f64,
+    current_gain: f32,
+    pink_buf: Vec<f32>,
+    pink_idx: usize,
+}
+
+impl SynthState {
+    fn new(sample_rate: u32) -> Self {
+        Self {
+            sample_rate: sample_rate.max(8000) as f64,
+            phase: 0.0,
+            current_freq: 1000.0,
+            current_gain: 0.0,
+            pink_buf: generate_pink_buffer(sample_rate.max(8000), 4),
+            pink_idx: 0,
+        }
+    }
+
+    fn next_stereo(&mut self, params: &SharedParams) -> (f32, f32) {
+        let playing = params.playing.load(Ordering::Relaxed);
+        let target_gain = if playing {
+            f32::from_bits(params.level_linear_bits.load(Ordering::Relaxed))
+        } else {
+            0.0
+        };
+        let target_freq = f32::from_bits(params.freq_hz_bits.load(Ordering::Relaxed))
+            .clamp(20.0, 20_000.0) as f64;
+        let mode = TestToneMode::from_u8(params.mode.load(Ordering::Relaxed));
+
+        // 45 ms linear ramp step to prevent clicks and ear-damaging bursts
+        let gain_step = 1.0 / (self.sample_rate as f32 * RAMP_SEC).max(1.0);
+        if (target_gain - self.current_gain).abs() <= gain_step {
+            self.current_gain = target_gain;
+        } else if target_gain > self.current_gain {
+            self.current_gain += gain_step;
+        } else {
+            self.current_gain -= gain_step;
+        }
+
+        if self.current_gain <= 1e-6 && !playing {
+            return (0.0, 0.0);
+        }
+
+        // Smooth frequency glide (~15ms time constant)
+        let freq_coeff = 1.0 - (-1.0 / (self.sample_rate * 0.015)).exp();
+        self.current_freq += (target_freq - self.current_freq) * freq_coeff;
+
+        let (l, r) = match mode {
+            TestToneMode::Sine => {
+                let s = (self.phase).sin() as f32;
+                self.phase = (self.phase + TAU * self.current_freq / self.sample_rate) % TAU;
+                (s, s)
+            }
+            TestToneMode::Pink | TestToneMode::Left | TestToneMode::Right | TestToneMode::Phase => {
+                let p = self.pink_buf[self.pink_idx];
+                self.pink_idx = (self.pink_idx + 1) % self.pink_buf.len();
+                match mode {
+                    TestToneMode::Pink => (p, p),
+                    TestToneMode::Left => (p, 0.0),
+                    TestToneMode::Right => (0.0, p),
+                    TestToneMode::Phase => (p, -p),
+                    TestToneMode::Sine => unreachable!(),
+                }
+            }
+        };
+
+        (l * self.current_gain, r * self.current_gain)
+    }
+}
+
+pub struct TestToneEngine {
+    params: Arc<SharedParams>,
+    stream: Arc<Mutex<Option<Stream>>>,
+    mode: TestToneMode,
+    freq_hz: f32,
+    level_db: f32,
+}
+
+impl Default for TestToneEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TestToneEngine {
+    pub fn new() -> Self {
+        Self {
+            params: Arc::new(SharedParams {
+                playing: AtomicBool::new(false),
+                playback_epoch: AtomicU64::new(0),
+                mode: AtomicU8::new(TestToneMode::Sine as u8),
+                freq_hz_bits: AtomicU32::new(1000.0_f32.to_bits()),
+                level_linear_bits: AtomicU32::new(db_to_linear(-24.0).to_bits()),
+            }),
+            stream: Arc::new(Mutex::new(None)),
+            mode: TestToneMode::Sine,
+            freq_hz: 1000.0,
+            level_db: -24.0,
+        }
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.params.playing.load(Ordering::Relaxed)
+    }
+
+    pub fn mode(&self) -> TestToneMode {
+        self.mode
+    }
+
+    pub fn freq_hz(&self) -> f32 {
+        self.freq_hz
+    }
+
+    pub fn level_db(&self) -> f32 {
+        self.level_db
+    }
+
+    fn ensure_stream(&mut self) -> Result<(), String> {
+        if self
+            .stream
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
+        {
+            return Ok(());
+        }
+        let host = cpal::default_host();
+        let device = host
+            .default_output_device()
+            .ok_or_else(|| "No default audio output device found".to_string())?;
+        let supported = device
+            .default_output_config()
+            .map_err(|e| format!("Failed to query output config: {e}"))?;
+        let sample_format = supported.sample_format();
+        let config: StreamConfig = supported.into();
+        let channels = config.channels.max(1) as usize;
+        let sample_rate = config.sample_rate;
+        let params = Arc::clone(&self.params);
+        let mut synth = SynthState::new(sample_rate);
+
+        let err_fn = |err| {
+            crate::logger::record("WARN", "test_tone", &format!("audio stream error: {err}"));
+        };
+
+        let stream = match sample_format {
+            SampleFormat::F32 => device
+                .build_output_stream(
+                    config,
+                    move |data: &mut [f32], _| {
+                        for frame in data.chunks_mut(channels) {
+                            let (l, r) = synth.next_stereo(&params);
+                            frame[0] = l;
+                            if channels > 1 {
+                                frame[1] = r;
+                            }
+                            for extra in frame.iter_mut().skip(2) {
+                                *extra = 0.0;
+                            }
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+                .map_err(|e| format!("Failed to open F32 audio stream: {e}"))?,
+            SampleFormat::I16 => device
+                .build_output_stream(
+                    config,
+                    move |data: &mut [i16], _| {
+                        for frame in data.chunks_mut(channels) {
+                            let (l, r) = synth.next_stereo(&params);
+                            frame[0] = (l.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                            if channels > 1 {
+                                frame[1] = (r.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                            }
+                            for extra in frame.iter_mut().skip(2) {
+                                *extra = 0;
+                            }
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+                .map_err(|e| format!("Failed to open I16 audio stream: {e}"))?,
+            SampleFormat::U16 => device
+                .build_output_stream(
+                    config,
+                    move |data: &mut [u16], _| {
+                        for frame in data.chunks_mut(channels) {
+                            let (l, r) = synth.next_stereo(&params);
+                            frame[0] = ((l.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32) as u16;
+                            if channels > 1 {
+                                frame[1] =
+                                    ((r.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32) as u16;
+                            }
+                            for extra in frame.iter_mut().skip(2) {
+                                *extra = u16::MAX / 2;
+                            }
+                        }
+                    },
+                    err_fn,
+                    None,
+                )
+                .map_err(|e| format!("Failed to open U16 audio stream: {e}"))?,
+            other => {
+                return Err(format!("Unsupported audio output sample format: {other:?}"));
+            }
+        };
+
+        stream
+            .play()
+            .map_err(|e| format!("Failed to start audio stream: {e}"))?;
+        *self
+            .stream
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(stream);
+        Ok(())
+    }
+
+    pub fn start(&mut self, mode: TestToneMode, freq_hz: f32, level_db: f32) -> Result<(), String> {
+        self.params.playback_epoch.fetch_add(1, Ordering::SeqCst);
+        self.mode = mode;
+        self.freq_hz = freq_hz.clamp(20.0, 20_000.0);
+        self.level_db = level_db.clamp(MIN_LEVEL_DB, MAX_LEVEL_DB);
+        self.params.mode.store(mode as u8, Ordering::Relaxed);
+        self.params
+            .freq_hz_bits
+            .store(self.freq_hz.to_bits(), Ordering::Relaxed);
+        self.params
+            .level_linear_bits
+            .store(db_to_linear(self.level_db).to_bits(), Ordering::Relaxed);
+        self.ensure_stream()?;
+        self.params.playing.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub fn set_frequency(&mut self, freq_hz: f32) {
+        self.freq_hz = freq_hz.clamp(20.0, 20_000.0);
+        self.params
+            .freq_hz_bits
+            .store(self.freq_hz.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn set_level_db(&mut self, level_db: f32) {
+        self.level_db = level_db.clamp(MIN_LEVEL_DB, MAX_LEVEL_DB);
+        self.params
+            .level_linear_bits
+            .store(db_to_linear(self.level_db).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn set_mode(&mut self, mode: TestToneMode) {
+        self.mode = mode;
+        self.params.mode.store(mode as u8, Ordering::Relaxed);
+    }
+
+    pub fn stop(&mut self) {
+        let epoch = self.params.playback_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        self.params.playing.store(false, Ordering::Relaxed);
+        let stream = Arc::clone(&self.stream);
+        let params = Arc::clone(&self.params);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            let mut stream = stream
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !params.playing.load(Ordering::Relaxed)
+                && params.playback_epoch.load(Ordering::SeqCst) == epoch
+            {
+                stream.take();
+            }
+        });
+    }
+
+    pub fn release_stream(&mut self) {
+        self.params.playing.store(false, Ordering::Relaxed);
+        self.stream
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+    }
+}
+
+impl Drop for TestToneEngine {
+    fn drop(&mut self) {
+        self.release_stream();
+    }
+}

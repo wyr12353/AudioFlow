@@ -10,8 +10,7 @@
     <img src="https://img.shields.io/github/actions/workflow/status/wyr12353/AudioFlow/ci.yml?logo=githubactions&logoColor=white&label=CI" alt="CI Status" />
   </a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078d4" alt="Platform" />
-  <img src="https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white" alt="Tauri v2" />
-  <img src="https://img.shields.io/badge/React-19-149eca?logo=react&logoColor=white" alt="React 19" />
+  <img src="https://img.shields.io/badge/UI-GPUI%20%2B%20gpui--kit-24C8DB" alt="GPUI" />
   <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=white" alt="Rust 2021" />
   <a href="./LICENSE">
     <img src="https://img.shields.io/badge/License-GPL--3.0-97ca00" alt="License" />
@@ -37,7 +36,7 @@
 
 # AudioFlow
 
-轻量级 **Windows 原生解码耳放 / 小尾巴 / 无线耳机控制中心**（基于 **Tauri v2 + Rust + React 19** 构建）。免装厂商臃肿客户端，一个约 **1.7 MB** 的原生桌面应用即可一站式管理 **20+ 品牌、300+ 型号** 的硬件参数均衡器（PEQ）、芯片专属功能开关、蓝牙无线调音、采样率 / 位深、场景预设与系统软 EQ，并原生支持 **8 种界面语言**。
+轻量级 **Windows 纯 Rust 原生 GPU 加速解码耳放 / 小尾巴 / 无线耳机控制中心**（基于 **GPUI + `gpui-kit` + Rust** 构建，零 WebView2 依赖）。从 **v0.6.0** 起，界面与桌面宿主已从 Tauri + React 完整迁移为原生 GPUI，不再包含 Node.js、pnpm 或 Web 前端构建链。免装厂商臃肿客户端，一个原生桌面应用即可一站式管理 **20+ 品牌、300+ 型号** 的硬件参数均衡器（PEQ）、芯片专属功能开关、蓝牙无线调音、采样率 / 位深、场景预设与系统软 EQ，并原生支持 **8 种界面语言**。
 
 ---
 
@@ -89,7 +88,7 @@
   - **解码耳放专属安全音量上限保护**：仅保护硬件解码耳放防炸耳，不影响音箱与显示器
   - **一键接入开源 Equalizer APO 软 EQ**：无硬件 EQ 的入门解码线、纯解码（如 E70 VELVET）、板载声卡与蓝牙耳机同样拥有同款 10 段参量均衡器
 - **轻量原生桌面体验 & 多语言支持**
-  - 仅约 **1.7 MB** 安装包、秒开窗口异步扫描、无边框自绘标题栏（支持置顶）、深浅主题自适应（零白屏闪烁）
+  - 原生 NSIS 安装包、异步设备扫描、无边框自绘标题栏（支持置顶）、深浅主题自适应（零白屏闪烁）
   - 内置 **8 种界面语言**（简体中文 / 繁體中文 / English / 日本語 / 한국어 / Deutsch / Français / Español）
   - 系统托盘快捷菜单、单实例保护、场景预设全量备份/恢复、内置安全校验自动更新（支持 `SHA256SUMS.txt` 核验）
 
@@ -117,7 +116,7 @@
 
 ## 📦 安装与快速上手
 
-1. 前往 [Releases](https://github.com/wyr12353/AudioFlow/releases/latest) 下载最新的 Windows 安装包（`AudioFlow_x.x.x_x64-setup.exe`，约 1.7 MB，支持自动更新与 SHA-256 完整性校验）。
+1. 前往 [Releases](https://github.com/wyr12353/AudioFlow/releases/latest) 下载最新的 Windows 安装包（`AudioFlow_x.x.x_x64-setup.exe`，支持自动更新与 SHA-256 完整性校验）。
 2. 插入你的 USB 解码耳放 / 小尾巴或连接蓝牙耳机，启动 AudioFlow 即可自动识别设备并读取当前硬件状态。
 3. 如设备无内置硬件 EQ（如纯解码、板载声卡或普通蓝牙耳机），可在设备卡片内一键接入 **Equalizer APO** 启用同等 10 段参量均衡器。
 
@@ -128,31 +127,37 @@
 ### 环境要求
 - Windows 10 / 11 (x64)
 - [Rust](https://www.rust-lang.org/) (stable MSVC toolchain)
-- [Node.js](https://nodejs.org/) 20+ & [pnpm](https://pnpm.io/)
+- 可选：[NSIS](https://nsis.sourceforge.io/)（`makensis`，用于构建 Windows 安装包）
 
 ```powershell
-# 安装前端依赖
-pnpm install
+# 静态检查与单元测试（audioflow-core + audioflow-gpui）
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 
-# 前端类型检查、单元测试与构建
-pnpm typecheck
-pnpm test
-pnpm build
+# 启动开发运行
+cargo run -p audioflow-gpui
 
-# Rust 静态检查与单元测试
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml
+# 构建 Release 原生可执行文件
+cargo build --release -p audioflow-gpui
 
-# 启动开发模式
-pnpm tauri dev
-
-# 构建 Release 与 NSIS 安装包
-pnpm tauri build
+# 可选：构建 NSIS 安装包
+New-Item -ItemType Directory -Force -Path installer\out
+makensis /DAPP_VERSION="0.6.0" installer\audioflow.nsi
 ```
+
+工作区由两个 crate 组成：
+
+- `audioflow-core`：设备协议与传输层、Windows 音频控制、PEQ DSP、场景配置、持久化、诊断和更新。
+- `audioflow-gpui`：GPUI 原生应用、界面、Windows 平台集成和后台任务调度器。
+
+构建和运行不再需要 Node.js、pnpm、Tauri CLI、React 工具链或 WebView2 运行时。用户配置仍保存在 `%APPDATA%\AudioFlow`，原生版会继续使用 v0.5.x 已有设置与场景配置。
+
+完整变更记录见 [CHANGELOG.md](./CHANGELOG.md)。
 
 ---
 
 ## 🤝 致谢与许可
 
 - 部分开源硬件协议参考了 [jeromeof/devicePEQ](https://github.com/jeromeof/devicePEQ)、[minidsp-rs](https://github.com/mrene/minidsp-rs) 及 [AutoEQ](https://github.com/jaakkopasanen/AutoEq) 社区资料。
+- 原生界面基于 [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) 与 `gpui-kit` 构建。
 - 本项目基于 [GPL-3.0](./LICENSE) 开源许可发布。

@@ -1,0 +1,611 @@
+use audioflow_core::model::WindowBounds;
+use audioflow_core::storage;
+use gpui_kit::{App, Styled, Window, WindowBackgroundAppearance};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+#[cfg(windows)]
+const SYSTEM_BACKDROP_BUILD: u32 = 22621;
+#[cfg(windows)]
+const LEGACY_ACRYLIC_BUILD: u32 = 17763;
+
+pub fn window_hwnd_raw(window: &Window) -> Option<isize> {
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+        _ => None,
+    }
+}
+
+/// Returns the initial GPUI `WindowBackgroundAppearance` for `WindowOptions`.
+///
+/// The actual OS backdrop (including `DWMSBT_TRANSIENTWINDOW` for Win11 Acrylic,
+/// dark-mode frame sync, and `gpui_base::Root` surface transparency) is finalized
+/// through the single unified [`apply_window_material`] entry point.
+pub fn initial_background_for_material(material: &str) -> WindowBackgroundAppearance {
+    if !is_material_supported(material) {
+        return WindowBackgroundAppearance::Opaque;
+    }
+    match material {
+        "mica" => WindowBackgroundAppearance::MicaBackdrop,
+        "tabbed" => WindowBackgroundAppearance::MicaAltBackdrop,
+        "acrylic" => WindowBackgroundAppearance::Blurred,
+        _ => WindowBackgroundAppearance::Opaque,
+    }
+}
+
+/// Checks whether the current Windows environment can actually composite the
+/// requested native backdrop material (Windows build, DWM composition enabled,
+/// non-RDP session, and Windows "Transparency effects" enabled).
+#[cfg(windows)]
+pub fn is_material_supported(material: &str) -> bool {
+    if material == "none" {
+        return false;
+    }
+    if !dwm_composition_enabled() || is_remote_session() || !transparency_effects_enabled() {
+        return false;
+    }
+    let build = windows_build_number();
+    match material {
+        "mica" | "tabbed" => build >= SYSTEM_BACKDROP_BUILD,
+        "acrylic" => build >= LEGACY_ACRYLIC_BUILD,
+        _ => false,
+    }
+}
+
+#[cfg(not(windows))]
+pub fn is_material_supported(_material: &str) -> bool {
+    false
+}
+
+/// Single unified entry point for applying the window's native backdrop material
+/// and synchronizing `gpui_base::Root`'s surface background.
+///
+/// Returns `true` if a native translucent backdrop is actually active on the
+/// window, or `false` when using solid `none` or when native backdrop is
+/// unavailable/failed (so the UI safely falls back to solid chrome instead of
+/// rendering black transparent holes).
+#[cfg(windows)]
+const APP_ICON_ICO: &[u8] = include_bytes!("../../../../assets/icons/icon.ico");
+
+/// Syncs Win32 native popup menus (including the system tray context menu) to
+/// Windows 11 Dark / Light mode using `uxtheme.dll` ordinals 135 (`SetPreferredAppMode`)
+/// and 136 (`FlushMenuThemes`).
+#[cfg(windows)]
+pub fn sync_native_menu_theme(theme: &str) {
+    use windows::core::PCSTR;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
+
+    // PreferredAppMode: 0 = Default, 1 = AllowDark (follow system), 2 = ForceDark, 3 = ForceLight
+    let mode: i32 = match theme {
+        "dark" => 2,
+        "light" => 3,
+        _ => 1,
+    };
+
+    unsafe {
+        let Ok(uxtheme) = LoadLibraryA(PCSTR::from_raw(c"uxtheme.dll".as_ptr().cast())) else {
+            return;
+        };
+        type SetPreferredAppModeFn = unsafe extern "system" fn(i32) -> i32;
+        type FlushMenuThemesFn = unsafe extern "system" fn();
+
+        if let Some(proc_135) = GetProcAddress(uxtheme, PCSTR::from_raw(135usize as *const u8)) {
+            let set_mode: SetPreferredAppModeFn = std::mem::transmute(proc_135);
+            let _ = set_mode(mode);
+        }
+        if let Some(proc_136) = GetProcAddress(uxtheme, PCSTR::from_raw(136usize as *const u8)) {
+            let flush: FlushMenuThemesFn = std::mem::transmute(proc_136);
+            flush();
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn sync_native_menu_theme(_theme: &str) {}
+
+/// Applies AudioFlow's embedded multi-resolution `.ico` directly to the main HWND
+/// via `WM_SETICON` (`ICON_BIG` + `ICON_SMALL`) so the Windows Taskbar and Alt+Tab
+/// switcher always show the AudioFlow icon instead of the default system icon.
+#[cfg(windows)]
+pub fn apply_window_icon(hwnd_raw: isize) {
+    use std::sync::OnceLock;
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateIconFromResourceEx, SendMessageW, ICON_BIG, ICON_SMALL, LR_DEFAULTCOLOR, WM_SETICON,
+    };
+
+    if hwnd_raw == 0 {
+        return;
+    }
+
+    static ICONS: OnceLock<(isize, isize)> = OnceLock::new();
+    let &(big_raw, small_raw) = ICONS.get_or_init(|| {
+        let make = |target: u32| -> isize {
+            let Some((slice, w, h)) = pick_ico_entry(APP_ICON_ICO, target) else {
+                return 0;
+            };
+            unsafe {
+                CreateIconFromResourceEx(
+                    slice,
+                    true,
+                    0x0003_0000,
+                    w as i32,
+                    h as i32,
+                    LR_DEFAULTCOLOR,
+                )
+                .map(|hicon| hicon.0 as isize)
+                .unwrap_or(0)
+            }
+        };
+        (make(48), make(16))
+    });
+
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    unsafe {
+        if big_raw != 0 {
+            let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(big_raw));
+        }
+        if small_raw != 0 {
+            let _ = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                WPARAM(ICON_SMALL as usize),
+                LPARAM(small_raw),
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+fn pick_ico_entry(ico: &[u8], target_px: u32) -> Option<(&[u8], u32, u32)> {
+    if ico.len() < 6 {
+        return None;
+    }
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    let mut best: Option<(u32, &[u8], u32, u32)> = None;
+    for i in 0..count {
+        let base = 6 + i * 16;
+        if base + 16 > ico.len() {
+            break;
+        }
+        let w = match ico[base] {
+            0 => 256u32,
+            v => v as u32,
+        };
+        let h = match ico[base + 1] {
+            0 => 256u32,
+            v => v as u32,
+        };
+        let size = u32::from_le_bytes([
+            ico[base + 8],
+            ico[base + 9],
+            ico[base + 10],
+            ico[base + 11],
+        ]) as usize;
+        let offset = u32::from_le_bytes([
+            ico[base + 12],
+            ico[base + 13],
+            ico[base + 14],
+            ico[base + 15],
+        ]) as usize;
+        if offset.checked_add(size).is_none_or(|end| end > ico.len()) {
+            continue;
+        }
+        // Prefer exact or slightly larger icon so Windows scales down cleanly
+        let score = if w >= target_px {
+            w - target_px
+        } else {
+            (target_px - w) + 1000
+        };
+        if best.is_none_or(|(b_score, _, _, _)| score < b_score) {
+            best = Some((score, &ico[offset..offset + size], w, h));
+        }
+    }
+    best.map(|(_, data, w, h)| (data, w, h))
+}
+
+#[cfg(not(windows))]
+pub fn apply_window_icon(_hwnd_raw: isize) {}
+
+pub fn apply_window_material(
+    window: &mut Window,
+    theme: &str,
+    material: &str,
+    cx: &mut App,
+) -> bool {
+    sync_native_menu_theme(theme);
+    let active = apply_window_material_platform(window, theme, material);
+    sync_root_surface_background(window, active, cx);
+    active
+}
+
+/// Overrides `gpui-component`'s `WindowStateHost::style` (which paints an opaque
+/// `cx.theme().tokens.background` `#09090b` quad onto `gpui_base::Root`) so that
+/// transparent TitleBar/Sidebar regions actually expose the native DWM backdrop
+/// behind the DirectComposition swap chain.
+pub fn sync_root_surface_background(window: &mut Window, backdrop_active: bool, cx: &mut App) {
+    let apply = move |window: &mut Window, cx: &mut App| {
+        if let Some(root) = window.root::<gpui_kit::base::Root>().flatten() {
+            root.update(cx, |root, cx| {
+                root.style().background = if backdrop_active {
+                    Some(gpui_kit::transparent_black().into())
+                } else {
+                    None
+                };
+                cx.notify();
+            });
+        }
+    };
+
+    if window.root::<gpui_kit::base::Root>().flatten().is_some() {
+        apply(window, cx);
+    } else {
+        // During `gpui_kit::open_window`'s build closure, `Root` is mounted right
+        // after the closure returns; defer once so it runs before the first paint.
+        window.defer(cx, apply);
+    }
+}
+
+#[cfg(windows)]
+fn apply_window_material_platform(window: &Window, theme: &str, material: &str) -> bool {
+    use std::mem::size_of;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMSBT_AUTO, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+        DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    };
+
+    let Some(hwnd_raw) = window_hwnd_raw(window) else {
+        window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+        return false;
+    };
+    if hwnd_raw == 0 {
+        window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+        return false;
+    }
+
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    let is_dark = match theme {
+        "light" => false,
+        "dark" => true,
+        _ => storage::is_windows_dark_theme(),
+    };
+    let build = windows_build_number();
+    let has_system_backdrop = build >= SYSTEM_BACKDROP_BUILD;
+
+    unsafe {
+        // Sync native frame theme & Windows 11 rounded corners without mutating
+        // GWL_STYLE (WS_CAPTION) or calling DwmExtendFrameIntoClientArea(-1),
+        // which conflict with GPUI's borderless DirectComposition window.
+        let dark_val: u32 = u32::from(is_dark);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark_val as *const u32).cast(),
+            size_of::<u32>() as u32,
+        );
+        let corner: i32 = DWMWCP_ROUND.0;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&corner as *const i32).cast(),
+            size_of::<i32>() as u32,
+        );
+    }
+
+    if material == "none" || !is_material_supported(material) {
+        window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+        if has_system_backdrop {
+            let auto_val: i32 = DWMSBT_AUTO.0;
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&auto_val as *const i32).cast(),
+                    size_of::<i32>() as u32,
+                );
+            }
+        }
+        audioflow_core::logger::info(
+            "dwm",
+            &format!(
+                "material={material} dark={is_dark} build={build} active=false (opaque/fallback)"
+            ),
+        );
+        return false;
+    }
+
+    let active = match material {
+        "mica" => {
+            // Clear any legacy AccentPolicy first so only the DWM system backdrop draws,
+            // then let GPUI set DWMSBT_MAINWINDOW once and clear D3D11 to transparent alpha.
+            clear_accent_policy(hwnd);
+            window.set_background_appearance(WindowBackgroundAppearance::MicaBackdrop);
+            true
+        }
+        "tabbed" => {
+            clear_accent_policy(hwnd);
+            window.set_background_appearance(WindowBackgroundAppearance::MicaAltBackdrop);
+            true
+        }
+        "acrylic" => {
+            if has_system_backdrop {
+                // Keep GPUI on its transparent D3D11 clear path via Blurred (never Mica),
+                // then drop the legacy AccentPolicy and apply native Win11 DWMSBT_TRANSIENTWINDOW
+                // (matching gpui-fast-windows's proven acrylic path).
+                window.set_background_appearance(WindowBackgroundAppearance::Blurred);
+                clear_accent_policy(hwnd);
+                let acrylic_val: i32 = DWMSBT_TRANSIENTWINDOW.0;
+                let ok = unsafe {
+                    DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_SYSTEMBACKDROP_TYPE,
+                        (&acrylic_val as *const i32).cast(),
+                        size_of::<i32>() as u32,
+                    )
+                    .is_ok()
+                };
+                if !ok {
+                    window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+                }
+                ok
+            } else {
+                // Windows 10 / pre-22H2 fallback: GPUI's built-in AccentPolicy acrylic blur.
+                window.set_background_appearance(WindowBackgroundAppearance::Blurred);
+                true
+            }
+        }
+        _ => {
+            window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+            false
+        }
+    };
+
+    audioflow_core::logger::info(
+        "dwm",
+        &format!("material={material} dark={is_dark} build={build} active={active}"),
+    );
+    active
+}
+
+#[cfg(not(windows))]
+fn apply_window_material_platform(window: &Window, _theme: &str, _material: &str) -> bool {
+    window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+    false
+}
+
+#[cfg(windows)]
+fn clear_accent_policy(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::core::PCSTR;
+    use windows::Win32::Foundation::{BOOL, HWND};
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+
+    #[repr(C)]
+    struct AccentPolicy {
+        accent_state: u32,
+        accent_flags: u32,
+        gradient_color: u32,
+        animation_id: u32,
+    }
+    #[repr(C)]
+    struct WindowCompositionAttribData {
+        attrib: u32,
+        pv_data: *mut core::ffi::c_void,
+        cb_data: usize,
+    }
+
+    unsafe {
+        type SetWcaFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> BOOL;
+        let Ok(user32) = GetModuleHandleA(PCSTR::from_raw(c"user32.dll".as_ptr().cast())) else {
+            return;
+        };
+        let Some(proc) = GetProcAddress(
+            user32,
+            PCSTR::from_raw(c"SetWindowCompositionAttribute".as_ptr().cast()),
+        ) else {
+            return;
+        };
+        let set_wca: SetWcaFn = std::mem::transmute(proc);
+        let accent = AccentPolicy {
+            accent_state: 0, // ACCENT_DISABLED
+            accent_flags: 2,
+            gradient_color: 0,
+            animation_id: 0,
+        };
+        let mut data = WindowCompositionAttribData {
+            attrib: 0x13, // WCA_ACCENT_POLICY
+            pv_data: (&accent as *const AccentPolicy) as *mut core::ffi::c_void,
+            cb_data: std::mem::size_of::<AccentPolicy>(),
+        };
+        let _ = set_wca(hwnd, &mut data);
+    }
+}
+
+#[cfg(windows)]
+fn windows_build_number() -> u32 {
+    use std::sync::OnceLock;
+    use windows::core::PCSTR;
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+
+    #[repr(C)]
+    struct RtlOsVersionInfoW {
+        dw_os_version_info_size: u32,
+        dw_major_version: u32,
+        dw_minor_version: u32,
+        dw_build_number: u32,
+        dw_platform_id: u32,
+        sz_csd_version: [u16; 128],
+    }
+
+    static BUILD: OnceLock<u32> = OnceLock::new();
+    *BUILD.get_or_init(|| unsafe {
+        type RtlGetVersionFn = unsafe extern "system" fn(*mut RtlOsVersionInfoW) -> i32;
+        if let Ok(ntdll) = GetModuleHandleA(PCSTR::from_raw(c"ntdll.dll".as_ptr().cast())) {
+            if let Some(proc) =
+                GetProcAddress(ntdll, PCSTR::from_raw(c"RtlGetVersion".as_ptr().cast()))
+            {
+                let rtl_get_version: RtlGetVersionFn = std::mem::transmute(proc);
+                let mut info = RtlOsVersionInfoW {
+                    dw_os_version_info_size: std::mem::size_of::<RtlOsVersionInfoW>() as u32,
+                    dw_major_version: 0,
+                    dw_minor_version: 0,
+                    dw_build_number: 0,
+                    dw_platform_id: 0,
+                    sz_csd_version: [0; 128],
+                };
+                if rtl_get_version(&mut info) == 0 {
+                    return info.dw_build_number;
+                }
+            }
+        }
+        0
+    })
+}
+
+#[cfg(windows)]
+fn dwm_composition_enabled() -> bool {
+    use windows::Win32::Graphics::Dwm::DwmIsCompositionEnabled;
+    unsafe { DwmIsCompositionEnabled().map(|b| b.as_bool()).unwrap_or(false) }
+}
+
+#[cfg(windows)]
+fn is_remote_session() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
+    unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
+}
+
+#[cfg(windows)]
+fn transparency_effects_enabled() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+
+    let subkey: Vec<u16> =
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
+            .encode_utf16()
+            .collect();
+    let value_name: Vec<u16> = "EnableTransparency\0".encode_utf16().collect();
+    let mut val: u32 = 1;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR(value_name.as_ptr()),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut val as *mut u32).cast()),
+            Some(&mut size),
+        )
+    };
+    if status.is_ok() {
+        val != 0
+    } else {
+        true
+    }
+}
+
+#[cfg(windows)]
+pub fn set_always_on_top(hwnd_raw: isize, on_top: bool) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    };
+
+    if hwnd_raw == 0 {
+        return;
+    }
+    unsafe {
+        let _ = SetWindowPos(
+            HWND(hwnd_raw as *mut core::ffi::c_void),
+            if on_top { HWND_TOPMOST } else { HWND_NOTOPMOST },
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_always_on_top(_hwnd_raw: isize, _on_top: bool) {}
+
+#[cfg(windows)]
+pub fn hide_window(hwnd_raw: isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+
+    if hwnd_raw != 0 {
+        unsafe {
+            let _ = ShowWindow(HWND(hwnd_raw as *mut core::ffi::c_void), SW_HIDE);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn hide_window(_hwnd_raw: isize) {}
+
+#[cfg(windows)]
+pub fn show_and_focus_window(hwnd_raw: isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+    };
+
+    if hwnd_raw != 0 {
+        unsafe {
+            let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            } else {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn show_and_focus_window(_hwnd_raw: isize) {}
+
+#[cfg(windows)]
+pub fn query_window_bounds(hwnd_raw: isize) -> Option<WindowBounds> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowPlacement, IsIconic, SW_SHOWMAXIMIZED, WINDOWPLACEMENT,
+    };
+
+    if hwnd_raw == 0 {
+        return None;
+    }
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+        if IsIconic(hwnd).as_bool() {
+            return None;
+        }
+        let mut placement = WINDOWPLACEMENT {
+            length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        GetWindowPlacement(hwnd, &mut placement).ok()?;
+        // rcNormalPosition keeps the restore size when the window is maximized.
+        let rect = placement.rcNormalPosition;
+        let width = (rect.right - rect.left).max(0) as u32;
+        let height = (rect.bottom - rect.top).max(0) as u32;
+        if width < 980 || height < 680 {
+            return None;
+        }
+        Some(WindowBounds {
+            x: rect.left,
+            y: rect.top,
+            width,
+            height,
+            maximized: placement.showCmd == SW_SHOWMAXIMIZED.0 as u32,
+        })
+    }
+}
+
+#[cfg(not(windows))]
+pub fn query_window_bounds(_hwnd_raw: isize) -> Option<WindowBounds> {
+    None
+}
