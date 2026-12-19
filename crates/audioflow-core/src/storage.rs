@@ -108,8 +108,57 @@ pub fn sanitize_settings(settings: &mut AppSettings) {
     ) {
         settings.chrome_material = "none".to_string();
     }
+    if !matches!(
+        settings.accent_color.as_str(),
+        "blue" | "emerald" | "amber" | "rose" | "violet" | "slate"
+    ) {
+        settings.accent_color = "blue".to_string();
+    }
+    settings.volume_step_percent = match settings.volume_step_percent {
+        1 | 2 | 5 => settings.volume_step_percent,
+        v if v <= 1 => 1,
+        v if v <= 3 => 2,
+        _ => 5,
+    };
+    settings.hud_duration_ms = settings.hud_duration_ms.clamp(800, 5000);
+    let trimmed_target = settings.peq_default_target_preset.trim();
+    if trimmed_target.is_empty() {
+        settings.peq_default_target_preset = "none".to_string();
+    } else if trimmed_target.len() != settings.peq_default_target_preset.len() {
+        settings.peq_default_target_preset = trimmed_target.to_string();
+    }
+    settings.device_aliases.retain(|k, v| {
+        let trimmed = v.trim();
+        !k.trim().is_empty() && !trimmed.is_empty()
+    });
+    for v in settings.device_aliases.values_mut() {
+        *v = v.trim().chars().take(64).collect();
+    }
+    settings.hidden_device_keys.retain(|k| !k.trim().is_empty());
+    settings.hidden_device_keys.sort();
+    settings.hidden_device_keys.dedup();
     if settings.update_channel != "stable" && settings.update_channel != "prerelease" {
         settings.update_channel = "stable".to_string();
+    }
+    if settings.hud_position != "top" && settings.hud_position != "bottom" {
+        settings.hud_position = "top".to_string();
+    }
+    sanitize_hotkey(&mut settings.hotkeys.cycle_default_output);
+    sanitize_hotkey(&mut settings.hotkeys.toggle_peq);
+    sanitize_hotkey(&mut settings.hotkeys.cycle_gain_mode);
+    sanitize_hotkey(&mut settings.hotkeys.toggle_mute);
+    sanitize_hotkey(&mut settings.hotkeys.volume_up);
+    sanitize_hotkey(&mut settings.hotkeys.volume_down);
+    sanitize_hotkey(&mut settings.hotkeys.toggle_window);
+}
+
+fn sanitize_hotkey(slot: &mut Option<crate::model::HotkeyBinding>) {
+    if let Some(hk) = slot.as_mut() {
+        hk.modifiers &= 0x0F;
+        hk.display = hk.display.trim().chars().take(48).collect();
+        if !hk.is_valid() {
+            *slot = None;
+        }
     }
 }
 
@@ -144,7 +193,8 @@ pub fn sanitize_profile(profile: &mut SceneProfile) {
             .filter(|gain| gain.is_finite())
             .map(|gain| gain.clamp(-24.0, 24.0));
         hardware.bands.truncate(64);
-        for band in &mut hardware.bands {
+        hardware.bands_right.truncate(64);
+        for band in hardware.bands.iter_mut().chain(hardware.bands_right.iter_mut()) {
             if !band.freq.is_finite() || !band.gain.is_finite() || !band.q.is_finite() {
                 band.enabled = false;
                 band.freq = 1_000.0;
@@ -158,6 +208,7 @@ pub fn sanitize_profile(profile: &mut SceneProfile) {
     }
     profile.trigger_processes =
         sanitize_trigger_processes(std::mem::take(&mut profile.trigger_processes));
+    sanitize_hotkey(&mut profile.hotkey);
 }
 
 pub fn load_settings() -> AppSettings {
@@ -315,6 +366,25 @@ pub fn load_profiles() -> Vec<SceneProfile> {
         sanitize_profile(profile);
     }
     profiles
+}
+
+pub fn load_custom_targets() -> Vec<crate::model::SavedTargetCurve> {
+    let path = app_data_dir().join("custom_targets.json");
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<crate::model::SavedTargetCurve>>(&s).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| !t.id.trim().is_empty() && !t.name.trim().is_empty() && !t.csv.trim().is_empty())
+        .take(32)
+        .collect()
+}
+
+pub fn save_custom_targets(targets: &[crate::model::SavedTargetCurve]) -> Result<(), String> {
+    let dir = app_data_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create config dir: {e}"))?;
+    let json = serde_json::to_string_pretty(targets).map_err(|e| e.to_string())?;
+    write_atomic(&dir.join("custom_targets.json"), &json)
 }
 
 pub fn save_profiles(profiles: &[SceneProfile]) -> Result<(), String> {
@@ -802,6 +872,8 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
                 "game".into(),
                 "bad<name>".into(),
             ],
+            trigger_foreground_only: false,
+            hotkey: None,
         };
         sanitize_profile(&mut profile);
         assert_eq!(profile.volume, Some(1.0));
@@ -881,6 +953,8 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
             hardware: None,
             volume: None,
             trigger_processes: Vec::new(),
+            trigger_foreground_only: false,
+            hotkey: None,
         }];
         restore_backup_in_dir(&dir, &orig_settings, &orig_profiles, |_| Ok(())).unwrap();
 
@@ -910,5 +984,52 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
         assert_eq!(disk_profiles[0].id, "orig-1");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sanitize_settings_clamps_and_cleans_customization_fields() {
+        let mut s = AppSettings {
+            accent_color: "neon-invalid".into(),
+            volume_step_percent: 3,
+            hud_duration_ms: 99999,
+            peq_default_target_preset: "   ".into(),
+            ..AppSettings::default()
+        };
+        s.device_aliases.insert("dev-1".into(), "  Desk DAC  ".into());
+        s.device_aliases.insert("dev-empty".into(), "   ".into());
+        s.device_aliases
+            .insert("dev-long".into(), "A".repeat(100));
+        s.hidden_device_keys = vec![
+            "".into(),
+            "dev-b".into(),
+            "dev-a".into(),
+            "dev-b".into(),
+        ];
+
+        sanitize_settings(&mut s);
+        assert_eq!(s.accent_color, "blue");
+        assert_eq!(s.volume_step_percent, 2);
+        assert_eq!(s.hud_duration_ms, 5000);
+        assert_eq!(s.peq_default_target_preset, "none");
+        assert_eq!(
+            s.device_aliases.get("dev-1").map(String::as_str),
+            Some("Desk DAC")
+        );
+        assert!(!s.device_aliases.contains_key("dev-empty"));
+        assert_eq!(s.device_aliases.get("dev-long").unwrap().chars().count(), 64);
+        assert_eq!(s.hidden_device_keys, vec!["dev-a", "dev-b"]);
+
+        let mut valid = AppSettings {
+            accent_color: "emerald".into(),
+            volume_step_percent: 5,
+            hud_duration_ms: 1200,
+            peq_default_target_preset: "harman_ie_2019".into(),
+            ..AppSettings::default()
+        };
+        sanitize_settings(&mut valid);
+        assert_eq!(valid.accent_color, "emerald");
+        assert_eq!(valid.volume_step_percent, 5);
+        assert_eq!(valid.hud_duration_ms, 1200);
+        assert_eq!(valid.peq_default_target_preset, "harman_ie_2019");
     }
 }

@@ -7,7 +7,7 @@ use crate::anim::Easing;
 use crate::app::{ActivePage, AudioFlowApp};
 use crate::i18n::t;
 use crate::theme::{AppPalette, FONT_BODY, FONT_MICRO, RADIUS_INNER};
-use crate::views::widgets::{lucide_icon, refresh_icon_canvas};
+use crate::views::widgets::{lucide_icon, refresh_icon_canvas, text_tooltip};
 
 pub fn render(
     app: &AudioFlowApp,
@@ -63,6 +63,7 @@ pub fn render(
     } else {
         for dev in &visible {
             let ep_id = dev.endpoint_id.clone();
+            let display_name = app.device_display_name(dev);
             let active = app.selected_endpoint_id.as_deref() == Some(dev.endpoint_id.as_str())
                 && app.active_page != ActivePage::Settings;
             let is_hw = dev.is_hardware_dac();
@@ -120,6 +121,7 @@ pub fn render(
                 .border_1()
                 .border_color(transparent_black())
                 .hover(move |s| s.bg(row_hover))
+                .tooltip(text_tooltip(display_name.clone()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.select_device(ep_id.clone(), cx);
                 }))
@@ -202,7 +204,7 @@ pub fn render(
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_primary)
                                 .truncate()
-                                .child(dev.name.clone()),
+                                .child(display_name),
                         )
                         .when(has_any_meta, |el| el.child(meta)),
                 );
@@ -377,9 +379,19 @@ pub fn render(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.sidebar_collapsed = !this.sidebar_collapsed;
-                        cx.notify();
+                    .tooltip(text_tooltip(if collapsed {
+                        t(lang, "expandSidebar")
+                    } else {
+                        t(lang, "collapseSidebar")
+                    }))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let next = !this.sidebar_collapsed;
+                        this.sidebar_collapsed = next;
+                        this.update_settings_with(
+                            |c| c.sidebar_collapsed_default = next,
+                            window,
+                            cx,
+                        );
                     }))
                     .child(lucide_icon(IconName::PanelLeft, 19.0, pal.text_secondary)),
             ),
@@ -411,6 +423,7 @@ pub fn render(
                         refresh_active,
                         false,
                     )
+                    .tooltip(text_tooltip(t(lang, "refresh")))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.refresh_devices(cx);
                     })),
@@ -423,6 +436,7 @@ pub fn render(
                         settings_active,
                         has_update,
                     )
+                    .tooltip(text_tooltip(t(lang, "settings")))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.navigate_to(ActivePage::Settings, cx);
                     })),

@@ -635,14 +635,49 @@ pub fn resolve_artwork_kind(
     raw_endpoint_name: &str,
     form_factor: Option<u32>,
 ) -> DeviceArtworkKind {
+    resolve_device_identity(hid, matched_driver_id, raw_endpoint_name, form_factor).0
+}
+
+/// Resolves both UI artwork kind and optional canonical `"Brand Model"` name in a single catalog pass.
+pub fn resolve_device_identity(
+    hid: Option<&HidDeviceInfo>,
+    matched_driver_id: Option<&str>,
+    raw_endpoint_name: &str,
+    form_factor: Option<u32>,
+) -> (DeviceArtworkKind, Option<String>) {
     if let Some(h) = hid {
         if let Some(identity) = global().classify_hid(h, matched_driver_id) {
-            return identity.art_kind;
+            return (identity.art_kind, Some(identity.canonical_name));
         }
         // Matched hardware control device not explicitly cataloged (e.g. unnamed WalkPlay OEM PID)
-        return DeviceArtworkKind::Unknown;
+        return (DeviceArtworkKind::Unknown, None);
     }
-    classify_windows_fallback(raw_endpoint_name, form_factor)
+    (classify_windows_fallback(raw_endpoint_name, form_factor), None)
+}
+
+/// Looks up a unique canonical `"Brand Model"` name by USB VID:PID from the embedded catalog.
+/// Returns `None` if zero or multiple distinct runtime models claim the same VID:PID pair.
+pub fn lookup_canonical_name_by_vid_pid(vid: u16, pid: u16) -> Option<&'static str> {
+    let db = global();
+    let mut matched: Option<(&str, &str)> = None;
+    for model in &db.models {
+        if model.status != ModelStatus::Runtime {
+            continue;
+        }
+        let has_vid_pid = model.variants.iter().any(|v| {
+            v.match_rules.iter().any(|r| {
+                r.vids.iter().any(|v| v.0 == vid) && r.pids.iter().any(|p| p.0 == pid)
+            })
+        });
+        if has_vid_pid {
+            match matched {
+                None => matched = Some((model.id.as_str(), model.name.as_str())),
+                Some((prev_id, _)) if prev_id == model.id.as_str() => {}
+                Some(_) => return None,
+            }
+        }
+    }
+    matched.map(|(_, name)| name)
 }
 
 #[cfg(test)]

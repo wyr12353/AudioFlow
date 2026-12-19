@@ -1,0 +1,1347 @@
+mod band_table;
+mod graph;
+mod test_tone_bar;
+
+use std::rc::Rc;
+
+use audioflow_core::biquad::{
+    compute_combined_curve, compute_deviation_curve, compute_single_band_curve, freq_to_norm_x,
+    global_gain_range, norm_x_to_freq, sample_freqs,
+};
+use audioflow_core::model::{FilterType, PeqBand};
+use audioflow_core::test_tone::TestToneMode;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::input::Input;
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use crate::app::{
+    AbSlot, ActivePage, AudioFlowApp, AutoEqModalMode, BandCellField, PeqChannelEdit, PeqViewMode,
+};
+use crate::i18n::t;
+use crate::theme::{AppPalette, FONT_MONO, FONT_SECTION};
+use crate::views::dashboard_immersive::{device_meta_line, device_scheme_badge};
+use crate::views::widgets::{
+    action_btn, animated_pill_segmented, animated_toggle_switch, card_box, check_box,
+    frosted_popover_box, interactive_slider, interactive_slider_opts, lucide_icon, pill,
+    pill_with_icon, segmented_container, segmented_option, text_tooltip,
+};
+
+
+fn filter_label(ft: FilterType) -> &'static str {
+    match ft {
+        FilterType::PK => "PK",
+        FilterType::LSQ => "LSQ",
+        FilterType::HSQ => "HSQ",
+        FilterType::LP => "LP",
+        FilterType::HP => "HP",
+    }
+}
+
+fn target_preset_label(app: &AudioFlowApp, id: &str, lang: &str) -> String {
+    if let Some(saved_id) = id.strip_prefix("saved:") {
+        if let Some(saved) = app.custom_targets.iter().find(|t| t.id == saved_id) {
+            return saved.name.clone();
+        }
+    }
+    match id {
+        "harman_ie_2019" => t(lang, "targetHarmanIe"),
+        "harman_oe_2018" => t(lang, "targetHarmanOe"),
+        "ief_neutral_2023" => t(lang, "targetIefNeutral"),
+        "jm1_5128" => "JM-1 (5128 Meta)".to_string(),
+        "bk5128_df" => "B&K 5128 DF".to_string(),
+        "ief_pref_2025" => "IEF Preference 2025".to_string(),
+        "flat" => t(lang, "targetFlat"),
+        "custom" => t(lang, "targetCustomLoaded"),
+        _ => t(lang, "targetNone"),
+    }
+}
+
+fn toolbar_ghost_btn(
+    id: impl Into<ElementId>,
+    icon: Option<IconName>,
+    label: Option<SharedString>,
+    active: bool,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    let icon_only = label.is_none();
+    let bg = if active { pal.accent } else { pal.bg_elevated };
+    let hover = if active {
+        pal.accent_hover
+    } else {
+        pal.bg_elevated_hover
+    };
+    let border_hover = pal.border_strong;
+    let fg = if active {
+        pal.accent_contrast
+    } else {
+        pal.text_primary
+    };
+    div()
+        .id(id)
+        .cursor_pointer()
+        .h(px(36.0))
+        .px(px(if icon_only { 9.0 } else { 13.0 }))
+        .rounded(px(10.0))
+        .bg(bg)
+        .hover(move |s| s.bg(hover).border_color(border_hover))
+        .border_1()
+        .border_color(if active {
+            transparent_black()
+        } else {
+            pal.border_subtle
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0))
+        .text_size(px(14.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(fg)
+        .when_some(icon, |el, ic| el.child(lucide_icon(ic, 14.0, fg)))
+        .when_some(label, |el, txt| el.child(txt))
+}
+
+fn subtle_tool_btn(
+    id: impl Into<ElementId>,
+    icon: Option<IconName>,
+    label: SharedString,
+    active: bool,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    let bg = if active {
+        pal.accent
+    } else {
+        transparent_black()
+    };
+    let hover = if active {
+        pal.accent_hover
+    } else {
+        pal.bg_surface_hover
+    };
+    let fg = if active {
+        pal.accent_contrast
+    } else {
+        pal.text_secondary
+    };
+    let fg_hover = if active {
+        pal.accent_contrast
+    } else {
+        pal.text_primary
+    };
+    div()
+        .id(id)
+        .cursor_pointer()
+        .h(px(30.0))
+        .px(px(10.0))
+        .rounded(px(10.0))
+        .bg(bg)
+        .hover(move |s| s.bg(hover).text_color(fg_hover))
+        .border_1()
+        .border_color(if active {
+            transparent_black()
+        } else {
+            pal.border_subtle
+        })
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .text_size(px(13.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(fg)
+        .when_some(icon, |el, ic| el.child(lucide_icon(ic, 13.0, fg)))
+        .child(label)
+}
+
+
+pub fn render(
+    app: &AudioFlowApp,
+    pal: &AppPalette,
+    _window: &mut Window,
+    cx: &mut Context<AudioFlowApp>,
+) -> AnyElement {
+    let lang = app.lang();
+    let Some(dev) = app.active_device().cloned() else {
+        return div().into_any_element();
+    };
+    let Some(caps) = dev.capabilities.clone() else {
+        return div().into_any_element();
+    };
+    let Some(draft) = app.draft_hw.clone() else {
+        return div().into_any_element();
+    };
+
+    let (gmin, gmax) = global_gain_range(Some(&caps));
+    let combined = compute_combined_curve(&draft.bands);
+    let dev_stats = app.overlay.as_ref().map(|ov| {
+        compute_deviation_curve(&combined.total_db, &ov.target_db, ov.measured_db.as_deref())
+    });
+    let dirty = app.is_peq_dirty();
+    let comp_db = app.loudness_comp_db();
+    let scheme = device_scheme_badge(&dev);
+    let meta_str = device_meta_line(app, &dev, " · ", "FW v");
+    let show_saved_flash = app
+        .peq_saved_until
+        .is_some_and(|until| std::time::Instant::now() < until);
+
+    // Full-width top sub-header bar (exact `.peq-console-topbar`: padding 12px 24px, gap 16px)
+    let sub_header = div()
+        .w_full()
+        .min_h(px(62.0))
+        .px(px(24.0))
+        .py(px(12.0))
+        .bg(pal.bg_chrome)
+        .border_b_1()
+        .border_color(pal.border_subtle)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(16.0))
+        .child(
+            div()
+                .flex_grow(1.0)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .flex()
+                .items_center()
+                .gap(px(14.0))
+                .child(
+                    div()
+                        .id("peq-back")
+                        .cursor_pointer()
+                        .flex_shrink_0()
+                        .h(px(36.0))
+                        .px(px(13.0))
+                        .rounded(px(10.0))
+                        .bg(pal.bg_elevated)
+                        .hover({
+                            let h = pal.bg_elevated_hover;
+                            let b = pal.border_strong;
+                            move |s| s.bg(h).border_color(b)
+                        })
+                        .border_1()
+                        .border_color(pal.border_subtle)
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(pal.text_primary)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.navigate_to(ActivePage::Device, cx);
+                        }))
+                        .child(lucide_icon(IconName::ArrowLeft, 14.0, pal.text_secondary))
+                        .child(t(lang, "settingsBack")),
+                )
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .flex_shrink(1.0)
+                        .py(px(2.0))
+                        .line_height(px(28.0))
+                        .truncate()
+                        .text_size(px(FONT_SECTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_primary)
+                        .child(app.device_display_name(&dev)),
+                )
+                .when_some(scheme, |el, s| {
+                    el.child(div().flex_shrink_0().child(pill_with_icon(
+                        IconName::Cpu,
+                        s,
+                        pal.accent_soft,
+                        pal.accent,
+                    )))
+                }),
+        )
+        .when(!meta_str.is_empty(), |el| {
+            el.child(
+                div()
+                    .flex_shrink(2.0)
+                    .min_w(px(0.0))
+                    .max_w(px(300.0))
+                    .py(px(2.0))
+                    .line_height(px(22.0))
+                    .truncate()
+                    .font_family(FONT_MONO)
+                    .text_size(px(14.5))
+                    .text_color(pal.text_muted)
+                    .child(meta_str),
+            )
+        });
+
+    // Card Row 1: Title + PEQ Toggle Switch + Status Pill + Action Buttons (exact `.peq-toolbar`)
+    let en = draft.peq_enabled;
+    let peq_locked = caps.has_peq_toggle && !en;
+    let share_lbl = t(lang, "sharePngBtn");
+    let status_pill: Option<Div> = if app.peq_saving {
+        Some(pill(t(lang, "hwSaving"), pal.accent_soft, pal.accent))
+    } else if dirty {
+        let lbl = if caps.is_software_eq {
+            t(lang, "unsavedSoftEqLive")
+        } else if app.settings.peq_live_ram_preview && !caps.instant_commit {
+            t(lang, "unsavedRam")
+        } else {
+            t(lang, "unsavedPeq")
+        };
+        Some(pill(lbl, pal.warn_soft, pal.warn))
+    } else if show_saved_flash {
+        let lbl = if caps.is_software_eq {
+            t(lang, "savedSoftEq")
+        } else {
+            t(lang, "savedFlash")
+        };
+        Some(pill(lbl, pal.ok_soft, pal.ok))
+    } else {
+        None
+    };
+
+    let save_btn_label = if app.peq_saving {
+        "...".into()
+    } else if caps.is_software_eq {
+        t(lang, "saveSoftEq")
+    } else {
+        t(lang, "saveToFlash")
+    };
+
+    let row1 = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(10.0))
+                .child(lucide_icon(
+                    IconName::SlidersVertical,
+                    16.0,
+                    pal.text_primary,
+                ))
+                .child(
+                    div()
+                        .text_size(px(FONT_SECTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_primary)
+                        .child(t(lang, "peqTitle")),
+                )
+                .when(caps.has_peq_toggle, |el| {
+                    el.child(
+                        animated_toggle_switch("peq-master-toggle", en, &app.anim, pal).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.toggle_peq_enabled(!en, cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .text_color(pal.text_primary)
+                            .child(t(lang, "peqEnabled")),
+                    )
+                })
+                .when_some(status_pill, |el, sp| el.child(sp)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .child({
+                    let can_undo = !peq_locked && !app.undo_stack.is_empty();
+                    toolbar_ghost_btn("peq-undo", Some(IconName::Undo2), None, false, pal)
+                        .tooltip(text_tooltip(format!("{} (Ctrl+Z)", t(lang, "undoBtn"))))
+                        .when(!can_undo, |el| el.opacity(0.4).cursor_default())
+                        .when(can_undo, |el| {
+                            el.on_click(cx.listener(|this, _, _, cx| {
+                                this.peq_undo(cx);
+                            }))
+                        })
+                })
+                .child({
+                    let can_redo = !peq_locked && !app.redo_stack.is_empty();
+                    toolbar_ghost_btn("peq-redo", Some(IconName::Redo2), None, false, pal)
+                        .tooltip(text_tooltip(format!("{} (Ctrl+Y)", t(lang, "redoBtn"))))
+                        .when(!can_redo, |el| el.opacity(0.4).cursor_default())
+                        .when(can_redo, |el| {
+                            el.on_click(cx.listener(|this, _, _, cx| {
+                                this.peq_redo(cx);
+                            }))
+                        })
+                })
+                .child(
+                    toolbar_ghost_btn(
+                        "peq-import",
+                        Some(IconName::Download),
+                        Some(t(lang, "importAutoEq").into()),
+                        false,
+                        pal,
+                    )
+                    .when(peq_locked, |el| el.opacity(0.4).cursor_default())
+                    .when(!peq_locked, |el| {
+                        el.on_click(cx.listener(|this, _, window, cx| {
+                            this.open_autoeq_modal(AutoEqModalMode::Import, window, cx);
+                        }))
+                    }),
+                )
+                .child(
+                    toolbar_ghost_btn(
+                        "peq-export",
+                        Some(IconName::Upload),
+                        Some(t(lang, "exportAutoEq").into()),
+                        false,
+                        pal,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_autoeq_modal(AutoEqModalMode::Export, window, cx);
+                    })),
+                )
+                .child(
+                    toolbar_ghost_btn(
+                        "peq-share-png",
+                        Some(IconName::ImageDown),
+                        Some(share_lbl.into()),
+                        false,
+                        pal,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_share_card_modal(window, cx);
+                    })),
+                )
+                .child(
+                    toolbar_ghost_btn("peq-flat", None, Some(t(lang, "flat").into()), false, pal)
+                        .when(peq_locked, |el| el.opacity(0.4).cursor_default())
+                        .when(!peq_locked, |el| {
+                            el.on_click(cx.listener(|this, _, _, cx| {
+                                this.peq_flat(cx);
+                            }))
+                        }),
+                )
+                .child({
+                    let can_revert = !peq_locked && dirty;
+                    toolbar_ghost_btn(
+                        "peq-revert",
+                        Some(IconName::RotateCcw),
+                        Some(t(lang, "revert").into()),
+                        false,
+                        pal,
+                    )
+                    .when(!can_revert, |el| el.opacity(0.4).cursor_default())
+                    .when(can_revert, |el| {
+                        el.on_click(cx.listener(|this, _, _, cx| {
+                            this.peq_revert(cx);
+                        }))
+                    })
+                })
+                .when(!caps.instant_commit, |el| {
+                    el.child(
+                        action_btn("peq-save-flash", save_btn_label, dirty, pal).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.save_peq_flash(cx);
+                            }),
+                        ),
+                    )
+                }),
+        );
+
+    // Hardware PEQ slots bar (if multi-slot device)
+    let slot_bar = if !caps.peq_slots.is_empty() {
+        let slot_vals: Vec<u8> = caps.peq_slots.iter().map(|o| o.value as u8).collect();
+        let active_idx = slot_vals
+            .iter()
+            .position(|&v| v == draft.peq_slot)
+            .unwrap_or(0);
+        let labels: Vec<(String, SharedString)> = caps
+            .peq_slots
+            .iter()
+            .map(|o| {
+                (
+                    format!("peq-slot-{}", o.value),
+                    SharedString::from(o.label.clone()),
+                )
+            })
+            .collect();
+        let entity = cx.entity().downgrade();
+        let track = animated_pill_segmented(
+            "peq-slot-seg",
+            &labels,
+            active_idx,
+            false,
+            true,
+            false,
+            &app.anim,
+            pal,
+            move |idx, _, cx| {
+                if let Some(&slot_val) = slot_vals.get(idx) {
+                    let _ = entity.update(cx, |this, cx| {
+                        this.select_peq_slot(slot_val, cx);
+                    });
+                }
+            },
+        )
+        .min_w(px((caps.peq_slots.len() as f32 * 76.0).clamp(160.0, 480.0)));
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(pal.text_secondary)
+                        .child(t(lang, "peqSlotLabel")),
+                )
+                .child(track)
+                .when(app.switching_slot, |el| {
+                    el.child(pill("…", pal.accent_soft, pal.accent))
+                }),
+        )
+    } else {
+        None
+    };
+
+    // Context-aware notice banners (writeOnly, softwareEq, enhancementsDisabled)
+    let mut banners = div().flex().flex_col().gap(px(8.0));
+    let mut has_banners = false;
+    if caps.write_only {
+        has_banners = true;
+        banners = banners.child(
+            div()
+                .px(px(14.0))
+                .py(px(9.0))
+                .rounded(px(10.0))
+                .bg(pal.accent_soft.opacity(0.65))
+                .border_1()
+                .border_color(pal.accent.opacity(0.28))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .text_size(px(14.0))
+                .text_color(pal.text_secondary)
+                .child(lucide_icon(IconName::Info, 14.0, pal.accent))
+                .child(div().flex_1().min_w(px(0.0)).child(t(lang, "writeOnlyEqHint"))),
+        );
+    }
+    if caps.is_software_eq {
+        has_banners = true;
+        banners = banners.child(
+            div()
+                .px(px(14.0))
+                .py(px(9.0))
+                .rounded(px(10.0))
+                .bg(pal.soft_eq_soft.opacity(0.75))
+                .border_1()
+                .border_color(pal.soft_eq.opacity(0.28))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .text_size(px(14.0))
+                        .text_color(pal.text_secondary)
+                        .child(lucide_icon(IconName::SlidersVertical, 14.0, pal.soft_eq))
+                        .child(div().flex_1().min_w(px(0.0)).child(t(lang, "softEqSharedHint"))),
+                )
+                .child(
+                    subtle_tool_btn(
+                        "peq-open-apo-selector",
+                        None,
+                        t(lang, "openDeviceSelector").into(),
+                        false,
+                        pal,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_soft_eq_selector(cx);
+                    })),
+                ),
+        );
+    }
+    if dev
+        .soft_eq_status
+        .as_ref()
+        .is_some_and(|s| s.enhancements_disabled)
+    {
+        has_banners = true;
+        banners = banners.child(
+            div()
+                .px(px(14.0))
+                .py(px(9.0))
+                .rounded(px(10.0))
+                .bg(pal.warn_soft)
+                .border_1()
+                .border_color(pal.warn.opacity(0.4))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .text_size(px(13.0))
+                .text_color(pal.warn)
+                .child(lucide_icon(IconName::CircleAlert, 14.0, pal.warn))
+                .child(t(lang, "softEqEnhancementsWarn")),
+        );
+    }
+
+    // Card Row 2: Exact `.peq-preamp-bar` (bg-canvas, radius 12px, padding 11px 16px)
+    let entity_gain = cx.entity().downgrade();
+    let row2 = div()
+        .px(px(16.0))
+        .py(px(11.0))
+        .rounded(px(12.0))
+        .bg(pal.bg_canvas)
+        .border_1()
+        .border_color(pal.border_subtle)
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(14.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(14.0))
+                .when(caps.has_global_gain, |el| {
+                    el.child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if app.auto_preamp {
+                                pal.text_muted
+                            } else {
+                                pal.text_primary
+                            })
+                            .child(t(lang, "preamp")),
+                    )
+                    .child(
+                        div()
+                            .id("peq-preamp-slider-wrap")
+                            .w(px(190.0))
+                            .when(app.auto_preamp, |el| {
+                                el.tooltip(text_tooltip(t(lang, "preampLockedHint")))
+                            })
+                            .child(interactive_slider_opts(
+                                "peq-preamp-slider",
+                                draft.global_gain_db,
+                                gmin,
+                                gmax,
+                                0.5,
+                                None,
+                                false,
+                                app.auto_preamp,
+                                pal,
+                                move |v, _, cx| {
+                                    let _ = entity_gain.update(cx, |this, cx| {
+                                        this.auto_preamp = false;
+                                        this.update_global_gain(v, cx);
+                                    });
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(62.0))
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if app.auto_preamp {
+                                pal.text_muted
+                            } else {
+                                pal.text_secondary
+                            })
+                            .child(format!("{:.1} dB", draft.global_gain_db)),
+                    )
+                    .child(
+                        animated_toggle_switch("peq-auto-preamp", app.auto_preamp, &app.anim, pal)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_auto_preamp(!this.auto_preamp, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .text_color(pal.text_primary)
+                            .child(t(lang, "autoPreamp")),
+                    )
+                }),
+        )
+        .child({
+            let snap = &app.meter_snapshot;
+            let norm_db = |db: f32| ((db + 60.0) / 60.0).clamp(0.0, 1.0);
+            let fill_l = norm_db(snap.peak_l_db);
+            let fill_r = norm_db(snap.peak_r_db);
+            let clipped = snap.clipped_l || snap.clipped_r;
+            let bar_row = |ch: &'static str, pct: f32, ch_clip: bool| {
+                let col = if ch_clip {
+                    pal.danger
+                } else if pct > 0.85 {
+                    pal.warn
+                } else {
+                    pal.ok
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .w(px(10.0))
+                            .text_size(px(10.0))
+                            .font_family(FONT_MONO)
+                            .text_color(pal.text_muted)
+                            .child(ch),
+                    )
+                    .child(
+                        div()
+                            .w(px(74.0))
+                            .h(px(5.0))
+                            .rounded(px(999.0))
+                            .bg(pal.bg_elevated)
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(px((pct * 74.0).round()))
+                                    .rounded(px(999.0))
+                                    .bg(col),
+                            ),
+                    )
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(bar_row("L", fill_l, snap.clipped_l))
+                        .child(bar_row("R", fill_r, snap.clipped_r)),
+                )
+                .when(clipped, |el| {
+                    el.child(
+                        div()
+                            .id("peq-clip-reset")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.audio_meter.reset_clip_latch();
+                                this.meter_snapshot.clipped_l = false;
+                                this.meter_snapshot.clipped_r = false;
+                                cx.notify();
+                            }))
+                            .child(pill("CLIP", pal.danger_soft, pal.danger)),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(
+                            if combined.max_positive_db + draft.global_gain_db as f64 > 0.1 {
+                                pal.warn
+                            } else {
+                                pal.text_secondary
+                            },
+                        )
+                        .child(format!(
+                            "{}: {:+.1} dB",
+                            t(lang, "peak"),
+                            combined.max_positive_db
+                        )),
+                )
+        });
+
+    // Card Row 3: Exact `.peq-tools-bar` (bg-canvas, radius 12px, padding 9px 14px)
+    let ab_label = t(lang, "abCompareLabel");
+    let flat_b_label = t(lang, "abLoadFlatB");
+    let eq_loud_label = if comp_db.abs() > 0.05 {
+        format!(
+            "{} ({} {comp_db:+.1} dB)",
+            t(lang, "loudnessMatch"),
+            t(lang, "loudnessOffsetPrefix")
+        )
+    } else {
+        t(lang, "loudnessMatch")
+    };
+    let tone_label = t(lang, "testToneBtn");
+
+    let row3 = div()
+        .px(px(14.0))
+        .py(px(9.0))
+        .rounded(px(12.0))
+        .bg(pal.bg_canvas)
+        .border_1()
+        .border_color(pal.border_subtle)
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(pal.text_secondary)
+                        .child(ab_label),
+                )
+                .child(
+                    segmented_container(pal)
+                        .child(
+                            segmented_option("ab-a", "A", app.ab_slot == AbSlot::A, pal).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.select_ab_slot(AbSlot::A, cx);
+                                }),
+                            ),
+                        )
+                        .child(
+                            segmented_option("ab-b", "B", app.ab_slot == AbSlot::B, pal).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.select_ab_slot(AbSlot::B, cx);
+                                }),
+                            ),
+                        ),
+                )
+                .child(
+                    subtle_tool_btn(
+                        "ab-copy",
+                        Some(IconName::Copy),
+                        if app.ab_slot == AbSlot::A {
+                            "A→B".into()
+                        } else {
+                            "B→A".into()
+                        },
+                        false,
+                        pal,
+                    )
+                    .tooltip(text_tooltip(t(lang, "abCopyToOther")))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.copy_ab_to_other(cx);
+                    })),
+                )
+                .child(
+                    subtle_tool_btn("ab-flat-b", None, flat_b_label.into(), false, pal).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.flat_b_slot(cx);
+                        }),
+                    ),
+                )
+                .child(
+                    animated_toggle_switch("ab-loudness", app.loudness_match, &app.anim, pal)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.loudness_match = !this.loudness_match;
+                            this.schedule_live_ram_preview(cx);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(pal.text_primary)
+                        .child(eq_loud_label),
+                )
+                .when(caps.supports_dual_channel_peq(), |el| {
+                    let is_dual = draft.dual_channel_peq;
+                    el.child(
+                        segmented_container(pal)
+                            .child(
+                                segmented_option(
+                                    "ch-link",
+                                    "L+R",
+                                    !is_dual || app.peq_channel_edit == PeqChannelEdit::Linked,
+                                    pal,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.set_peq_channel_edit(PeqChannelEdit::Linked, cx);
+                                })),
+                            )
+                            .child(
+                                segmented_option(
+                                    "ch-left",
+                                    "L",
+                                    is_dual && app.peq_channel_edit == PeqChannelEdit::Left,
+                                    pal,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.set_peq_channel_edit(PeqChannelEdit::Left, cx);
+                                })),
+                            )
+                            .child(
+                                segmented_option(
+                                    "ch-right",
+                                    "R",
+                                    is_dual && app.peq_channel_edit == PeqChannelEdit::Right,
+                                    pal,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.set_peq_channel_edit(PeqChannelEdit::Right, cx);
+                                })),
+                            ),
+                    )
+                    .when(is_dual, |el2| {
+                        let copy_l_to_r = app.peq_channel_edit != PeqChannelEdit::Right;
+                        el2.child(
+                            subtle_tool_btn(
+                                "ch-copy-lr",
+                                Some(IconName::Copy),
+                                if copy_l_to_r { "L→R".into() } else { "R→L".into() },
+                                false,
+                                pal,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.copy_dual_channel_bands(copy_l_to_r, cx);
+                            })),
+                        )
+                    })
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .when(app.overlay.is_some(), |el| {
+                    el.when_some(dev_stats.as_ref(), |el2, ds| {
+                        el2.child(pill(
+                            format!("RMSE {:.2} dB", ds.rmse_db),
+                            pal.ok_soft,
+                            pal.ok,
+                        ))
+                    })
+                    .child(
+                        segmented_container(pal)
+                            .child(
+                                segmented_option(
+                                    "vm-resp",
+                                    t(lang, "chartViewResponse"),
+                                    app.peq_view_mode == PeqViewMode::Response,
+                                    pal,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.peq_view_mode = PeqViewMode::Response;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                segmented_option(
+                                    "vm-dev",
+                                    t(lang, "chartViewDeviation"),
+                                    app.peq_view_mode == PeqViewMode::Deviation,
+                                    pal,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.peq_view_mode = PeqViewMode::Deviation;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                })
+                .child(
+                    subtle_tool_btn(
+                        "toggle-rta",
+                        Some(IconName::Activity),
+                        t(lang, "rtaBtn").into(),
+                        app.rta_enabled,
+                        pal,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.rta_enabled = !this.rta_enabled;
+                        this.audio_meter.set_rta_enabled(this.rta_enabled);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    subtle_tool_btn(
+                        "toggle-test-tone",
+                        Some(IconName::AudioWaveform),
+                        tone_label.into(),
+                        app.test_tone_open || app.test_tone.is_playing(),
+                        pal,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.test_tone_open = !this.test_tone_open;
+                        if !this.test_tone_open {
+                            this.test_tone.stop();
+                        }
+                        cx.notify();
+                    })),
+                )
+                .child({
+                    let target_popover = if app.target_menu_open {
+                        let p_anim = app.anim.enter_progress("popover-enter");
+                        let slide_y = (1.0 - p_anim) * -6.0;
+                        let presets = [
+                            ("none", t(lang, "targetNone")),
+                            ("harman_ie_2019", t(lang, "targetHarmanIe")),
+                            ("harman_oe_2018", t(lang, "targetHarmanOe")),
+                            ("ief_neutral_2023", t(lang, "targetIefNeutral")),
+                            ("jm1_5128", "JM-1 (5128 Meta)".to_string()),
+                            ("bk5128_df", "B&K 5128 DF".to_string()),
+                            ("ief_pref_2025", "IEF Preference 2025".to_string()),
+                            ("flat", t(lang, "targetFlat")),
+                        ];
+                        let mut list = div().flex().flex_col().gap(px(2.0));
+                        for (pid, lbl) in presets {
+                            let active = app.target_preset_id == pid;
+                            let pid_s = pid.to_string();
+                            list = list.child(
+                                div()
+                                    .id(SharedString::from(format!("tgt-opt-{pid}")))
+                                    .cursor_pointer()
+                                    .h(px(34.0))
+                                    .px(px(10.0))
+                                    .rounded(px(8.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.0))
+                                    .bg(if active {
+                                        pal.accent_soft
+                                    } else {
+                                        transparent_black()
+                                    })
+                                    .hover({
+                                        let h = if active {
+                                            pal.accent_soft
+                                        } else {
+                                            pal.bg_elevated
+                                        };
+                                        move |s| s.bg(h)
+                                    })
+                                    .text_size(px(13.5))
+                                    .font_weight(if active {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(if active { pal.accent } else { pal.text_primary })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.target_menu_open = false;
+                                        this.select_target_preset(pid_s.clone(), cx);
+                                    }))
+                                    .child(lbl)
+                                    .when(active, |el| {
+                                        el.child(lucide_icon(IconName::Check, 13.0, pal.accent))
+                                    }),
+                            );
+                        }
+                        for saved in &app.custom_targets {
+                            let pid_s = format!("saved:{}", saved.id);
+                            let active = app.target_preset_id == pid_s;
+                            let del_id = saved.id.clone();
+                            list = list.child(
+                                div()
+                                    .id(SharedString::from(format!("tgt-saved-{}", saved.id)))
+                                    .cursor_pointer()
+                                    .h(px(34.0))
+                                    .px(px(10.0))
+                                    .rounded(px(8.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(6.0))
+                                    .bg(if active {
+                                        pal.accent_soft
+                                    } else {
+                                        transparent_black()
+                                    })
+                                    .hover({
+                                        let h = if active {
+                                            pal.accent_soft
+                                        } else {
+                                            pal.bg_elevated
+                                        };
+                                        move |s| s.bg(h)
+                                    })
+                                    .text_size(px(13.5))
+                                    .text_color(if active { pal.accent } else { pal.text_primary })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.target_menu_open = false;
+                                        this.select_target_preset(pid_s.clone(), cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .truncate()
+                                            .child(saved.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "tgt-del-{}",
+                                                saved.id
+                                            )))
+                                            .cursor_pointer()
+                                            .p(px(3.0))
+                                            .rounded(px(4.0))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.delete_custom_target(del_id.clone(), cx);
+                                            }))
+                                            .child(lucide_icon(IconName::X, 11.0, pal.text_muted)),
+                                    ),
+                            );
+                        }
+                        Some(
+                            deferred(
+                                frosted_popover_box(pal, app.overlay_blur_snapshot.clone())
+                                    .absolute()
+                                    .top(px(42.0 + slide_y))
+                                    .right(px(0.0))
+                                    .w(px(214.0))
+                                    .p(px(5.0))
+                                    .occlude()
+                                    .when(p_anim < 0.999, |el| el.opacity(p_anim))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(list),
+                            )
+                            .with_priority(2),
+                        )
+                    } else {
+                        None
+                    };
+
+                    div()
+                        .relative()
+                        .child(
+                            div()
+                                .id("peq-target-dropdown")
+                                .cursor_pointer()
+                                .h(px(36.0))
+                                .px(px(10.0))
+                                .rounded(px(10.0))
+                                .bg(pal.bg_elevated)
+                                .hover({
+                                    let h = pal.bg_elevated_hover;
+                                    let b = pal.border_strong;
+                                    move |s| s.bg(h).border_color(b)
+                                })
+                                .border_1()
+                                .border_color(if app.target_menu_open {
+                                    pal.accent
+                                } else {
+                                    pal.border_subtle
+                                })
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .text_size(px(14.0))
+                                .text_color(pal.text_primary)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let opening = !this.target_menu_open;
+                                    this.close_all_popovers(cx);
+                                    this.target_menu_open = opening;
+                                    if opening {
+                                        this.anim.trigger_enter("popover-enter", 180);
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(target_preset_label(app, &app.target_preset_id, lang))
+                                .child(lucide_icon(
+                                    IconName::ChevronDown,
+                                    12.0,
+                                    pal.text_secondary,
+                                )),
+                        )
+                        .when_some(target_popover, |el, pop| el.child(pop))
+                }),
+        );
+
+    // Collapsible Acoustic Test Tone Panel
+    let test_tone_panel = test_tone_bar::render_test_tone_panel(app, lang, pal, cx);
+
+    let table = band_table::render_band_table(app, &draft, &caps, lang, pal, cx);
+
+    let mut studio_card = card_box(pal).flex().flex_col().gap(px(12.0)).child(row1);
+
+    if let Some(sb) = slot_bar {
+        studio_card = studio_card.child(sb);
+    }
+    if has_banners {
+        studio_card = studio_card.child(banners);
+    }
+
+    // Build full chart legend matching `.peq-svg-footer`
+    let mut legend = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(14.0))
+        .text_size(px(13.0))
+        .text_color(pal.text_secondary);
+
+    if app.peq_view_mode == PeqViewMode::Deviation {
+        legend = legend.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(div().w(px(14.0)).h(px(2.0)).bg(pal.ok))
+                .child(t(lang, "legendDeviation")),
+        );
+    } else {
+        legend = legend.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(div().w(px(14.0)).h(px(2.0)).bg(pal.accent))
+                .child(t(lang, "legendEq")),
+        );
+        if let Some(ov) = &app.overlay {
+            legend = legend.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(div().w(px(14.0)).h(px(2.0)).bg(pal.warn))
+                    .child(ov.target_label.clone()),
+            );
+            if ov.measured_db.is_some() {
+                legend = legend
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(div().w(px(14.0)).h(px(2.0)).bg(pal.text_muted))
+                            .child(t(lang, "legendRaw")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(div().w(px(14.0)).h(px(2.0)).bg(pal.ok))
+                            .child(t(lang, "legendEqd")),
+                    );
+            }
+        }
+    }
+
+    let mut peq_body = div()
+        .relative()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .when(peq_locked, |el| el.opacity(0.45))
+        .child(row2)
+        .child(row3);
+
+    if let Some(tt) = test_tone_panel {
+        peq_body = peq_body.child(tt);
+    }
+
+    peq_body = peq_body
+        .child(
+            div()
+                .rounded(px(12.0))
+                .bg(pal.bg_canvas)
+                .border_1()
+                .border_color(pal.border_subtle)
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .child(graph::render_peq_canvas(app, pal, cx))
+                .child(
+                    div()
+                        .px(px(14.0))
+                        .py(px(8.0))
+                        .border_t_1()
+                        .border_color(pal.border_subtle)
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(legend)
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(pal.text_muted)
+                                .child(t(lang, "dragHint")),
+                        ),
+                ),
+        )
+        .child(table)
+        .when(peq_locked, |el| {
+            // Physically block every click, drag, and hover inside the disabled PEQ area
+            // while still letting vertical wheel scrolling pass through to the page.
+            el.child(
+                div()
+                    .id("peq-disabled-shield")
+                    .absolute()
+                    .inset_0()
+                    .cursor_default()
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Right, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_move(|_, _, cx| {
+                        cx.stop_propagation();
+                    }),
+            )
+        });
+
+    studio_card = studio_card.child(peq_body);
+
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(sub_header)
+        .child(
+            div()
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .bg(pal.workspace_bg)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(
+                            div()
+                                .w_full()
+                                .max_w(px(1440.0))
+                                .min_w(px(0.0))
+                                .px(px(28.0))
+                                .pt(px(20.0))
+                                .pb(px(32.0))
+                                .child(studio_card),
+                        )
+                        .overflow_y_scrollbar()
+                        .id("peq-scroll"),
+                ),
+        )
+        .into_any_element()
+}

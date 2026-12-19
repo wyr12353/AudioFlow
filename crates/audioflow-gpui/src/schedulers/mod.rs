@@ -10,9 +10,11 @@ pub struct PendingRamWrite {
     pub endpoint_id: String,
     pub global_gain_db: f32,
     pub bands: Vec<PeqBand>,
+    pub bands_right: Option<Vec<PeqBand>>,
     pub generation: u64,
     pub epoch: u64,
     pub instant_commit: bool,
+    pub is_solo_preview: bool,
 }
 
 #[derive(Default)]
@@ -36,7 +38,9 @@ impl PeqRamCoordinator {
         endpoint_id: &str,
         global_gain_db: f32,
         bands: Vec<PeqBand>,
+        bands_right: Option<Vec<PeqBand>>,
         instant_commit: bool,
+        is_solo_preview: bool,
     ) -> (u64, u64, bool) {
         let mut map = lock_unpoison(&self.buckets);
         let b = map.entry(endpoint_id.to_string()).or_default();
@@ -47,9 +51,11 @@ impl PeqRamCoordinator {
             endpoint_id: endpoint_id.to_string(),
             global_gain_db,
             bands,
+            bands_right,
             generation: gen,
             epoch,
             instant_commit,
+            is_solo_preview,
         });
         let spawn_worker = !b.worker_active;
         b.worker_active = true;
@@ -348,11 +354,12 @@ mod tests {
             q: 1.5,
         }];
 
-        let (_, _, first_spawn) = coord.schedule("ep1", -2.0, b1.clone(), false);
+        let (_, _, first_spawn) = coord.schedule("ep1", -2.0, b1.clone(), None, false, false);
         assert!(first_spawn);
-        let (gen2, ep2, second_spawn) = coord.schedule("ep1", -3.0, b2.clone(), false);
+        let (gen2, ep2, second_spawn) =
+            coord.schedule("ep1", -3.0, b2.clone(), None, false, false);
         assert!(!second_spawn);
-        coord.schedule("ep2", 0.0, b1, false);
+        coord.schedule("ep2", 0.0, b1, None, false, false);
 
         let taken = coord.try_take_next("ep1").expect("should take latest");
         assert_eq!(taken.generation, gen2);

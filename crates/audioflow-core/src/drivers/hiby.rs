@@ -269,6 +269,8 @@ impl DacDriver for HibyDriver {
             dre_enabled: None,
             depop_enabled: None,
             extra_values,
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
         })
     }
 

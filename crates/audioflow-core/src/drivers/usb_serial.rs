@@ -602,6 +602,8 @@ impl DacDriver for JdsLabsElementDriver {
             dre_enabled: None,
             depop_enabled: None,
             extra_values,
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
         })
     }
 
@@ -983,6 +985,8 @@ impl DacDriver for FiioSerialDriver {
             dre_enabled: None,
             depop_enabled: None,
             extra_values: Default::default(),
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
         })
     }
 

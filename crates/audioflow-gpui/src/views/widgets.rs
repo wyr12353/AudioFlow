@@ -20,6 +20,13 @@ use crate::theme::{
     RADIUS_MINI, RADIUS_PILL, RADIUS_POPOVER,
 };
 
+pub fn text_tooltip(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let tip: SharedString = text.into();
+    move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+}
+
 pub fn lucide_icon(icon: IconName, size_px: f32, color: Hsla) -> AnyElement {
     svg()
         .path(icon.path())
@@ -163,18 +170,26 @@ pub fn is_peq_dirty(committed: Option<&HardwareState>, draft: Option<&HardwareSt
     if (c.global_gain_db - d.global_gain_db).abs() > 0.05 {
         return true;
     }
-    if c.bands.len() != d.bands.len() {
+    if c.dual_channel_peq != d.dual_channel_peq {
         return true;
     }
-    for (a, b) in c.bands.iter().zip(&d.bands) {
-        if a.enabled != b.enabled
-            || a.filter_type != b.filter_type
-            || a.freq.round() as i32 != b.freq.round() as i32
-            || (a.gain - b.gain).abs() > 0.02
-            || (a.q - b.q).abs() > 0.02
-        {
+    let bands_differ = |lhs: &[PeqBand], rhs: &[PeqBand]| {
+        if lhs.len() != rhs.len() {
             return true;
         }
+        lhs.iter().zip(rhs).any(|(a, b)| {
+            a.enabled != b.enabled
+                || a.filter_type != b.filter_type
+                || a.freq.round() as i32 != b.freq.round() as i32
+                || (a.gain - b.gain).abs() > 0.02
+                || (a.q - b.q).abs() > 0.02
+        })
+    };
+    if bands_differ(&c.bands, &d.bands) {
+        return true;
+    }
+    if d.dual_channel_peq && bands_differ(&c.bands_right, &d.bands_right) {
+        return true;
     }
     false
 }
@@ -184,27 +199,6 @@ pub fn device_matches_profile(profile: &SceneProfile, device_key: Option<&str>) 
         (Some(pk), Some(dk)) => pk == dk,
         _ => true,
     }
-}
-
-pub fn needs_tanchjim_libusb0_guide(dev: &UnifiedDevice) -> bool {
-    if dev.capabilities.as_ref().is_some_and(|c| !c.is_software_eq) {
-        return false;
-    }
-    if dev.vid == Some(0x2fc6) && matches!(dev.pid, Some(0xf0f0) | Some(0xf072) | Some(0xf070)) {
-        return true;
-    }
-    let u = dev.name.to_ascii_uppercase();
-    if !u.contains("TANCHJIM") {
-        return false;
-    }
-    if u.contains("LUNA") && !u.contains("LUNA II") && !u.contains("LUNA2") {
-        return true;
-    }
-    u.contains("SPACE")
-        && !u.contains("SPACE II")
-        && !u.contains("SPACE2")
-        && !u.contains("SPACE PRO")
-        && !u.contains("SPACE LITE")
 }
 
 pub fn format_profile_summary(p: &SceneProfile, lang: &str) -> String {

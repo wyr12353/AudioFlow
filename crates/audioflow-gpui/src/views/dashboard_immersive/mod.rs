@@ -1,3 +1,6 @@
+mod cards;
+mod popovers;
+
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -6,7 +9,6 @@ use audioflow_core::model::{
     DacFilter, DacWorkMode, ExtraControlKind, FilterType, GainMode, HardwareControlsPatch,
     UnifiedDevice,
 };
-use audioflow_core::updater;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
@@ -24,8 +26,14 @@ use crate::views::widgets::{
     format_dac_filter_short, format_gain_mode, format_profile_summary, format_work_mode,
     frosted_popover_box, glass_btn, glass_pill_btn, immersive_backdrop_canvas,
     immersive_glass_box_blurred, interactive_slider, interactive_slider_full,
-    interactive_slider_with_ticks, lucide_icon, needs_tanchjim_libusb0_guide,
-    peq_mini_curve_canvas_ext, pill, pill_with_icon,
+    interactive_slider_with_ticks, lucide_icon,
+    peq_mini_curve_canvas_ext, pill, pill_with_icon, text_tooltip,
+};
+
+
+pub use cards::{render_extra_controls_immersive, render_luna_guide_card, render_soft_eq_card};
+pub use popovers::{
+    render_format_popover_floating, render_profiles_popover_floating, GlassBackdrop,
 };
 
 pub fn device_scheme_badge(dev: &UnifiedDevice) -> Option<String> {
@@ -70,880 +78,6 @@ pub fn device_meta_line(app: &AudioFlowApp, dev: &UnifiedDevice, sep: &str, fw_p
     parts.join(sep)
 }
 
-pub fn render_profiles_popover_floating(
-    app: &AudioFlowApp,
-    pal: &AppPalette,
-    align_right: bool,
-    trigger_h: f32,
-    cx: &mut Context<AudioFlowApp>,
-) -> Option<AnyElement> {
-    if !app.profiles_menu_open {
-        return None;
-    }
-    let lang = app.lang();
-    let profiles = app.matching_profiles_for_active();
-    let count = profiles.len();
-    let p_anim = app.anim.enter_progress("popover-enter");
-    let slide_y = (1.0 - p_anim) * -6.0;
-
-    let mut list = div()
-        .id("profiles-popover-scroll")
-        .max_h(px(272.0))
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(px(6.0));
-
-    if profiles.is_empty() {
-        list = list.child(
-            div()
-                .px(px(12.0))
-                .py(px(16.0))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .text_center()
-                        .text_size(px(13.0))
-                        .text_color(pal.text_muted)
-                        .child(t(lang, "presetEmptyHint")),
-                )
-                .child(
-                    action_btn("empty-prof-create", t(lang, "newProfile"), true, pal).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.profiles_menu_open = false;
-                            this.open_profile_modal(None, window, cx);
-                        }),
-                    ),
-                ),
-        );
-    } else {
-        for p in profiles {
-            let pid = p.id.clone();
-            let pid_btn = p.id.clone();
-            let pid_edit = p.clone();
-            let pid_del = p.id.clone();
-            let pname_del = p.name.clone();
-            let is_active = app.active_profile_id.as_deref() == Some(p.id.as_str());
-            let summary = format_profile_summary(&p, lang);
-
-            let mut title_row = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if is_active {
-                            pal.accent
-                        } else {
-                            pal.text_primary
-                        })
-                        .truncate()
-                        .child(p.name.clone()),
-                );
-            if is_active {
-                title_row = title_row.child(
-                    div()
-                        .px(px(6.0))
-                        .py(px(1.0))
-                        .rounded(px(999.0))
-                        .bg(pal.accent_soft)
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(pal.accent)
-                        .child(t(lang, "presetActive")),
-                );
-            }
-            if p.auto_apply_on_connect {
-                title_row = title_row.child(
-                    div()
-                        .px(px(6.0))
-                        .py(px(1.0))
-                        .rounded(px(999.0))
-                        .bg(pal.ok_soft)
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(pal.ok)
-                        .child(t(lang, "presetAutoBadge")),
-                );
-            }
-
-            list = list.child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .rounded(px(10.0))
-                    .bg(if is_active {
-                        pal.accent_soft.opacity(0.6)
-                    } else {
-                        pal.bg_canvas
-                    })
-                    .border_1()
-                    .border_color(if is_active {
-                        pal.accent.opacity(0.55)
-                    } else {
-                        pal.border_subtle
-                    })
-                    .hover({
-                        let b = pal.border_strong;
-                        move |s| s.border_color(b)
-                    })
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("apply-prof-{}", p.id)))
-                            .cursor_pointer()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.0))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.profiles_menu_open = false;
-                                this.apply_profile(pid.clone(), cx);
-                            }))
-                            .child(title_row)
-                            .when(!summary.is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .text_color(pal.text_muted)
-                                        .truncate()
-                                        .child(summary),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .flex_shrink_0()
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("apply-prof-btn-{}", p.id)))
-                                    .cursor_pointer()
-                                    .h(px(26.0))
-                                    .px(px(8.0))
-                                    .rounded(px(7.0))
-                                    .bg(if is_active {
-                                        pal.accent
-                                    } else {
-                                        pal.bg_elevated
-                                    })
-                                    .hover({
-                                        let h = if is_active {
-                                            pal.accent_hover
-                                        } else {
-                                            pal.bg_elevated_hover
-                                        };
-                                        move |s| s.bg(h)
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if is_active {
-                                        pal.accent_contrast
-                                    } else {
-                                        pal.text_primary
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.profiles_menu_open = false;
-                                        this.apply_profile(pid_btn.clone(), cx);
-                                    }))
-                                    .child(t(lang, "presetApply")),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("edit-prof-{}", p.id)))
-                                    .cursor_pointer()
-                                    .w(px(26.0))
-                                    .h(px(26.0))
-                                    .rounded(px(7.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .hover({
-                                        let h = pal.bg_elevated_hover;
-                                        move |s| s.bg(h)
-                                    })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.profiles_menu_open = false;
-                                        this.open_profile_modal(Some(&pid_edit), window, cx);
-                                    }))
-                                    .child(lucide_icon(IconName::Pencil, 13.0, pal.text_muted)),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("del-prof-{}", p.id)))
-                                    .cursor_pointer()
-                                    .w(px(26.0))
-                                    .h(px(26.0))
-                                    .rounded(px(7.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .hover({
-                                        let h = pal.danger_soft;
-                                        move |s| s.bg(h)
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.profiles_menu_open = false;
-                                        this.open_modal(
-                                            ActiveModal::ConfirmDeleteProfile {
-                                                id: pid_del.clone(),
-                                                name: pname_del.clone(),
-                                            },
-                                            cx,
-                                        );
-                                    }))
-                                    .child(lucide_icon(IconName::X, 13.0, pal.danger)),
-                            ),
-                    ),
-            );
-        }
-    }
-
-    let popover = frosted_popover_box(pal, app.overlay_blur_snapshot.clone())
-        .absolute()
-        .top(px(trigger_h + 6.0 + slide_y))
-        .when(align_right, |el| el.right(px(0.0)))
-        .when(!align_right, |el| el.left(px(0.0)))
-        .w(px(332.0))
-        .p(px(10.0))
-        .occlude()
-        .when(p_anim < 0.999, |el| el.opacity(p_anim))
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
-        })
-        .on_scroll(|_, _, cx| {
-            cx.stop_propagation();
-        })
-        .child(
-            div()
-                .px(px(4.0))
-                .pb(px(6.0))
-                .border_b_1()
-                .border_color(pal.border_subtle)
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.text_primary)
-                        .child(t(lang, "presetListTitle")),
-                )
-                .child(
-                    div()
-                        .px(px(7.0))
-                        .py(px(1.0))
-                        .rounded(px(999.0))
-                        .bg(pal.bg_elevated)
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(pal.text_muted)
-                        .child(format!("{count}")),
-                ),
-        )
-        .child(list);
-
-    Some(deferred(popover).with_priority(2).into_any_element())
-}
-
-pub fn render_format_popover_floating(
-    app: &AudioFlowApp,
-    dev: &UnifiedDevice,
-    pal: &AppPalette,
-    min_width: Option<f32>,
-    trigger_h: f32,
-    cx: &mut Context<AudioFlowApp>,
-) -> Option<AnyElement> {
-    if !app.format_menu_open || dev.supported_formats.is_empty() {
-        return None;
-    }
-    let ep_id = dev.endpoint_id.clone();
-    let p_anim = app.anim.enter_progress("popover-enter");
-    let slide_y = (1.0 - p_anim) * -6.0;
-
-    let mut list = div()
-        .id("format-popover-scroll")
-        .max_h(px(268.0))
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(px(5.0));
-
-    for fmt in &dev.supported_formats {
-        let f = *fmt;
-        let ep_f = ep_id.clone();
-        let active = dev.current_format == Some(f);
-        list = list.child(
-            div()
-                .id(SharedString::from(format!(
-                    "fmt-opt-{}-{}-{}",
-                    f.channels, f.bit_depth, f.sample_rate
-                )))
-                .cursor_pointer()
-                .flex_shrink_0()
-                .h(px(40.0))
-                .min_h(px(40.0))
-                .px(px(12.0))
-                .rounded(px(8.0))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .bg(if active {
-                    pal.accent_soft
-                } else {
-                    transparent_black()
-                })
-                .hover({
-                    let h = if active {
-                        pal.accent_soft
-                    } else {
-                        pal.bg_elevated
-                    };
-                    move |s| s.bg(h)
-                })
-                .font_family(FONT_MONO)
-                .text_size(px(16.0))
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(if active {
-                    pal.accent
-                } else {
-                    pal.text_primary
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.format_menu_open = false;
-                    this.set_audio_format(ep_f.clone(), f, cx);
-                }))
-                .child(div().whitespace_nowrap().child(format_audio_format(f)))
-                .when(active, |el| {
-                    el.child(lucide_icon(IconName::Check, 14.0, pal.accent))
-                }),
-        );
-    }
-
-    let mut popover = frosted_popover_box(pal, app.overlay_blur_snapshot.clone())
-        .absolute()
-        .top(px(trigger_h + 6.0 + slide_y))
-        .left(px(0.0))
-        .p(px(6.0))
-        .occlude()
-        .when(p_anim < 0.999, |el| el.opacity(p_anim))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
-        })
-        .on_scroll(|_, _, cx| {
-            cx.stop_propagation();
-        })
-        .child(list);
-
-    popover = if let Some(w) = min_width {
-        popover.w(px(w))
-    } else {
-        popover.right(px(0.0))
-    };
-
-    Some(deferred(popover).with_priority(2).into_any_element())
-}
-
-pub type GlassBackdrop = (Rc<Cell<Bounds<Pixels>>>, Option<std::sync::Arc<RenderImage>>);
-
-pub fn render_luna_guide_card(
-    app: &AudioFlowApp,
-    dev: &UnifiedDevice,
-    pal: &AppPalette,
-    glass: Option<GlassBackdrop>,
-    cx: &mut Context<AudioFlowApp>,
-) -> Option<AnyElement> {
-    if !needs_tanchjim_libusb0_guide(dev) {
-        return None;
-    }
-    let lang = app.lang();
-    let container = if let Some((backdrop_bounds, blurred_backdrop)) = glass {
-        immersive_glass_box_blurred(pal, backdrop_bounds, blurred_backdrop)
-            .px(px(20.0))
-            .py(px(18.0))
-    } else {
-        card_box(pal)
-    };
-    Some(
-        container
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .flex()
-                    .items_start()
-                    .gap(px(14.0))
-                    .child(
-                        div()
-                            .w(px(40.0))
-                            .h(px(40.0))
-                            .rounded(px(12.0))
-                            .bg(pal.soft_eq_soft)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .flex_shrink_0()
-                            .child(lucide_icon(IconName::Cpu, 18.0, pal.soft_eq)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .text_size(px(19.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(pal.text_primary)
-                                    .child(t(lang, "lunaGuideTitle")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(15.0))
-                                    .line_height(px(22.0))
-                                    .text_color(pal.text_secondary)
-                                    .child(t(lang, "lunaGuideDesc")),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(
-                        action_btn(
-                            "luna-guide-open",
-                            t(lang, "lunaGuideDownloadBtn"),
-                            true,
-                            pal,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Err(e) = updater::open_allowed_url(
-                                "https://tanchjim.com/app-download/",
-                            ) {
-                                this.notify(e, true, cx);
-                            }
-                        })),
-                    )
-                    .child(
-                        action_btn("luna-recheck", t(lang, "softEqRecheckBtn"), false, pal)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.refresh_devices(cx);
-                            })),
-                    ),
-            )
-            .into_any_element(),
-    )
-}
-
-pub fn render_soft_eq_card(
-    app: &AudioFlowApp,
-    dev: &UnifiedDevice,
-    pal: &AppPalette,
-    glass: Option<GlassBackdrop>,
-    cx: &mut Context<AudioFlowApp>,
-) -> Option<AnyElement> {
-    if dev.capabilities.is_some() {
-        return None;
-    }
-    let status = dev.soft_eq_status.as_ref()?;
-    let lang = app.lang();
-    let is_glass = glass.is_some();
-    let container = if let Some((backdrop_bounds, blurred_backdrop)) = glass {
-        immersive_glass_box_blurred(pal, backdrop_bounds, blurred_backdrop)
-            .px(px(20.0))
-            .py(px(18.0))
-    } else {
-        card_box(pal)
-    };
-
-    let mut card = container.flex().flex_col().gap(px(14.0)).child(
-        div()
-            .w_full()
-            .min_w(px(0.0))
-            .flex()
-            .items_start()
-            .gap(px(14.0))
-            .child(
-                div()
-                    .w(px(40.0))
-                    .h(px(40.0))
-                    .rounded(px(12.0))
-                    .bg(pal.soft_eq_soft)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_shrink_0()
-                    .child(lucide_icon(IconName::SlidersVertical, 18.0, pal.soft_eq)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(19.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.text_primary)
-                            .child(if status.engine_installed {
-                                t(lang, "softEqSetupEnableTitle")
-                            } else {
-                                t(lang, "softEqSetupInstallTitle")
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(15.0))
-                            .line_height(px(22.0))
-                            .text_color(pal.text_secondary)
-                            .child(if status.engine_installed {
-                                t(lang, "softEqSetupEnableDesc")
-                            } else {
-                                t(lang, "softEqSetupInstallDesc")
-                            }),
-                    ),
-            ),
-    );
-
-    if let Some(prog) = &app.soft_eq_progress {
-        card = card.child(
-            div()
-                .px(px(14.0))
-                .py(px(12.0))
-                .rounded(px(12.0))
-                .bg(if is_glass {
-                    pal.glass_recessed
-                } else {
-                    pal.bg_elevated
-                })
-                .border_1()
-                .border_color(pal.border_subtle)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .text_color(pal.text_primary)
-                        .child(format!(
-                            "{} ({}%)",
-                            prog.message.as_deref().unwrap_or(&prog.stage),
-                            prog.percent.unwrap_or(0)
-                        )),
-                )
-                .child(
-                    danger_btn("cancel-soft-eq", t(lang, "softEqCancelBtn"), pal).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.state.soft_eq_cancel.store(true, Ordering::SeqCst);
-                            cx.notify();
-                        }),
-                    ),
-                ),
-        );
-    } else {
-        let mut actions = div().flex().flex_wrap().items_center().gap(px(10.0));
-        if !status.engine_installed {
-            actions = actions
-                .child(
-                    action_btn("install-soft-eq", t(lang, "softEqInstallBtn"), true, pal)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.install_soft_eq(cx);
-                        })),
-                )
-                .child(
-                    action_btn("install-soft-eq-local", t(lang, "softEqLocalBtn"), false, pal)
-                        .on_click(cx.listener(|_this, _, _, cx| {
-                            let dialog = rfd::FileDialog::new()
-                                .add_filter("Installer", &["exe"]);
-                            file_dialog::pick_file(cx, dialog, |this, path, cx| {
-                                this.install_soft_eq_from_file(path, cx);
-                            });
-                        })),
-                )
-                .child(
-                    action_btn("download-soft-eq", t(lang, "softEqBrowserBtn"), false, pal)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Err(error) = audioflow_core::soft_eq::open_download_page() {
-                                this.notify(error, true, cx);
-                            }
-                        })),
-                );
-        } else {
-            actions = actions.child(
-                action_btn(
-                    "open-apo-selector",
-                    t(lang, "softEqOpenSelectorBtn"),
-                    true,
-                    pal,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.open_soft_eq_selector(cx);
-                })),
-            );
-        }
-        actions = actions.child(
-            action_btn("recheck-soft-eq", t(lang, "softEqRecheckBtn"), false, pal).on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.refresh_devices(cx);
-                }),
-            ),
-        );
-        card = card.child(actions);
-    }
-
-    Some(card.into_any_element())
-}
-
-pub fn render_extra_controls_immersive(
-    app: &AudioFlowApp,
-    dev: &UnifiedDevice,
-    pal: &AppPalette,
-    cx: &mut Context<AudioFlowApp>,
-) -> Option<AnyElement> {
-    let caps = dev.capabilities.as_ref()?;
-    let hw = app.draft_hw.as_ref()?;
-    if caps.extra_controls.is_empty() {
-        return None;
-    }
-    let zh = is_chinese_lang(app.lang());
-    let lang = app.lang();
-    let mut rows = div().flex().flex_col();
-    let mut any = false;
-
-    for spec in &caps.extra_controls {
-        let Some(&cur_val) = hw.extra_values.get(&spec.key) else {
-            continue;
-        };
-        if !app.settings.dashboard_show_amp && spec.key != "hw_volume" {
-            continue;
-        }
-        any = true;
-        let label = if zh {
-            spec.label_zh.clone()
-        } else {
-            spec.label_en.clone()
-        };
-        let key = spec.key.clone();
-        let reloads = spec.reloads_state;
-
-        match &spec.kind {
-            ExtraControlKind::Toggle => {
-                let entity = cx.entity().downgrade();
-                let k = key.clone();
-                let anim_key = format!("extra-tog-{key}");
-                let labels = vec![
-                    (
-                        format!("extra-{key}-off"),
-                        SharedString::from(t(lang, "ledOff")),
-                    ),
-                    (
-                        format!("extra-{key}-on"),
-                        SharedString::from(t(lang, "ledOn")),
-                    ),
-                ];
-                let seg = animated_pill_segmented(
-                    &anim_key,
-                    &labels,
-                    if cur_val != 0 { 1 } else { 0 },
-                    true,
-                    false,
-                    false,
-                    &app.anim,
-                    pal,
-                    move |idx, _, cx| {
-                        let _ = entity.update(cx, |this, cx| {
-                            let mut patch = HardwareControlsPatch::default();
-                            patch.extra_values.insert(k.clone(), idx as i32);
-                            this.apply_hw_patch(patch, false, reloads, false, cx);
-                        });
-                    },
-                );
-                rows = rows.child(
-                    div()
-                        .grid()
-                        .grid_cols(3)
-                        .gap(px(18.0))
-                        .items_center()
-                        .py(px(14.0))
-                        .border_t_1()
-                        .border_color(pal.border_subtle)
-                        .child(
-                            div()
-                                .col_span(1)
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(pal.text_secondary)
-                                .child(label),
-                        )
-                        .child(div().col_span(2).child(seg)),
-                );
-            }
-            ExtraControlKind::Select { options } => {
-                let entity = cx.entity().downgrade();
-                let k = key.clone();
-                let opts_vals: Vec<i32> = options.iter().map(|o| o.value).collect();
-                let active_idx = opts_vals.iter().position(|&v| v == cur_val).unwrap_or(0);
-                let labels: Vec<(String, SharedString)> = options
-                    .iter()
-                    .map(|o| {
-                        (
-                            format!("extra-{key}-{}", o.value),
-                            SharedString::from(o.label.clone()),
-                        )
-                    })
-                    .collect();
-                let anim_key = format!("extra-sel-{key}");
-                let seg = animated_pill_segmented(
-                    &anim_key,
-                    &labels,
-                    active_idx,
-                    true,
-                    options.len() > 3,
-                    false,
-                    &app.anim,
-                    pal,
-                    move |idx, _, cx| {
-                        if let Some(&val) = opts_vals.get(idx) {
-                            let _ = entity.update(cx, |this, cx| {
-                                let mut patch = HardwareControlsPatch::default();
-                                patch.extra_values.insert(k.clone(), val);
-                                this.apply_hw_patch(patch, false, reloads, false, cx);
-                            });
-                        }
-                    },
-                );
-                rows = rows.child(
-                    div()
-                        .grid()
-                        .grid_cols(3)
-                        .gap(px(18.0))
-                        .items_center()
-                        .py(px(14.0))
-                        .border_t_1()
-                        .border_color(pal.border_subtle)
-                        .child(
-                            div()
-                                .col_span(1)
-                                .text_size(px(15.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(pal.text_primary)
-                                .child(label),
-                        )
-                        .child(div().col_span(2).child(seg)),
-                );
-            }
-            ExtraControlKind::Slider {
-                min,
-                max,
-                step,
-                scale,
-                unit,
-            } => {
-                let display_val = if *scale != 0.0 && (*scale - 1.0).abs() > 1e-4 {
-                    format!("{:.1} {}", cur_val as f32 * *scale, unit)
-                } else if key == "hw_volume" && unit.trim().is_empty() {
-                    format!("{cur_val} / {max}")
-                } else {
-                    format!("{cur_val} {unit}").trim().to_string()
-                };
-                let entity = cx.entity().downgrade();
-                let k = key.clone();
-                rows = rows.child(
-                    div()
-                        .grid()
-                        .grid_cols(3)
-                        .gap(px(18.0))
-                        .items_center()
-                        .py(px(14.0))
-                        .border_t_1()
-                        .border_color(pal.border_subtle)
-                        .child(
-                            div()
-                                .col_span(1)
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(pal.text_secondary)
-                                .child(label),
-                        )
-                        .child(
-                            div()
-                                .col_span(2)
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(div().flex_1().child(interactive_slider(
-                                    SharedString::from(format!("extra-slider-{key}")),
-                                    cur_val as f32,
-                                    *min as f32,
-                                    *max as f32,
-                                    (*step).max(1) as f32,
-                                    None,
-                                    pal,
-                                    move |v, _, cx| {
-                                        let _ = entity.update(cx, |this, cx| {
-                                            let mut patch = HardwareControlsPatch::default();
-                                            patch
-                                                .extra_values
-                                                .insert(k.clone(), v.round() as i32);
-                                            this.apply_hw_patch(patch, false, reloads, true, cx);
-                                        });
-                                    },
-                                )))
-                                .child(
-                                    div()
-                                        .min_w(px(72.0))
-                                        .text_right()
-                                        .text_size(px(14.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_secondary)
-                                        .child(display_val),
-                                ),
-                        ),
-                );
-            }
-        }
-    }
-
-    if any {
-        Some(rows.into_any_element())
-    } else {
-        None
-    }
-}
 
 pub fn render(
     app: &AudioFlowApp,
@@ -1150,6 +284,7 @@ pub fn render(
                     .flex()
                     .items_center()
                     .justify_center()
+                    .tooltip(text_tooltip(t(lang, "devicePhotoReset")))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.reset_custom_device_image(cx);
                     }))
@@ -1210,7 +345,7 @@ pub fn render(
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(pal.text_primary)
                                         .truncate()
-                                        .child(dev.name.clone()),
+                                        .child(app.device_display_name(&dev)),
                                 )
                                 .child(badges)
                                 .when(!meta.is_empty(), |el| {
@@ -1662,11 +797,13 @@ pub fn render(
                     );
                     toggle_cols.push(
                         div()
+                            .id("imm-led-col")
                             .min_w(px(0.0))
                             .overflow_hidden()
                             .flex()
                             .flex_col()
                             .gap(px(8.0))
+                            .tooltip(text_tooltip(t(lang, "ledEnableTooltip")))
                             .child(
                                 div()
                                     .text_size(px(13.0))
@@ -1714,11 +851,13 @@ pub fn render(
                     );
                     toggle_cols.push(
                         div()
+                            .id("imm-dre-col")
                             .min_w(px(0.0))
                             .overflow_hidden()
                             .flex()
                             .flex_col()
                             .gap(px(8.0))
+                            .tooltip(text_tooltip(t(lang, "dreTooltip")))
                             .child(
                                 div()
                                     .text_size(px(13.0))
@@ -1766,11 +905,13 @@ pub fn render(
                     );
                     toggle_cols.push(
                         div()
+                            .id("imm-depop-col")
                             .min_w(px(0.0))
                             .overflow_hidden()
                             .flex()
                             .flex_col()
                             .gap(px(8.0))
+                            .tooltip(text_tooltip(t(lang, "depopTooltip")))
                             .child(
                                 div()
                                     .text_size(px(13.0))
@@ -2176,7 +1317,14 @@ pub fn render(
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_primary)
                                                 .child(t(lang, "peqTitle")),
-                                        ),
+                                        )
+                                        .when(app.is_peq_dirty(), |el| {
+                                            el.child(pill(
+                                                t(lang, "bentoUnsavedShort"),
+                                                pal.warn_soft,
+                                                pal.warn,
+                                            ))
+                                        }),
                                 )
                                 .child(
                                     div()

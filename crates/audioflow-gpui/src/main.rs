@@ -19,12 +19,20 @@ use gpui_kit::*;
 
 use crate::app::AudioFlowApp;
 use crate::platform::dwm;
+use crate::platform::hotkeys;
+use crate::platform::hud;
 use crate::platform::single_instance::SingleInstanceGuard;
 use crate::platform::tray;
 use crate::platform::ShellCommand;
 
 fn main() {
-    let start_minimized = std::env::args().any(|a| a == "--minimized");
+    let cli_args: Vec<String> = std::env::args().collect();
+    if let Some(exit_code) = audioflow_core::libusb0_driver::maybe_handle_cli_helper_args(&cli_args)
+    {
+        std::process::exit(exit_code);
+    }
+
+    let start_minimized = cli_args.iter().any(|a| a == "--minimized");
 
     let Some(instance_guard) = SingleInstanceGuard::acquire_or_signal(start_minimized) else {
         return;
@@ -48,6 +56,8 @@ fn main() {
     dwm::sync_native_menu_theme(&init_settings.theme);
     instance_guard.spawn_wake_listener(shell_tx.clone());
     tray::spawn_tray_thread(Arc::clone(&state), shell_tx.clone());
+    hud::spawn_hud_thread(Arc::clone(&state));
+    hotkeys::spawn_hotkey_thread(Arc::clone(&state), shell_tx.clone());
 
     // Initial background scan + watchers
     {
@@ -198,6 +208,19 @@ fn main() {
                                     }
                                     cx.activate(true);
                                     window.activate_window();
+                                });
+                            }
+                            ShellCommand::ToggleMainWindow => {
+                                let _ = cx.update_window(win_handle, |_, window, cx| {
+                                    if let Some(hwnd) = dwm::window_hwnd_raw(window) {
+                                        if dwm::is_window_visible(hwnd) {
+                                            dwm::hide_window(hwnd);
+                                        } else {
+                                            dwm::show_and_focus_window(hwnd);
+                                            cx.activate(true);
+                                            window.activate_window();
+                                        }
+                                    }
                                 });
                             }
                             ShellCommand::QuitApp => {

@@ -319,6 +319,8 @@ impl DacDriver for TanchjimRitaDriver {
             dre_enabled: None,
             depop_enabled: None,
             extra_values: Default::default(),
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
         })
     }
 
@@ -503,6 +505,8 @@ impl DacDriver for TanchjimMinoDriver {
             dre_enabled: None,
             depop_enabled: None,
             extra_values: Default::default(),
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
         })
     }
 
@@ -736,6 +740,8 @@ impl DacDriver for TanchjimEchoDriver {
             dre_enabled: None,
             depop_enabled: None,
             extra_values: Default::default(),
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
         })
     }
 
@@ -978,6 +984,8 @@ impl DacDriver for MoondropEdgeDriver {
             dre_enabled: None,
             depop_enabled: None,
             extra_values: Default::default(),
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
         })
     }
 
@@ -1121,6 +1129,8 @@ impl DacDriver for EarFunTuneProDriver {
             dre_enabled: None,
             depop_enabled: None,
             extra_values: Default::default(),
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
         })
     }
 
@@ -1288,6 +1298,8 @@ impl DacDriver for EdifierSppDriver {
             dre_enabled: None,
             depop_enabled: None,
             extra_values: Default::default(),
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
         })
     }
 
@@ -1480,6 +1492,8 @@ impl DacDriver for FiioSppDriver {
             dre_enabled: None,
             depop_enabled: None,
             extra_values: Default::default(),
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
         })
     }
 
@@ -1769,6 +1783,8 @@ impl DacDriver for NothingHeadphoneDriver {
             dre_enabled: None,
             depop_enabled: None,
             extra_values: Default::default(),
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
         })
     }
 

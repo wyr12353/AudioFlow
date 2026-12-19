@@ -536,6 +536,8 @@ impl DacDriver for MoondropDriver {
                     dre_enabled: None,
                     depop_enabled: None,
                     extra_values: Default::default(),
+                    dual_channel_peq: false,
+                    bands_right: Vec::new(),
                 })
             }
             MoondropVariant::Plain4b {
@@ -591,6 +593,8 @@ impl DacDriver for MoondropDriver {
                     dre_enabled: None,
                     depop_enabled: None,
                     extra_values: Default::default(),
+                    dual_channel_peq: false,
+                    bands_right: Vec::new(),
                 })
             }
             MoondropVariant::Hid4b {
@@ -688,6 +692,8 @@ impl DacDriver for MoondropDriver {
                     dre_enabled: None,
                     depop_enabled: None,
                     extra_values,
+                    dual_channel_peq: false,
+                    bands_right: Vec::new(),
                 })
             }
         }

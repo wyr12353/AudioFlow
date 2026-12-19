@@ -1,3 +1,4 @@
+pub mod audio_meter;
 pub mod audio_win;
 pub mod autoeq_online;
 pub mod biquad;
@@ -9,6 +10,8 @@ pub mod drivers;
 pub mod eq_fit;
 pub mod events;
 pub mod hotplug;
+pub mod hud_render;
+pub mod libusb0_driver;
 pub mod logger;
 pub mod model;
 pub mod process_watcher;

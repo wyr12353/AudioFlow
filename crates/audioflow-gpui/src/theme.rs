@@ -63,12 +63,114 @@ pub struct AppPalette {
     pub soft_eq_soft: Hsla,
 }
 
+pub const ACCENT_PRESETS: &[(&str, u32)] = &[
+    ("blue", 0x3b82f6),
+    ("emerald", 0x10b981),
+    ("amber", 0xf59e0b),
+    ("rose", 0xf43f5e),
+    ("violet", 0x8b5cf6),
+    ("slate", 0x64748b),
+];
+
+pub fn accent_tokens(accent_name: &str, dark: bool) -> (Hsla, Hsla, Hsla, Hsla) {
+    match (accent_name, dark) {
+        ("emerald", true) => (
+            rgb(0x10b981).into(),
+            rgb(0x34d399).into(),
+            rgba(0x10b9812e).into(),
+            rgba(0xffffff16).into(),
+        ),
+        ("emerald", false) => (
+            rgb(0x059669).into(),
+            rgb(0x047857).into(),
+            rgba(0x0596691c).into(),
+            rgba(0x0596691e).into(),
+        ),
+        ("amber", true) => (
+            rgb(0xf59e0b).into(),
+            rgb(0xfbbf24).into(),
+            rgba(0xf59e0b2e).into(),
+            rgba(0xffffff16).into(),
+        ),
+        ("amber", false) => (
+            rgb(0xd97706).into(),
+            rgb(0xb45309).into(),
+            rgba(0xd977061c).into(),
+            rgba(0xd977061e).into(),
+        ),
+        ("rose", true) => (
+            rgb(0xf43f5e).into(),
+            rgb(0xfb7185).into(),
+            rgba(0xf43f5e2e).into(),
+            rgba(0xffffff16).into(),
+        ),
+        ("rose", false) => (
+            rgb(0xe11d48).into(),
+            rgb(0xbe123c).into(),
+            rgba(0xe11d481c).into(),
+            rgba(0xe11d481e).into(),
+        ),
+        ("violet", true) => (
+            rgb(0x8b5cf6).into(),
+            rgb(0xa78bfa).into(),
+            rgba(0x8b5cf62e).into(),
+            rgba(0xffffff16).into(),
+        ),
+        ("violet", false) => (
+            rgb(0x7c3aed).into(),
+            rgb(0x6d28d9).into(),
+            rgba(0x7c3aed1c).into(),
+            rgba(0x7c3aed1e).into(),
+        ),
+        ("slate", true) => (
+            rgb(0x94a3b8).into(),
+            rgb(0xcbd5e1).into(),
+            rgba(0x94a3b82e).into(),
+            rgba(0xffffff16).into(),
+        ),
+        ("slate", false) => (
+            rgb(0x475569).into(),
+            rgb(0x334155).into(),
+            rgba(0x4755691c).into(),
+            rgba(0x4755691e).into(),
+        ),
+        (_, true) => (
+            rgb(0x3b82f6).into(),
+            rgb(0x4f90ff).into(),
+            rgba(0x3b82f62e).into(),
+            rgba(0xffffff16).into(),
+        ),
+        (_, false) => (
+            rgb(0x2563eb).into(),
+            rgb(0x1d4ed8).into(),
+            rgba(0x2563eb1c).into(),
+            rgba(0x2563eb1e).into(),
+        ),
+    }
+}
+
 impl AppPalette {
+    #[cfg(test)]
     pub fn resolve(theme_pref: &str, chrome_material: &str, backdrop_active: bool) -> Self {
+        Self::resolve_with_accent(theme_pref, chrome_material, "blue", backdrop_active)
+    }
+
+    pub fn resolve_with_accent(
+        theme_pref: &str,
+        chrome_material: &str,
+        accent_color: &str,
+        backdrop_active: bool,
+    ) -> Self {
         let dark = match theme_pref {
             "light" => false,
             "dark" => true,
             _ => storage::is_windows_dark_theme(),
+        };
+        let (accent, accent_hover, accent_soft, active_rail) = accent_tokens(accent_color, dark);
+        let accent_contrast: Hsla = if accent_color == "slate" && dark {
+            rgb(0x0f172a).into()
+        } else {
+            rgb(0xffffff).into()
         };
         // Only expose transparent chrome when the OS backdrop is actually active;
         // if DWM/transparency is unavailable, fall back cleanly to solid chrome.
@@ -119,10 +221,10 @@ impl AppPalette {
                 text_primary: rgb(0xf2f4f8).into(),
                 text_secondary: rgb(0x9ca5b5).into(),
                 text_muted: rgb(0x70798b).into(),
-                accent: rgb(0x3b82f6).into(),
-                accent_hover: rgb(0x4f90ff).into(),
-                accent_soft: rgba(0x3b82f62e).into(),
-                accent_contrast: rgb(0xffffff).into(),
+                accent,
+                accent_hover,
+                accent_soft,
+                accent_contrast,
                 ok: rgb(0x4ade80).into(),
                 ok_soft: rgba(0x4ade8026).into(),
                 led_green: rgb(0x4ade80).into(),
@@ -158,7 +260,7 @@ impl AppPalette {
                 bg_recessed: rgb(0xf4f6fa).into(),
                 bg_elevated: rgb(0xedf0f5).into(),
                 bg_elevated_hover: rgb(0xe2e7f0).into(),
-                bg_active_rail: rgba(0x2563eb1e).into(),
+                bg_active_rail: active_rail,
                 // Internal frosted light glass card tokens
                 glass_surface,
                 glass_border: rgba(0x0f172a1c).into(),
@@ -174,10 +276,10 @@ impl AppPalette {
                 text_primary: rgb(0x111827).into(),
                 text_secondary: rgb(0x4b5563).into(),
                 text_muted: rgb(0x6b7280).into(),
-                accent: rgb(0x2563eb).into(),
-                accent_hover: rgb(0x1d4ed8).into(),
-                accent_soft: rgba(0x2563eb1c).into(),
-                accent_contrast: rgb(0xffffff).into(),
+                accent,
+                accent_hover,
+                accent_soft,
+                accent_contrast,
                 ok: rgb(0x16a34a).into(),
                 ok_soft: rgba(0x16a34a1f).into(),
                 led_green: rgb(0x16a34a).into(),
@@ -242,6 +344,25 @@ mod tests {
             assert_eq!(acrylic.workspace_bg.a, 1.0);
             assert_eq!(acrylic.bg_canvas.a, 1.0);
             assert_eq!(acrylic.bg_surface.a, 1.0);
+        }
+    }
+
+    #[test]
+    fn resolve_with_accent_produces_distinct_accents_for_all_presets() {
+        use super::ACCENT_PRESETS;
+        for theme in ["dark", "light"] {
+            let mut seen = Vec::new();
+            for &(name, _) in ACCENT_PRESETS {
+                let pal = AppPalette::resolve_with_accent(theme, "none", name, false);
+                assert!(
+                    !seen.contains(&pal.accent),
+                    "accent preset '{name}' collided in {theme} theme"
+                );
+                seen.push(pal.accent);
+            }
+            let fallback = AppPalette::resolve_with_accent(theme, "none", "unknown", false);
+            let blue = AppPalette::resolve_with_accent(theme, "none", "blue", false);
+            assert_eq!(fallback.accent, blue.accent);
         }
     }
 }

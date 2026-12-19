@@ -33,12 +33,20 @@ fn compute_signature_from_parts(
 
     for dev in devs {
         let caps = dev.capabilities.as_ref();
+        let display_name = settings
+            .device_aliases
+            .get(&dev.device_key)
+            .filter(|s| !s.trim().is_empty())
+            .map(String::as_str)
+            .unwrap_or(&dev.name);
+        let hidden = settings.hidden_device_keys.contains(&dev.device_key);
         let _ = write!(
             sig,
-            "{}:{}:{}:{}{}{};",
+            "{}:{}:{}:{}:{}{}{};",
             dev.endpoint_id,
-            dev.name,
+            display_name,
             u8::from(dev.is_default),
+            u8::from(hidden),
             u8::from(caps.is_some_and(|c| c.has_gain_mode)),
             u8::from(caps.is_some_and(|c| c.has_medium_gain)),
             u8::from(caps.is_some_and(|c| c.has_led_switch)),
@@ -269,11 +277,17 @@ fn build_menu(state: &AppState) -> (Menu, String) {
 
     let menu = Menu::new();
     let header_text = if let Some(dev) = active_dev {
+        let name = settings
+            .device_aliases
+            .get(&dev.device_key)
+            .filter(|s| !s.trim().is_empty())
+            .map(String::as_str)
+            .unwrap_or(&dev.name);
         let fmt = dev
             .current_format
             .map(|f| format!(" · {}bit/{}k", f.bit_depth, format_khz(f.sample_rate)))
             .unwrap_or_default();
-        truncate_menu_text(&format!("{}{}", dev.name, fmt), 34)
+        truncate_menu_text(&format!("{name}{fmt}"), 34)
     } else {
         l.no_audio.to_string()
     };
@@ -423,9 +437,18 @@ fn build_menu(state: &AppState) -> (Menu, String) {
 
     if !devices.is_empty() {
         let sub = Submenu::new(l.active_output, true);
-        for d in &devices {
+        for d in devices
+            .iter()
+            .filter(|d| d.is_default || !settings.hidden_device_keys.contains(&d.device_key))
+        {
             let mark = if d.is_default { "✓ " } else { "   " };
-            let label = truncate_menu_text(&format!("{mark}{}", d.name), 34);
+            let name = settings
+                .device_aliases
+                .get(&d.device_key)
+                .filter(|s| !s.trim().is_empty())
+                .map(String::as_str)
+                .unwrap_or(&d.name);
+            let label = truncate_menu_text(&format!("{mark}{name}"), 34);
             let _ = sub.append(&MenuItem::with_id(
                 format!("default_dev:{}", d.endpoint_id),
                 label,

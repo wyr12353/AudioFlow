@@ -11,6 +11,7 @@ use crate::model::{
 use crate::state::{lock_unpoison, AppState};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const FOREGROUND_POLL_INTERVAL: Duration = Duration::from_millis(650);
 const MAX_TRIGGERS_PER_PROFILE: usize = 20;
 
 /// Normalizes a user-supplied executable name or path into a lowercase `.exe` basename.
@@ -213,14 +214,33 @@ impl ProcessAutoSwitchState {
         connected_device_keys: &HashSet<String>,
         fallback_device_key: Option<&str>,
     ) -> Vec<ProcessSwitchAction> {
+        self.reconcile_with_foreground(
+            running,
+            None,
+            profiles,
+            connected_device_keys,
+            fallback_device_key,
+        )
+    }
+
+    pub fn reconcile_with_foreground(
+        &mut self,
+        running: &HashSet<String>,
+        foreground_proc: Option<&str>,
+        profiles: &[SceneProfile],
+        connected_device_keys: &HashSet<String>,
+        fallback_device_key: Option<&str>,
+    ) -> Vec<ProcessSwitchAction> {
         // Drop slots for disconnected devices cleanly
         self.slots
             .retain(|dk, _| connected_device_keys.contains(dk));
 
-        // Gather best matching profile per target device_key: (specificity, profile_id, matched_proc)
+        // Gather best matching profile per target device_key:
         // specificity: 2 = device-specific, 1 = global
+        // priority_rank: earlier index in `profiles` has higher priority
         struct Candidate {
             specificity: u8,
+            priority_rank: usize,
             is_current: bool,
             profile_id: String,
             matched_process: String,
@@ -228,7 +248,7 @@ impl ProcessAutoSwitchState {
 
         let mut winners: HashMap<String, Candidate> = HashMap::new();
 
-        for prof in profiles {
+        for (priority_rank, prof) in profiles.iter().enumerate() {
             if prof.trigger_processes.is_empty() {
                 continue;
             }
@@ -236,7 +256,13 @@ impl ProcessAutoSwitchState {
                 .trigger_processes
                 .iter()
                 .filter_map(|p| normalize_process_name(p))
-                .find(|norm| running.contains(norm))
+                .find(|norm| {
+                    if prof.trigger_foreground_only {
+                        foreground_proc == Some(norm.as_str())
+                    } else {
+                        running.contains(norm)
+                    }
+                })
             else {
                 continue;
             };
@@ -261,8 +287,14 @@ impl ProcessAutoSwitchState {
                 Some(existing) => {
                     if specificity != existing.specificity {
                         specificity > existing.specificity
+                    } else if existing.is_current && !prof.trigger_foreground_only {
+                        // Preserve hysteresis when current profile still runs unless a strictly higher-priority
+                        // foreground-focused or higher-ranked profile claims precedence.
+                        priority_rank < existing.priority_rank
+                    } else if is_current && !existing.is_current {
+                        priority_rank <= existing.priority_rank
                     } else {
-                        is_current && !existing.is_current
+                        priority_rank < existing.priority_rank
                     }
                 }
             };
@@ -272,6 +304,7 @@ impl ProcessAutoSwitchState {
                     target_dk,
                     Candidate {
                         specificity,
+                        priority_rank,
                         is_current,
                         profile_id: prof.id.clone(),
                         matched_process: matched_proc,
@@ -346,50 +379,66 @@ impl ProcessAutoSwitchState {
 /// Spawns the lightweight background process watcher thread.
 /// Completely idle (zero OS process snapshots) when disabled or when no profile binds processes.
 pub fn start_process_watcher(state: Arc<AppState>) {
-    thread::spawn(move || loop {
-        thread::sleep(POLL_INTERVAL);
+    thread::spawn(move || {
+        let mut sleep_dur = POLL_INTERVAL;
+        loop {
+            thread::sleep(sleep_dur);
 
-        let enabled = lock_unpoison(&state.settings).auto_switch_by_process;
-        if !enabled {
-            let mut tracker = lock_unpoison(&state.process_switch);
-            if tracker.has_active_slots() {
-                tracker.clear();
+            let enabled = lock_unpoison(&state.settings).auto_switch_by_process;
+            if !enabled {
+                let mut tracker = lock_unpoison(&state.process_switch);
+                if tracker.has_active_slots() {
+                    tracker.clear();
+                }
+                sleep_dur = POLL_INTERVAL;
+                continue;
             }
-            continue;
-        }
 
-        let profiles = lock_unpoison(&state.profiles).clone();
-        let any_triggers = profiles.iter().any(|p| !p.trigger_processes.is_empty());
-        let has_active = lock_unpoison(&state.process_switch).has_active_slots();
-        if !any_triggers && !has_active {
-            continue;
-        }
+            let profiles = lock_unpoison(&state.profiles).clone();
+            let any_triggers = profiles.iter().any(|p| !p.trigger_processes.is_empty());
+            let any_fg = profiles
+                .iter()
+                .any(|p| !p.trigger_processes.is_empty() && p.trigger_foreground_only);
+            let any_background = profiles
+                .iter()
+                .any(|p| !p.trigger_processes.is_empty() && !p.trigger_foreground_only);
+            sleep_dur = if any_fg {
+                FOREGROUND_POLL_INTERVAL
+            } else {
+                POLL_INTERVAL
+            };
+            let has_active = lock_unpoison(&state.process_switch).has_active_slots();
+            if !any_triggers && !has_active {
+                continue;
+            }
 
-        let running = enumerate_running_processes();
-        let (devices, selected_ep) = {
-            let devs = lock_unpoison(&state.devices).clone();
-            let sel = lock_unpoison(&state.selected_endpoint).clone();
-            (devs, sel)
-        };
-        if devices.is_empty() {
-            continue;
-        }
+            let (running, fg_proc) =
+                enumerate_running_and_foreground(any_background, any_fg);
+            let (devices, selected_ep) = {
+                let devs = lock_unpoison(&state.devices).clone();
+                let sel = lock_unpoison(&state.selected_endpoint).clone();
+                (devs, sel)
+            };
+            if devices.is_empty() {
+                continue;
+            }
 
-        let connected_keys: HashSet<String> =
-            devices.iter().map(|d| d.device_key.clone()).collect();
-        let fallback_dk = selected_ep
-            .as_deref()
-            .and_then(|ep| devices.iter().find(|d| d.endpoint_id == ep))
-            .or_else(|| devices.iter().find(|d| d.is_default))
-            .or_else(|| devices.first())
-            .map(|d| d.device_key.clone());
+            let connected_keys: HashSet<String> =
+                devices.iter().map(|d| d.device_key.clone()).collect();
+            let fallback_dk = selected_ep
+                .as_deref()
+                .and_then(|ep| devices.iter().find(|d| d.endpoint_id == ep))
+                .or_else(|| devices.iter().find(|d| d.is_default))
+                .or_else(|| devices.first())
+                .map(|d| d.device_key.clone());
 
-        let actions = lock_unpoison(&state.process_switch).reconcile(
-            &running,
-            &profiles,
-            &connected_keys,
-            fallback_dk.as_deref(),
-        );
+            let actions = lock_unpoison(&state.process_switch).reconcile_with_foreground(
+                &running,
+                fg_proc.as_deref(),
+                &profiles,
+                &connected_keys,
+                fallback_dk.as_deref(),
+            );
 
         for action in actions {
             match action {
@@ -527,8 +576,77 @@ pub fn start_process_watcher(state: Arc<AppState>) {
                     }
                 }
             }
+            }
         }
     });
+}
+
+#[cfg(windows)]
+fn enumerate_running_and_foreground(
+    include_running: bool,
+    include_foreground: bool,
+) -> (HashSet<String>, Option<String>) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    use windows::core::PWSTR;
+
+    let map = if include_running {
+        enumerate_process_map()
+    } else {
+        HashMap::new()
+    };
+    let fg_proc = if include_foreground {
+        unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            None
+        } else {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if let Some(name) = map.get(&pid) {
+                normalize_process_name(name)
+            } else if pid == 0 {
+                None
+            } else {
+                OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+                    .ok()
+                    .and_then(|handle| {
+                        let mut buf = vec![0u16; 512];
+                        let mut len = buf.len() as u32;
+                        let ok = QueryFullProcessImageNameW(
+                            handle,
+                            PROCESS_NAME_WIN32,
+                            PWSTR(buf.as_mut_ptr()),
+                            &mut len,
+                        )
+                        .is_ok();
+                        let _ = CloseHandle(handle);
+                        if !ok || len == 0 {
+                            return None;
+                        }
+                        let full = String::from_utf16_lossy(&buf[..len as usize]);
+                        normalize_process_name(&full)
+                    })
+            }
+        }
+        }
+    } else {
+        None
+    };
+    let running = map.into_values().map(|s| s.to_ascii_lowercase()).collect();
+    (running, fg_proc)
+}
+
+#[cfg(not(windows))]
+fn enumerate_running_and_foreground(
+    _include_running: bool,
+    _include_foreground: bool,
+) -> (HashSet<String>, Option<String>) {
+    (HashSet::new(), None)
 }
 
 #[cfg(windows)]
@@ -674,6 +792,8 @@ mod tests {
             hardware: None,
             volume,
             trigger_processes: triggers.iter().map(|s| (*s).to_string()).collect(),
+            trigger_foreground_only: false,
+            hotkey: None,
         }
     }
 
@@ -850,5 +970,60 @@ mod tests {
         let a2 = sm.reconcile(&set(&[]), &profiles, &connected, Some("dac-1"));
         assert_eq!(a2.len(), 1);
         assert!(sm.take_restore_slot("dac-1").is_none());
+    }
+
+    #[test]
+    fn foreground_only_and_priority_ordering_switch_and_fallback_cleanly() {
+        let mut sm = ProcessAutoSwitchState::default();
+        let connected = set(&["dac-1"]);
+
+        let mut high_prio = make_profile("fps-fg", Some("dac-1"), &["cs2.exe"], Some(0.5));
+        high_prio.trigger_foreground_only = true;
+        let low_prio = make_profile("music-bg", Some("dac-1"), &["foobar2000.exe"], Some(0.3));
+        let profiles = vec![high_prio, low_prio];
+
+        // Both running, but foobar is foreground -> music-bg activates
+        let a1 = sm.reconcile_with_foreground(
+            &set(&["cs2.exe", "foobar2000.exe"]),
+            Some("foobar2000.exe"),
+            &profiles,
+            &connected,
+            Some("dac-1"),
+        );
+        assert_eq!(a1.len(), 1);
+        assert!(matches!(
+            &a1[0],
+            ProcessSwitchAction::ApplyProfile { profile_id, .. } if profile_id == "music-bg"
+        ));
+
+        // User Alt-Tabs into cs2.exe -> higher-priority foreground profile preempts music-bg
+        let a2 = sm.reconcile_with_foreground(
+            &set(&["cs2.exe", "foobar2000.exe"]),
+            Some("cs2.exe"),
+            &profiles,
+            &connected,
+            Some("dac-1"),
+        );
+        assert_eq!(a2.len(), 1);
+        assert!(matches!(
+            &a2[0],
+            ProcessSwitchAction::ApplyProfile { profile_id, capture_restore: false, .. }
+                if profile_id == "fps-fg"
+        ));
+
+        // User Alt-Tabs out to explorer -> fps-fg no longer focused, seamlessly falls back to music-bg
+        let a3 = sm.reconcile_with_foreground(
+            &set(&["cs2.exe", "foobar2000.exe"]),
+            Some("explorer.exe"),
+            &profiles,
+            &connected,
+            Some("dac-1"),
+        );
+        assert_eq!(a3.len(), 1);
+        assert!(matches!(
+            &a3[0],
+            ProcessSwitchAction::ApplyProfile { profile_id, capture_restore: false, .. }
+                if profile_id == "music-bg"
+        ));
     }
 }

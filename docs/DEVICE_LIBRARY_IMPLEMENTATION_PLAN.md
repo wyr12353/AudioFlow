@@ -1,22 +1,22 @@
 # AudioFlow 内部设备库实现方案与维护规范
 
-> 状态：已落地核心架构（2026-12-15）  
-> 适用项目：AudioFlow，Tauri v2 + Rust + React 19 + TypeScript  
+> 状态：已落地核心架构（2026-12-15），已适配纯 Rust GPUI 工作区架构
+> 适用项目：AudioFlow，纯 Rust 原生应用（`audioflow-core` + `audioflow-gpui` / GPUI + `gpui-kit`）
 > 设备库仅存在于源码、后端与开发者参考表格中，不新增任何面向用户的“设备库”或“兼容性中心”页面。
 
 ---
 
 ## 1. 架构定位（单一事实来源 · 零生成漂移）
 
-为避免同一型号在驱动、`state.rs`、`DeviceArtwork.tsx` 与外部表格间重复维护并漂移，AudioFlow 采用**极简单一事实来源**架构：
+为避免同一型号在驱动、`state`、界面矢量图与外部表格间重复维护并漂移，AudioFlow 采用**极简单一事实来源**架构：
 
 1. **结构化源数据 `device-db/*.json`**：按协议/品牌生态分组存放所有已核实的具名硬件型号，使用稳定 `model_id`（如 `epz.tp35-pro`、`qudelix.5k`、`fiio.eh11`），统一多传输变体（USB HID / USB-MIDI / USB 串口 / 被动 libusb0 / 蓝牙 SPP / 蓝牙 BLE）。
-2. **Rust 内置静态引擎 `src-tauri/src/device_db.rs`**：
+2. **Rust 内置静态引擎 `crates/audioflow-core/src/device_db.rs`**：
    - 通过编译期 `include_str!` 直接打包进二进制并缓存于 `OnceLock<DeviceDb>`，运行时零磁盘读取、无需中间代码生成器、零生成文件漂移。
    - 使用 `#[serde(deny_unknown_fields)]` 严格反序列化校验，并由 `cargo test` 守卫唯一 ID、合法十六进制、非空规则、无精确碰撞、共享 VID:PID 消歧、驱动矛盾回退与多传输夹具。
-3. **前后端最小契约**：
-   - 后端仅通过 `UnifiedDevice.artKind` 下发最终矢量图分类（`dongle` / `desktop` / `overear` / `iem` / `wireless` / `system` / `unknown`），不暴露 `model_id`、匹配规则或验证状态给普通界面。
-   - 前端 `src/components/DeviceArtwork.tsx` 彻底移除型号与品牌正则，只渲染 `device.artKind`。
+3. **核心层与 UI 最小契约**：
+   - `audioflow-core` 通过 `UnifiedDevice.art_kind` 下发最终矢量图分类（`dongle` / `desktop` / `overear` / `iem` / `wireless` / `system` / `unknown`），不暴露 `model_id`、匹配规则或验证状态给普通界面。
+   - `audioflow-gpui` 界面彻底移除型号与品牌正则，只渲染 `device.art_kind`。
 4. **一键导出参考表格 `scripts/export_device_table.py`**：
    - 直接读取 `device-db/*.json`，一键生成规范的 `docs/AudioFlow_支持设备列表.xlsx`（一型号一行，带 `型号 ID`、品牌、型号、形态、连接方式、PEQ 段数、驱动模块、验证状态），替代固定日期目录与合并单元格 CSV。
 
@@ -35,9 +35,9 @@ device-db/
   desktop_dac.json        # Topping / Fosi / RME ADI-2 / JDS Labs / miniDSP
   portable_and_bt.json    # HiBy / Qudelix / Audeze / AKG / Nothing / EarFun / Edifier
 
-src-tauri/src/device_db.rs       # 静态加载、specificity 匹配器、Windows 平台回退与全量单元测试
-scripts/export_device_table.py   # 一键导出 docs/AudioFlow_支持设备列表.xlsx
-docs/AudioFlow_支持设备列表.xlsx  # 自动生成的维护参考表格（请修改 device-db/*.json 后重新生成）
+crates/audioflow-core/src/device_db.rs  # 静态加载、specificity 匹配器、Windows 平台回退与全量单元测试
+scripts/export_device_table.py          # 一键导出 docs/AudioFlow_支持设备列表.xlsx
+docs/AudioFlow_支持设备列表.xlsx         # 自动生成的维护参考表格（请修改 device-db/*.json 后重新生成）
 ```
 
 ---
@@ -86,10 +86,10 @@ docs/AudioFlow_支持设备列表.xlsx  # 自动生成的维护参考表格（�
 ## 5. 日常维护流程（新增 / 修改设备）
 
 1. 编辑 `device-db/` 对应家族的 `.json` 文件（新增或更新记录，填写准确 `art_kind`、`match_rules`、`sources`）。
-2. 运行后端校验与单元测试：
+2. 运行工作区校验与单元测试：
    ```powershell
-   cargo test --manifest-path src-tauri/Cargo.toml device_db
-   cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+   cargo test -p audioflow-core device_db
+   cargo clippy --workspace --all-targets -- -D warnings
    ```
 3. 一键刷新开发者参考表格：
    ```powershell
@@ -100,5 +100,5 @@ docs/AudioFlow_支持设备列表.xlsx  # 自动生成的维护参考表格（�
 
 ## 6. 后续可选演进（按需独立迭代）
 
-1. **统一规范展示名**：在确保无 VID/PID 蓝牙设备的 `device_images::device_image_key` 保留旧 `clean_endpoint_name` 哈希回退查找的前提下，用 `device_db` 的 `canonical_name` 替换 `src-tauri/src/state.rs` 中的 `canonical_hardware_name()` 重复映射表，并同步审视 `commands.rs::get_diagnostics()` 摘要清单。
+1. **统一规范展示名**：在确保无 VID/PID 蓝牙设备的 `device_images::device_image_key` 保留旧 `clean_endpoint_name` 哈希回退查找的前提下，优先使用 `device_db` 的 `canonical_name` 替代旧手写映射表，并对未入库匿名 OEM PID 保留兜底。
 2. **协议参数渐进迁入**：未来若需把 `fiio.rs` / `ktmicro.rs` / `topping.rs` 的简单型号参数表收拢到设备库，需按单协议家族逐个建立迁移前后的黄金夹具再推进。

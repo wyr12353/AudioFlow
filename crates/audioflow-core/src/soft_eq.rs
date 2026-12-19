@@ -32,6 +32,10 @@ pub struct SoftEqEntry {
     pub enabled: bool,
     pub global_gain_db: f32,
     pub bands: Vec<PeqBand>,
+    #[serde(default)]
+    pub dual_channel_peq: bool,
+    #[serde(default)]
+    pub bands_right: Vec<PeqBand>,
 }
 
 pub fn soft_eq_capabilities() -> DriverCapabilities {
@@ -146,6 +150,12 @@ pub fn entry_to_hardware_state(entry: &SoftEqEntry) -> HardwareState {
         dre_enabled: None,
         depop_enabled: None,
         extra_values: Default::default(),
+        dual_channel_peq: entry.dual_channel_peq,
+        bands_right: if entry.dual_channel_peq {
+            normalize_bands(&entry.bands_right)
+        } else {
+            Vec::new()
+        },
     }
 }
 
@@ -165,6 +175,8 @@ pub fn default_hardware_state() -> HardwareState {
         dre_enabled: None,
         depop_enabled: None,
         extra_values: Default::default(),
+        dual_channel_peq: false,
+        bands_right: Vec::new(),
     }
 }
 
@@ -274,9 +286,12 @@ pub fn render_audioflow_config(entries: &HashMap<String, SoftEqEntry>) -> String
             continue;
         }
         let has_preamp = entry.global_gain_db.abs() >= 0.05;
-        let has_active_band = entry.bands.iter().any(|b| {
-            b.enabled && (matches!(b.filter_type, FilterType::LP | FilterType::HP) || b.gain.abs() >= 0.01)
-        });
+        let band_is_active = |b: &PeqBand| {
+            b.enabled
+                && (matches!(b.filter_type, FilterType::LP | FilterType::HP) || b.gain.abs() >= 0.01)
+        };
+        let has_active_band = entry.bands.iter().any(band_is_active)
+            || (entry.dual_channel_peq && entry.bands_right.iter().any(band_is_active));
         if !has_preamp && !has_active_band {
             continue;
         }
@@ -287,10 +302,27 @@ pub fn render_audioflow_config(entries: &HashMap<String, SoftEqEntry>) -> String
         out.push_str("\r\nDevice: ");
         out.push_str(&entry.endpoint_guid);
         out.push_str("\r\n");
-        let body = storage::export_autoeq_txt(entry.global_gain_db, &entry.bands);
-        for line in body.lines() {
-            out.push_str(line);
-            out.push_str("\r\n");
+        if entry.dual_channel_peq {
+            out.push_str(&format!("Preamp: {:.2} dB\r\n", entry.global_gain_db));
+            out.push_str("Channel: L\r\n");
+            let left_body = storage::export_autoeq_txt(0.0, &entry.bands);
+            for line in left_body.lines().skip(1) {
+                out.push_str(line);
+                out.push_str("\r\n");
+            }
+            out.push_str("Channel: R\r\n");
+            let right_body = storage::export_autoeq_txt(0.0, &entry.bands_right);
+            for line in right_body.lines().skip(1) {
+                out.push_str(line);
+                out.push_str("\r\n");
+            }
+            out.push_str("Channel: all\r\n");
+        } else {
+            let body = storage::export_autoeq_txt(entry.global_gain_db, &entry.bands);
+            for line in body.lines() {
+                out.push_str(line);
+                out.push_str("\r\n");
+            }
         }
     }
 
@@ -872,6 +904,8 @@ mod tests {
                 enabled: true,
                 global_gain_db: -3.5,
                 bands,
+                dual_channel_peq: false,
+                bands_right: Vec::new(),
             },
         );
         map.insert(
@@ -882,6 +916,8 @@ mod tests {
                 enabled: false,
                 global_gain_db: -2.0,
                 bands: default_soft_eq_bands(),
+                dual_channel_peq: false,
+                bands_right: Vec::new(),
             },
         );
 
@@ -891,6 +927,38 @@ mod tests {
         assert!(txt.contains("Filter 1: ON LSC Fc 80 Hz Gain 3.50 dB Q 0.71"));
         assert!(!txt.contains("{22222222-2222-2222-2222-222222222222}"));
         assert!(txt.trim_end().ends_with("Device: all"));
+    }
+
+    #[test]
+    fn renders_dual_channel_left_right_blocks_and_resets_channel_scope() {
+        let mut left = default_soft_eq_bands();
+        left[0].enabled = true;
+        left[0].freq = 100.0;
+        left[0].gain = 3.0;
+        let mut right = default_soft_eq_bands();
+        right[1].enabled = true;
+        right[1].freq = 3000.0;
+        right[1].gain = -2.5;
+        let mut map = HashMap::new();
+        map.insert(
+            "{dual-guid}".to_string(),
+            SoftEqEntry {
+                device_name: "Dual EQ DAC".to_string(),
+                endpoint_guid: "{dual-guid}".to_string(),
+                enabled: true,
+                global_gain_db: -3.0,
+                bands: left,
+                dual_channel_peq: true,
+                bands_right: right,
+            },
+        );
+        let rendered = render_audioflow_config(&map);
+        assert!(rendered.contains("Preamp: -3.00 dB\r\n"));
+        assert!(rendered.contains("Channel: L\r\n"));
+        assert!(rendered.contains("Channel: R\r\n"));
+        assert!(rendered.contains("Channel: all\r\n"));
+        assert!(rendered.contains("Fc 100 Hz Gain 3.00 dB"));
+        assert!(rendered.contains("Fc 3000 Hz Gain -2.50 dB"));
     }
 
     #[test]

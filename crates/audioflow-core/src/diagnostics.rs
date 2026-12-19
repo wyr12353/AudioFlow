@@ -212,6 +212,7 @@ mod tests {
                 hardware: None,
                 soft_eq_status: None,
                 art_kind: DeviceArtworkKind::Unknown,
+                legacy_image_name: None,
             }],
             recent_logs: vec![format!(
                 "read failed endpoint={endpoint} hid={hid_path} config={data_dir}"

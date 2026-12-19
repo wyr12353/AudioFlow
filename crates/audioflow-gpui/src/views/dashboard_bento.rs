@@ -20,7 +20,7 @@ use crate::views::widgets::{
     card_box, dac_filter_impulse_canvas_morph, device_vector_artwork_canvas, format_audio_format,
     format_dac_filter_desc, format_dac_filter_short, format_gain_mode, format_work_mode,
     glass_pill_btn, interactive_slider, interactive_slider_full, lucide_icon,
-    peq_mini_curve_canvas_ext, pill, pill_with_icon, volume_arc_canvas,
+    peq_mini_curve_canvas_ext, pill, pill_with_icon, text_tooltip, volume_arc_canvas,
 };
 
 pub fn render(
@@ -231,6 +231,7 @@ pub fn render(
                     .flex()
                     .items_center()
                     .justify_center()
+                    .tooltip(text_tooltip(t(lang, "devicePhotoReset")))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.reset_custom_device_image(cx);
                     }))
@@ -264,7 +265,7 @@ pub fn render(
                         .font_weight(FontWeight::BOLD)
                         .text_color(pal.text_primary)
                         .truncate()
-                        .child(dev.name.clone()),
+                        .child(app.device_display_name(&dev)),
                 )
                 .child(badges)
                 .when(!meta.is_empty(), |el| {
@@ -892,12 +893,14 @@ pub fn render(
                         .max_w_full();
                         rows_box = rows_box.child(
                             div()
+                                .id("bento-led-row")
                                 .min_h(px(38.0))
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .gap(px(10.0))
+                                .tooltip(text_tooltip(t(lang, "ledEnableTooltip")))
                                 .child(
                                     div()
                                         .min_w(px(0.0))
@@ -947,12 +950,14 @@ pub fn render(
                         .max_w_full();
                         rows_box = rows_box.child(
                             div()
+                                .id("bento-dre-row")
                                 .min_h(px(38.0))
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .gap(px(10.0))
+                                .tooltip(text_tooltip(t(lang, "dreTooltip")))
                                 .child(
                                     div()
                                         .min_w(px(0.0))
@@ -1008,12 +1013,14 @@ pub fn render(
                         .max_w_full();
                         rows_box = rows_box.child(
                             div()
+                                .id("bento-depop-row")
                                 .min_h(px(38.0))
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .gap(px(10.0))
+                                .tooltip(text_tooltip(t(lang, "depopTooltip")))
                                 .child(
                                     div()
                                         .min_w(px(0.0))
@@ -1245,7 +1252,14 @@ pub fn render(
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
                                         .child(card_title),
-                                ),
+                                )
+                                .when(show_peq && app.is_peq_dirty(), |el| {
+                                    el.child(pill(
+                                        t(lang, "bentoUnsavedShort"),
+                                        pal.warn_soft,
+                                        pal.warn,
+                                    ))
+                                }),
                         )
                         .when(show_peq, |el| {
                             el.child(

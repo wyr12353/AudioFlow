@@ -117,6 +117,15 @@ pub fn resolve_device_image(
     pid: Option<u16>,
     device_name: &str,
 ) -> DeviceImageResult {
+    resolve_device_image_with_fallback(vid, pid, device_name, None)
+}
+
+pub fn resolve_device_image_with_fallback(
+    vid: Option<u16>,
+    pid: Option<u16>,
+    device_name: &str,
+    legacy_name: Option<&str>,
+) -> DeviceImageResult {
     let key = device_image_key(vid, pid, device_name);
 
     if let Some(path) = find_custom_image(&key) {
@@ -124,6 +133,18 @@ pub fn resolve_device_image(
             path: Some(path.display().to_string()),
             source: "custom".to_string(),
         };
+    }
+
+    if let Some(legacy) = legacy_name {
+        let legacy_key = device_image_key(vid, pid, legacy);
+        if legacy_key != key {
+            if let Some(path) = find_custom_image(&legacy_key) {
+                return DeviceImageResult {
+                    path: Some(path.display().to_string()),
+                    source: "custom".to_string(),
+                };
+            }
+        }
     }
 
     DeviceImageResult {

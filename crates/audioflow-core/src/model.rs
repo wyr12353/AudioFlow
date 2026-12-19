@@ -273,6 +273,13 @@ pub struct DriverCapabilities {
     pub instant_commit: bool,
 }
 
+impl DriverCapabilities {
+    /// Returns true for backends that expose independent Left & Right PEQ filter banks.
+    pub fn supports_dual_channel_peq(&self) -> bool {
+        matches!(self.driver_id.as_str(), "equalizer_apo" | "rme" | "minidsp")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HardwareState {
@@ -295,6 +302,10 @@ pub struct HardwareState {
     pub depop_enabled: Option<bool>,
     #[serde(default)]
     pub extra_values: BTreeMap<String, i32>,
+    #[serde(default)]
+    pub dual_channel_peq: bool,
+    #[serde(default)]
+    pub bands_right: Vec<PeqBand>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -383,6 +394,10 @@ pub struct UnifiedDevice {
     pub soft_eq_status: Option<SoftEqDeviceStatus>,
     #[serde(default)]
     pub art_kind: DeviceArtworkKind,
+    /// Optional pre-canonicalized endpoint/product name retained solely for
+    /// backward-compatible lookup of custom device photos on VID/PID-less BT devices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_image_name: Option<String>,
 }
 
 impl UnifiedDevice {
@@ -420,6 +435,10 @@ pub struct HardwareSnapshot {
     pub depop_enabled: Option<bool>,
     #[serde(default)]
     pub extra_values: BTreeMap<String, i32>,
+    #[serde(default)]
+    pub dual_channel_peq: bool,
+    #[serde(default)]
+    pub bands_right: Vec<PeqBand>,
 }
 
 impl From<&HardwareState> for HardwareSnapshot {
@@ -437,6 +456,8 @@ impl From<&HardwareState> for HardwareSnapshot {
             dre_enabled: s.dre_enabled,
             depop_enabled: s.depop_enabled,
             extra_values: s.extra_values.clone(),
+            dual_channel_peq: s.dual_channel_peq,
+            bands_right: s.bands_right.clone(),
         }
     }
 }
@@ -457,6 +478,47 @@ impl From<&HardwareSnapshot> for HardwareControlsPatch {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HotkeyBinding {
+    /// Win32 modifier flags bitmask: 1=Alt, 2=Ctrl, 4=Shift, 8=Win.
+    pub modifiers: u32,
+    /// Win32 virtual key code (e.g. 0x45 = 'E', 0x70 = F1).
+    pub vk: u32,
+    /// Human-readable display label (e.g. "Ctrl + Alt + E").
+    pub display: String,
+}
+
+impl HotkeyBinding {
+    pub fn is_valid(&self) -> bool {
+        if self.vk == 0 || self.display.trim().is_empty() {
+            return false;
+        }
+        // Require at least one modifier unless it is a function key (F1..=F24)
+        let is_fn_key = (0x70..=0x87).contains(&self.vk);
+        (self.modifiers & 0x0F) != 0 || is_fn_key
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalHotkeysConfig {
+    #[serde(default)]
+    pub cycle_default_output: Option<HotkeyBinding>,
+    #[serde(default)]
+    pub toggle_peq: Option<HotkeyBinding>,
+    #[serde(default)]
+    pub cycle_gain_mode: Option<HotkeyBinding>,
+    #[serde(default)]
+    pub toggle_mute: Option<HotkeyBinding>,
+    #[serde(default)]
+    pub volume_up: Option<HotkeyBinding>,
+    #[serde(default)]
+    pub volume_down: Option<HotkeyBinding>,
+    #[serde(default)]
+    pub toggle_window: Option<HotkeyBinding>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneProfile {
@@ -474,6 +536,13 @@ pub struct SceneProfile {
     /// automatically activate this profile while running and restore on exit.
     #[serde(default)]
     pub trigger_processes: Vec<String>,
+    /// When `true`, `trigger_processes` only activate while the matching app owns the active
+    /// foreground window (focus mode), instead of whenever the process exists in the background.
+    #[serde(default)]
+    pub trigger_foreground_only: bool,
+    /// Optional global hotkey that activates this profile from anywhere.
+    #[serde(default)]
+    pub hotkey: Option<HotkeyBinding>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -515,6 +584,26 @@ fn default_update_channel() -> String {
     "stable".to_string()
 }
 
+fn default_hud_position() -> String {
+    "top".to_string()
+}
+
+fn default_accent_color() -> String {
+    "blue".to_string()
+}
+
+fn default_volume_step_percent() -> u8 {
+    2
+}
+
+fn default_hud_duration_ms() -> u32 {
+    1600
+}
+
+fn default_peq_target_preset() -> String {
+    "none".to_string()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowBounds {
@@ -541,6 +630,17 @@ pub struct AppSettings {
     /// "none" | "mica" | "tabbed" | "acrylic"
     #[serde(default = "default_chrome_material")]
     pub chrome_material: String,
+    /// "blue" | "emerald" | "amber" | "rose" | "violet" | "slate"
+    #[serde(default = "default_accent_color")]
+    pub accent_color: String,
+    #[serde(default)]
+    pub sidebar_collapsed_default: bool,
+    #[serde(default)]
+    pub skip_splash: bool,
+    #[serde(default)]
+    pub device_aliases: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    pub hidden_device_keys: Vec<String>,
     #[serde(default = "default_true")]
     pub show_system_audio_badge: bool,
     #[serde(default)]
@@ -589,6 +689,12 @@ pub struct AppSettings {
     pub auto_switch_by_process: bool,
     #[serde(default)]
     pub auto_switch_default_on_dac_connect: bool,
+    #[serde(default)]
+    pub auto_fallback_on_dac_unplug: bool,
+    #[serde(default)]
+    pub fallback_output_device_key: Option<String>,
+    #[serde(default)]
+    pub fallback_output_device_name: Option<String>,
     #[serde(default = "default_true")]
     pub auto_preamp_default: bool,
     #[serde(default)]
@@ -597,6 +703,18 @@ pub struct AppSettings {
     pub safe_volume_limit_percent: u8,
     #[serde(default = "default_true")]
     pub peq_live_ram_preview: bool,
+    #[serde(default = "default_true")]
+    pub volume_chime_enabled: bool,
+    #[serde(default = "default_volume_step_percent")]
+    pub volume_step_percent: u8,
+    #[serde(default = "default_true")]
+    pub live_hardware_sync_enabled: bool,
+    #[serde(default = "default_peq_target_preset")]
+    pub peq_default_target_preset: String,
+    #[serde(default = "default_true")]
+    pub peq_loudness_match_default: bool,
+    #[serde(default)]
+    pub peq_rta_default: bool,
 
     // Updates
     #[serde(default = "default_true")]
@@ -604,6 +722,19 @@ pub struct AppSettings {
     /// "stable" | "prerelease"
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
+
+    // Global Hotkeys & Floating HUD
+    #[serde(default)]
+    pub hotkeys: GlobalHotkeysConfig,
+    #[serde(default = "default_true")]
+    pub hud_enabled: bool,
+    #[serde(default = "default_true")]
+    pub hud_on_auto_switch: bool,
+    /// "top" | "bottom"
+    #[serde(default = "default_hud_position")]
+    pub hud_position: String,
+    #[serde(default = "default_hud_duration_ms")]
+    pub hud_duration_ms: u32,
 }
 
 impl Default for AppSettings {
@@ -613,6 +744,11 @@ impl Default for AppSettings {
             language: default_language(),
             dashboard_layout: default_dashboard_layout(),
             chrome_material: default_chrome_material(),
+            accent_color: default_accent_color(),
+            sidebar_collapsed_default: false,
+            skip_splash: false,
+            device_aliases: std::collections::HashMap::new(),
+            hidden_device_keys: Vec::new(),
             show_system_audio_badge: true,
             hide_non_hardware_devices: false,
             remember_window_bounds: true,
@@ -634,12 +770,26 @@ impl Default for AppSettings {
             auto_apply_on_connect: true,
             auto_switch_by_process: true,
             auto_switch_default_on_dac_connect: false,
+            auto_fallback_on_dac_unplug: false,
+            fallback_output_device_key: None,
+            fallback_output_device_name: None,
             auto_preamp_default: true,
             safe_volume_limit_enabled: false,
             safe_volume_limit_percent: default_safe_volume_limit(),
             peq_live_ram_preview: true,
+            volume_chime_enabled: true,
+            volume_step_percent: default_volume_step_percent(),
+            live_hardware_sync_enabled: true,
+            peq_default_target_preset: default_peq_target_preset(),
+            peq_loudness_match_default: true,
+            peq_rta_default: false,
             auto_check_updates: true,
             update_channel: default_update_channel(),
+            hotkeys: GlobalHotkeysConfig::default(),
+            hud_enabled: true,
+            hud_on_auto_switch: true,
+            hud_position: default_hud_position(),
+            hud_duration_ms: default_hud_duration_ms(),
         }
     }
 }
@@ -719,6 +869,14 @@ pub struct AppDiagnostics {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SavedTargetCurve {
+    pub id: String,
+    pub name: String,
+    pub csv: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AutoEqImportResult {
     pub preamp_db: f32,
     pub bands: Vec<PeqBand>,
@@ -731,13 +889,6 @@ pub struct ProfileApplyResult {
     pub device: UnifiedDevice,
     #[serde(default)]
     pub skipped_parts: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PickedFileGrant {
-    pub token: String,
-    pub display_name: String,
 }
 
 #[cfg(test)]

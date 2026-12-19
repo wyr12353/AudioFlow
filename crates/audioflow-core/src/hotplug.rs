@@ -126,6 +126,13 @@ pub fn start_device_watcher(state: Arc<AppState>) {
                                     dev.endpoint_id
                                 ),
                             );
+                        } else {
+                            state.events.emit(CoreEvent::HudNotice {
+                                title: dev.name.clone(),
+                                subtitle: "Default Output".to_string(),
+                                badge: Some("DAC".to_string()),
+                                is_auto: true,
+                            });
                         }
                     }
 
@@ -152,6 +159,13 @@ pub fn start_device_watcher(state: Arc<AppState>) {
                                         dev.endpoint_id
                                     ),
                                 );
+                            } else {
+                                state.events.emit(CoreEvent::HudNotice {
+                                    title: profile.name.clone(),
+                                    subtitle: dev.name.clone(),
+                                    badge: Some("AUTO".to_string()),
+                                    is_auto: true,
+                                });
                             }
                         }
                     }
@@ -161,6 +175,11 @@ pub fn start_device_watcher(state: Arc<AppState>) {
                     }
                 }
             };
+
+        let mut last_default_hw_dac: Option<String> = lock_unpoison(&worker_state.devices)
+            .iter()
+            .find(|d| d.is_default && d.is_hardware_dac())
+            .map(|d| d.endpoint_id.clone());
 
         let mut pending_event = false;
         loop {
@@ -192,6 +211,52 @@ pub fn start_device_watcher(state: Arc<AppState>) {
                     let active_pending = tracker.reconcile(settled_eps);
                     apply_connect_actions(state, &settled, &active_pending, &mut tracker);
                 }
+
+                // Auto-fallback to user-designated default output if the active hardware DAC was unplugged
+                if let Some(prev_dac_ep) = last_default_hw_dac.as_deref() {
+                    let still_present = settled.iter().any(|d| d.endpoint_id == prev_dac_ep);
+                    if !still_present {
+                        let cfg = lock_unpoison(&state.settings).clone();
+                        if cfg.auto_fallback_on_dac_unplug {
+                            if let Some(fb_key) = cfg.fallback_output_device_key.as_deref() {
+                                if let Some(target) = settled
+                                    .iter()
+                                    .find(|d| {
+                                        d.device_key == fb_key || d.endpoint_id == fb_key
+                                    })
+                                    .cloned()
+                                {
+                                    if !target.is_default {
+                                        if let Err(err) =
+                                            state.set_default_output(&target.endpoint_id)
+                                        {
+                                            crate::logger::record(
+                                                "WARN",
+                                                "hotplug",
+                                                &format!(
+                                                    "Fallback default-output switch failed for {}: {err}",
+                                                    target.endpoint_id
+                                                ),
+                                            );
+                                        } else {
+                                            settled = lock_unpoison(&state.devices).clone();
+                                            state.events.emit(CoreEvent::HudNotice {
+                                                title: target.name.clone(),
+                                                subtitle: "Fallback Output".to_string(),
+                                                badge: Some("AUTO".to_string()),
+                                                is_auto: true,
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                last_default_hw_dac = settled
+                    .iter()
+                    .find(|d| d.is_default && d.is_hardware_dac())
+                    .map(|d| d.endpoint_id.clone());
 
                 state.events.emit(CoreEvent::TrayMenuChanged);
                 state.events.emit(CoreEvent::DevicesChanged);
@@ -275,7 +340,9 @@ pub fn start_device_watcher(state: Arc<AppState>) {
 pub fn start_live_hardware_sync(state: Arc<AppState>) {
     thread::spawn(move || loop {
         thread::sleep(Duration::from_millis(250));
-        state.sync_live_hardware();
+        if lock_unpoison(&state.settings).live_hardware_sync_enabled {
+            state.sync_live_hardware();
+        }
     });
 }
 

@@ -1010,6 +1010,11 @@ impl DacDriver for RmeDriver {
         let (peq_enabled, bands) = decode_eq_bands_from_map(&map, addrs.eq_l);
         let dual = map.get(&(addrs.ch, CH_IDX_DUAL_EQ)).copied().unwrap_or(0) != 0;
         lock_unpoison(&self.dual_eq_by_path).insert(path.to_ascii_lowercase(), dual);
+        let bands_right = if dual {
+            decode_eq_bands_from_map(&map, addrs.eq_r).1
+        } else {
+            Vec::new()
+        };
 
         let da_filter_raw = map.get(&(addrs.ch, CH_IDX_DA_FILTER)).copied().unwrap_or(0).clamp(0, 5);
         let dac_filter = Some(rme_filter_to_dac(da_filter_raw));
@@ -1084,6 +1089,8 @@ impl DacDriver for RmeDriver {
             dre_enabled: None,
             depop_enabled: None,
             extra_values,
+            dual_channel_peq: dual,
+            bands_right,
         })
     }
 
@@ -1101,12 +1108,31 @@ impl DacDriver for RmeDriver {
             .copied()
             .unwrap_or(false);
 
-        let mut containers = encode_eq_channel_containers(addrs.eq_l, bands, Some(true))?;
+        let mut containers = vec![encode_param(addrs.ch, CH_IDX_DUAL_EQ, 0)?];
+        containers.extend(encode_eq_channel_containers(addrs.eq_l, bands, Some(true))?);
         if dual {
             containers.extend(encode_eq_channel_containers(addrs.eq_r, bands, Some(true))?);
         }
         let msg = build_params_message(dev_id, &containers);
-        win_midi::send_sysex(Self::port_name(path), &msg)
+        win_midi::send_sysex(Self::port_name(path), &msg)?;
+        lock_unpoison(&self.dual_eq_by_path).insert(path.to_ascii_lowercase(), false);
+        Ok(())
+    }
+
+    fn apply_dual_peq_ram(
+        &self,
+        path: &str,
+        _slot: u8,
+        _global_gain_db: f32,
+        left_bands: &[PeqBand],
+        right_bands: &[PeqBand],
+    ) -> Result<(), String> {
+        let dev_id = self.cached_dev_id(path);
+        let addrs = output_addrs_for_slot(self.slot_for(path));
+        let msg = build_dual_eq_sysex(dev_id, addrs, left_bands, right_bands)?;
+        win_midi::send_sysex(Self::port_name(path), &msg)?;
+        lock_unpoison(&self.dual_eq_by_path).insert(path.to_ascii_lowercase(), true);
+        Ok(())
     }
 
     fn commit_peq_flash(&self, path: &str, slot: u8, enabled: bool) -> Result<(), String> {

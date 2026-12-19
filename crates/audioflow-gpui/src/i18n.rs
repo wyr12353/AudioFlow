@@ -103,8 +103,53 @@ mod tests {
                 base.len()
             );
             for k in base.keys() {
-                assert!(dict.contains_key(k), "locale {code} missing key {k}");
+                let val = dict
+                    .get(k)
+                    .unwrap_or_else(|| panic!("locale {code} missing key {k}"));
+                assert!(
+                    !val.trim().is_empty(),
+                    "locale {code} has empty value for key {k}"
+                );
             }
         }
+    }
+
+    #[test]
+    fn all_referenced_i18n_keys_in_gpui_exist_in_locale_table() {
+        let base = tables().by_lang.get("zh-CN").expect("zh-CN missing");
+        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        fn visit(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("read_dir") {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() {
+                    visit(&path, out);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        visit(&src_dir, &mut files);
+        let mut missing = Vec::new();
+        for file in files {
+            let content = std::fs::read_to_string(&file).expect("read rs");
+            for needle in ["t(lang, \"", "t(&lang, \"", "t(this.lang(), \"", "t(self.lang(), \"", "t_fmt(lang, \"", "t_fmt(self.lang(), \""] {
+                let mut rest = content.as_str();
+                while let Some(pos) = rest.find(needle) {
+                    rest = &rest[pos + needle.len()..];
+                    if let Some(end) = rest.find('"') {
+                        let key = &rest[..end];
+                        if !base.contains_key(key) {
+                            missing.push(format!("{}: {key}", file.display()));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "Missing i18n keys referenced in GPUI code:\n{}",
+            missing.join("\n")
+        );
     }
 }

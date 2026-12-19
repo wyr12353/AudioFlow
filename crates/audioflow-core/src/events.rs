@@ -23,6 +23,14 @@ pub enum CoreEvent {
     UpdateProgress(AppUpdateProgress),
     SoftEqProgress(SoftEqInstallProgress),
     TrayMenuChanged,
+    HotkeysConfigChanged,
+    HotkeyConflictsChanged,
+    HudNotice {
+        title: String,
+        subtitle: String,
+        badge: Option<String>,
+        is_auto: bool,
+    },
 }
 
 #[derive(Default)]

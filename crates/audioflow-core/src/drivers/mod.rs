@@ -120,6 +120,18 @@ pub trait DacDriver: Send + Sync {
         global_gain_db: f32,
         bands: &[PeqBand],
     ) -> Result<(), String>;
+    /// Applies independent Left & Right PEQ filter banks on devices that support Dual EQ.
+    /// Single-channel drivers inherit the default stereo-linked fallback.
+    fn apply_dual_peq_ram(
+        &self,
+        path: &str,
+        slot: u8,
+        global_gain_db: f32,
+        left_bands: &[PeqBand],
+        _right_bands: &[PeqBand],
+    ) -> Result<(), String> {
+        self.apply_peq_ram(path, slot, global_gain_db, left_bands)
+    }
     fn commit_peq_flash(&self, path: &str, slot: u8, enabled: bool) -> Result<(), String>;
     fn set_peq_enabled(&self, path: &str, slot: u8, enabled: bool) -> Result<(), String>;
     fn select_peq_slot(&self, _path: &str, _slot: u8) -> Result<(), String> {

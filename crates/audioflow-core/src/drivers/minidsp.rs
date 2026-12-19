@@ -334,6 +334,8 @@ impl DacDriver for MiniDspDriver {
             dre_enabled: None,
             depop_enabled: None,
             extra_values,
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
         })
     }
 
@@ -345,9 +347,20 @@ impl DacDriver for MiniDspDriver {
     fn apply_peq_ram(
         &self,
         path: &str,
-        _slot: u8,
+        slot: u8,
         global_gain_db: f32,
         bands: &[PeqBand],
+    ) -> Result<(), String> {
+        self.apply_dual_peq_ram(path, slot, global_gain_db, bands, bands)
+    }
+
+    fn apply_dual_peq_ram(
+        &self,
+        path: &str,
+        _slot: u8,
+        global_gain_db: f32,
+        left_bands: &[PeqBand],
+        right_bands: &[PeqBand],
     ) -> Result<(), String> {
         #[cfg(windows)]
         {
@@ -358,21 +371,24 @@ impl DacDriver for MiniDspDriver {
             Self::exchange(&ch, &build_write_f32(ADDR_IN1_GAIN, g), None, 400)?;
             Self::exchange(&ch, &build_write_f32(ADDR_IN2_GAIN, g), None, 400)?;
 
-            for i in 0..NUM_BANDS as usize {
-                let (coeffs, bypassed) = match bands.get(i) {
-                    Some(b) if b.enabled => (
-                        compute_minidsp_biquad(
-                            b.freq as f64,
-                            b.gain.clamp(-12.0, 12.0) as f64,
-                            b.q.clamp(0.1, 20.0) as f64,
-                            b.filter_type,
-                            sr,
+            for (base, chan_bands) in [
+                (ADDR_PEQ_IN1_BASE, left_bands),
+                (ADDR_PEQ_IN2_BASE, right_bands),
+            ] {
+                for i in 0..NUM_BANDS as usize {
+                    let (coeffs, bypassed) = match chan_bands.get(i) {
+                        Some(b) if b.enabled => (
+                            compute_minidsp_biquad(
+                                b.freq as f64,
+                                b.gain.clamp(-12.0, 12.0) as f64,
+                                b.q.clamp(0.1, 20.0) as f64,
+                                b.filter_type,
+                                sr,
+                            ),
+                            false,
                         ),
-                        false,
-                    ),
-                    _ => ([1.0f32, 0.0, 0.0, 0.0, 0.0], true),
-                };
-                for base in [ADDR_PEQ_IN1_BASE, ADDR_PEQ_IN2_BASE] {
+                        _ => ([1.0f32, 0.0, 0.0, 0.0, 0.0], true),
+                    };
                     let addr = base + (i as u16) * PEQ_STRIDE;
                     Self::exchange(&ch, &build_write_biquad(addr, coeffs), None, 400)?;
                     Self::exchange(&ch, &build_biquad_bypass(addr, bypassed), None, 400)?;
@@ -382,7 +398,7 @@ impl DacDriver for MiniDspDriver {
         }
         #[cfg(not(windows))]
         {
-            let _ = (path, global_gain_db, bands);
+            let _ = (path, global_gain_db, left_bands, right_bands);
             Err("miniDSP HID requires Windows".to_string())
         }
     }

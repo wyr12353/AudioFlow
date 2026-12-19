@@ -1,0 +1,1568 @@
+mod events;
+mod hw_actions;
+mod peq_actions;
+mod profile_actions;
+mod shortcuts;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use audioflow_core::audio_meter::{AudioMeterEngine, MeterSnapshot};
+use audioflow_core::autoeq_online::{self, AutoEqIndexEntry, AutoEqSyncResult};
+use audioflow_core::biquad::{
+    clamp_global_gain_db, compute_combined_curve, compute_perceptual_loudness_db,
+    recommended_preamp_db,
+};
+use audioflow_core::device_images;
+use audioflow_core::diagnostics;
+use audioflow_core::eq_fit::{self, CurveOverlayData, EqFitRequest, EqFitResult};
+use audioflow_core::events::CoreEvent;
+use audioflow_core::model::{
+    effective_system_volume, AppDiagnostics, AppSettings, AppUpdateProgress, AudioFormat,
+    FilterType, HardwareControlsPatch, HardwareSnapshot, HardwareState, HotkeyBinding, PeqBand,
+    SavedTargetCurve, SceneProfile, SoftEqEngineStatus, SoftEqInstallProgress, UnifiedDevice,
+    UpdateCheckResult,
+};
+use audioflow_core::share_card::{self, ShareCardOptions, ShareCardViewMode};
+use audioflow_core::soft_eq;
+use audioflow_core::test_tone::{TestToneEngine, TestToneMode};
+use audioflow_core::{lock_unpoison, process_watcher, storage, updater, AppState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::theme::{Theme, ThemeMode};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use crate::anim::{AnimState, Easing};
+use crate::backdrop_blur;
+use crate::i18n::{t, t_fmt, t_refresh_success};
+use crate::platform::{dwm, file_dialog};
+use crate::schedulers::{
+    apply_settings_atomic, HwWriteCoordinator, PeqRamCoordinator, VolumeWriteCoordinator,
+    HW_SLIDER_DEBOUNCE, PEQ_RAM_DEBOUNCE, VOLUME_DEBOUNCE,
+};
+use crate::theme::AppPalette;
+use crate::views::widgets::{device_matches_profile, is_peq_dirty};
+use crate::views::{
+    dashboard_bento, dashboard_immersive, modals, peq_editor, settings_page, sidebar, title_bar,
+};
+
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActivePage {
+    Device,
+    Peq,
+    Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsSection {
+    Appearance,
+    Tray,
+    Audio,
+    Backup,
+    Updates,
+    Diagnostics,
+}
+
+impl SettingsSection {
+    pub fn matches_query(self, query: &str, lang: &str) -> bool {
+        if query.trim().is_empty() {
+            return true;
+        }
+        let (label_key, keywords) = match self {
+            Self::Appearance => {
+                (
+                    "secAppearance",
+                    "appearance theme dark light accent color layout bento immersive material mica acrylic language hide non-hardware window bounds always on top pin sidebar collapsed splash alias rename device 外观 主题 强调色 配色 布局 材质 语言 窗口 置顶 侧边栏 启动 动画 别名 重命名 隐藏 设备",
+                )
+            }
+            Self::Tray => {
+                (
+                    "secTray",
+                    "tray close hide autostart startup login start minimize profiles gain led sample rate format hotkey shortcut volume step toggle window hud overlay duration 托盘 关闭 自启 启动 最小化 配置 增益 采样率 快捷键 热键 音量 步进 窗口 悬浮 时长",
+                )
+            }
+            Self::Audio => {
+                (
+                    "secAudio",
+                    "audio auto apply connect process game switch default output live ram preview safe volume cap limit peq chime live sync target curve loudness match rta spectrum 音频 自动 连接 进程 游戏 切换 默认 输出 预览 安全 音量 上限 提示音 实时 同步 目标曲线 响度 频谱",
+                )
+            }
+            Self::Backup => (
+                "secBackup",
+                "backup export import restore data folder reset settings json 备份 导出 导入 恢复 数据 文件夹 重置",
+            ),
+            Self::Updates => (
+                "secUpdates",
+                "updates update check channel prerelease stable install version 更新 检查 安装 版本",
+            ),
+            Self::Diagnostics => (
+                "secDiagnostics",
+                "diagnostics logs report devices drivers copy debug 诊断 日志 报告 设备 驱动 复制",
+            ),
+        };
+        let localized = t(lang, label_key).to_lowercase();
+        query
+            .split_whitespace()
+            .all(|term| keywords.contains(term) || localized.contains(term))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoEqModalMode {
+    Import,
+    Export,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoEqImportTab {
+    Online,
+    Paste,
+    Fit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeqViewMode {
+    Response,
+    Deviation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbSlot {
+    A,
+    B,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeqChannelEdit {
+    Linked,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone)]
+pub struct PeqSlotSnapshot {
+    pub bands: Vec<PeqBand>,
+    pub dual_channel_peq: bool,
+    pub bands_right: Vec<PeqBand>,
+    pub global_gain_db: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BandCellField {
+    Freq,
+    Gain,
+    Q,
+}
+
+#[derive(Debug, Clone)]
+pub enum ActiveModal {
+    None,
+    AutoEq(AutoEqModalMode),
+    Profile { editing_id: Option<String> },
+    ShareCard,
+    ConfirmDeleteProfile { id: String, name: String },
+    ConfirmResetSettings,
+    ConfirmSwitchDevice { endpoint_id: String },
+    ConfirmWriteOnlyCommit,
+    ConfirmImportBackup { path: PathBuf },
+    EditDeviceAlias { device_key: String, original_name: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyRecordTarget {
+    CycleDefaultOutput,
+    TogglePeq,
+    CycleGainMode,
+    ToggleMute,
+    VolumeUp,
+    VolumeDown,
+    ToggleWindow,
+    ProfileDraft,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToastBanner {
+    pub text: String,
+    pub is_error: bool,
+    pub seq: u64,
+    pub dismissing: bool,
+}
+
+pub struct AudioFlowApp {
+    pub state: Arc<AppState>,
+    allow_quit: Arc<AtomicBool>,
+    pub devices: Vec<UnifiedDevice>,
+    pub selected_endpoint_id: Option<String>,
+    pub settings: AppSettings,
+    pub profiles: Vec<SceneProfile>,
+    pub soft_eq_status: SoftEqEngineStatus,
+    pub soft_eq_progress: Option<SoftEqInstallProgress>,
+    pub latest_update: Option<UpdateCheckResult>,
+    pub update_progress: Option<AppUpdateProgress>,
+    pub diagnostics_cache: Option<AppDiagnostics>,
+
+    pub active_page: ActivePage,
+    pub settings_section: SettingsSection,
+    pub active_modal: ActiveModal,
+    pub format_menu_open: bool,
+    pub profiles_menu_open: bool,
+    pub target_menu_open: bool,
+    pub band_type_menu_idx: Option<usize>,
+    pub settings_menu_open: Option<&'static str>,
+    pub sidebar_collapsed: bool,
+    pub hero_media_hovered: bool,
+    pub pinned_on_top: bool,
+    pub backdrop_active: bool,
+    pub overlay_blur_snapshot: Option<Arc<RenderImage>>,
+    pub toast_blur_snapshot: Option<Arc<RenderImage>>,
+    pub busy: bool,
+    pub libusb0_busy: bool,
+    pub checking_updates: bool,
+    splash_started_at: Instant,
+    splash_exit_started: Option<Instant>,
+    splash_done: bool,
+    pub hw_saving: bool,
+    pub peq_saving: bool,
+    pub peq_saved_until: Option<std::time::Instant>,
+    pub switching_slot: bool,
+    pub peq_toggling_enabled: bool,
+    external_sync_inflight: bool,
+    last_focus_sync: Option<Instant>,
+    window_visible: bool,
+    volume_dragging: bool,
+    volume_drag_seq: u64,
+    volume_drag_last_change: Option<Instant>,
+    volume_drag_timer_active: bool,
+    deferred_external_volume: Option<(String, f32, bool)>,
+    pub toast: Option<ToastBanner>,
+    toast_seq: u64,
+    pub anim: AnimState,
+
+    // PEQ working state
+    pub committed_hw: Option<HardwareState>,
+    pub draft_hw: Option<HardwareState>,
+    pub selected_band_idx: usize,
+    pub dragging_band_idx: Option<usize>,
+    pub editing_band_cell: Option<(usize, BandCellField)>,
+    pub band_cell_input: Entity<InputState>,
+    pub auto_preamp: bool,
+    pub undo_stack: Vec<PeqSlotSnapshot>,
+    pub redo_stack: Vec<PeqSlotSnapshot>,
+    pub ab_slot: AbSlot,
+    pub ab_other: Option<PeqSlotSnapshot>,
+    pub loudness_match: bool,
+    pub target_preset_id: String,
+    pub peq_view_mode: PeqViewMode,
+    pub overlay: Option<CurveOverlayData>,
+    pub active_profile_id: Option<String>,
+    pub peq_channel_edit: PeqChannelEdit,
+    pub solo_band_idx: Option<usize>,
+    pub rta_enabled: bool,
+    pub audio_meter: AudioMeterEngine,
+    pub meter_snapshot: MeterSnapshot,
+    pub meter_poll_active: bool,
+    pub custom_targets: Vec<SavedTargetCurve>,
+
+    // Test tone engine
+    pub test_tone: TestToneEngine,
+    pub test_tone_open: bool,
+    pub test_tone_mode: TestToneMode,
+    pub test_tone_freq: f32,
+    pub test_tone_level_db: f32,
+
+    // Modal state + text inputs
+    pub autoeq_tab: AutoEqImportTab,
+    pub autoeq_search_input: Entity<InputState>,
+    pub autoeq_paste_input: Entity<TextareaState>,
+    pub autoeq_results: Vec<AutoEqIndexEntry>,
+    pub autoeq_sync_info: Option<AutoEqSyncResult>,
+    pub autoeq_syncing: bool,
+    pub autoeq_applying_path: Option<String>,
+    autoeq_search_seq: u64,
+    pub autoeq_export_text: String,
+    pub fit_measured_input: Entity<TextareaState>,
+    pub fit_measured_csv: String,
+    pub fit_measured_label: String,
+    pub fit_target_preset: String,
+    pub fit_target_input: Entity<TextareaState>,
+    pub fit_target_csv: String,
+    pub fit_target_label: String,
+    pub fit_max_hz: u32,
+    pub fit_result: Option<EqFitResult>,
+    pub fit_running: bool,
+
+    pub profile_name_input: Entity<InputState>,
+    pub profile_proc_input: Entity<InputState>,
+    pub profile_overwrite_id: Option<String>,
+    pub profile_overwrite_menu_open: bool,
+    pub profile_include_format: bool,
+    pub profile_include_hardware: bool,
+    pub profile_include_volume: bool,
+    pub profile_auto_apply: bool,
+    pub profile_refresh_snapshot: bool,
+    pub profile_processes: Vec<String>,
+    pub profile_foreground_only: bool,
+    pub profile_hotkey: Option<HotkeyBinding>,
+    pub running_processes: Vec<String>,
+    pub recording_hotkey: Option<HotkeyRecordTarget>,
+    pub hotkey_conflicts: HashMap<String, String>,
+
+    pub share_subtitle_input: Entity<InputState>,
+    pub share_curve_label: Option<String>,
+    pub share_preview_img: Option<Arc<RenderImage>>,
+    pub share_prev_preview_img: Option<Arc<RenderImage>>,
+    pub share_preview_seq: u64,
+    pub share_card_dark: bool,
+    pub share_copying: bool,
+    pub share_card_saving: bool,
+    pub share_rendering: bool,
+
+    pub settings_search_input: Entity<InputState>,
+    pub device_alias_input: Entity<InputState>,
+    pub settings_query: String,
+
+    // Custom device images loaded into memory for preview badges
+    pub device_image_paths: HashMap<String, Option<String>>,
+
+    // Schedulers
+    pub peq_ram: Arc<PeqRamCoordinator>,
+    pub hw_queue: Arc<HwWriteCoordinator>,
+    pub volume_queue: Arc<VolumeWriteCoordinator>,
+    _subscriptions: Vec<Subscription>,
+}
+
+pub(super) fn revert_hw_patch_fields(
+    hardware: &mut HardwareState,
+    patch: &HardwareControlsPatch,
+    actual: &HardwareState,
+) {
+    if patch.gain_mode.is_some() {
+        hardware.gain_mode = actual.gain_mode;
+    }
+    if patch.dac_work_mode.is_some() {
+        hardware.dac_work_mode = actual.dac_work_mode;
+    }
+    if patch.dac_filter.is_some() {
+        hardware.dac_filter = actual.dac_filter;
+    }
+    if patch.dac_balance.is_some() {
+        hardware.dac_balance = actual.dac_balance;
+    }
+    if patch.mic_gain_db.is_some() {
+        hardware.mic_gain_db = actual.mic_gain_db;
+    }
+    if patch.led_enabled.is_some() {
+        hardware.led_enabled = actual.led_enabled;
+    }
+    if patch.dre_enabled.is_some() {
+        hardware.dre_enabled = actual.dre_enabled;
+    }
+    if patch.depop_enabled.is_some() {
+        hardware.depop_enabled = actual.depop_enabled;
+    }
+    for key in patch.extra_values.keys() {
+        if let Some(value) = actual.extra_values.get(key) {
+            hardware.extra_values.insert(key.clone(), *value);
+        } else {
+            hardware.extra_values.remove(key);
+        }
+    }
+}
+
+pub(super) fn sync_hw_non_peq_fields(target: &mut HardwareState, actual: &HardwareState) {
+    target.gain_mode = actual.gain_mode;
+    target.dac_work_mode = actual.dac_work_mode;
+    target.dac_filter = actual.dac_filter;
+    target.dac_balance = actual.dac_balance;
+    target.mic_gain_db = actual.mic_gain_db;
+    target.led_enabled = actual.led_enabled;
+    target.dre_enabled = actual.dre_enabled;
+    target.depop_enabled = actual.depop_enabled;
+    target.extra_values = actual.extra_values.clone();
+}
+
+pub(super) fn peq_sync_matches(current: &HardwareState, actual: &HardwareState) -> bool {
+    current.peq_slot == actual.peq_slot
+        && current.peq_enabled == actual.peq_enabled
+        && (current.global_gain_db - actual.global_gain_db).abs() <= 0.05
+        && current.dual_channel_peq == actual.dual_channel_peq
+        && current.bands.len() == actual.bands.len()
+        && current.bands.iter().zip(&actual.bands).all(|(a, b)| {
+            a.index == b.index
+                && a.enabled == b.enabled
+                && a.filter_type == b.filter_type
+                && (a.freq - b.freq).abs() <= 0.5
+                && (a.gain - b.gain).abs() <= 0.05
+                && (a.q - b.q).abs() <= 0.02
+        })
+        && current.bands_right.len() == actual.bands_right.len()
+        && current
+            .bands_right
+            .iter()
+            .zip(&actual.bands_right)
+            .all(|(a, b)| {
+                a.index == b.index
+                    && a.enabled == b.enabled
+                    && a.filter_type == b.filter_type
+                    && (a.freq - b.freq).abs() <= 0.5
+                    && (a.gain - b.gain).abs() <= 0.05
+                    && (a.q - b.q).abs() <= 0.02
+            })
+}
+
+pub(super) fn hardware_sync_matches(current: &HardwareState, actual: &HardwareState) -> bool {
+    let mic_matches = match (current.mic_gain_db, actual.mic_gain_db) {
+        (Some(a), Some(b)) => (a - b).abs() < 0.05,
+        (None, None) => true,
+        _ => false,
+    };
+    peq_sync_matches(current, actual)
+        && current.gain_mode == actual.gain_mode
+        && current.dac_filter == actual.dac_filter
+        && current.dac_work_mode == actual.dac_work_mode
+        && current.dac_balance == actual.dac_balance
+        && mic_matches
+        && current.led_enabled == actual.led_enabled
+        && current.dre_enabled == actual.dre_enabled
+        && current.depop_enabled == actual.depop_enabled
+        && current.extra_values == actual.extra_values
+}
+
+
+impl AudioFlowApp {
+    pub fn new(
+        state: Arc<AppState>,
+        allow_quit: Arc<AtomicBool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let settings = lock_unpoison(&state.settings).clone();
+        let devices = lock_unpoison(&state.devices).clone();
+        let profiles = lock_unpoison(&state.profiles).clone();
+        let soft_eq_status = soft_eq::detect_engine_status();
+        let latest_update = lock_unpoison(&state.latest_update).clone();
+        let selected_endpoint_id = devices
+            .iter()
+            .find(|d| d.is_default)
+            .or_else(|| devices.first())
+            .map(|d| d.endpoint_id.clone());
+
+        let initial_hw = selected_endpoint_id
+            .as_deref()
+            .and_then(|id| devices.iter().find(|d| d.endpoint_id == id))
+            .and_then(|d| d.hardware.clone());
+
+        let lang = settings.language.clone();
+        let autoeq_search_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder(t(&lang, "autoEqSearchPlaceholder")));
+        let autoeq_paste_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Preamp: -4.0 dB\nFilter 1: ON PK Fc 105 Hz Gain 3.5 dB Q 0.71")
+        });
+        let fit_measured_input = cx.new(|cx| {
+            TextareaState::new(window, cx).placeholder("frequency,raw\n20,0.0\n1000,0.0\n20000,-3.0")
+        });
+        let fit_target_input = cx.new(|cx| {
+            TextareaState::new(window, cx).placeholder("frequency,target\n20,4.0\n1000,0.0\n20000,-2.0")
+        });
+        let fit_measured_sub = cx.subscribe(
+            &fit_measured_input,
+            |this: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let val = this.fit_measured_input.read(cx).value().to_string();
+                    if val != this.fit_measured_csv {
+                        this.fit_measured_csv = val;
+                        this.fit_result = None;
+                        cx.notify();
+                    }
+                }
+            },
+        );
+        let fit_target_sub = cx.subscribe(
+            &fit_target_input,
+            |this: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let val = this.fit_target_input.read(cx).value().to_string();
+                    if val != this.fit_target_csv {
+                        this.fit_target_csv = val;
+                        this.fit_result = None;
+                        cx.notify();
+                    }
+                }
+            },
+        );
+        let profile_name_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder(t(&lang, "profileNamePlaceholder")));
+        let profile_proc_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t(&lang, "triggerProcessPlaceholder"))
+        });
+        let profile_name_sub = cx.subscribe(
+            &profile_name_input,
+            |this: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    if let ActiveModal::Profile { editing_id } = this.active_modal.clone() {
+                        this.save_current_profile(editing_id, cx);
+                    }
+                }
+            },
+        );
+        let profile_proc_sub = cx.subscribe_in(
+            &profile_proc_input,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.add_profile_process_from_input(window, cx);
+                }
+            },
+        );
+        let settings_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t(&lang, "settingsSearchPlaceholder"))
+        });
+        let device_alias_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t(&lang, "deviceAliasPlaceholder"))
+        });
+        let device_alias_sub = cx.subscribe_in(
+            &device_alias_input,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    if let ActiveModal::EditDeviceAlias { device_key, .. } =
+                        this.active_modal.clone()
+                    {
+                        this.save_device_alias(device_key, window, cx);
+                    }
+                }
+            },
+        );
+        let settings_search_subscription = cx.subscribe(
+            &settings_search_input,
+            |this: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let query = this.settings_search_input.read(cx).value().to_string();
+                    this.set_settings_query(query, cx);
+                }
+            },
+        );
+        let autoeq_search_subscription = cx.subscribe(
+            &autoeq_search_input,
+            |this: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.refresh_autoeq_search(cx);
+                }
+            },
+        );
+        let band_cell_input = cx.new(|cx| InputState::new(window, cx));
+        let band_cell_sub = cx.subscribe(
+            &band_cell_input,
+            |this: &mut Self, _, event: &InputEvent, cx| match event {
+                InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                    this.commit_band_cell_edit(cx);
+                }
+                _ => {}
+            },
+        );
+        let share_subtitle_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Parametric EQ"));
+        let share_sub_subscription = cx.subscribe(
+            &share_subtitle_input,
+            |this: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change)
+                    && matches!(this.active_modal, ActiveModal::ShareCard)
+                {
+                    this.refresh_share_card_preview(cx);
+                }
+            },
+        );
+
+        let auto_preamp = settings.auto_preamp_default;
+        let pinned_on_top = settings.start_always_on_top;
+        let share_card_dark = Self::is_dark_mode(&settings.theme);
+        let sidebar_collapsed_init = settings.sidebar_collapsed_default;
+        let skip_splash_init = settings.skip_splash;
+        let loudness_match_init = settings.peq_loudness_match_default;
+        let rta_init = settings.peq_rta_default;
+
+        Self::sync_gpui_theme(&settings.theme, &settings.accent_color, window, cx);
+        let backdrop_active =
+            dwm::apply_window_material(window, &settings.theme, &settings.chrome_material, cx);
+
+        let autoeq_results = {
+            let idx = lock_unpoison(&state.autoeq_index);
+            autoeq_online::search_entries(&idx, "", 40)
+        };
+
+        let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
+            if this.settings.theme == "system" {
+                Self::sync_gpui_theme(&this.settings.theme, &this.settings.accent_color, window, cx);
+                this.backdrop_active = dwm::apply_window_material(
+                    window,
+                    &this.settings.theme,
+                    &this.settings.chrome_material,
+                    cx,
+                );
+                this.share_card_dark = Self::is_dark_mode(&this.settings.theme);
+                cx.notify();
+            }
+        });
+        let focus_sync_sub = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.sync_from_external_tools(cx);
+            }
+        });
+        let visibility_sub = cx.observe_window_visibility(window, |this, visibility, _, cx| {
+            let visible = visibility.is_visible();
+            this.window_visible = visible;
+            this.state.set_live_sync_window_visible(visible);
+            if visible {
+                this.audio_meter.set_rta_enabled(this.rta_enabled);
+                this.sync_audio_meter_for_active(cx);
+            } else {
+                this.audio_meter.stop();
+                this.meter_snapshot = MeterSnapshot::default();
+            }
+        });
+
+        let mut app = Self {
+            state: Arc::clone(&state),
+            allow_quit,
+            devices,
+            selected_endpoint_id,
+            settings,
+            profiles,
+            soft_eq_status,
+            soft_eq_progress: None,
+            latest_update,
+            update_progress: None,
+            diagnostics_cache: None,
+            active_page: ActivePage::Device,
+            settings_section: SettingsSection::Appearance,
+            active_modal: ActiveModal::None,
+            format_menu_open: false,
+            profiles_menu_open: false,
+            target_menu_open: false,
+            band_type_menu_idx: None,
+            settings_menu_open: None,
+            sidebar_collapsed: sidebar_collapsed_init,
+            hero_media_hovered: false,
+            pinned_on_top,
+            backdrop_active,
+            overlay_blur_snapshot: None,
+            toast_blur_snapshot: None,
+            busy: false,
+            libusb0_busy: false,
+            checking_updates: false,
+            splash_started_at: Instant::now(),
+            splash_exit_started: None,
+            splash_done: skip_splash_init,
+            hw_saving: false,
+            peq_saving: false,
+            peq_saved_until: None,
+            switching_slot: false,
+            peq_toggling_enabled: false,
+            external_sync_inflight: false,
+            last_focus_sync: None,
+            window_visible: !state.start_minimized,
+            volume_dragging: false,
+            volume_drag_seq: 0,
+            volume_drag_last_change: None,
+            volume_drag_timer_active: false,
+            deferred_external_volume: None,
+            toast: None,
+            toast_seq: 0,
+            anim: AnimState::new(),
+            committed_hw: initial_hw.clone(),
+            draft_hw: initial_hw.clone(),
+            selected_band_idx: 0,
+            dragging_band_idx: None,
+            editing_band_cell: None,
+            band_cell_input,
+            auto_preamp,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            ab_slot: AbSlot::A,
+            ab_other: None,
+            loudness_match: loudness_match_init,
+            target_preset_id: "none".into(),
+            peq_view_mode: PeqViewMode::Response,
+            overlay: None,
+            active_profile_id: None,
+            peq_channel_edit: if initial_hw.as_ref().is_some_and(|h| h.dual_channel_peq) {
+                PeqChannelEdit::Left
+            } else {
+                PeqChannelEdit::Linked
+            },
+            solo_band_idx: None,
+            rta_enabled: rta_init,
+            audio_meter: AudioMeterEngine::new(),
+            meter_snapshot: MeterSnapshot::default(),
+            meter_poll_active: false,
+            custom_targets: storage::load_custom_targets(),
+            test_tone: TestToneEngine::new(),
+            test_tone_open: false,
+            test_tone_mode: TestToneMode::Sine,
+            test_tone_freq: 1000.0,
+            test_tone_level_db: -24.0,
+            autoeq_tab: AutoEqImportTab::Online,
+            autoeq_search_input,
+            autoeq_paste_input,
+            autoeq_results,
+            autoeq_sync_info: None,
+            autoeq_syncing: false,
+            autoeq_applying_path: None,
+            autoeq_search_seq: 0,
+            autoeq_export_text: String::new(),
+            fit_measured_input,
+            fit_measured_csv: String::new(),
+            fit_measured_label: String::new(),
+            fit_target_preset: "harman_ie_2019".into(),
+            fit_target_input,
+            fit_target_csv: String::new(),
+            fit_target_label: String::new(),
+            fit_max_hz: 10_000,
+            fit_result: None,
+            fit_running: false,
+            profile_name_input,
+            profile_proc_input,
+            profile_overwrite_id: None,
+            profile_overwrite_menu_open: false,
+            profile_include_format: true,
+            profile_include_hardware: true,
+            profile_include_volume: false,
+            profile_auto_apply: false,
+            profile_refresh_snapshot: true,
+            profile_processes: Vec::new(),
+            profile_foreground_only: false,
+            profile_hotkey: None,
+            running_processes: Vec::new(),
+            recording_hotkey: None,
+            hotkey_conflicts: HashMap::new(),
+            share_subtitle_input,
+            share_curve_label: None,
+            share_preview_img: None,
+            share_prev_preview_img: None,
+            share_preview_seq: 0,
+            share_card_dark,
+            share_copying: false,
+            share_card_saving: false,
+            share_rendering: false,
+            settings_search_input,
+            device_alias_input,
+            settings_query: String::new(),
+            device_image_paths: HashMap::new(),
+            peq_ram: Arc::new(PeqRamCoordinator::default()),
+            hw_queue: Arc::new(HwWriteCoordinator::default()),
+            volume_queue: Arc::new(VolumeWriteCoordinator::default()),
+            _subscriptions: vec![
+                settings_search_subscription,
+                device_alias_sub,
+                autoeq_search_subscription,
+                fit_measured_sub,
+                fit_target_sub,
+                profile_name_sub,
+                profile_proc_sub,
+                band_cell_sub,
+                share_sub_subscription,
+                appearance_sub,
+                focus_sync_sub,
+                visibility_sub,
+            ],
+        };
+
+        app.apply_default_target_preset();
+        app.audio_meter.set_rta_enabled(app.rta_enabled);
+        app.load_device_image_for_active(cx);
+        app.subscribe_core_events(cx);
+        if !app.splash_done {
+            cx.spawn(async move |this, cx| loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let keep_running = this.update(cx, |this, cx| this.tick_splash(cx));
+                if !matches!(keep_running, Ok(true)) {
+                    break;
+                }
+            })
+            .detach();
+        }
+        app
+    }
+
+    fn tick_splash(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.splash_done {
+            return false;
+        }
+        cx.notify();
+        let now = Instant::now();
+        if self.splash_exit_started.is_none()
+            && self
+                .state
+                .startup_scan_complete
+                .load(Ordering::Acquire)
+            && now.duration_since(self.splash_started_at) >= Duration::from_millis(650)
+        {
+            self.splash_exit_started = Some(now);
+            cx.notify();
+        }
+        if self
+            .splash_exit_started
+            .is_some_and(|exit| now.duration_since(exit) >= Duration::from_millis(520))
+        {
+            self.splash_done = true;
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
+    fn splash_opacities(&self) -> (f32, f32) {
+        let intro = (self.splash_started_at.elapsed().as_secs_f32() / 0.30).clamp(0.0, 1.0);
+        let Some(exit) = self.splash_exit_started else {
+            return (1.0, intro);
+        };
+        let elapsed = exit.elapsed().as_secs_f32();
+        let icon = (1.0 - elapsed / 0.22).clamp(0.0, 1.0);
+        let overlay = (1.0 - ((elapsed - 0.22) / 0.30).max(0.0)).clamp(0.0, 1.0);
+        (overlay, icon)
+    }
+
+    pub fn is_dark_mode(theme_pref: &str) -> bool {
+        match theme_pref {
+            "light" => false,
+            "dark" => true,
+            _ => storage::is_windows_dark_theme(),
+        }
+    }
+
+    pub fn sync_gpui_theme(
+        theme_pref: &str,
+        accent_color: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let mode = if Self::is_dark_mode(theme_pref) {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        Theme::change(mode, Some(window), cx);
+        let pal = AppPalette::resolve_with_accent(theme_pref, "none", accent_color, false);
+        Theme::update(cx, |theme| {
+            theme.focus_ring = false;
+            theme.radius = px(crate::theme::RADIUS_CONTROL);
+            theme.colors.ring = pal.accent.opacity(0.65);
+            theme.colors.input = if pal.dark {
+                pal.border_subtle
+            } else {
+                pal.border_strong
+            };
+            theme.colors.border = pal.border_subtle;
+            theme.colors.background = pal.bg_surface;
+            theme.colors.foreground = pal.text_primary;
+            theme.colors.muted_foreground = pal.text_muted;
+            theme.colors.caret = pal.accent;
+            theme.colors.selection = pal.accent_soft;
+            theme.colors.primary = pal.accent;
+            theme.colors.accent = pal.accent_soft;
+            theme.colors.accent_foreground = pal.accent;
+        });
+    }
+
+    pub fn palette(&self) -> AppPalette {
+        AppPalette::resolve_with_accent(
+            &self.settings.theme,
+            &self.settings.chrome_material,
+            &self.settings.accent_color,
+            self.backdrop_active,
+        )
+    }
+
+    pub fn lang(&self) -> &str {
+        &self.settings.language
+    }
+
+    pub fn sync_input_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lang = self.settings.language.clone();
+        self.autoeq_search_input.update(cx, |s, cx| {
+            s.set_placeholder(t(&lang, "autoEqSearchPlaceholder"), window, cx);
+        });
+        self.profile_name_input.update(cx, |s, cx| {
+            s.set_placeholder(t(&lang, "profileNamePlaceholder"), window, cx);
+        });
+        self.profile_proc_input.update(cx, |s, cx| {
+            s.set_placeholder(t(&lang, "triggerProcessPlaceholder"), window, cx);
+        });
+        self.settings_search_input.update(cx, |s, cx| {
+            s.set_placeholder(t(&lang, "settingsSearchPlaceholder"), window, cx);
+        });
+        self.device_alias_input.update(cx, |s, cx| {
+            s.set_placeholder(t(&lang, "deviceAliasPlaceholder"), window, cx);
+        });
+    }
+
+    pub fn device_display_name(&self, dev: &UnifiedDevice) -> String {
+        self.settings
+            .device_aliases
+            .get(&dev.device_key)
+            .filter(|s| !s.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| dev.name.clone())
+    }
+
+    pub fn apply_default_target_preset(&mut self) {
+        let preset_id = self.settings.peq_default_target_preset.clone();
+        self.target_preset_id = preset_id.clone();
+        if preset_id == "none" {
+            self.overlay = None;
+            self.peq_view_mode = PeqViewMode::Response;
+        } else if let Some(saved_id) = preset_id.strip_prefix("saved:") {
+            if let Some(saved) = self.custom_targets.iter().find(|t| t.id == saved_id) {
+                self.overlay = eq_fit::custom_target_overlay(&saved.name, &saved.csv).ok();
+            } else {
+                self.target_preset_id = "none".into();
+                self.overlay = None;
+            }
+        } else {
+            self.overlay = Some(eq_fit::builtin_target_overlay(&preset_id));
+        }
+    }
+
+    pub fn set_settings_query(&mut self, query: String, cx: &mut Context<Self>) {
+        self.settings_query = query;
+        let normalized = self.settings_query.trim().to_lowercase();
+        let lang = self.settings.language.clone();
+        if !normalized.is_empty() && !self.settings_section.matches_query(&normalized, &lang) {
+            if let Some(section) = [
+                SettingsSection::Appearance,
+                SettingsSection::Tray,
+                SettingsSection::Audio,
+                SettingsSection::Backup,
+                SettingsSection::Updates,
+                SettingsSection::Diagnostics,
+            ]
+            .into_iter()
+            .find(|section| section.matches_query(&normalized, &lang))
+            {
+                self.settings_section = section;
+                if section == SettingsSection::Diagnostics {
+                    self.refresh_diagnostics();
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn active_device(&self) -> Option<&UnifiedDevice> {
+        let id = self.selected_endpoint_id.as_deref()?;
+        self.devices.iter().find(|d| d.endpoint_id == id)
+    }
+
+    pub fn visible_devices(&self) -> Vec<&UnifiedDevice> {
+        let filtered: Vec<&UnifiedDevice> = self
+            .devices
+            .iter()
+            .filter(|d| {
+                let explicitly_hidden = self.settings.hidden_device_keys.contains(&d.device_key);
+                if explicitly_hidden {
+                    return false;
+                }
+                !self.settings.hide_non_hardware_devices
+                    || d.is_hardware_dac()
+                    || d.is_default
+                    || self.selected_endpoint_id.as_deref() == Some(d.endpoint_id.as_str())
+            })
+            .collect();
+        if filtered.is_empty() && !self.devices.is_empty() {
+            // Keep at least the default/first device accessible if user hid everything.
+            self.devices
+                .iter()
+                .find(|d| d.is_default)
+                .or_else(|| self.devices.first())
+                .into_iter()
+                .collect()
+        } else {
+            filtered
+        }
+    }
+
+    pub fn is_peq_dirty(&self) -> bool {
+        is_peq_dirty(self.committed_hw.as_ref(), self.draft_hw.as_ref())
+    }
+
+    pub fn loudness_comp_db(&self) -> f32 {
+        if !self.loudness_match {
+            return 0.0;
+        }
+        let (Some(draft), Some(other)) = (&self.draft_hw, &self.ab_other) else {
+            return 0.0;
+        };
+        let cur_l = compute_perceptual_loudness_db(&draft.bands, draft.global_gain_db);
+        let oth_l = compute_perceptual_loudness_db(&other.bands, other.global_gain_db);
+        let delta = (cur_l.min(oth_l) - cur_l).min(0.0);
+        ((delta * 10.0).round() / 10.0) as f32
+    }
+
+    pub fn notify(&mut self, text: impl Into<String>, is_error: bool, cx: &mut Context<Self>) {
+        self.toast_seq += 1;
+        let seq = self.toast_seq;
+        let was_visible = self.toast.is_some();
+        self.toast = Some(ToastBanner {
+            text: text.into(),
+            is_error,
+            seq,
+            dismissing: false,
+        });
+        if was_visible {
+            self.anim.animate_to("toast-enter", 1.0, 220, Easing::EaseOut);
+        } else {
+            self.anim
+                .trigger_from_to("toast-enter", 0.0, 1.0, 260, Easing::EaseOut);
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(3800))
+                .await;
+            let mut started_exit = false;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(b) = &mut this.toast {
+                    if b.seq == seq && !b.dismissing {
+                        b.dismissing = true;
+                        this.anim
+                            .animate_to("toast-enter", 0.0, 240, Easing::EaseOut);
+                        started_exit = true;
+                        cx.notify();
+                    }
+                }
+            });
+            if !started_exit {
+                return;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(260))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .toast
+                    .as_ref()
+                    .is_some_and(|b| b.seq == seq && b.dismissing)
+                {
+                    this.toast = None;
+                    this.toast_blur_snapshot = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn any_popover_open(&self) -> bool {
+        self.format_menu_open
+            || self.profiles_menu_open
+            || self.target_menu_open
+            || self.band_type_menu_idx.is_some()
+            || self.settings_menu_open.is_some()
+    }
+
+    pub fn close_all_popovers(&mut self, cx: &mut Context<Self>) {
+        if self.any_popover_open() {
+            self.format_menu_open = false;
+            self.profiles_menu_open = false;
+            self.target_menu_open = false;
+            self.band_type_menu_idx = None;
+            self.settings_menu_open = None;
+            cx.notify();
+        }
+    }
+
+    pub fn open_modal(&mut self, modal: ActiveModal, cx: &mut Context<Self>) {
+        self.format_menu_open = false;
+        self.profiles_menu_open = false;
+        self.target_menu_open = false;
+        self.band_type_menu_idx = None;
+        self.settings_menu_open = None;
+        self.active_modal = modal;
+        self.anim.trigger_enter("modal-enter", 200);
+        cx.notify();
+    }
+
+
+    pub fn navigate_to(&mut self, page: ActivePage, cx: &mut Context<Self>) {
+        if self.active_page != page {
+            self.close_all_popovers(cx);
+            if page != ActivePage::Peq {
+                self.test_tone.stop();
+                if self.solo_band_idx.take().is_some() {
+                    self.schedule_live_ram_preview(cx);
+                }
+                self.audio_meter.stop();
+                self.meter_snapshot = MeterSnapshot::default();
+            }
+            if page == ActivePage::Settings {
+                self.refresh_diagnostics();
+            }
+            self.active_page = page;
+            if page == ActivePage::Peq {
+                self.audio_meter.set_rta_enabled(self.rta_enabled);
+                self.sync_audio_meter_for_active(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn sync_audio_meter_for_active(&mut self, cx: &mut Context<Self>) {
+        if self.active_page != ActivePage::Peq || !self.window_visible {
+            self.audio_meter.stop();
+            self.meter_snapshot = MeterSnapshot::default();
+            return;
+        }
+        let Some(ep_id) = self.selected_endpoint_id.clone() else {
+            self.audio_meter.stop();
+            self.meter_snapshot = MeterSnapshot::default();
+            return;
+        };
+        self.audio_meter.start(ep_id, self.rta_enabled);
+        if self.meter_poll_active {
+            return;
+        }
+        self.meter_poll_active = true;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(33))
+                .await;
+            let keep_going = this
+                .update(cx, |this, cx| {
+                    if this.active_page != ActivePage::Peq || !this.window_visible {
+                        this.audio_meter.stop();
+                        this.meter_poll_active = false;
+                        return false;
+                    }
+                    this.meter_snapshot = this.audio_meter.snapshot();
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !keep_going {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    pub fn active_peq_bands<'a>(&self, hw: &'a HardwareState) -> &'a [PeqBand] {
+        if hw.dual_channel_peq
+            && self.peq_channel_edit == PeqChannelEdit::Right
+            && !hw.bands_right.is_empty()
+        {
+            &hw.bands_right
+        } else {
+            &hw.bands
+        }
+    }
+
+    pub fn active_peq_bands_cloned(&self) -> Option<Vec<PeqBand>> {
+        self.draft_hw
+            .as_ref()
+            .map(|hw| self.active_peq_bands(hw).to_vec())
+    }
+
+    pub fn refresh_diagnostics(&mut self) {
+        self.diagnostics_cache = Some(diagnostics::build_diagnostics(&self.state));
+    }
+
+    pub fn matching_profiles_for_active(&self) -> Vec<SceneProfile> {
+        let dk = self.active_device().map(|d| d.device_key.as_str());
+        self.profiles
+            .iter()
+            .filter(|p| device_matches_profile(p, dk))
+            .cloned()
+            .collect()
+    }
+}
+
+
+impl Render for AudioFlowApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = self.palette();
+        let overlay_open =
+            self.any_popover_open() || !matches!(self.active_modal, ActiveModal::None);
+        if overlay_open && self.overlay_blur_snapshot.is_none() {
+            self.overlay_blur_snapshot =
+                backdrop_blur::capture_window_client_blur(window, pal.dark, cx);
+        } else if !overlay_open && self.overlay_blur_snapshot.is_some() {
+            self.overlay_blur_snapshot = None;
+        }
+        if self.toast.is_some() && self.toast_blur_snapshot.is_none() {
+            self.toast_blur_snapshot =
+                backdrop_blur::capture_window_client_blur(window, pal.dark, cx);
+        } else if self.toast.is_none() && self.toast_blur_snapshot.is_some() {
+            self.toast_blur_snapshot = None;
+        }
+        let body = match self.active_page {
+            ActivePage::Settings => settings_page::render(self, &pal, window, cx),
+            ActivePage::Peq => peq_editor::render(self, &pal, window, cx),
+            ActivePage::Device => {
+                if self.settings.dashboard_layout == "bento" {
+                    dashboard_bento::render(self, &pal, window, cx)
+                } else {
+                    dashboard_immersive::render(self, &pal, window, cx)
+                }
+            }
+        };
+
+        let mut root = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(if pal.translucent {
+                transparent_black()
+            } else {
+                pal.bg_chrome
+            })
+            .text_color(pal.text_primary)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                this.handle_key_down(ev, window, cx);
+            }))
+            .child(title_bar::render(self, &pal, window, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_hidden()
+                    .when(self.active_page == ActivePage::Device, |el| {
+                        el.child(sidebar::render(self, &pal, window, cx))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .h_full()
+                            .when(self.active_page == ActivePage::Device, |el| {
+                                el.bg(pal.workspace_bg)
+                            })
+                            .overflow_hidden()
+                            .child(div().size_full().child(body)),
+                    ),
+            );
+
+        if self.any_popover_open() {
+            root = root.child(
+                deferred(
+                    div()
+                        .id("popover-dismiss-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                this.close_all_popovers(cx);
+                            }),
+                        )
+                        .on_mouse_up(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }),
+                )
+                .with_priority(1),
+            );
+        }
+
+        if let Some(modal_el) = modals::render_active_modal(self, &pal, window, cx) {
+            root = root.child(modal_el);
+        }
+
+        if let Some(toast) = &self.toast {
+            let tp = self.anim.enter_progress("toast-enter").clamp(0.0, 1.0);
+            if tp > 0.005 {
+                let offset_y = (1.0 - tp) * 14.0;
+                let (glaze, fallback_bg, border, fg) = if toast.is_error {
+                    let err_glaze: Hsla = if pal.dark {
+                        rgba(0x2d1519c4).into()
+                    } else {
+                        rgba(0xfff1f2d6).into()
+                    };
+                    let err_fallback: Hsla = if pal.dark {
+                        rgb(0x2d1519).into()
+                    } else {
+                        rgb(0xfff1f2).into()
+                    };
+                    (err_glaze, err_fallback, pal.danger, pal.danger)
+                } else {
+                    let solid_fallback: Hsla = if pal.dark {
+                        rgb(0x1d212b).into()
+                    } else {
+                        rgb(0xffffff).into()
+                    };
+                    (
+                        pal.popover_bg,
+                        solid_fallback,
+                        pal.border_strong,
+                        pal.text_primary,
+                    )
+                };
+                let toast_blur = self.toast_blur_snapshot.clone();
+                let toast_el = div()
+                    .absolute()
+                    .bottom(px(18.0 - offset_y))
+                    .right(px(22.0))
+                    .max_w(px(440.0))
+                    .rounded(px(crate::theme::RADIUS_POPOVER))
+                    .overflow_hidden()
+                    .when(toast_blur.is_none(), |el| el.bg(fallback_bg))
+                    .border_1()
+                    .border_color(border)
+                    .shadow_lg()
+                    .when(tp < 0.999, |el| el.opacity(tp))
+                    .when_some(toast_blur, |el, snapshot| {
+                        el.child(
+                            div().absolute().inset_0().child(
+                                canvas(
+                                    |bounds, _, _| bounds,
+                                    move |toast_bounds, _, window, _| {
+                                        let r = px(crate::theme::RADIUS_POPOVER);
+                                        let radii = Corners::all(r);
+                                        let viewport =
+                                            Bounds::new(Point::default(), window.viewport_size());
+                                        let img_bounds =
+                                            backdrop_blur::padded_image_bounds(viewport, &snapshot);
+                                        let _ = window.paint_image(
+                                            toast_bounds,
+                                            img_bounds,
+                                            radii,
+                                            snapshot.clone(),
+                                            0,
+                                            false,
+                                        );
+                                        window.paint_quad(
+                                            fill(toast_bounds, glaze).corner_radii(r),
+                                        );
+                                    },
+                                )
+                                .size_full(),
+                            ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .relative()
+                            .px(px(16.0))
+                            .py(px(12.0))
+                            .text_color(fg)
+                            .text_size(px(crate::theme::FONT_BODY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(toast.text.clone()),
+                    );
+                root = root.child(deferred(toast_el).with_priority(20));
+            }
+        }
+
+        if let Some((ripple, p)) = self.anim.active_theme_ripple() {
+            let fade = (1.0 - p).clamp(0.0, 1.0);
+            let ripple_overlay = canvas(
+                |bounds, _, _| bounds,
+                move |bounds, _, window, _| {
+                    let w = f32::from(bounds.size.width).max(1.0);
+                    let h = f32::from(bounds.size.height).max(1.0);
+                    let ox = ripple.origin_x;
+                    let oy = ripple.origin_y;
+                    let max_r = ox.max(w - ox).hypot(oy.max(h - oy)) + 8.0;
+                    let r = (p * max_r).max(0.5);
+                    let bw = max_r;
+                    let outer_r = r + bw;
+
+                    // Inverted circular reveal mask: transparent inside radius `r` reveals the
+                    // live new theme while the outer ring covers the un-revealed region in the
+                    // previous theme's background color, expanding smoothly from click origin.
+                    let mask_bounds = Bounds::new(
+                        point(px(ox - outer_r), px(oy - outer_r)),
+                        size(px(outer_r * 2.0), px(outer_r * 2.0)),
+                    );
+                    window.paint_quad(quad(
+                        mask_bounds,
+                        px(outer_r),
+                        transparent_black(),
+                        px(bw),
+                        ripple.old_bg,
+                        BorderStyle::Solid,
+                    ));
+
+                    // Crisp subtle frontier edge ring along the expanding reveal circle
+                    let edge_bounds = Bounds::new(
+                        point(px(ox - r), px(oy - r)),
+                        size(px(r * 2.0), px(r * 2.0)),
+                    );
+                    window.paint_quad(quad(
+                        edge_bounds,
+                        px(r),
+                        transparent_black(),
+                        px(1.5),
+                        ripple.accent.opacity(fade * 0.35),
+                        BorderStyle::Solid,
+                    ));
+                },
+            )
+            .size_full();
+            root = root.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .overflow_hidden()
+                    .child(ripple_overlay),
+            );
+        }
+
+        if !self.splash_done {
+            let (overlay_opacity, icon_opacity) = self.splash_opacities();
+            let icon = backdrop_blur::app_icon_image(cx).map(|icon_img| {
+                div()
+                    .w(px(108.0))
+                    .h(px(108.0))
+                    .rounded(px(26.0))
+                    .overflow_hidden()
+                    .shadow_lg()
+                    .child(
+                        canvas(
+                            |bounds, _, _| bounds,
+                            move |bounds, _, window, _| {
+                                let _ = window.paint_image(
+                                    bounds,
+                                    bounds,
+                                    Corners::all(px(26.0)),
+                                    icon_img.clone(),
+                                    0,
+                                    false,
+                                );
+                            },
+                        )
+                        .size_full(),
+                    )
+                    .opacity(icon_opacity)
+            });
+            let splash = div()
+                .id("startup-splash")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(pal.bg_canvas.opacity(overlay_opacity))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when_some(icon, |el, icon| el.child(icon));
+            root = root.child(deferred(splash).with_priority(100));
+        }
+
+        if self.anim.has_active() {
+            window.request_animation_frame();
+        }
+
+        root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        peq_sync_matches, revert_hw_patch_fields, sync_hw_non_peq_fields, SettingsSection,
+    };
+    use audioflow_core::model::{
+        DacFilter, FilterType, GainMode, HardwareControlsPatch, HardwareState, PeqBand,
+    };
+
+    fn hardware_state() -> HardwareState {
+        serde_json::from_value(serde_json::json!({
+            "firmwareVersion": null,
+            "peqSlot": 0,
+            "peqEnabled": true,
+            "globalGainDb": -2.0,
+            "bands": []
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn failed_hardware_patch_restores_only_requested_fields() {
+        let mut draft = hardware_state();
+        draft.gain_mode = Some(GainMode::High);
+        draft.dac_filter = Some(DacFilter::SlowLL);
+        draft.global_gain_db = -4.0;
+        draft.extra_values.insert("slot".into(), 9);
+
+        let mut actual = hardware_state();
+        actual.gain_mode = Some(GainMode::Medium);
+        actual.dac_filter = Some(DacFilter::FastLL);
+        actual.global_gain_db = -7.0;
+
+        let patch = HardwareControlsPatch {
+            gain_mode: Some(GainMode::High),
+            dac_filter: Some(DacFilter::SlowLL),
+            extra_values: [("slot".to_string(), 9)].into_iter().collect(),
+            ..Default::default()
+        };
+        revert_hw_patch_fields(&mut draft, &patch, &actual);
+
+        assert_eq!(draft.gain_mode, Some(GainMode::Medium));
+        assert_eq!(draft.dac_filter, Some(DacFilter::FastLL));
+        assert!(!draft.extra_values.contains_key("slot"));
+        assert_eq!(draft.global_gain_db, -4.0);
+        assert!(draft.peq_enabled);
+    }
+
+    #[test]
+    fn successful_control_write_preserves_an_unsaved_peq_draft() {
+        let mut draft = hardware_state();
+        draft.dac_filter = Some(DacFilter::SlowPC);
+        draft.global_gain_db = -5.5;
+        draft.peq_enabled = false;
+        let mut actual = hardware_state();
+        actual.gain_mode = Some(GainMode::High);
+        actual.dac_filter = Some(DacFilter::FastPC);
+        actual.global_gain_db = 0.0;
+        actual.peq_enabled = true;
+
+        sync_hw_non_peq_fields(&mut draft, &actual);
+        assert_eq!(draft.dac_filter, Some(DacFilter::FastPC));
+        assert_eq!(draft.gain_mode, Some(GainMode::High));
+        assert_eq!(draft.global_gain_db, -5.5);
+        assert!(!draft.peq_enabled);
+    }
+
+    #[test]
+    fn peq_sync_detects_right_channel_and_dual_mode_changes() {
+        let base = hardware_state();
+        let mut actual = base.clone();
+        actual.dual_channel_peq = true;
+        actual.bands_right.push(PeqBand {
+            index: 0,
+            enabled: true,
+            filter_type: FilterType::PK,
+            freq: 1_000.0,
+            gain: 2.0,
+            q: 1.0,
+        });
+        assert!(!peq_sync_matches(&base, &actual));
+
+        let mut same = actual.clone();
+        assert!(peq_sync_matches(&actual, &same));
+        same.bands_right[0].gain = 3.0;
+        assert!(!peq_sync_matches(&actual, &same));
+    }
+
+    #[test]
+    fn settings_search_matches_sections_by_terms() {
+        assert!(SettingsSection::Audio.matches_query("safe volume", "en-US"));
+        assert!(SettingsSection::Appearance.matches_query("bento theme", "en-US"));
+        assert!(SettingsSection::Backup.matches_query("restore", "en-US"));
+        assert!(SettingsSection::Audio.matches_query("音量", "zh-CN"));
+        assert!(!SettingsSection::Tray.matches_query("diagnostics", "en-US"));
+        assert!(SettingsSection::Updates.matches_query("", "en-US"));
+    }
+}

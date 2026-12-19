@@ -241,6 +241,8 @@ impl DacDriver for QudelixBleDriver {
             dre_enabled: None,
             depop_enabled: None,
             extra_values: Default::default(),
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
         })
     }
 
@@ -507,6 +509,8 @@ impl DacDriver for FiioBleDriver {
             dre_enabled: None,
             depop_enabled: None,
             extra_values: Default::default(),
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
         })
     }
 
@@ -773,6 +777,8 @@ impl DacDriver for AirohaBleDriver {
             dre_enabled: None,
             depop_enabled: None,
             extra_values: Default::default(),
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
         })
     }
 
@@ -1074,6 +1080,8 @@ impl DacDriver for WalkPlayBleDriver {
             dre_enabled: None,
             depop_enabled: None,
             extra_values: [("walkplay_denoise".to_string(), 0)].into_iter().collect(),
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
         })
     }
 

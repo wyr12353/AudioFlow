@@ -840,6 +840,8 @@ impl DacDriver for WalkPlayDriver {
                 dre_enabled,
                 depop_enabled: None,
                 extra_values,
+                dual_channel_peq: false,
+                bands_right: Vec::new(),
             });
         }
 
@@ -1078,6 +1080,8 @@ impl DacDriver for WalkPlayDriver {
             dre_enabled,
             depop_enabled: None,
             extra_values,
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
         })
     }
 

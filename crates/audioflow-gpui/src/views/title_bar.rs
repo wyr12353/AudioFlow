@@ -6,7 +6,7 @@ use crate::app::AudioFlowApp;
 use crate::i18n::t;
 use crate::platform::dwm;
 use crate::theme::AppPalette;
-use crate::views::widgets::lucide_icon;
+use crate::views::widgets::{lucide_icon, text_tooltip};
 
 pub fn render(
     app: &AudioFlowApp,
@@ -14,9 +14,25 @@ pub fn render(
     window: &mut Window,
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
+    let lang = app.lang();
     let is_dark = pal.dark;
     let old_canvas_bg = pal.bg_canvas;
     let is_maximized = window.is_maximized();
+    let theme_tip = if is_dark {
+        t(lang, "switchToLight")
+    } else {
+        t(lang, "switchToDark")
+    };
+    let pin_tip = if app.pinned_on_top {
+        t(lang, "unpinWindow")
+    } else {
+        t(lang, "pinWindow")
+    };
+    let max_tip = if is_maximized {
+        t(lang, "restore")
+    } else {
+        t(lang, "maximize")
+    };
     let hover_bg: Hsla = if pal.translucent {
         if pal.dark {
             rgba(0xffffff1a).into()
@@ -137,6 +153,7 @@ pub fn render(
                                 15.5,
                                 false,
                             )
+                            .tooltip(text_tooltip(theme_tip))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
@@ -147,11 +164,10 @@ pub fn render(
                                     } else {
                                         "dark"
                                     };
-                                    let accent = if next == "dark" {
-                                        rgb(0x3b82f6).into()
-                                    } else {
-                                        rgb(0x2563eb).into()
-                                    };
+                                    let (accent, _, _, _) = crate::theme::accent_tokens(
+                                        &this.settings.accent_color,
+                                        next == "dark",
+                                    );
                                     this.anim.trigger_theme_ripple(
                                         f32::from(ev.position.x),
                                         f32::from(ev.position.y),
@@ -168,6 +184,7 @@ pub fn render(
                         )
                         .child(
                             tool_btn("quick-pin", IconName::Pin, 15.0, app.pinned_on_top)
+                                .tooltip(text_tooltip(pin_tip))
                                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
                                     window.prevent_default();
                                     cx.stop_propagation();
@@ -200,28 +217,37 @@ pub fn render(
                         .flex()
                         .items_center()
                         .h_full()
-                        .child(sys_btn(
-                            "win-min",
-                            IconName::WindowMinimize,
-                            WindowControlArea::Min,
-                            false,
-                        ))
-                        .child(sys_btn(
-                            "win-max",
-                            if is_maximized {
-                                IconName::WindowRestore
-                            } else {
-                                IconName::WindowMaximize
-                            },
-                            WindowControlArea::Max,
-                            false,
-                        ))
-                        .child(sys_btn(
-                            "win-close",
-                            IconName::WindowClose,
-                            WindowControlArea::Close,
-                            true,
-                        )),
+                        .child(
+                            sys_btn(
+                                "win-min",
+                                IconName::WindowMinimize,
+                                WindowControlArea::Min,
+                                false,
+                            )
+                            .tooltip(text_tooltip(t(lang, "minimize"))),
+                        )
+                        .child(
+                            sys_btn(
+                                "win-max",
+                                if is_maximized {
+                                    IconName::WindowRestore
+                                } else {
+                                    IconName::WindowMaximize
+                                },
+                                WindowControlArea::Max,
+                                false,
+                            )
+                            .tooltip(text_tooltip(max_tip)),
+                        )
+                        .child(
+                            sys_btn(
+                                "win-close",
+                                IconName::WindowClose,
+                                WindowControlArea::Close,
+                                true,
+                            )
+                            .tooltip(text_tooltip(t(lang, "close"))),
+                        ),
                 ),
         )
         .into_any_element()

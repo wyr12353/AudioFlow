@@ -531,6 +531,25 @@ pub fn set_always_on_top(hwnd_raw: isize, on_top: bool) {
 pub fn set_always_on_top(_hwnd_raw: isize, _on_top: bool) {}
 
 #[cfg(windows)]
+pub fn is_window_visible(hwnd_raw: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+
+    if hwnd_raw == 0 {
+        return false;
+    }
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+        IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool()
+    }
+}
+
+#[cfg(not(windows))]
+pub fn is_window_visible(_hwnd_raw: isize) -> bool {
+    true
+}
+
+#[cfg(windows)]
 pub fn hide_window(hwnd_raw: isize) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};

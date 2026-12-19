@@ -1016,6 +1016,8 @@ impl DacDriver for ShanlingLegacy41Driver {
             dre_enabled,
             depop_enabled: None,
             extra_values,
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
         })
     }
 
@@ -1273,6 +1275,8 @@ impl DacDriver for ShanlingBGenDriver {
             dre_enabled: None,
             depop_enabled: None,
             extra_values,
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
         })
     }
 
@@ -1793,6 +1797,8 @@ fn parse_graph_snapshot(snapshot: &Value, fallback_band_count: usize) -> (Hardwa
             dre_enabled: None,
             depop_enabled: None,
             extra_values: Default::default(),
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
         },
         limits,
     )

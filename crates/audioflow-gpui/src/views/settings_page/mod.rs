@@ -1,0 +1,358 @@
+mod appearance;
+mod audio;
+mod backup;
+mod diagnostics;
+mod helpers;
+mod tray;
+mod updates;
+
+use audioflow_core::updater;
+use audioflow_core::{lock_unpoison, storage};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::input::Input;
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use crate::anim::{AnimState, Easing};
+use crate::app::{ActiveModal, ActivePage, AudioFlowApp, SettingsSection};
+use crate::backdrop_blur;
+use crate::i18n::{is_chinese_lang, t, LANGUAGE_OPTIONS};
+use crate::platform::file_dialog;
+use crate::theme::{AppPalette, FONT_BODY, FONT_CAPTION, FONT_MONO, FONT_PAGE};
+use crate::views::widgets::{
+    action_btn, animated_toggle_switch, card_box, danger_btn, format_audio_format,
+    format_profile_summary, frosted_popover_box, interactive_slider, lucide_icon, pill,
+    refresh_icon_canvas,
+};
+
+
+pub fn render(
+    app: &AudioFlowApp,
+    pal: &AppPalette,
+    _window: &mut Window,
+    cx: &mut Context<AudioFlowApp>,
+) -> AnyElement {
+    let lang = app.lang();
+    let s = &app.settings;
+    let has_update = app.latest_update.as_ref().is_some_and(|u| u.has_update);
+
+    let nav_items = [
+        (
+            SettingsSection::Appearance,
+            IconName::Palette,
+            t(lang, "secAppearance"),
+        ),
+        (
+            SettingsSection::Tray,
+            IconName::SlidersHorizontal,
+            t(lang, "secGeneral"),
+        ),
+        (
+            SettingsSection::Audio,
+            IconName::Headphones,
+            t(lang, "secAudio"),
+        ),
+        (
+            SettingsSection::Backup,
+            IconName::Database,
+            t(lang, "secData"),
+        ),
+        (
+            SettingsSection::Diagnostics,
+            IconName::Activity,
+            t(lang, "secDiagnostics"),
+        ),
+        (
+            SettingsSection::Updates,
+            IconName::Info,
+            t(lang, "secAbout"),
+        ),
+    ];
+
+    let query = app.settings_query.trim().to_lowercase();
+    let visible_nav: Vec<_> = nav_items
+        .iter()
+        .filter(|(section, _, _)| section.matches_query(&query, lang))
+        .cloned()
+        .collect();
+    let has_visible_section = !visible_nav.is_empty();
+
+    let active_title = nav_items
+        .iter()
+        .find(|(sec, _, _)| *sec == app.settings_section)
+        .map(|(_, _, lbl)| lbl.clone())
+        .unwrap_or_else(|| t(lang, "settings"));
+
+    // Left 264px `.settings-sidebar` matching original SettingsPage.tsx
+    let active_nav_idx = visible_nav
+        .iter()
+        .position(|(sec, _, _)| *sec == app.settings_section);
+    let mut nav_col = div().flex().flex_col().gap(px(3.0));
+    for (sec, icon, label) in visible_nav {
+        let is_cur = app.settings_section == sec;
+        let show_dot = sec == SettingsSection::Updates && has_update;
+        let hover_bg = if is_cur {
+            transparent_black()
+        } else if pal.translucent {
+            pal.bg_active_rail
+        } else {
+            pal.bg_elevated
+        };
+        nav_col = nav_col.child(
+            div()
+                .id(SharedString::from(format!("set-nav-{sec:?}")))
+                .cursor_pointer()
+                .h(px(42.0))
+                .px(px(13.0))
+                .rounded(px(10.0))
+                .hover(move |st| st.bg(hover_bg))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.settings_section != sec {
+                        this.close_all_popovers(cx);
+                        this.settings_section = sec;
+                        if sec == SettingsSection::Diagnostics {
+                            this.refresh_diagnostics();
+                        }
+                        cx.notify();
+                    }
+                }))
+                .child(lucide_icon(
+                    icon,
+                    16.0,
+                    if is_cur {
+                        pal.accent
+                    } else {
+                        pal.text_secondary
+                    },
+                ))
+                .child(
+                    div()
+                        .text_size(px(FONT_BODY))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if is_cur {
+                            pal.accent
+                        } else {
+                            pal.text_secondary
+                        })
+                        .child(label),
+                )
+                .when(show_dot, |el| {
+                    el.child(
+                        div()
+                            .ml_auto()
+                            .w(px(7.0))
+                            .h(px(7.0))
+                            .rounded(px(999.0))
+                            .bg(pal.accent),
+                    )
+                }),
+        );
+    }
+
+    let settings_sidebar = div()
+        .w(px(264.0))
+        .h_full()
+        .flex_shrink_0()
+        .bg(pal.bg_chrome)
+        .border_r_1()
+        .border_color(pal.border_subtle)
+        .pt(px(14.0))
+        .pb(px(16.0))
+        .px(px(12.0))
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            div()
+                .id("set-back")
+                .cursor_pointer()
+                .h(px(42.0))
+                .px(px(13.0))
+                .rounded(px(10.0))
+                .bg(pal.bg_elevated)
+                .hover({
+                    let h = pal.bg_elevated_hover;
+                    let b = pal.border_strong;
+                    move |st| st.bg(h).border_color(b)
+                })
+                .border_1()
+                .border_color(pal.border_subtle)
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .text_size(px(15.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(pal.text_primary)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.navigate_to(ActivePage::Device, cx);
+                }))
+                .child(lucide_icon(IconName::ArrowLeft, 16.0, pal.text_secondary))
+                .child(t(lang, "settingsBack")),
+        )
+        .child(
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .child(
+                    Input::new(&app.settings_search_input)
+                        .prefix(lucide_icon(IconName::Search, 14.0, pal.text_muted))
+                        .cleanable(true)
+                        .bg(if pal.dark {
+                            Hsla::from(rgba(0x0d101678))
+                        } else {
+                            pal.bg_surface
+                        })
+                        .rounded(px(crate::theme::RADIUS_CONTROL)),
+                ),
+        )
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .mt(px(2.0))
+                .when_some(active_nav_idx, |el, idx| {
+                    // Each nav item is 42px tall + 3px gap = 45px vertical stride
+                    let slide_y = app.anim.sample(
+                        "settings-nav-active-y",
+                        idx as f32 * 45.0,
+                        240,
+                        Easing::EaseOut,
+                    );
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(slide_y))
+                            .left(px(0.0))
+                            .right(px(0.0))
+                            .h(px(42.0))
+                            .rounded(px(10.0))
+                            .bg(pal.accent_soft),
+                    )
+                })
+                .child(nav_col),
+        );
+
+    let is_searching = !query.is_empty();
+    let active_desc = match app.settings_section {
+        SettingsSection::Appearance => t(lang, "secAppearanceDesc"),
+        SettingsSection::Tray => t(lang, "secGeneralDesc"),
+        SettingsSection::Audio => t(lang, "secAudioDesc"),
+        SettingsSection::Backup => t(lang, "secDataDesc"),
+        SettingsSection::Diagnostics => t(lang, "secDiagnosticsDesc"),
+        SettingsSection::Updates => t(lang, "secAboutDesc"),
+    };
+
+    // Right section content cards — unified per-item search results when query is non-empty
+    let section_body: AnyElement = if is_searching {
+        let mut results = Vec::new();
+        results.extend(appearance::collect_appearance_groups(
+            app, s, lang, &query, pal, cx,
+        ));
+        results.extend(tray::collect_tray_groups(app, s, lang, &query, pal, cx));
+        results.extend(audio::collect_audio_groups(app, s, lang, &query, pal, cx));
+        results.extend(backup::collect_backup_groups(app, lang, &query, pal, cx));
+        results.extend(updates::collect_update_groups(app, s, lang, &query, pal, cx));
+        if results.is_empty() {
+            card_box(pal)
+                .text_size(px(14.0))
+                .text_color(pal.text_muted)
+                .child(t(lang, "settingsSearchEmpty"))
+                .into_any_element()
+        } else {
+            let mut col = div().flex().flex_col().gap(px(18.0));
+            for g in results {
+                col = col.child(g);
+            }
+            col.into_any_element()
+        }
+    } else if !has_visible_section {
+        card_box(pal)
+            .text_size(px(14.0))
+            .text_color(pal.text_muted)
+            .child(t(lang, "settingsSearchEmpty"))
+            .into_any_element()
+    } else {
+        match app.settings_section {
+            SettingsSection::Appearance => appearance::render_appearance(app, s, lang, pal, cx),
+            SettingsSection::Tray => tray::render_tray(app, s, lang, pal, cx),
+            SettingsSection::Audio => audio::render_audio(app, s, lang, pal, cx),
+            SettingsSection::Backup => backup::render_backup(app, s, lang, pal, cx),
+            SettingsSection::Updates => updates::render_updates(app, s, lang, pal, cx),
+            SettingsSection::Diagnostics => diagnostics::render_diagnostics(app, s, lang, pal, cx),
+        }
+    };
+
+    let page_title = if is_searching {
+        t(lang, "settingsSearchResults")
+    } else {
+        active_title
+    };
+
+    let settings_content = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(
+            div()
+                .w_full()
+                .max_w(px(820.0))
+                .min_w(px(0.0))
+                .px(px(28.0))
+                .pt(px(24.0))
+                .pb(px(36.0))
+                .flex()
+                .flex_col()
+                .gap(px(16.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .min_w(px(0.0))
+                                .text_size(px(FONT_PAGE))
+                                .line_height(px(32.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(pal.text_primary)
+                                .truncate()
+                                .child(page_title),
+                        )
+                        .when(!is_searching, |el| {
+                            el.child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .text_color(pal.text_secondary)
+                                    .child(active_desc),
+                            )
+                        }),
+                )
+                .child(section_body),
+        );
+
+    let settings_main = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .h_full()
+        .bg(pal.workspace_bg)
+        .overflow_hidden()
+        .child(
+            settings_content
+                .h_full()
+                .overflow_y_scrollbar()
+                .id("settings-scroll"),
+        );
+
+    div()
+        .size_full()
+        .flex()
+        .overflow_hidden()
+        .child(settings_sidebar)
+        .child(settings_main)
+        .into_any_element()
+}

@@ -445,6 +445,8 @@ impl DacDriver for IbassoDriver {
                     dre_enabled: None,
                     depop_enabled: None,
                     extra_values,
+                    dual_channel_peq: false,
+                    bands_right: Vec::new(),
                 })
             }
             IbassoFamily::FamilyC { has_fpga_version } => {
@@ -486,6 +488,8 @@ impl DacDriver for IbassoDriver {
                     dre_enabled: None,
                     depop_enabled: None,
                     extra_values,
+                    dual_channel_peq: false,
+                    bands_right: Vec::new(),
                 })
             }
         }

@@ -43,6 +43,33 @@ const TARGET_IEF_NEUTRAL_2023: &[(f64, f64)] = &[
 
 const TARGET_FLAT: &[(f64, f64)] = &[(20.0, 0.0), (1000.0, 0.0), (20000.0, 0.0)];
 
+/// Population-average B&K 5128 JM-1 ("Meta") target with gentle -0.8 dB/oct tilt & subtle sub-bass warmth.
+const TARGET_JM1_5128: &[(f64, f64)] = &[
+    (20.0, 4.6), (25.0, 4.5), (31.5, 4.4), (40.0, 4.1), (50.0, 3.7), (63.0, 3.2),
+    (80.0, 2.7), (100.0, 2.1), (125.0, 1.5), (160.0, 1.0), (200.0, 0.6), (250.0, 0.3),
+    (315.0, 0.1), (400.0, 0.0), (500.0, -0.1), (630.0, -0.1), (800.0, 0.0), (1000.0, 0.0),
+    (1250.0, 0.4), (1600.0, 1.5), (2000.0, 3.4), (2500.0, 5.4), (3150.0, 6.4), (4000.0, 5.6),
+    (5000.0, 4.5), (6300.0, 3.2), (8000.0, 1.8), (10000.0, -0.2), (12500.0, -2.4),
+    (16000.0, -4.8), (20000.0, -7.2),
+];
+
+/// B&K 5128 Diffuse Field with -1.0 dB/oct preference tilt (reference neutral without extra bass shelf).
+const TARGET_BK5128_DF: &[(f64, f64)] = &[
+    (20.0, 2.8), (31.5, 2.5), (50.0, 2.0), (80.0, 1.5), (125.0, 1.0), (200.0, 0.6),
+    (315.0, 0.3), (500.0, 0.1), (800.0, 0.0), (1000.0, 0.0), (1250.0, 0.5), (1600.0, 1.8),
+    (2000.0, 3.8), (2500.0, 5.8), (3150.0, 6.9), (4000.0, 6.0), (5000.0, 4.6), (6300.0, 3.0),
+    (8000.0, 1.4), (10000.0, -0.8), (12500.0, -3.2), (16000.0, -5.6), (20000.0, -8.0),
+];
+
+/// IEF Preference 2025 (JM-1 inspired IEM target with crisp upper-mid balance and clean bass shelf).
+const TARGET_IEF_PREF_2025: &[(f64, f64)] = &[
+    (20.0, 5.8), (25.0, 5.7), (31.5, 5.5), (40.0, 5.1), (50.0, 4.6), (63.0, 3.9),
+    (80.0, 3.1), (100.0, 2.2), (125.0, 1.4), (160.0, 0.7), (200.0, 0.2), (250.0, 0.0),
+    (400.0, -0.1), (630.0, -0.1), (800.0, 0.0), (1000.0, 0.0), (1250.0, 0.5), (1600.0, 1.8),
+    (2000.0, 3.8), (2500.0, 5.8), (3150.0, 6.8), (4000.0, 5.9), (5000.0, 4.6), (6300.0, 3.3),
+    (8000.0, 2.0), (10000.0, 0.0), (12500.0, -2.2), (16000.0, -4.6), (20000.0, -7.0),
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EqFitRequest {
@@ -162,8 +189,27 @@ pub fn target_curve_by_id(id: &str) -> (&'static str, &'static [(f64, f64)]) {
         "harman_ie_2019" => ("Harman IE 2019", TARGET_HARMAN_IE_2019),
         "harman_oe_2018" => ("Harman OE 2018", TARGET_HARMAN_OE_2018),
         "ief_neutral_2023" => ("IEF Neutral 2023", TARGET_IEF_NEUTRAL_2023),
+        "jm1_5128" => ("JM-1 (5128 Meta)", TARGET_JM1_5128),
+        "bk5128_df" => ("B&K 5128 DF", TARGET_BK5128_DF),
+        "ief_pref_2025" => ("IEF Preference 2025", TARGET_IEF_PREF_2025),
         _ => ("Flat 0 dB", TARGET_FLAT),
     }
+}
+
+/// Parses a saved custom target CSV/TXT string into a 220-point chart overlay.
+pub fn custom_target_overlay(name: &str, csv: &str) -> Result<CurveOverlayData, String> {
+    let table = parse_fr_table(csv)?;
+    let grid = generate_log_grid(GRID_POINTS);
+    let target_db = resample_and_normalize(&table, &grid)
+        .into_iter()
+        .map(|v| (v * 100.0).round() as f32 / 100.0)
+        .collect();
+    Ok(CurveOverlayData {
+        measured_label: None,
+        target_label: name.to_string(),
+        measured_db: None,
+        target_db,
+    })
 }
 
 /// Return a built-in target curve overlay aligned to `SAMPLE_FREQS` (220 log points).

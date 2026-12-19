@@ -1,0 +1,1142 @@
+use super::*;
+
+impl AudioFlowApp {
+    pub fn record_peq_history(&mut self) {
+        if let Some(hw) = &self.draft_hw {
+            self.undo_stack.push(PeqSlotSnapshot {
+                bands: hw.bands.clone(),
+                dual_channel_peq: hw.dual_channel_peq,
+                bands_right: hw.bands_right.clone(),
+                global_gain_db: hw.global_gain_db,
+            });
+            if self.undo_stack.len() > 60 {
+                self.undo_stack.remove(0);
+            }
+            self.redo_stack.clear();
+        }
+    }
+
+    pub fn is_peq_locked(&self) -> bool {
+        self.active_device()
+            .and_then(|d| d.capabilities.as_ref())
+            .is_some_and(|c| c.has_peq_toggle)
+            && self.draft_hw.as_ref().is_some_and(|h| !h.peq_enabled)
+    }
+
+    pub fn update_peq_bands(
+        &mut self,
+        next_bands: Vec<PeqBand>,
+        explicit_gain: Option<f32>,
+        push_history: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_peq_locked() {
+            return;
+        }
+        let caps = self.active_device().and_then(|d| d.capabilities.clone());
+        if push_history {
+            self.record_peq_history();
+        }
+        let edit_right = self.peq_channel_edit == PeqChannelEdit::Right;
+        let Some(draft) = self.draft_hw.as_mut() else {
+            return;
+        };
+        if draft.dual_channel_peq && edit_right {
+            draft.bands_right = next_bands;
+        } else {
+            draft.bands = next_bands;
+        }
+        let mut next_gain = explicit_gain.unwrap_or(draft.global_gain_db);
+        if self.auto_preamp && explicit_gain.is_none() {
+            let mut max_pos = compute_combined_curve(&draft.bands).max_positive_db;
+            if draft.dual_channel_peq && !draft.bands_right.is_empty() {
+                max_pos = max_pos.max(compute_combined_curve(&draft.bands_right).max_positive_db);
+            }
+            next_gain = recommended_preamp_db(max_pos, caps.as_ref());
+        } else {
+            next_gain = clamp_global_gain_db(next_gain, caps.as_ref());
+        }
+        draft.global_gain_db = next_gain;
+        self.active_profile_id = None;
+        self.schedule_live_ram_preview(cx);
+        cx.notify();
+    }
+
+    pub fn set_peq_channel_edit(&mut self, mode: PeqChannelEdit, cx: &mut Context<Self>) {
+        let supports_dual = self
+            .active_device()
+            .and_then(|d| d.capabilities.as_ref())
+            .is_some_and(|c| c.supports_dual_channel_peq());
+        if !supports_dual {
+            return;
+        }
+        self.solo_band_idx = None;
+        let prev_mode = self.peq_channel_edit;
+        if prev_mode == mode {
+            return;
+        }
+        self.record_peq_history();
+        let Some(draft) = self.draft_hw.as_mut() else {
+            return;
+        };
+        match mode {
+            PeqChannelEdit::Linked => {
+                if prev_mode == PeqChannelEdit::Right && !draft.bands_right.is_empty() {
+                    draft.bands = draft.bands_right.clone();
+                }
+                draft.dual_channel_peq = false;
+                draft.bands_right.clear();
+            }
+            PeqChannelEdit::Left | PeqChannelEdit::Right => {
+                if !draft.dual_channel_peq {
+                    draft.bands_right = draft.bands.clone();
+                    draft.dual_channel_peq = true;
+                } else if draft.bands_right.is_empty() {
+                    draft.bands_right = draft.bands.clone();
+                }
+            }
+        }
+        self.peq_channel_edit = mode;
+        self.active_profile_id = None;
+        self.schedule_live_ram_preview(cx);
+        cx.notify();
+    }
+
+    pub fn copy_dual_channel_bands(&mut self, left_to_right: bool, cx: &mut Context<Self>) {
+        let Some(draft) = self.draft_hw.as_mut() else {
+            return;
+        };
+        if !draft.dual_channel_peq {
+            return;
+        }
+        self.record_peq_history();
+        if let Some(draft) = self.draft_hw.as_mut() {
+            if left_to_right {
+                draft.bands_right = draft.bands.clone();
+            } else if !draft.bands_right.is_empty() {
+                draft.bands = draft.bands_right.clone();
+            }
+        }
+        self.active_profile_id = None;
+        self.schedule_live_ram_preview(cx);
+        self.notify(
+            t(
+                self.lang(),
+                if left_to_right {
+                    "toastCopiedLeftToRight"
+                } else {
+                    "toastCopiedRightToLeft"
+                },
+            ),
+            false,
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub fn toggle_band_solo(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if self.is_peq_locked() {
+            return;
+        }
+        if self.solo_band_idx == Some(idx) {
+            self.solo_band_idx = None;
+        } else {
+            self.solo_band_idx = Some(idx);
+            self.selected_band_idx = idx;
+        }
+        self.schedule_live_ram_preview(cx);
+        cx.notify();
+    }
+
+    pub fn update_global_gain(&mut self, gain_db: f32, cx: &mut Context<Self>) {
+        let caps = self.active_device().and_then(|d| d.capabilities.clone());
+        let clamped = clamp_global_gain_db(gain_db, caps.as_ref());
+        if let Some(draft) = self.draft_hw.as_mut() {
+            draft.global_gain_db = clamped;
+        }
+        self.active_profile_id = None;
+        self.schedule_live_ram_preview(cx);
+        cx.notify();
+    }
+
+    pub fn toggle_auto_preamp(&mut self, next_auto: bool, cx: &mut Context<Self>) {
+        self.auto_preamp = next_auto;
+        if next_auto {
+            let caps = self.active_device().and_then(|d| d.capabilities.clone());
+            if let Some(draft) = self.draft_hw.as_mut() {
+                let mut max_pos = compute_combined_curve(&draft.bands).max_positive_db;
+                if draft.dual_channel_peq && !draft.bands_right.is_empty() {
+                    max_pos =
+                        max_pos.max(compute_combined_curve(&draft.bands_right).max_positive_db);
+                }
+                let rec = recommended_preamp_db(max_pos, caps.as_ref());
+                if (rec - draft.global_gain_db).abs() > 0.01 {
+                    draft.global_gain_db = rec;
+                    self.schedule_live_ram_preview(cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn schedule_live_ram_preview(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.peq_live_ram_preview {
+            return;
+        }
+        let Some(dev) = self.active_device().cloned() else {
+            return;
+        };
+        let Some(caps) = dev.capabilities.as_ref() else {
+            return;
+        };
+        if !caps.supports_ram_preview {
+            return;
+        }
+        let Some(draft) = self.draft_hw.clone() else {
+            return;
+        };
+        let comp = self.loudness_comp_db();
+        let effective_gain = clamp_global_gain_db(draft.global_gain_db + comp, Some(caps));
+        let ep_id = dev.endpoint_id.clone();
+        let instant_commit = caps.instant_commit;
+        let solo_idx = self.solo_band_idx;
+        let apply_solo = |src: &[PeqBand], only_idx: usize| -> Vec<PeqBand> {
+            src.iter()
+                .enumerate()
+                .map(|(i, b)| PeqBand {
+                    enabled: i == only_idx,
+                    ..b.clone()
+                })
+                .collect()
+        };
+        let (send_left, send_right) = if draft.dual_channel_peq && !draft.bands_right.is_empty() {
+            match (solo_idx, self.peq_channel_edit) {
+                (Some(s), PeqChannelEdit::Right) => (
+                    draft
+                        .bands
+                        .iter()
+                        .map(|b| PeqBand {
+                            enabled: false,
+                            ..b.clone()
+                        })
+                        .collect(),
+                    Some(apply_solo(&draft.bands_right, s)),
+                ),
+                (Some(s), _) => (
+                    apply_solo(&draft.bands, s),
+                    Some(
+                        draft
+                            .bands_right
+                            .iter()
+                            .map(|b| PeqBand {
+                                enabled: false,
+                                ..b.clone()
+                            })
+                            .collect(),
+                    ),
+                ),
+                (None, _) => (draft.bands.clone(), Some(draft.bands_right.clone())),
+            }
+        } else if let Some(s) = solo_idx {
+            (apply_solo(&draft.bands, s), None)
+        } else {
+            (draft.bands.clone(), None)
+        };
+        let (_, _, spawn_worker) = self.peq_ram.schedule(
+            &ep_id,
+            effective_gain,
+            send_left,
+            send_right,
+            instant_commit,
+            solo_idx.is_some(),
+        );
+        if !spawn_worker {
+            return;
+        }
+
+        let coord = Arc::clone(&self.peq_ram);
+        let state = Arc::clone(&self.state);
+        cx.spawn(async move |this, cx| {
+            loop {
+                let Some(next) = coord.try_take_next(&ep_id) else {
+                    if !coord.keep_worker_alive(&ep_id) {
+                        break;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(1))
+                        .await;
+                    continue;
+                };
+                cx.background_executor().timer(PEQ_RAM_DEBOUNCE).await;
+                let st = Arc::clone(&state);
+                let ep = next.endpoint_id.clone();
+                let gain = next.global_gain_db;
+                let bands = next.bands.clone();
+                let bands_right = next.bands_right.clone();
+                let gen = next.generation;
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        st.apply_peq_ram_dual(
+                            &ep,
+                            gain,
+                            &bands,
+                            bands_right.as_deref(),
+                            Some(gen),
+                        )
+                    })
+                    .await;
+                let (still_current, _) = coord.finish(&ep_id, gen, next.epoch);
+                let _ = this.update(cx, |this, cx| {
+                    match res {
+                        Ok(true)
+                            if still_current && next.instant_commit && !next.is_solo_preview =>
+                        {
+                            if let Some(c) = this.committed_hw.as_mut() {
+                                c.global_gain_db = next.global_gain_db;
+                                c.bands = next.bands.clone();
+                                c.dual_channel_peq = next.bands_right.is_some();
+                                c.bands_right = next.bands_right.clone().unwrap_or_default();
+                            }
+                        }
+                        Err(e) if still_current => this.notify(e, true, cx),
+                        _ => {}
+                    }
+                    cx.notify();
+                });
+                if !coord.keep_worker_alive(&ep_id) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn start_band_cell_edit(
+        &mut self,
+        idx: usize,
+        field: BandCellField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(band) = self
+            .draft_hw
+            .as_ref()
+            .and_then(|h| self.active_peq_bands(h).get(idx))
+        else {
+            return;
+        };
+        let initial = match field {
+            BandCellField::Freq => format!("{}", band.freq.round() as u32),
+            BandCellField::Gain => {
+                if band.gain.abs() < 0.005 {
+                    "0".to_string()
+                } else {
+                    format!("{:.2}", band.gain)
+                }
+            }
+            BandCellField::Q => format!("{:.2}", band.q),
+        };
+        self.selected_band_idx = idx;
+        self.editing_band_cell = Some((idx, field));
+        self.band_cell_input.update(cx, |s, cx| {
+            s.set_value(initial, window, cx);
+            s.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn commit_band_cell_edit(&mut self, cx: &mut Context<Self>) {
+        let Some((idx, field)) = self.editing_band_cell.take() else {
+            return;
+        };
+        let raw = self
+            .band_cell_input
+            .read(cx)
+            .value()
+            .trim()
+            .replace(',', ".");
+        let Ok(parsed) = raw.parse::<f32>() else {
+            cx.notify();
+            return;
+        };
+        if !parsed.is_finite() {
+            cx.notify();
+            return;
+        }
+        let Some(caps) = self.active_device().and_then(|d| d.capabilities.clone()) else {
+            cx.notify();
+            return;
+        };
+        let Some(mut next) = self.active_peq_bands_cloned() else {
+            cx.notify();
+            return;
+        };
+        let Some(band) = next.get_mut(idx) else {
+            cx.notify();
+            return;
+        };
+        let q_max = caps.peq_q_max.unwrap_or(16.0);
+        match field {
+            BandCellField::Freq => {
+                band.freq = parsed.round().clamp(20.0, 20_000.0);
+            }
+            BandCellField::Gain => {
+                if !matches!(band.filter_type, FilterType::LP | FilterType::HP) {
+                    band.enabled = true;
+                    band.gain = ((parsed * 100.0).round() / 100.0)
+                        .clamp(caps.peq_gain_min, caps.peq_gain_max);
+                }
+            }
+            BandCellField::Q => {
+                band.q = ((parsed * 100.0).round() / 100.0).clamp(0.1, q_max);
+            }
+        }
+        self.update_peq_bands(next, None, true, cx);
+    }
+
+    pub fn cancel_band_cell_edit(&mut self, cx: &mut Context<Self>) {
+        if self.editing_band_cell.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn save_peq_flash(&mut self, cx: &mut Context<Self>) {
+        if self.peq_saving || self.switching_slot || self.peq_toggling_enabled {
+            return;
+        }
+        let Some(dev) = self.active_device().cloned() else {
+            return;
+        };
+        if dev.capabilities.as_ref().is_some_and(|c| c.write_only) {
+            self.open_modal(ActiveModal::ConfirmWriteOnlyCommit, cx);
+            return;
+        }
+        self.commit_peq_flash_confirmed(cx);
+    }
+
+    pub fn commit_peq_flash_confirmed(&mut self, cx: &mut Context<Self>) {
+        if self.peq_saving || self.switching_slot || self.peq_toggling_enabled {
+            return;
+        }
+        let Some(dev) = self.active_device().cloned() else {
+            return;
+        };
+        let Some(draft) = self.draft_hw.clone() else {
+            return;
+        };
+        self.solo_band_idx = None;
+        let is_soft_eq = dev.is_software_eq();
+        let saved_snapshot = draft.clone();
+        let saved_endpoint_id = dev.endpoint_id.clone();
+        self.peq_ram.invalidate(&dev.endpoint_id, Some(&self.state));
+        self.peq_saving = true;
+        cx.notify();
+
+        let state = Arc::clone(&self.state);
+        cx.spawn(async move |this, cx| {
+            let ep = dev.endpoint_id.clone();
+            let gain = draft.global_gain_db;
+            let bands = draft.bands.clone();
+            let bands_right = if draft.dual_channel_peq && !draft.bands_right.is_empty() {
+                Some(draft.bands_right.clone())
+            } else {
+                None
+            };
+            let enabled = draft.peq_enabled;
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    state.commit_peq_flash_dual(&ep, enabled, gain, bands, bands_right)?;
+                    state.events.emit(CoreEvent::TrayMenuChanged);
+                    Ok::<(), String>(())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.peq_saving = false;
+                match res {
+                    Ok(()) => {
+                        if this.selected_endpoint_id.as_deref()
+                            == Some(saved_endpoint_id.as_str())
+                        {
+                            this.committed_hw = Some(saved_snapshot);
+                        }
+                        this.peq_saved_until =
+                            Some(std::time::Instant::now() + Duration::from_secs(3));
+                        let toast_key = if is_soft_eq {
+                            "toastSoftEqSaved"
+                        } else {
+                            "toastSavedFlash"
+                        };
+                        this.notify(t(this.lang(), toast_key), false, cx);
+                    }
+                    Err(e) => this.notify(e, true, cx),
+                }
+                cx.notify();
+            });
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .peq_saved_until
+                    .is_some_and(|u| std::time::Instant::now() >= u)
+                {
+                    this.peq_saved_until = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_peq_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.peq_saving || self.switching_slot || self.peq_toggling_enabled {
+            return;
+        }
+        let Some(ep_id) = self.selected_endpoint_id.clone() else {
+            return;
+        };
+        let previous_enabled = self
+            .active_device()
+            .and_then(|device| device.hardware.as_ref())
+            .map(|hardware| hardware.peq_enabled)
+            .unwrap_or(!enabled);
+        self.peq_ram.invalidate(&ep_id, Some(&self.state));
+        if let Some(d) = self.draft_hw.as_mut() {
+            d.peq_enabled = enabled;
+        }
+        if let Some(c) = self.committed_hw.as_mut() {
+            c.peq_enabled = enabled;
+        }
+        self.peq_toggling_enabled = true;
+        cx.notify();
+
+        let state = Arc::clone(&self.state);
+        let target_endpoint_id = ep_id.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { state.set_peq_enabled(&ep_id, enabled) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.peq_toggling_enabled = false;
+                if let Err(e) = res {
+                    this.sync_from_core();
+                    if this.selected_endpoint_id.as_deref()
+                        == Some(target_endpoint_id.as_str())
+                    {
+                        let actual = this
+                            .active_device()
+                            .and_then(|device| device.hardware.as_ref())
+                            .map(|hardware| hardware.peq_enabled)
+                            .unwrap_or(previous_enabled);
+                        if let Some(draft) = this.draft_hw.as_mut() {
+                            draft.peq_enabled = actual;
+                        }
+                        if let Some(committed) = this.committed_hw.as_mut() {
+                            committed.peq_enabled = actual;
+                        }
+                    }
+                    this.notify(e, true, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn select_peq_slot(&mut self, slot: u8, cx: &mut Context<Self>) {
+        if self.peq_saving || self.switching_slot || self.peq_toggling_enabled {
+            return;
+        }
+        let Some(ep_id) = self.selected_endpoint_id.clone() else {
+            return;
+        };
+        if self
+            .draft_hw
+            .as_ref()
+            .is_some_and(|draft| draft.peq_slot == slot)
+        {
+            return;
+        }
+        self.peq_ram.invalidate(&ep_id, Some(&self.state));
+        self.switching_slot = true;
+        cx.notify();
+
+        let state = Arc::clone(&self.state);
+        let target_endpoint_id = ep_id.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { state.select_peq_slot(&ep_id, slot) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.switching_slot = false;
+                match res {
+                    Ok(hw) => {
+                        if this.selected_endpoint_id.as_deref()
+                            == Some(target_endpoint_id.as_str())
+                        {
+                            this.committed_hw = Some(hw.clone());
+                            this.draft_hw = Some(hw);
+                            this.undo_stack.clear();
+                            this.redo_stack.clear();
+                            this.sync_from_core();
+                        }
+                        this.notify(t(this.lang(), "toastSlotSwitched"), false, cx);
+                    }
+                    Err(e) => {
+                        if this.selected_endpoint_id.as_deref()
+                            == Some(target_endpoint_id.as_str())
+                        {
+                            this.reset_peq_draft_from_active();
+                        }
+                        this.notify(e, true, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn peq_undo(&mut self, cx: &mut Context<Self>) {
+        let Some(prev) = self.undo_stack.pop() else {
+            return;
+        };
+        if let Some(cur) = &self.draft_hw {
+            self.redo_stack.push(PeqSlotSnapshot {
+                bands: cur.bands.clone(),
+                dual_channel_peq: cur.dual_channel_peq,
+                bands_right: cur.bands_right.clone(),
+                global_gain_db: cur.global_gain_db,
+            });
+        }
+        if let Some(d) = self.draft_hw.as_mut() {
+            d.bands = prev.bands;
+            d.dual_channel_peq = prev.dual_channel_peq;
+            d.bands_right = prev.bands_right;
+            d.global_gain_db = prev.global_gain_db;
+            if !d.dual_channel_peq {
+                self.peq_channel_edit = PeqChannelEdit::Linked;
+            } else if self.peq_channel_edit == PeqChannelEdit::Linked {
+                self.peq_channel_edit = PeqChannelEdit::Left;
+            }
+        }
+        self.schedule_live_ram_preview(cx);
+        cx.notify();
+    }
+
+    pub fn peq_redo(&mut self, cx: &mut Context<Self>) {
+        let Some(next) = self.redo_stack.pop() else {
+            return;
+        };
+        if let Some(cur) = &self.draft_hw {
+            self.undo_stack.push(PeqSlotSnapshot {
+                bands: cur.bands.clone(),
+                dual_channel_peq: cur.dual_channel_peq,
+                bands_right: cur.bands_right.clone(),
+                global_gain_db: cur.global_gain_db,
+            });
+        }
+        if let Some(d) = self.draft_hw.as_mut() {
+            d.bands = next.bands;
+            d.dual_channel_peq = next.dual_channel_peq;
+            d.bands_right = next.bands_right;
+            d.global_gain_db = next.global_gain_db;
+            if !d.dual_channel_peq {
+                self.peq_channel_edit = PeqChannelEdit::Linked;
+            } else if self.peq_channel_edit == PeqChannelEdit::Linked {
+                self.peq_channel_edit = PeqChannelEdit::Left;
+            }
+        }
+        self.schedule_live_ram_preview(cx);
+        cx.notify();
+    }
+
+    pub fn peq_flat(&mut self, cx: &mut Context<Self>) {
+        let Some(bands) = self.active_peq_bands_cloned() else {
+            return;
+        };
+        let flat_bands: Vec<PeqBand> = bands
+            .into_iter()
+            .map(|mut b| {
+                b.gain = 0.0;
+                b.enabled = false;
+                b.filter_type = FilterType::PK;
+                b
+            })
+            .collect();
+        self.update_peq_bands(flat_bands, Some(0.0), true, cx);
+    }
+
+    pub fn peq_revert(&mut self, cx: &mut Context<Self>) {
+        let Some(committed) = self.committed_hw.clone() else {
+            return;
+        };
+        self.solo_band_idx = None;
+        self.record_peq_history();
+        self.peq_channel_edit = if committed.dual_channel_peq {
+            PeqChannelEdit::Left
+        } else {
+            PeqChannelEdit::Linked
+        };
+        self.draft_hw = Some(committed);
+        self.schedule_live_ram_preview(cx);
+        self.notify(t(self.lang(), "toastReverted"), false, cx);
+        cx.notify();
+    }
+
+    pub fn peq_sort_by_freq(&mut self, cx: &mut Context<Self>) {
+        let Some(mut bands) = self.active_peq_bands_cloned() else {
+            return;
+        };
+        bands.sort_by(|a, b| a.freq.total_cmp(&b.freq));
+        for (i, b) in bands.iter_mut().enumerate() {
+            b.index = i as u8;
+        }
+        self.update_peq_bands(bands, None, true, cx);
+    }
+
+    pub fn select_ab_slot(&mut self, target: AbSlot, cx: &mut Context<Self>) {
+        if target == self.ab_slot {
+            return;
+        }
+        self.solo_band_idx = None;
+        let Some(cur) = self.draft_hw.clone() else {
+            return;
+        };
+        let cur_snap = PeqSlotSnapshot {
+            bands: cur.bands.clone(),
+            dual_channel_peq: cur.dual_channel_peq,
+            bands_right: cur.bands_right.clone(),
+            global_gain_db: cur.global_gain_db,
+        };
+        let next_snap = self.ab_other.take().unwrap_or_else(|| PeqSlotSnapshot {
+            bands: cur
+                .bands
+                .iter()
+                .map(|b| PeqBand {
+                    gain: 0.0,
+                    enabled: false,
+                    ..b.clone()
+                })
+                .collect(),
+            dual_channel_peq: cur.dual_channel_peq,
+            bands_right: cur
+                .bands_right
+                .iter()
+                .map(|b| PeqBand {
+                    gain: 0.0,
+                    enabled: false,
+                    ..b.clone()
+                })
+                .collect(),
+            global_gain_db: 0.0,
+        });
+        self.ab_other = Some(cur_snap);
+        self.ab_slot = target;
+        if let Some(d) = self.draft_hw.as_mut() {
+            d.bands = next_snap.bands;
+            d.dual_channel_peq = next_snap.dual_channel_peq;
+            d.bands_right = next_snap.bands_right;
+            d.global_gain_db = next_snap.global_gain_db;
+        }
+        self.schedule_live_ram_preview(cx);
+        cx.notify();
+    }
+
+    pub fn copy_ab_to_other(&mut self, cx: &mut Context<Self>) {
+        if let Some(cur) = &self.draft_hw {
+            self.ab_other = Some(PeqSlotSnapshot {
+                bands: cur.bands.clone(),
+                dual_channel_peq: cur.dual_channel_peq,
+                bands_right: cur.bands_right.clone(),
+                global_gain_db: cur.global_gain_db,
+            });
+            self.notify(t(self.lang(), "toastCopiedToOtherSlot"), false, cx);
+        }
+    }
+
+    pub fn flat_b_slot(&mut self, cx: &mut Context<Self>) {
+        let Some(cur) = &self.draft_hw else {
+            return;
+        };
+        let flat = PeqSlotSnapshot {
+            bands: cur
+                .bands
+                .iter()
+                .map(|b| PeqBand {
+                    gain: 0.0,
+                    enabled: false,
+                    ..b.clone()
+                })
+                .collect(),
+            dual_channel_peq: cur.dual_channel_peq,
+            bands_right: cur
+                .bands_right
+                .iter()
+                .map(|b| PeqBand {
+                    gain: 0.0,
+                    enabled: false,
+                    ..b.clone()
+                })
+                .collect(),
+            global_gain_db: 0.0,
+        };
+        if self.ab_slot == AbSlot::A {
+            self.ab_other = Some(flat);
+        } else {
+            self.update_peq_bands(flat.bands, Some(0.0), true, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn select_target_preset(&mut self, preset_id: String, cx: &mut Context<Self>) {
+        self.target_preset_id = preset_id.clone();
+        if preset_id == "none" {
+            self.overlay = None;
+            self.peq_view_mode = PeqViewMode::Response;
+        } else if let Some(saved_id) = preset_id.strip_prefix("saved:") {
+            if let Some(saved) = self.custom_targets.iter().find(|t| t.id == saved_id) {
+                match eq_fit::custom_target_overlay(&saved.name, &saved.csv) {
+                    Ok(ov) => self.overlay = Some(ov),
+                    Err(e) => self.notify(e, true, cx),
+                }
+            }
+        } else {
+            self.overlay = Some(eq_fit::builtin_target_overlay(&preset_id));
+        }
+        cx.notify();
+    }
+
+    pub fn save_current_custom_target(&mut self, cx: &mut Context<Self>) {
+        if self.fit_target_csv.trim().is_empty() {
+            return;
+        }
+        let name = if self.fit_target_label.trim().is_empty() {
+            format!("Custom Target {}", self.custom_targets.len() + 1)
+        } else {
+            self.fit_target_label
+                .trim()
+                .trim_end_matches(".csv")
+                .trim_end_matches(".txt")
+                .to_string()
+        };
+        if let Err(err) = eq_fit::custom_target_overlay(&name, &self.fit_target_csv) {
+            self.notify(err, true, cx);
+            return;
+        }
+        let id = format!(
+            "ct-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        );
+        self.custom_targets.push(SavedTargetCurve {
+            id: id.clone(),
+            name: name.clone(),
+            csv: self.fit_target_csv.clone(),
+        });
+        match storage::save_custom_targets(&self.custom_targets) {
+            Ok(()) => {
+                self.notify(t(self.lang(), "toastCustomTargetSaved"), false, cx);
+                self.select_target_preset(format!("saved:{id}"), cx);
+            }
+            Err(e) => self.notify(e, true, cx),
+        }
+    }
+
+    pub fn delete_custom_target(&mut self, id: String, cx: &mut Context<Self>) {
+        self.custom_targets.retain(|t| t.id != id);
+        if self.target_preset_id == format!("saved:{id}") {
+            self.target_preset_id = "none".into();
+            self.overlay = None;
+        }
+        if let Err(e) = storage::save_custom_targets(&self.custom_targets) {
+            self.notify(e, true, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn create_cut_band_at_sweep_freq(&mut self, cx: &mut Context<Self>) {
+        let Some(mut bands) = self.active_peq_bands_cloned() else {
+            return;
+        };
+        let freq = self.test_tone_freq.round().clamp(20.0, 20_000.0);
+        let target_idx = bands
+            .iter()
+            .position(|b| !b.enabled || b.gain.abs() < 0.05)
+            .unwrap_or(self.selected_band_idx.min(bands.len().saturating_sub(1)));
+        if let Some(b) = bands.get_mut(target_idx) {
+            b.enabled = true;
+            b.filter_type = FilterType::PK;
+            b.freq = freq;
+            b.gain = -3.0;
+            b.q = 3.0;
+            self.selected_band_idx = target_idx;
+            self.update_peq_bands(bands, None, true, cx);
+            self.notify(
+                format!(
+                    "{} ({} Hz)",
+                    t(self.lang(), "toastNotchCreated"),
+                    freq as u32
+                ),
+                false,
+                cx,
+            );
+        }
+    }
+
+
+    pub fn open_autoeq_modal(
+        &mut self,
+        mode: AutoEqModalMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if mode == AutoEqModalMode::Export {
+            if let Some(draft) = &self.draft_hw {
+                self.autoeq_export_text =
+                    storage::export_autoeq_txt(draft.global_gain_db, &draft.bands);
+            }
+        } else {
+            self.autoeq_tab = AutoEqImportTab::Online;
+            self.autoeq_applying_path = None;
+            self.autoeq_search_input
+                .update(cx, |s, cx| s.set_value("", window, cx));
+            {
+                let idx = lock_unpoison(&self.state.autoeq_index);
+                self.autoeq_results = autoeq_online::search_entries(&idx, "", 40);
+            }
+            if self.autoeq_results.is_empty() && !self.autoeq_syncing {
+                self.sync_autoeq_online(false, cx);
+            }
+        }
+        self.open_modal(ActiveModal::AutoEq(mode), cx);
+    }
+
+    pub fn sync_autoeq_online(&mut self, force: bool, cx: &mut Context<Self>) {
+        if self.autoeq_syncing {
+            return;
+        }
+        self.autoeq_syncing = true;
+        cx.notify();
+        let state = Arc::clone(&self.state);
+        let q = self.autoeq_search_input.read(cx).value().to_string();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let (sync_res, entries) =
+                        autoeq_online::sync_index(audioflow_core::APP_VERSION, force)?;
+                    let hits = autoeq_online::search_entries(&entries, &q, 40);
+                    *lock_unpoison(&state.autoeq_index) = entries;
+                    Ok::<(Vec<AutoEqIndexEntry>, AutoEqSyncResult), String>((hits, sync_res))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.autoeq_syncing = false;
+                match res {
+                    Ok((hits, info)) => {
+                        let updated = info.updated;
+                        this.autoeq_results = hits;
+                        this.autoeq_sync_info = Some(info);
+                        if force {
+                            let key = if updated {
+                                "toastAutoEqSynced"
+                            } else {
+                                "toastAutoEqUpToDate"
+                            };
+                            this.notify(t(this.lang(), key), false, cx);
+                        }
+                    }
+                    Err(e) => this.notify(e, true, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn refresh_autoeq_search(&mut self, cx: &mut Context<Self>) {
+        self.autoeq_search_seq = self.autoeq_search_seq.wrapping_add(1);
+        let seq = self.autoeq_search_seq;
+        let query = self.autoeq_search_input.read(cx).value().to_string();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(80))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.autoeq_search_seq != seq {
+                    return;
+                }
+                let idx = lock_unpoison(&this.state.autoeq_index);
+                this.autoeq_results = autoeq_online::search_entries(&idx, &query, 50);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_online_autoeq(&mut self, entry: AutoEqIndexEntry, cx: &mut Context<Self>) {
+        if self.autoeq_applying_path.is_some() {
+            return;
+        }
+        let Some(dev) = self.active_device().cloned() else {
+            return;
+        };
+        let band_count = self
+            .draft_hw
+            .as_ref()
+            .map(|h| h.bands.len())
+            .filter(|&n| n > 0)
+            .or_else(|| dev.capabilities.as_ref().map(|c| c.peq_bands as usize))
+            .unwrap_or(10);
+        let gain_min = dev
+            .capabilities
+            .as_ref()
+            .map(|c| c.peq_gain_min)
+            .unwrap_or(-12.0);
+        let gain_max = dev
+            .capabilities
+            .as_ref()
+            .map(|c| c.peq_gain_max)
+            .unwrap_or(12.0);
+
+        self.autoeq_applying_path = Some(entry.rel_path.clone());
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let path = entry.rel_path.clone();
+            let name = entry.name.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let txt =
+                        autoeq_online::fetch_profile_text(&path, audioflow_core::APP_VERSION)?;
+                    storage::parse_autoeq_txt(&txt, band_count, gain_min, gain_max)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.autoeq_applying_path = None;
+                match res {
+                    Ok(parsed) => {
+                        this.share_curve_label = Some(format!("AutoEQ · {name}"));
+                        this.update_peq_bands(parsed.bands, Some(parsed.preamp_db), true, cx);
+                        this.active_modal = ActiveModal::None;
+                        this.notify(format!("AutoEQ: {name}"), false, cx);
+                    }
+                    Err(e) => this.notify(e, true, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_pasted_autoeq(&mut self, cx: &mut Context<Self>) {
+        let raw = self.autoeq_paste_input.read(cx).value().to_string();
+        self.apply_autoeq_text_str(&raw, cx);
+    }
+
+    pub fn apply_autoeq_text_str(&mut self, raw: &str, cx: &mut Context<Self>) {
+        let caps = self.active_device().and_then(|d| d.capabilities.clone());
+        let band_count = self
+            .draft_hw
+            .as_ref()
+            .map(|h| h.bands.len())
+            .filter(|&n| n > 0)
+            .or_else(|| caps.as_ref().map(|c| c.peq_bands as usize))
+            .unwrap_or(10);
+        let gain_min = caps.as_ref().map(|c| c.peq_gain_min).unwrap_or(-12.0);
+        let gain_max = caps.as_ref().map(|c| c.peq_gain_max).unwrap_or(12.0);
+        match storage::parse_autoeq_txt(raw, band_count, gain_min, gain_max) {
+            Ok(parsed) => {
+                self.update_peq_bands(parsed.bands, Some(parsed.preamp_db), true, cx);
+                self.active_modal = ActiveModal::None;
+                self.notify(t(self.lang(), "toastImported"), false, cx);
+            }
+            Err(e) => self.notify(e, true, cx),
+        }
+    }
+
+    pub fn run_fr_autofit(&mut self, cx: &mut Context<Self>) {
+        let measured_raw = self.fit_measured_input.read(cx).value().to_string();
+        if !measured_raw.trim().is_empty() {
+            self.fit_measured_csv = measured_raw;
+        }
+        if self.fit_measured_csv.trim().is_empty() {
+            self.notify(t(self.lang(), "autoFitNeedMeasured"), true, cx);
+            return;
+        }
+        let custom_target = self.fit_target_preset == "custom";
+        if custom_target {
+            let target_raw = self.fit_target_input.read(cx).value().to_string();
+            if !target_raw.trim().is_empty() {
+                self.fit_target_csv = target_raw;
+            }
+            if self.fit_target_csv.trim().is_empty() {
+                self.notify(t(self.lang(), "autoFitNeedCustomTarget"), true, cx);
+                return;
+            }
+        }
+        let caps = self.active_device().and_then(|d| d.capabilities.clone());
+        let band_count = self
+            .draft_hw
+            .as_ref()
+            .map(|h| h.bands.len())
+            .filter(|&n| n > 0)
+            .or_else(|| caps.as_ref().map(|c| c.peq_bands as usize))
+            .unwrap_or(10);
+        let gain_min = caps.as_ref().map(|c| c.peq_gain_min).unwrap_or(-12.0);
+        let gain_max = caps.as_ref().map(|c| c.peq_gain_max).unwrap_or(12.0);
+        let q_max = caps.as_ref().and_then(|c| c.peq_q_max).unwrap_or(10.0);
+        let allow_shelves = caps.as_ref().is_some_and(|c| {
+            c.filter_types.contains(&FilterType::LSQ) || c.filter_types.contains(&FilterType::HSQ)
+        });
+        let req = EqFitRequest {
+            measured_csv: self.fit_measured_csv.clone(),
+            measured_label: if self.fit_measured_label.is_empty() {
+                None
+            } else {
+                Some(self.fit_measured_label.clone())
+            },
+            target_preset: self.fit_target_preset.clone(),
+            target_csv: custom_target.then(|| self.fit_target_csv.clone()),
+            target_label: custom_target.then(|| {
+                if self.fit_target_label.is_empty() {
+                    "custom-target".to_string()
+                } else {
+                    self.fit_target_label.clone()
+                }
+            }),
+            max_bands: band_count.min(32) as u8,
+            gain_min,
+            gain_max,
+            q_max,
+            allow_shelves,
+            fit_min_hz: Some(20.0),
+            fit_max_hz: Some(self.fit_max_hz as f32),
+        };
+
+        self.fit_running = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { eq_fit::fit_peq_from_fr(&req) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.fit_running = false;
+                match res {
+                    Ok(fit) => this.fit_result = Some(fit),
+                    Err(e) => this.notify(e, true, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+}

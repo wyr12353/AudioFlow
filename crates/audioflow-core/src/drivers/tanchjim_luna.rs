@@ -557,6 +557,8 @@ impl DacDriver for TanchjimLunaDriver {
             dre_enabled,
             depop_enabled,
             extra_values,
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
         })
     }
 
