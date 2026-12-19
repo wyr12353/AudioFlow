@@ -103,6 +103,18 @@ impl PeqRamCoordinator {
         b.worker_active = has_pending;
         has_pending
     }
+
+    pub fn has_pending_for(&self, endpoint_id: &str) -> bool {
+        lock_unpoison(&self.buckets)
+            .get(endpoint_id)
+            .is_some_and(|bucket| bucket.in_flight || bucket.pending.is_some())
+    }
+
+    pub fn has_pending(&self) -> bool {
+        lock_unpoison(&self.buckets)
+            .values()
+            .any(|bucket| bucket.in_flight || bucket.pending.is_some())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -202,6 +214,18 @@ impl HwWriteCoordinator {
         b.worker_active = b.pending.is_some();
         b.worker_active
     }
+
+    pub fn has_pending(&self) -> bool {
+        lock_unpoison(&self.buckets)
+            .values()
+            .any(|bucket| bucket.in_flight || bucket.pending.is_some())
+    }
+
+    pub fn has_pending_for(&self, endpoint_id: &str) -> bool {
+        lock_unpoison(&self.buckets)
+            .get(endpoint_id)
+            .is_some_and(|bucket| bucket.in_flight || bucket.pending.is_some())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -297,7 +321,7 @@ pub fn apply_settings_atomic(
 
 pub const PEQ_RAM_DEBOUNCE: Duration = Duration::from_millis(140);
 pub const HW_SLIDER_DEBOUNCE: Duration = Duration::from_millis(110);
-pub const VOLUME_DEBOUNCE: Duration = Duration::from_millis(45);
+pub const VOLUME_DEBOUNCE: Duration = Duration::from_millis(16);
 
 #[cfg(test)]
 mod tests {

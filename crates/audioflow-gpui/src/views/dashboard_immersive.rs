@@ -321,11 +321,15 @@ pub fn render_profiles_popover_floating(
         .when(!align_right, |el| el.left(px(0.0)))
         .w(px(332.0))
         .p(px(10.0))
+        .occlude()
         .when(p_anim < 0.999, |el| el.opacity(p_anim))
         .flex()
         .flex_col()
         .gap(px(8.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_scroll(|_, _, cx| {
             cx.stop_propagation();
         })
         .child(
@@ -445,6 +449,7 @@ pub fn render_format_popover_floating(
         .top(px(trigger_h + 6.0 + slide_y))
         .left(px(0.0))
         .p(px(6.0))
+        .occlude()
         .when(p_anim < 0.999, |el| el.opacity(p_anim))
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
@@ -687,6 +692,14 @@ pub fn render_soft_eq_card(
                             file_dialog::pick_file(cx, dialog, |this, path, cx| {
                                 this.install_soft_eq_from_file(path, cx);
                             });
+                        })),
+                )
+                .child(
+                    action_btn("download-soft-eq", t(lang, "softEqBrowserBtn"), false, pal)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Err(error) = audioflow_core::soft_eq::open_download_page() {
+                                this.notify(error, true, cx);
+                            }
                         })),
                 );
         } else {

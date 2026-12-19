@@ -6,31 +6,53 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_PROFILE_BENCH_DEBUG: "0"
+  RUSTC_WRAPPER: sccache
+  SCCACHE_GHA_ENABLED: ${{ github.event_name != 'pull_request' && 'true' || 'false' }}
+
 jobs:
   verify:
-    name: Build, Clippy & Tests (Windows x64 GPUI)
+    name: Clippy & Tests (Windows x64 GPUI)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
 
-      - name: Cache Cargo artifacts
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.6
+        with:
+          version: "v0.8.2"
+
+      - name: Restore Rust cache
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-gpui-dev
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
 
       - name: Rust clippy (-D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Rust unit tests
-        run: cargo test --workspace
+        run: cargo test --workspace --all-targets
 
-      - name: Check debug binary build
-        run: cargo build -p audioflow-gpui
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats

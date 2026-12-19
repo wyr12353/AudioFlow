@@ -1,7 +1,7 @@
 use std::sync::{mpsc, Mutex};
 
 use crate::model::{
-    AppUpdateProgress, ProcessSwitchEvent, SoftEqInstallProgress, UpdateCheckResult,
+    AppUpdateProgress, HardwareState, ProcessSwitchEvent, SoftEqInstallProgress, UpdateCheckResult,
 };
 use crate::state::lock_unpoison;
 
@@ -12,6 +12,11 @@ pub enum CoreEvent {
         endpoint_id: String,
         volume: f32,
         muted: bool,
+    },
+    HardwareSynced {
+        endpoint_id: String,
+        hardware: HardwareState,
+        full: bool,
     },
     ProcessProfileSwitched(ProcessSwitchEvent),
     UpdateAvailable(UpdateCheckResult),

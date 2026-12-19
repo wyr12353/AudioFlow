@@ -105,6 +105,7 @@ fn settings_dropdown(
                     .top(px(40.0 + slide_y))
                     .right(px(0.0))
                     .w(px(width.max(200.0)))
+                    .occlude()
                     .p(px(5.0))
                     .when(p_anim < 0.999, |el| el.opacity(p_anim))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -971,11 +972,51 @@ pub fn render(
                         })),
                     );
             } else {
-                apo_controls = apo_controls.child(pill(
-                    t(lang, "softEqNotInstalledBadge"),
-                    pal.bg_elevated,
-                    pal.text_muted,
-                ));
+                apo_controls = apo_controls
+                    .child(pill(
+                        t(lang, "softEqNotInstalledBadge"),
+                        pal.bg_elevated,
+                        pal.text_muted,
+                    ))
+                    .child(
+                        action_btn(
+                            "settings-apo-install",
+                            t(lang, "softEqInstallBtn"),
+                            true,
+                            pal,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.install_soft_eq(cx);
+                        })),
+                    )
+                    .child(
+                        action_btn(
+                            "settings-apo-local",
+                            t(lang, "softEqLocalBtn"),
+                            false,
+                            pal,
+                        )
+                        .on_click(cx.listener(|_this, _, _, cx| {
+                            let dialog = rfd::FileDialog::new()
+                                .add_filter("Installer", &["exe"]);
+                            file_dialog::pick_file(cx, dialog, |this, path, cx| {
+                                this.install_soft_eq_from_file(path, cx);
+                            });
+                        })),
+                    )
+                    .child(
+                        action_btn(
+                            "settings-apo-browser",
+                            t(lang, "softEqBrowserBtn"),
+                            false,
+                            pal,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Err(error) = audioflow_core::soft_eq::open_download_page() {
+                                this.notify(error, true, cx);
+                            }
+                        })),
+                    );
             }
             div()
                 .flex()
@@ -1553,16 +1594,14 @@ pub fn render(
                                     }),
                             )
                             .when(has_update, |el| {
-                                el.child(
+                                let update = app.latest_update.as_ref();
+                                let mut row = el.child(
                                     action_btn(
                                         "upd-install",
                                         format!(
                                             "{} v{}",
                                             t(lang, "aboutDownloadUpdate"),
-                                            app.latest_update
-                                                .as_ref()
-                                                .map(|u| u.latest_version.as_str())
-                                                .unwrap_or("")
+                                            update.map(|u| u.latest_version.as_str()).unwrap_or("")
                                         ),
                                         true,
                                         pal,
@@ -1571,7 +1610,27 @@ pub fn render(
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.download_and_install_update(cx);
                                     })),
-                                )
+                                );
+                                if let Some(url) = update
+                                    .map(|u| u.release_url.clone())
+                                    .filter(|url| !url.is_empty())
+                                {
+                                    row = row.child(
+                                        action_btn(
+                                            "upd-release",
+                                            t(lang, "aboutViewRelease"),
+                                            false,
+                                            pal,
+                                        )
+                                        .rounded(px(999.0))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Err(error) = updater::open_allowed_url(&url) {
+                                                this.notify(error, true, cx);
+                                            }
+                                        })),
+                                    );
+                                }
+                                row
                             }),
                     ),
             );

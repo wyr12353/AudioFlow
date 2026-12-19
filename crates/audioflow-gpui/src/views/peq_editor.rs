@@ -419,12 +419,14 @@ fn render_peq_canvas(
     let entity_down = cx.entity().downgrade();
     let entity_move = cx.entity().downgrade();
     let entity_up = cx.entity().downgrade();
+    let entity_up_out = cx.entity().downgrade();
     let entity_scroll = cx.entity().downgrade();
     let b_down = Rc::clone(&bounds_cell);
     let d_down = Rc::clone(&drag_idx);
     let b_move = Rc::clone(&bounds_cell);
     let d_move = Rc::clone(&drag_idx);
     let d_up = Rc::clone(&drag_idx);
+    let d_up_out = Rc::clone(&drag_idx);
     let bands_hit = bands.clone();
 
     let drag_hud = app.dragging_band_idx.and_then(|d_i| {
@@ -562,6 +564,14 @@ fn render_peq_canvas(
                 }
             });
         })
+        .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+            d_up_out.set(None);
+            let _ = entity_up_out.update(cx, |this, cx| {
+                if this.dragging_band_idx.take().is_some() {
+                    cx.notify();
+                }
+            });
+        })
         .on_scroll(move |ev, _, cx| {
             let dy = match ev.delta {
                 ScrollDelta::Lines(p) => p.y,
@@ -570,6 +580,7 @@ fn render_peq_canvas(
             if dy.abs() < 0.01 {
                 return;
             }
+            cx.stop_propagation();
             let factor = if dy > 0.0 { 1.12 } else { 1.0 / 1.12 };
             let _ = entity_scroll.update(cx, |this, cx| {
                 let locked = this
@@ -1338,6 +1349,7 @@ pub fn render(
                                     .right(px(0.0))
                                     .w(px(214.0))
                                     .p(px(5.0))
+                                    .occlude()
                                     .when(p_anim < 0.999, |el| el.opacity(p_anim))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
@@ -1818,6 +1830,7 @@ pub fn render(
                                     .left(px(0.0))
                                     .w(px(96.0))
                                     .p(px(4.0))
+                                    .occlude()
                                     .when(p_anim < 0.999, |el| el.opacity(p_anim))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
@@ -1920,6 +1933,7 @@ pub fn render(
                                 if dy.abs() < 0.01 {
                                     return;
                                 }
+                                cx.stop_propagation();
                                 let factor = if dy > 0.0 { 1.05 } else { 1.0 / 1.05 };
                                 let _ = entity_fs.update(cx, |this, cx| {
                                     if let Some(mut next) =
@@ -2030,6 +2044,7 @@ pub fn render(
                                     if dy.abs() < 0.01 {
                                         return;
                                     }
+                                    cx.stop_propagation();
                                     let step = if dy > 0.0 { 0.5 } else { -0.5 };
                                     let _ = entity_gs.update(cx, |this, cx| {
                                         if let Some(mut next) =
@@ -2159,6 +2174,7 @@ pub fn render(
                                 if dy.abs() < 0.01 {
                                     return;
                                 }
+                                cx.stop_propagation();
                                 let step = if dy > 0.0 { 0.1 } else { -0.1 };
                                 let _ = entity_qs.update(cx, |this, cx| {
                                     if let Some(mut next) =

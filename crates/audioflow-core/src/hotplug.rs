@@ -269,6 +269,16 @@ pub fn start_device_watcher(state: Arc<AppState>) {
     }
 }
 
+/// Continuously reconciles hardware state changed by other control surfaces
+/// (vendor apps, browser consoles, physical controls). Per-driver throttling in
+/// AppState keeps WalkPlay fast without polling slow serial/BLE links too often.
+pub fn start_live_hardware_sync(state: Arc<AppState>) {
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_millis(250));
+        state.sync_live_hardware();
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::HotplugTracker;

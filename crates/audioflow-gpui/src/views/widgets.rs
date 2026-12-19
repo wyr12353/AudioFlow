@@ -721,6 +721,17 @@ pub fn check_box(id: impl Into<ElementId>, checked: bool, pal: &AppPalette) -> S
 }
 
 /// Exact `.af-slider` (height 28px, track 7px, thumb 17px white circle with 2px accent border).
+#[derive(Clone)]
+struct SliderDrag {
+    key: String,
+}
+
+impl Render for SliderDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn interactive_slider(
     id: impl Into<ElementId>,
@@ -814,18 +825,6 @@ pub fn interactive_slider_full(
     let dragging = Rc::new(std::cell::Cell::new(false));
     let last_val = Rc::new(std::cell::Cell::new(value));
 
-    let compute_val = move |pos: Point<Pixels>, b: Bounds<Pixels>| -> f32 {
-        let w = f32::from(b.size.width).max(1.0);
-        let rel = ((f32::from(pos.x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0);
-        let raw = min + rel * (max - min);
-        let stepped = if step > 0.0 {
-            ((raw - min) / step).round() * step + min
-        } else {
-            raw
-        };
-        stepped.clamp(min, max)
-    };
-
     let track_bg = pal.bg_elevated_hover;
     let fill_color = if disabled {
         pal.text_muted.opacity(0.45)
@@ -910,17 +909,23 @@ pub fn interactive_slider_full(
     let d_down = Rc::clone(&dragging);
     let lv_down = Rc::clone(&last_val);
     let cb_down = Rc::clone(&on_change);
-
-    let b_move = Rc::clone(&bounds_cell);
-    let d_move = Rc::clone(&dragging);
-    let lv_move = Rc::clone(&last_val);
-    let cb_move = Rc::clone(&on_change);
-
+    let element_id: ElementId = id.into();
+    let drag_key = element_id.to_string();
+    let bounds_drag = Rc::clone(&bounds_cell);
+    let last_drag = Rc::clone(&last_val);
+    let change_drag = Rc::clone(&on_change);
+    let drag_identity = drag_key.clone();
+    let last_key = Rc::clone(&last_val);
+    let change_key = Rc::clone(&on_change);
     let d_up = Rc::clone(&dragging);
     let lv_up = Rc::clone(&last_val);
-    let cb_up = on_commit;
+    let cb_up = on_commit.clone();
+    let d_up_out = Rc::clone(&dragging);
+    let lv_up_out = Rc::clone(&last_val);
+    let cb_up_out = on_commit.clone();
+    let cb_key = on_commit;
 
-    let mut root = div().id(id).w_full().h(px(28.0));
+    let mut root = div().id(element_id).w_full().h(px(28.0));
     if disabled {
         root = root.opacity(0.45);
     } else {
@@ -928,29 +933,86 @@ pub fn interactive_slider_full(
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
                 d_down.set(true);
-                let v = compute_val(ev.position, b_down.get());
+                let v = slider_value_at(ev.position, b_down.get(), min, max, step);
                 lv_down.set(v);
                 cb_down(v, window, cx);
             })
-            .on_mouse_move(move |ev, window, cx| {
-                if d_move.get() && ev.pressed_button == Some(MouseButton::Left) {
-                    let v = compute_val(ev.position, b_move.get());
-                    lv_move.set(v);
-                    cb_move(v, window, cx);
-                } else if ev.pressed_button != Some(MouseButton::Left) {
-                    d_move.set(false);
+            .on_drag(SliderDrag { key: drag_key }, |drag, _, _, cx| {
+                cx.stop_propagation();
+                cx.new(|_| drag.clone())
+            })
+            .on_drag_move::<SliderDrag>(move |ev, window, cx| {
+                if ev.drag(cx).key != drag_identity {
+                    return;
                 }
+                let v = slider_value_at(ev.event.position, bounds_drag.get(), min, max, step);
+                last_drag.set(v);
+                change_drag(v, window, cx);
+            })
+            .tab_index(0)
+            .on_key_down(move |ev, window, cx| {
+                let delta = match ev.keystroke.key.as_str() {
+                    "left" | "down" => -step,
+                    "right" | "up" => step,
+                    "pageup" => (max - min) / 20.0,
+                    "pagedown" => -(max - min) / 20.0,
+                    "home" | "end" => 0.0,
+                    _ => return,
+                };
+                let v = match ev.keystroke.key.as_str() {
+                    "home" => min,
+                    "end" => max,
+                    _ => {
+                        let raw = last_key.get() + delta;
+                        let stepped = if step > 0.0 {
+                            ((raw - min) / step).round() * step + min
+                        } else {
+                            raw
+                        };
+                        stepped.clamp(min, max)
+                    }
+                };
+                last_key.set(v);
+                change_key(v, window, cx);
+                if let Some(commit) = &cb_key {
+                    commit(v, window, cx);
+                }
+                cx.stop_propagation();
             })
             .on_mouse_up(MouseButton::Left, move |_, window, cx| {
-                let was_dragging = d_up.replace(false);
-                if was_dragging {
+                if d_up.replace(false) {
                     if let Some(commit) = &cb_up {
                         commit(lv_up.get(), window, cx);
+                    }
+                }
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
+                if d_up_out.replace(false) {
+                    if let Some(commit) = &cb_up_out {
+                        commit(lv_up_out.get(), window, cx);
                     }
                 }
             });
     }
     root.child(bar).into_any_element()
+}
+
+fn slider_value_at(
+    pos: Point<Pixels>,
+    bounds: Bounds<Pixels>,
+    min: f32,
+    max: f32,
+    step: f32,
+) -> f32 {
+    let width = f32::from(bounds.size.width).max(1.0);
+    let rel = ((f32::from(pos.x) - f32::from(bounds.origin.x)) / width).clamp(0.0, 1.0);
+    let raw = min + rel * (max - min);
+    let stepped = if step > 0.0 {
+        ((raw - min) / step).round() * step + min
+    } else {
+        raw
+    };
+    stepped.clamp(min, max)
 }
 
 /// Silky-smooth GPU-sampled Immersive Hero atmosphere (zero concentric banding)

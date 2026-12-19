@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::drivers::{compute_biquad_q30, encode_biquad_q30_le, DacDriver, HidDeviceInfo};
 use crate::model::{
     default_peq_band, DacFilter, DacWorkMode, DriverCapabilities, ExtraControlSpec, FilterType,
-    GainMode, HardwareState, PeqBand, DEFAULT_BAND_FREQS,
+    GainMode, HardwareControlsPatch, HardwareState, PeqBand, DEFAULT_BAND_FREQS,
 };
 use crate::state::lock_unpoison;
 use crate::storage;
@@ -1084,6 +1084,174 @@ impl DacDriver for WalkPlayDriver {
     #[cfg(not(windows))]
     fn read_state(&self, _path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
         Err("WalkPlay HID requires Windows".to_string())
+    }
+
+    fn read_live_controls_snapshot(
+        &self,
+        path: &str,
+        caps: &DriverCapabilities,
+    ) -> Option<HardwareControlsPatch> {
+        #[cfg(windows)]
+        {
+            if self.is_ibasso(path) {
+                return None;
+            }
+            let mut ch = crate::drivers::win_hid::HidChannel::open(path).ok()?;
+            let is_space = self.is_space(path);
+            let mut patch = HardwareControlsPatch::default();
+
+            if caps.has_dac_filter {
+                patch.dac_filter = Self::query_on_channel(
+                    &ch,
+                    &[READ, CMD_DAC_FILTER, END],
+                    CMD_DAC_FILTER,
+                    250,
+                )
+                .ok()
+                .and_then(|rx| decode_dac_filter(rx[4]));
+            }
+            if caps.has_gain_mode {
+                patch.gain_mode = Self::query_on_channel(
+                    &ch,
+                    &[READ, CMD_GAIN_MODE, END],
+                    CMD_GAIN_MODE,
+                    250,
+                )
+                .ok()
+                .map(|rx| {
+                    if rx[4] == 1 {
+                        GainMode::High
+                    } else {
+                        GainMode::Low
+                    }
+                });
+            }
+            if caps.has_dac_work_mode {
+                patch.dac_work_mode = Self::query_on_channel(
+                    &ch,
+                    &[READ, CMD_DAC_WORK_MODE, END],
+                    CMD_DAC_WORK_MODE,
+                    250,
+                )
+                .ok()
+                .map(|rx| decode_dac_work_mode(rx[4], is_space));
+            }
+            if caps.has_dac_balance {
+                let ch0 = Self::query_on_channel(
+                    &ch,
+                    &[READ, CMD_DAC_BALANCE, 0x02, 0x00, END],
+                    CMD_DAC_BALANCE,
+                    250,
+                )
+                .ok();
+                let ch1 = Self::query_on_channel(
+                    &ch,
+                    &[READ, CMD_DAC_BALANCE, 0x02, 0x01, END],
+                    CMD_DAC_BALANCE,
+                    250,
+                )
+                .ok();
+                if let (Some(r0), Some(r1)) = (ch0, ch1) {
+                    patch.dac_balance =
+                        Some((r0[6] as i16 - r1[6] as i16).clamp(-127, 127) as i8);
+                }
+            }
+            if caps.has_mic_gain {
+                patch.mic_gain_db = Self::query_on_channel(
+                    &ch,
+                    &[READ, CMD_MIC_GAIN, END],
+                    CMD_MIC_GAIN,
+                    250,
+                )
+                .ok()
+                .map(|rx| decode_mic_gain(&rx));
+            }
+            if caps.has_led_switch {
+                patch.led_enabled = Self::query_on_channel(
+                    &ch,
+                    &[READ, CMD_LED_SWITCH, END],
+                    CMD_LED_SWITCH,
+                    250,
+                )
+                .ok()
+                .map(|rx| rx[4] != 0);
+            }
+            if caps.has_dre_switch {
+                patch.dre_enabled =
+                    Self::query_on_channel(&ch, &[READ, CMD_DRE, END], CMD_DRE, 250)
+                        .ok()
+                        .map(|rx| decode_dre_enabled(rx[4]));
+            }
+            if self.is_tanchjim_ttgk(path) {
+                if let Ok(rx) = Self::query_with_retry(
+                    &mut ch,
+                    path,
+                    &[READ, CMD_MIC_GAIN, END],
+                    CMD_MIC_GAIN,
+                    250,
+                ) {
+                    patch
+                        .extra_values
+                        .insert("ttgk_adc_gain".to_string(), decode_ttgk_adc_gain(&rx));
+                }
+            }
+            if caps
+                .extra_controls
+                .iter()
+                .any(|control| control.key == "hw_volume")
+            {
+                let volume_cmd = device_volume_command(is_space);
+                if let Ok(rx) = Self::query_with_retry(
+                    &mut ch,
+                    path,
+                    &[READ, volume_cmd, END],
+                    volume_cmd,
+                    300,
+                ) {
+                    if rx.len() >= 5 && i32::from(rx[4]) <= device_volume_max(is_space) {
+                        patch
+                            .extra_values
+                            .insert("hw_volume".to_string(), i32::from(rx[4]));
+                    }
+                }
+            }
+            if patch.mic_gain_db.is_some() {
+                if let Ok(rx) = Self::query_with_retry(
+                    &mut ch,
+                    path,
+                    &[READ, CMD_MIC_DENOISE, END],
+                    CMD_MIC_DENOISE,
+                    250,
+                ) {
+                    patch
+                        .extra_values
+                        .insert("walkplay_denoise".to_string(), i32::from(rx[4] != 0));
+                }
+            }
+
+            let has_controls = patch.gain_mode.is_some()
+                || patch.dac_filter.is_some()
+                || patch.dac_work_mode.is_some()
+                || patch.dac_balance.is_some()
+                || patch.mic_gain_db.is_some()
+                || patch.led_enabled.is_some()
+                || patch.dre_enabled.is_some()
+                || !patch.extra_values.is_empty();
+            has_controls.then_some(patch)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, caps);
+            None
+        }
+    }
+
+    fn live_sync_interval(&self) -> Duration {
+        Duration::from_millis(800)
+    }
+
+    fn full_live_sync_interval(&self) -> Option<Duration> {
+        Some(Duration::from_millis(5000))
     }
 
     fn apply_peq_ram(

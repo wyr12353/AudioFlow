@@ -54,9 +54,13 @@ fn main() {
         let scan_state = Arc::clone(&state);
         std::thread::spawn(move || {
             let _ = scan_state.refresh_devices_internal(true);
+            scan_state
+                .startup_scan_complete
+                .store(true, Ordering::Release);
             scan_state.events.emit(CoreEvent::TrayMenuChanged);
             scan_state.events.emit(CoreEvent::DevicesChanged);
             hotplug::start_device_watcher(Arc::clone(&scan_state));
+            hotplug::start_live_hardware_sync(Arc::clone(&scan_state));
             process_watcher::start_process_watcher(scan_state);
         });
     }

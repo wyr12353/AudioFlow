@@ -7,7 +7,7 @@ body:
     id: version
     attributes:
       label: AudioFlow 版本与 Windows 版本
-      placeholder: 例如：AudioFlow v0.6.1 / Windows 11 24H2
+      placeholder: 例如：AudioFlow v0.6.2 / Windows 11 24H2
     validations:
       required: true
   - type: textarea

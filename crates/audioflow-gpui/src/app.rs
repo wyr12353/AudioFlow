@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use audioflow_core::autoeq_online::{self, AutoEqIndexEntry, AutoEqSyncResult};
 use audioflow_core::biquad::{
@@ -191,11 +191,21 @@ pub struct AudioFlowApp {
     pub toast_blur_snapshot: Option<Arc<RenderImage>>,
     pub busy: bool,
     pub checking_updates: bool,
+    splash_started_at: Instant,
+    splash_exit_started: Option<Instant>,
+    splash_done: bool,
     pub hw_saving: bool,
     pub peq_saving: bool,
     pub peq_saved_until: Option<std::time::Instant>,
     pub switching_slot: bool,
     pub peq_toggling_enabled: bool,
+    external_sync_inflight: bool,
+    last_focus_sync: Option<Instant>,
+    volume_dragging: bool,
+    volume_drag_seq: u64,
+    volume_drag_last_change: Option<Instant>,
+    volume_drag_timer_active: bool,
+    deferred_external_volume: Option<(String, f32, bool)>,
     pub toast: Option<ToastBanner>,
     toast_seq: u64,
     pub anim: AnimState,
@@ -232,10 +242,13 @@ pub struct AudioFlowApp {
     pub autoeq_results: Vec<AutoEqIndexEntry>,
     pub autoeq_sync_info: Option<AutoEqSyncResult>,
     pub autoeq_syncing: bool,
+    autoeq_search_seq: u64,
     pub autoeq_export_text: String,
     pub fit_measured_csv: String,
     pub fit_measured_label: String,
     pub fit_target_preset: String,
+    pub fit_target_csv: String,
+    pub fit_target_label: String,
     pub fit_max_hz: u32,
     pub fit_result: Option<EqFitResult>,
     pub fit_running: bool,
@@ -255,6 +268,7 @@ pub struct AudioFlowApp {
     pub share_prev_preview_img: Option<Arc<RenderImage>>,
     pub share_preview_seq: u64,
     pub share_card_dark: bool,
+    pub share_copying: bool,
     pub share_card_saving: bool,
     pub share_rendering: bool,
 
@@ -319,6 +333,39 @@ fn sync_hw_non_peq_fields(target: &mut HardwareState, actual: &HardwareState) {
     target.dre_enabled = actual.dre_enabled;
     target.depop_enabled = actual.depop_enabled;
     target.extra_values = actual.extra_values.clone();
+}
+
+fn peq_sync_matches(current: &HardwareState, actual: &HardwareState) -> bool {
+    current.peq_slot == actual.peq_slot
+        && current.peq_enabled == actual.peq_enabled
+        && (current.global_gain_db - actual.global_gain_db).abs() <= 0.05
+        && current.bands.len() == actual.bands.len()
+        && current.bands.iter().zip(&actual.bands).all(|(a, b)| {
+            a.index == b.index
+                && a.enabled == b.enabled
+                && a.filter_type == b.filter_type
+                && (a.freq - b.freq).abs() <= 0.5
+                && (a.gain - b.gain).abs() <= 0.05
+                && (a.q - b.q).abs() <= 0.02
+        })
+}
+
+fn hardware_sync_matches(current: &HardwareState, actual: &HardwareState) -> bool {
+    let mic_matches = match (current.mic_gain_db, actual.mic_gain_db) {
+        (Some(a), Some(b)) => (a - b).abs() < 0.05,
+        (None, None) => true,
+        _ => false,
+    };
+    peq_sync_matches(current, actual)
+        && current.gain_mode == actual.gain_mode
+        && current.dac_filter == actual.dac_filter
+        && current.dac_work_mode == actual.dac_work_mode
+        && current.dac_balance == actual.dac_balance
+        && mic_matches
+        && current.led_enabled == actual.led_enabled
+        && current.dre_enabled == actual.dre_enabled
+        && current.depop_enabled == actual.depop_enabled
+        && current.extra_values == actual.extra_values
 }
 
 impl AudioFlowApp {
@@ -425,6 +472,15 @@ impl AudioFlowApp {
                 cx.notify();
             }
         });
+        let focus_sync_sub = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.sync_from_external_tools(cx);
+            }
+        });
+        let visibility_sub = cx.observe_window_visibility(window, |this, visibility, _, _| {
+            this.state
+                .set_live_sync_window_visible(visibility.is_visible());
+        });
 
         let mut app = Self {
             state: Arc::clone(&state),
@@ -454,11 +510,21 @@ impl AudioFlowApp {
             toast_blur_snapshot: None,
             busy: false,
             checking_updates: false,
+            splash_started_at: Instant::now(),
+            splash_exit_started: None,
+            splash_done: false,
             hw_saving: false,
             peq_saving: false,
             peq_saved_until: None,
             switching_slot: false,
             peq_toggling_enabled: false,
+            external_sync_inflight: false,
+            last_focus_sync: None,
+            volume_dragging: false,
+            volume_drag_seq: 0,
+            volume_drag_last_change: None,
+            volume_drag_timer_active: false,
+            deferred_external_volume: None,
             toast: None,
             toast_seq: 0,
             anim: AnimState::new(),
@@ -489,10 +555,13 @@ impl AudioFlowApp {
             autoeq_results,
             autoeq_sync_info: None,
             autoeq_syncing: false,
+            autoeq_search_seq: 0,
             autoeq_export_text: String::new(),
             fit_measured_csv: String::new(),
             fit_measured_label: String::new(),
             fit_target_preset: "harman_ie_2019".into(),
+            fit_target_csv: String::new(),
+            fit_target_label: String::new(),
             fit_max_hz: 10_000,
             fit_result: None,
             fit_running: false,
@@ -510,6 +579,7 @@ impl AudioFlowApp {
             share_prev_preview_img: None,
             share_preview_seq: 0,
             share_card_dark,
+            share_copying: false,
             share_card_saving: false,
             share_rendering: false,
             settings_search_input,
@@ -524,12 +594,62 @@ impl AudioFlowApp {
                 band_cell_sub,
                 share_sub_subscription,
                 appearance_sub,
+                focus_sync_sub,
+                visibility_sub,
             ],
         };
 
         app.load_device_image_for_active(cx);
         app.subscribe_core_events(cx);
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            let keep_running = this.update(cx, |this, cx| this.tick_splash(cx));
+            if !matches!(keep_running, Ok(true)) {
+                break;
+            }
+        })
+        .detach();
         app
+    }
+
+    fn tick_splash(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.splash_done {
+            return false;
+        }
+        cx.notify();
+        let now = Instant::now();
+        if self.splash_exit_started.is_none()
+            && self
+                .state
+                .startup_scan_complete
+                .load(Ordering::Acquire)
+            && now.duration_since(self.splash_started_at) >= Duration::from_millis(650)
+        {
+            self.splash_exit_started = Some(now);
+            cx.notify();
+        }
+        if self
+            .splash_exit_started
+            .is_some_and(|exit| now.duration_since(exit) >= Duration::from_millis(520))
+        {
+            self.splash_done = true;
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
+    fn splash_opacities(&self) -> (f32, f32) {
+        let intro = (self.splash_started_at.elapsed().as_secs_f32() / 0.30).clamp(0.0, 1.0);
+        let Some(exit) = self.splash_exit_started else {
+            return (1.0, intro);
+        };
+        let elapsed = exit.elapsed().as_secs_f32();
+        let icon = (1.0 - elapsed / 0.22).clamp(0.0, 1.0);
+        let overlay = (1.0 - ((elapsed - 0.22) / 0.30).max(0.0)).clamp(0.0, 1.0);
+        (overlay, icon)
     }
 
     pub fn is_dark_mode(theme_pref: &str) -> bool {
@@ -758,13 +878,77 @@ impl AudioFlowApp {
                 volume,
                 muted,
             } => {
-                if let Some(dev) = self
+                let is_selected =
+                    self.selected_endpoint_id.as_deref() == Some(endpoint_id.as_str());
+                if is_selected && self.volume_dragging {
+                    self.deferred_external_volume = Some((endpoint_id, volume, muted));
+                } else if let Some(dev) = self
                     .devices
                     .iter_mut()
                     .find(|d| d.endpoint_id == endpoint_id)
                 {
                     dev.volume = volume;
                     dev.muted = muted;
+                }
+            }
+            CoreEvent::HardwareSynced {
+                endpoint_id,
+                hardware,
+                full,
+            } => {
+                if self.hw_queue.has_pending_for(&endpoint_id)
+                    || self.peq_ram.has_pending_for(&endpoint_id)
+                    || (self.selected_endpoint_id.as_deref() == Some(endpoint_id.as_str())
+                        && (self.volume_dragging
+                            || self.editing_band_cell.is_some()
+                            || self.dragging_band_idx.is_some()))
+                {
+                    return;
+                }
+                let current = lock_unpoison(&self.state.devices)
+                    .iter()
+                    .find(|device| device.endpoint_id == endpoint_id)
+                    .and_then(|device| device.hardware.clone());
+                if current
+                    .as_ref()
+                    .is_some_and(|current| !hardware_sync_matches(current, &hardware))
+                {
+                    return;
+                }
+                if let Some(device) = self
+                    .devices
+                    .iter_mut()
+                    .find(|device| device.endpoint_id == endpoint_id)
+                {
+                    device.hardware = Some(hardware.clone());
+                }
+                if self.selected_endpoint_id.as_deref() == Some(endpoint_id.as_str()) {
+                    let replace_peq = full && !self.is_peq_dirty();
+                    if replace_peq {
+                        let peq_changed = self
+                            .draft_hw
+                            .as_ref()
+                            .is_none_or(|draft| !peq_sync_matches(draft, &hardware));
+                        self.committed_hw = Some(hardware.clone());
+                        self.draft_hw = Some(hardware);
+                        self.selected_band_idx = self.selected_band_idx.min(
+                            self.draft_hw
+                                .as_ref()
+                                .map_or(0, |hw| hw.bands.len().saturating_sub(1)),
+                        );
+                        if peq_changed {
+                            self.undo_stack.clear();
+                            self.redo_stack.clear();
+                            self.ab_other = None;
+                        }
+                    } else {
+                        if let Some(committed) = self.committed_hw.as_mut() {
+                            sync_hw_non_peq_fields(committed, &hardware);
+                        }
+                        if let Some(draft) = self.draft_hw.as_mut() {
+                            sync_hw_non_peq_fields(draft, &hardware);
+                        }
+                    }
                 }
             }
             CoreEvent::ProcessProfileSwitched(evt) => {
@@ -875,6 +1059,11 @@ impl AudioFlowApp {
         self.redo_stack.clear();
         self.ab_slot = AbSlot::A;
         self.ab_other = None;
+        self.volume_dragging = false;
+        self.volume_drag_seq = self.volume_drag_seq.wrapping_add(1);
+        self.volume_drag_last_change = None;
+        self.volume_drag_timer_active = false;
+        self.deferred_external_volume = None;
         self.test_tone.stop();
         self.test_tone_open = false;
     }
@@ -995,6 +1184,79 @@ impl AudioFlowApp {
         cx.notify();
     }
 
+    fn hardware_sync_is_blocked(&self) -> bool {
+        self.is_peq_dirty()
+            || self.busy
+            || self.hw_saving
+            || self.peq_saving
+            || self.switching_slot
+            || self.peq_toggling_enabled
+            || self.volume_dragging
+            || self.editing_band_cell.is_some()
+            || self.dragging_band_idx.is_some()
+            || self.hw_queue.has_pending()
+            || self.peq_ram.has_pending()
+    }
+
+    /// Port of the v0.5 window-focus reconciliation: when the user returns
+    /// from another control surface (for example the browser WalkPlay page),
+    /// re-read every connected device's hardware state in the background.
+    pub fn sync_from_external_tools(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if self
+            .last_focus_sync
+            .is_some_and(|last| now.duration_since(last) < Duration::from_millis(1500))
+        {
+            return;
+        }
+        if self.external_sync_inflight || self.hardware_sync_is_blocked() {
+            return;
+        }
+        self.last_focus_sync = Some(now);
+        self.external_sync_inflight = true;
+
+        let state = Arc::clone(&self.state);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(state.refresh_devices_internal(true));
+        });
+        cx.spawn(async move |this, cx| {
+            let res = loop {
+                match rx.try_recv() {
+                    Ok(res) => break res,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        break Err("Device sync worker terminated unexpectedly".to_string());
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(25))
+                            .await;
+                    }
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.external_sync_inflight = false;
+                match res {
+                    Ok(_) => {
+                        if !this.hardware_sync_is_blocked() {
+                            this.sync_from_core();
+                            this.state.events.emit(CoreEvent::TrayMenuChanged);
+                            cx.notify();
+                        }
+                    }
+                    Err(error) => {
+                        audioflow_core::logger::record(
+                            "WARN",
+                            "external-sync",
+                            &format!("focus refresh failed: {error}"),
+                        );
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn refresh_devices(&mut self, cx: &mut Context<Self>) {
         self.anim.trigger_refresh_spin();
         if self.busy {
@@ -1059,7 +1321,10 @@ impl AudioFlowApp {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match res {
-                    Ok(()) => this.sync_from_core(),
+                    Ok(()) => {
+                        this.sync_from_core();
+                        this.notify(t(this.lang(), "toastDefaultSet"), false, cx);
+                    }
                     Err(e) => this.notify(e, true, cx),
                 }
                 cx.notify();
@@ -1087,11 +1352,64 @@ impl AudioFlowApp {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match res {
-                    Ok(()) => this.sync_from_core(),
+                    Ok(()) => {
+                        this.sync_from_core();
+                        this.notify(t(this.lang(), "toastFormatChanged"), false, cx);
+                    }
                     Err(e) => this.notify(e, true, cx),
                 }
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    fn ensure_volume_drag_timeout(&mut self, cx: &mut Context<Self>) {
+        if self.volume_drag_timer_active {
+            return;
+        }
+        self.volume_drag_timer_active = true;
+        let drag_seq = self.volume_drag_seq;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let keep_running = this.update(cx, |this, cx| {
+                if this.volume_drag_seq != drag_seq {
+                    return false;
+                }
+                if !this.volume_dragging {
+                    this.volume_drag_timer_active = false;
+                    return false;
+                }
+                if this.volume_drag_last_change.is_some_and(|last| {
+                    last.elapsed() < Duration::from_millis(350)
+                }) {
+                    return true;
+                }
+                this.volume_dragging = false;
+                this.volume_drag_last_change = None;
+                this.volume_drag_timer_active = false;
+                if let Some((endpoint_id, volume, muted)) =
+                    this.deferred_external_volume.take()
+                {
+                    if this.selected_endpoint_id.as_deref() == Some(endpoint_id.as_str()) {
+                        if let Some(device) = this
+                            .devices
+                            .iter_mut()
+                            .find(|device| device.endpoint_id == endpoint_id)
+                        {
+                            device.volume = volume;
+                            device.muted = muted;
+                        }
+                    }
+                }
+                cx.notify();
+                false
+            });
+            if !matches!(keep_running, Ok(true)) {
+                break;
+            }
         })
         .detach();
     }
@@ -1105,8 +1423,14 @@ impl AudioFlowApp {
         else {
             return;
         };
+        if !self.volume_dragging {
+            self.volume_drag_seq = self.volume_drag_seq.wrapping_add(1);
+        }
+        self.volume_dragging = true;
+        self.volume_drag_last_change = Some(Instant::now());
         let volume = effective_system_volume(raw_vol, is_hardware_dac, &self.settings);
         self.schedule_audio_write(endpoint_id, volume, muted, cx);
+        self.ensure_volume_drag_timeout(cx);
     }
 
     pub fn commit_volume(&mut self, endpoint_id: String, raw_vol: f32, cx: &mut Context<Self>) {
@@ -1118,6 +1442,11 @@ impl AudioFlowApp {
         else {
             return;
         };
+        self.volume_dragging = false;
+        self.volume_drag_seq = self.volume_drag_seq.wrapping_add(1);
+        self.volume_drag_last_change = None;
+        self.volume_drag_timer_active = false;
+        self.deferred_external_volume = None;
         let volume = effective_system_volume(raw_vol, is_hardware_dac, &self.settings);
         self.schedule_audio_write(endpoint_id.clone(), volume, muted, cx);
         if !muted && volume > 0.001 {
@@ -1163,6 +1492,7 @@ impl AudioFlowApp {
         let queue = Arc::clone(&self.volume_queue);
         let state = Arc::clone(&self.state);
         cx.spawn(async move |this, cx| {
+            let mut immediate = true;
             loop {
                 let Some(next) = queue.try_take_next(&endpoint_id) else {
                     if !queue.keep_worker_alive(&endpoint_id) {
@@ -1170,7 +1500,11 @@ impl AudioFlowApp {
                     }
                     continue;
                 };
-                cx.background_executor().timer(VOLUME_DEBOUNCE).await;
+                if immediate {
+                    immediate = false;
+                } else {
+                    cx.background_executor().timer(VOLUME_DEBOUNCE).await;
+                }
                 let st = Arc::clone(&state);
                 let ep = next.endpoint_id.clone();
                 let res = cx
@@ -1770,6 +2104,7 @@ impl AudioFlowApp {
                             this.redo_stack.clear();
                             this.sync_from_core();
                         }
+                        this.notify(t(this.lang(), "toastSlotSwitched"), false, cx);
                     }
                     Err(e) => {
                         if this.selected_endpoint_id.as_deref()
@@ -1846,6 +2181,7 @@ impl AudioFlowApp {
         self.record_peq_history();
         self.draft_hw = Some(committed);
         self.schedule_live_ram_preview(cx);
+        self.notify(t(self.lang(), "toastReverted"), false, cx);
         cx.notify();
     }
 
@@ -2060,10 +2396,23 @@ impl AudioFlowApp {
     }
 
     pub fn refresh_autoeq_search(&mut self, cx: &mut Context<Self>) {
-        let q = self.autoeq_search_input.read(cx).value().to_string();
-        let idx = lock_unpoison(&self.state.autoeq_index);
-        self.autoeq_results = autoeq_online::search_entries(&idx, &q, 50);
-        cx.notify();
+        self.autoeq_search_seq = self.autoeq_search_seq.wrapping_add(1);
+        let seq = self.autoeq_search_seq;
+        let query = self.autoeq_search_input.read(cx).value().to_string();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(80))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.autoeq_search_seq != seq {
+                    return;
+                }
+                let idx = lock_unpoison(&this.state.autoeq_index);
+                this.autoeq_results = autoeq_online::search_entries(&idx, &query, 50);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn apply_online_autoeq(&mut self, entry: AutoEqIndexEntry, cx: &mut Context<Self>) {
@@ -2145,6 +2494,11 @@ impl AudioFlowApp {
             self.notify("Please pick a measured FR CSV file first", true, cx);
             return;
         }
+        let custom_target = self.fit_target_preset == "custom";
+        if custom_target && self.fit_target_csv.trim().is_empty() {
+            self.notify("Please pick a custom target curve first", true, cx);
+            return;
+        }
         let caps = self.active_device().and_then(|d| d.capabilities.clone());
         let band_count = self
             .draft_hw
@@ -2167,8 +2521,14 @@ impl AudioFlowApp {
                 Some(self.fit_measured_label.clone())
             },
             target_preset: self.fit_target_preset.clone(),
-            target_csv: None,
-            target_label: None,
+            target_csv: custom_target.then(|| self.fit_target_csv.clone()),
+            target_label: custom_target.then(|| {
+                if self.fit_target_label.is_empty() {
+                    "custom-target".to_string()
+                } else {
+                    self.fit_target_label.clone()
+                }
+            }),
             max_bands: band_count.min(32) as u8,
             gain_min,
             gain_max,
@@ -2512,6 +2872,65 @@ impl AudioFlowApp {
             Err(e) => self.notify(e, true, cx),
         }
         cx.notify();
+    }
+
+    pub fn copy_share_card_png(&mut self, cx: &mut Context<Self>) {
+        if self.share_copying {
+            return;
+        }
+        let Some(dev) = self.active_device().cloned() else {
+            return;
+        };
+        let Some(draft) = self.draft_hw.clone() else {
+            return;
+        };
+        let sub_raw = self
+            .share_subtitle_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let subtitle = if sub_raw.is_empty() {
+            dev.capabilities
+                .as_ref()
+                .map(|c| format!("{} · {}-Band PEQ", c.driver_name, draft.bands.len()))
+                .unwrap_or_else(|| format!("{}-Band PEQ", draft.bands.len()))
+        } else {
+            sub_raw
+        };
+        let opts = ShareCardOptions {
+            device_name: dev.name,
+            subtitle,
+            preamp_db: draft.global_gain_db,
+            bands: draft.bands,
+            overlay: self.overlay.clone(),
+            view_mode: match self.peq_view_mode {
+                PeqViewMode::Response => ShareCardViewMode::Response,
+                PeqViewMode::Deviation => ShareCardViewMode::Deviation,
+            },
+            dark: self.share_card_dark,
+        };
+        self.share_copying = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { share_card::render_share_card_png(&opts) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.share_copying = false;
+                match res {
+                    Ok(bytes) => {
+                        let image = Image::from_bytes(ImageFormat::Png, bytes);
+                        cx.write_to_clipboard(ClipboardItem::new_image(&image));
+                        this.notify(t(this.lang(), "toastPngCopied"), false, cx);
+                    }
+                    Err(error) => this.notify(error, true, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn save_share_card_png(&mut self, cx: &mut Context<Self>) {
@@ -2940,6 +3359,9 @@ impl Render for AudioFlowApp {
             })
             .text_color(pal.text_primary)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if !this.splash_done {
+                    return;
+                }
                 let peq_locked = this
                     .active_device()
                     .and_then(|d| d.capabilities.as_ref())
@@ -2995,6 +3417,7 @@ impl Render for AudioFlowApp {
                         .id("popover-dismiss-backdrop")
                         .absolute()
                         .inset_0()
+                        .occlude()
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| {
@@ -3154,6 +3577,46 @@ impl Render for AudioFlowApp {
                     .overflow_hidden()
                     .child(ripple_overlay),
             );
+        }
+
+        if !self.splash_done {
+            let (overlay_opacity, icon_opacity) = self.splash_opacities();
+            let icon = backdrop_blur::app_icon_image(cx).map(|icon_img| {
+                div()
+                    .w(px(108.0))
+                    .h(px(108.0))
+                    .rounded(px(26.0))
+                    .overflow_hidden()
+                    .shadow_lg()
+                    .child(
+                        canvas(
+                            |bounds, _, _| bounds,
+                            move |bounds, _, window, _| {
+                                let _ = window.paint_image(
+                                    bounds,
+                                    bounds,
+                                    Corners::all(px(26.0)),
+                                    icon_img.clone(),
+                                    0,
+                                    false,
+                                );
+                            },
+                        )
+                        .size_full(),
+                    )
+                    .opacity(icon_opacity)
+            });
+            let splash = div()
+                .id("startup-splash")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(pal.bg_canvas.opacity(overlay_opacity))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when_some(icon, |el, icon| el.child(icon));
+            root = root.child(deferred(splash).with_priority(100));
         }
 
         if self.anim.has_active() {

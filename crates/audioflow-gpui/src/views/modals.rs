@@ -62,6 +62,7 @@ fn modal_shell(
             .items_center()
             .justify_center()
             .p(px(24.0))
+            .occlude()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -677,9 +678,11 @@ fn render_autoeq_modal(
         }
         AutoEqImportTab::Fit => {
             let mut fit_col = div()
+                .id("autoeq-fit-scroll")
                 .px(px(22.0))
                 .py(px(18.0))
                 .h(px(420.0))
+                .overflow_y_scrollbar()
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
@@ -700,7 +703,7 @@ fn render_autoeq_modal(
                             action_btn("fit-pick-csv", t(lang, "autoFitLoadCsv"), false, pal)
                                 .on_click(cx.listener(|_this, _, _, cx| {
                                     let dialog = rfd::FileDialog::new()
-                                        .add_filter("FR CSV/TXT", &["csv", "txt"]);
+                                        .add_filter("FR CSV/TXT", &["csv", "txt", "tsv", "frd"]);
                                     file_dialog::pick_file(cx, dialog, |this, p, cx| {
                                         match storage::read_text_file_bounded(
                                             &p.display().to_string(),
@@ -810,9 +813,107 @@ fn render_autoeq_modal(
                                             cx.notify();
                                         },
                                     )),
+                                )
+                                .child(
+                                    segmented_option(
+                                        "fit-t-custom",
+                                        t(lang, "autoFitTargetCustom"),
+                                        app.fit_target_preset == "custom",
+                                        pal,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.fit_target_preset = "custom".into();
+                                            this.fit_result = None;
+                                            cx.notify();
+                                        },
+                                    )),
                                 ),
                         ),
                 );
+
+            if app.fit_target_preset == "custom" {
+                fit_col = fit_col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            action_btn(
+                                "fit-pick-target",
+                                t(lang, "autoFitTargetCustom"),
+                                false,
+                                pal,
+                            )
+                            .on_click(cx.listener(|_this, _, _, cx| {
+                                let dialog = rfd::FileDialog::new()
+                                    .add_filter("Target CSV/TXT", &["csv", "txt", "tsv", "frd"]);
+                                file_dialog::pick_file(cx, dialog, |this, p, cx| {
+                                    match storage::read_text_file_bounded(
+                                        &p.display().to_string(),
+                                        2 * 1024 * 1024,
+                                    ) {
+                                        Ok(txt) => {
+                                            this.fit_target_label = p
+                                                .file_name()
+                                                .and_then(|n| n.to_str())
+                                                .unwrap_or("target.csv")
+                                                .to_string();
+                                            this.fit_target_csv = txt;
+                                            this.fit_result = None;
+                                            cx.notify();
+                                        }
+                                        Err(e) => this.notify(e, true, cx),
+                                    }
+                                });
+                            })),
+                        )
+                        .child(
+                            div()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .text_size(px(13.0))
+                                .text_color(pal.text_secondary)
+                                .child(if app.fit_target_label.is_empty() {
+                                    t(lang, "autoFitTargetCustom")
+                                } else {
+                                    app.fit_target_label.clone()
+                                }),
+                        ),
+                );
+            }
+
+            let fit_range_values = [6000u32, 8000, 10000, 16000];
+            let mut fit_range = segmented_container(pal);
+            for hz in fit_range_values {
+                fit_range = fit_range.child(
+                    segmented_option(
+                        SharedString::from(format!("fit-max-{hz}")),
+                        format!("{} kHz", hz / 1000),
+                        app.fit_max_hz == hz,
+                        pal,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.fit_max_hz = hz;
+                        this.fit_result = None;
+                        cx.notify();
+                    })),
+                );
+            }
+            fit_col = fit_col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(pal.text_secondary)
+                            .child(t(lang, "autoFitRangeLabel")),
+                    )
+                    .child(fit_range),
+            );
 
             if let Some(res) = &app.fit_result {
                 fit_col = fit_col.child(
@@ -1441,6 +1542,22 @@ fn render_share_card_modal(
                     cx.notify();
                 },
             )),
+        )
+        .child(
+            action_btn(
+                "sc-copy",
+                if app.share_copying {
+                    t(lang, "shareRendering")
+                } else {
+                    t(lang, "shareCopyImgBtn")
+                },
+                false,
+                pal,
+            )
+            .when(app.share_copying || app.share_rendering, |el| el.opacity(0.6))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.copy_share_card_png(cx);
+            })),
         )
         .child(
             action_btn(

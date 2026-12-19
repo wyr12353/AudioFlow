@@ -94,6 +94,35 @@ pub struct ResolvedDriver {
     pub peq_slot: u8,
 }
 
+fn hardware_states_match_for_sync(current: &HardwareState, actual: &HardwareState) -> bool {
+    let mic_matches = match (current.mic_gain_db, actual.mic_gain_db) {
+        (Some(a), Some(b)) => (a - b).abs() < 0.05,
+        (None, None) => true,
+        _ => false,
+    };
+    current.peq_slot == actual.peq_slot
+        && current.peq_enabled == actual.peq_enabled
+        && (current.global_gain_db - actual.global_gain_db).abs() <= 0.05
+        && current.gain_mode == actual.gain_mode
+        && current.dac_filter == actual.dac_filter
+        && current.dac_work_mode == actual.dac_work_mode
+        && current.dac_balance == actual.dac_balance
+        && mic_matches
+        && current.led_enabled == actual.led_enabled
+        && current.dre_enabled == actual.dre_enabled
+        && current.depop_enabled == actual.depop_enabled
+        && current.extra_values == actual.extra_values
+        && current.bands.len() == actual.bands.len()
+        && current.bands.iter().zip(&actual.bands).all(|(a, b)| {
+            a.index == b.index
+                && a.enabled == b.enabled
+                && a.filter_type == b.filter_type
+                && (a.freq - b.freq).abs() <= 0.5
+                && (a.gain - b.gain).abs() <= 0.05
+                && (a.q - b.q).abs() <= 0.02
+        })
+}
+
 /// Per-endpoint epoch tracker guaranteeing latest-wins ordering for PEQ RAM previews
 /// and discarding stale in-flight writes after Flash commits, toggles, slot switches, or device switches.
 #[derive(Debug, Default)]
@@ -329,12 +358,18 @@ pub struct AppState {
     pub app_updating: AtomicBool,
     pub autoeq_index: Mutex<Vec<crate::autoeq_online::AutoEqIndexEntry>>,
     pub peq_epochs: PeqEpochTracker,
+    live_sync_last: Mutex<HashMap<String, Instant>>,
+    full_live_sync_last: Mutex<HashMap<String, Instant>>,
+    live_sync_idle: Mutex<HashMap<String, u8>>,
+    live_sync_boost_until: Mutex<HashMap<String, Instant>>,
+    live_sync_window_visible: AtomicBool,
     pub file_grants: FilePathGrantStore,
     pub process_switch: Mutex<crate::process_watcher::ProcessAutoSwitchState>,
     pub start_minimized: bool,
     pub single_instance_active: bool,
     pub tray_available: AtomicBool,
     pub shown_once: AtomicBool,
+    pub startup_scan_complete: AtomicBool,
     pub events: Arc<EventHub>,
 }
 
@@ -359,12 +394,18 @@ impl AppState {
             app_updating: AtomicBool::new(false),
             autoeq_index: Mutex::new(crate::autoeq_online::load_cached_index().entries),
             peq_epochs: PeqEpochTracker::default(),
+            live_sync_last: Mutex::new(HashMap::new()),
+            full_live_sync_last: Mutex::new(HashMap::new()),
+            live_sync_idle: Mutex::new(HashMap::new()),
+            live_sync_boost_until: Mutex::new(HashMap::new()),
+            live_sync_window_visible: AtomicBool::new(!start_minimized),
             file_grants: FilePathGrantStore::default(),
             process_switch: Mutex::new(crate::process_watcher::ProcessAutoSwitchState::default()),
             start_minimized,
             single_instance_active,
             tray_available: AtomicBool::new(false),
             shown_once: AtomicBool::new(false),
+            startup_scan_complete: AtomicBool::new(false),
             events: Arc::new(EventHub::new()),
         }
     }
@@ -893,6 +934,234 @@ impl AppState {
             self.mark_manual_device_change(endpoint_id);
         }
         Ok((target_volume, muted))
+    }
+
+    pub fn set_live_sync_window_visible(&self, visible: bool) {
+        let was_visible = self
+            .live_sync_window_visible
+            .swap(visible, std::sync::atomic::Ordering::AcqRel);
+        if visible && !was_visible {
+            lock_unpoison(&self.live_sync_last).clear();
+            lock_unpoison(&self.full_live_sync_last).clear();
+        }
+    }
+
+    fn record_live_sync_result(&self, endpoint_id: &str, changed: bool, now: Instant) {
+        let mut idle = lock_unpoison(&self.live_sync_idle);
+        if changed {
+            idle.insert(endpoint_id.to_string(), 0);
+            lock_unpoison(&self.live_sync_boost_until)
+                .insert(endpoint_id.to_string(), now + Duration::from_secs(10));
+        } else {
+            let count = idle.get(endpoint_id).copied().unwrap_or(0).saturating_add(1);
+            idle.insert(endpoint_id.to_string(), count);
+        }
+    }
+
+    fn adaptive_live_interval(
+        base: Duration,
+        selected: bool,
+        idle_polls: u8,
+        boosted: bool,
+    ) -> Duration {
+        let scaled = |multiplier: u64, cap_ms: u64| {
+            Duration::from_millis(
+                (base.as_millis() as u64)
+                    .saturating_mul(multiplier)
+                    .min(cap_ms),
+            )
+        };
+        if !selected {
+            return scaled(4, 60_000);
+        }
+        if boosted {
+            let accelerated = Duration::from_millis((base.as_millis() as u64 / 2).max(400));
+            if base > Duration::from_secs(2) {
+                return accelerated.max(Duration::from_millis(1800));
+            }
+            return accelerated;
+        }
+        if idle_polls >= 12 {
+            return Duration::from_millis(scaled(3, 12_000).as_millis() as u64 / 2);
+        }
+        base
+    }
+
+    /// Background reconciliation for all readable hardware adapters. Fast
+    /// control snapshots are driver-overridable, while full readbacks cover
+    /// PEQ, vendor-specific extras, and the generic fallback for other drivers.
+    pub fn sync_live_hardware(&self) -> usize {
+        if !self
+            .live_sync_window_visible
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return 0;
+        }
+        let selected_endpoint = lock_unpoison(&self.selected_endpoint).clone();
+        let endpoints: Vec<String> = lock_unpoison(&self.devices)
+            .iter()
+            .filter(|device| {
+                device.hardware.is_some()
+                    && device.capabilities.as_ref().is_some_and(|caps| {
+                        !caps.write_only && caps.driver_id != "soft_eq"
+                    })
+            })
+            .map(|device| device.endpoint_id.clone())
+            .collect();
+        {
+            let active: HashSet<&str> = endpoints.iter().map(String::as_str).collect();
+            lock_unpoison(&self.live_sync_last).retain(|id, _| active.contains(id.as_str()));
+            lock_unpoison(&self.full_live_sync_last)
+                .retain(|id, _| active.contains(id.as_str()));
+            lock_unpoison(&self.live_sync_idle).retain(|id, _| active.contains(id.as_str()));
+            lock_unpoison(&self.live_sync_boost_until)
+                .retain(|id, _| active.contains(id.as_str()));
+        }
+
+        let mut changed_count = 0;
+        for endpoint_id in endpoints {
+            let Ok(resolved) = self.resolve_driver(&endpoint_id) else {
+                continue;
+            };
+            let now = Instant::now();
+            let selected = selected_endpoint.as_deref() == Some(endpoint_id.as_str());
+            let idle_polls = lock_unpoison(&self.live_sync_idle)
+                .get(&endpoint_id)
+                .copied()
+                .unwrap_or(0);
+            let boosted = lock_unpoison(&self.live_sync_boost_until)
+                .get(&endpoint_id)
+                .is_some_and(|until| *until > now);
+            let live_interval = Self::adaptive_live_interval(
+                resolved.driver.live_sync_interval(),
+                selected,
+                idle_polls,
+                boosted,
+            );
+            let live_due = !lock_unpoison(&self.live_sync_last)
+                .get(&endpoint_id)
+                .is_some_and(|at| now.duration_since(*at) < live_interval);
+            if !live_due {
+                continue;
+            }
+
+            let full_due = resolved.driver.full_live_sync_interval().is_some_and(|interval| {
+                let interval =
+                    Self::adaptive_live_interval(interval, selected, idle_polls, boosted);
+                !lock_unpoison(&self.full_live_sync_last)
+                    .get(&endpoint_id)
+                    .is_some_and(|at| now.duration_since(*at) < interval)
+            });
+
+            let device_lock = self.registry.device_lock(&resolved.hid_path);
+            let _device_guard = match device_lock.try_lock() {
+                Ok(guard) => guard,
+                Err(std::sync::TryLockError::WouldBlock) => continue,
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            };
+            lock_unpoison(&self.live_sync_last).insert(endpoint_id.clone(), now);
+            if full_due {
+                lock_unpoison(&self.full_live_sync_last).insert(endpoint_id.clone(), now);
+            }
+
+            if full_due {
+                if let Ok(actual) = resolved.driver.read_state(&resolved.hid_path, &resolved.caps)
+                {
+                    let changed = {
+                        let mut devices = lock_unpoison(&self.devices);
+                        let Some(hardware) = devices
+                            .iter_mut()
+                            .find(|device| device.endpoint_id == endpoint_id)
+                            .and_then(|device| device.hardware.as_mut())
+                        else {
+                            continue;
+                        };
+                        if hardware_states_match_for_sync(hardware, &actual) {
+                            false
+                        } else {
+                            *hardware = actual.clone();
+                            true
+                        }
+                    };
+                    if changed {
+                        changed_count += 1;
+                        self.record_live_sync_result(&endpoint_id, true, now);
+                        self.events.emit(crate::events::CoreEvent::HardwareSynced {
+                            endpoint_id,
+                            hardware: actual,
+                            full: true,
+                        });
+                    } else {
+                        self.record_live_sync_result(&endpoint_id, false, now);
+                    }
+                    continue;
+                }
+            }
+
+            let Some(patch) = resolved
+                .driver
+                .read_live_controls_snapshot(&resolved.hid_path, &resolved.caps)
+            else {
+                self.record_live_sync_result(&endpoint_id, false, now);
+                continue;
+            };
+            let merged = {
+                let mut devices = lock_unpoison(&self.devices);
+                let Some(hardware) = devices
+                    .iter_mut()
+                    .find(|device| device.endpoint_id == endpoint_id)
+                    .and_then(|device| device.hardware.as_mut())
+                else {
+                    continue;
+                };
+                let mut merged = hardware.clone();
+                if let Some(value) = patch.gain_mode {
+                    merged.gain_mode = Some(value);
+                }
+                if let Some(value) = patch.dac_filter {
+                    merged.dac_filter = Some(value);
+                }
+                if let Some(value) = patch.dac_work_mode {
+                    merged.dac_work_mode = Some(value);
+                }
+                if let Some(value) = patch.dac_balance {
+                    merged.dac_balance = Some(value);
+                }
+                if let Some(value) = patch.mic_gain_db {
+                    merged.mic_gain_db = Some(value);
+                }
+                if let Some(value) = patch.led_enabled {
+                    merged.led_enabled = Some(value);
+                }
+                if let Some(value) = patch.dre_enabled {
+                    merged.dre_enabled = Some(value);
+                }
+                if let Some(value) = patch.depop_enabled {
+                    merged.depop_enabled = Some(value);
+                }
+                for (key, value) in patch.extra_values {
+                    merged.extra_values.insert(key, value);
+                }
+                if hardware_states_match_for_sync(hardware, &merged) {
+                    None
+                } else {
+                    *hardware = merged.clone();
+                    Some(merged)
+                }
+            };
+            if let Some(hardware) = merged {
+                changed_count += 1;
+                self.record_live_sync_result(&endpoint_id, true, now);
+                self.events.emit(crate::events::CoreEvent::HardwareSynced {
+                    endpoint_id,
+                    hardware,
+                    full: false,
+                });
+            } else {
+                self.record_live_sync_result(&endpoint_id, false, now);
+            }
+        }
+        changed_count
     }
 
     pub fn set_device_format(&self, endpoint_id: &str, format: AudioFormat) -> Result<(), String> {

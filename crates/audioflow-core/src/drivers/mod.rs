@@ -25,7 +25,8 @@ use std::f64::consts::TAU;
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::model::{
-    DacFilter, DacWorkMode, DriverCapabilities, FilterType, GainMode, HardwareState, PeqBand,
+    DacFilter, DacWorkMode, DriverCapabilities, FilterType, GainMode, HardwareControlsPatch,
+    HardwareState, PeqBand,
 };
 use crate::state::lock_unpoison;
 
@@ -73,6 +74,45 @@ pub trait DacDriver: Send + Sync {
     fn probe(&self, hid: &HidDeviceInfo) -> Option<DriverCapabilities>;
 
     fn read_state(&self, path: &str, caps: &DriverCapabilities) -> Result<HardwareState, String>;
+    /// Reads low-cost live controls for background synchronization. The default
+    /// falls back to the driver's full readback so every readable adapter participates.
+    fn read_live_controls_snapshot(
+        &self,
+        path: &str,
+        caps: &DriverCapabilities,
+    ) -> Option<HardwareControlsPatch> {
+        if caps.write_only {
+            return None;
+        }
+        let state = self.read_state(path, caps).ok()?;
+        Some(HardwareControlsPatch {
+            gain_mode: state.gain_mode,
+            dac_work_mode: state.dac_work_mode,
+            dac_filter: state.dac_filter,
+            dac_balance: state.dac_balance,
+            mic_gain_db: state.mic_gain_db,
+            led_enabled: state.led_enabled,
+            dre_enabled: state.dre_enabled,
+            depop_enabled: state.depop_enabled,
+            extra_values: state.extra_values,
+        })
+    }
+
+    /// Poll cadence for live control synchronization. Slower transports are
+    /// intentionally throttled so background reads never monopolize the link.
+    fn live_sync_interval(&self) -> std::time::Duration {
+        if self.transport() == TransportKind::Hid {
+            std::time::Duration::from_millis(1800)
+        } else {
+            std::time::Duration::from_millis(4500)
+        }
+    }
+
+    /// Full state (including PEQ bands and all extras). Drivers with a cheap
+    /// control-only query can keep controls fast while using a slower full scan.
+    fn full_live_sync_interval(&self) -> Option<std::time::Duration> {
+        Some(self.live_sync_interval())
+    }
     fn apply_peq_ram(
         &self,
         path: &str,

@@ -214,6 +214,28 @@ fn format_khz(rate: u32) -> String {
     }
 }
 
+fn truncate_menu_text(text: &str, max_units: usize) -> String {
+    let total_units: usize = text
+        .chars()
+        .map(|ch| if ch as u32 >= 0x1100 { 2 } else { 1 })
+        .sum();
+    if total_units <= max_units {
+        return text.to_string();
+    }
+    let mut used = 0usize;
+    let mut out = String::new();
+    for ch in text.chars() {
+        let units = if ch as u32 >= 0x1100 { 2 } else { 1 };
+        if used + units > max_units.saturating_sub(1) {
+            out.push('…');
+            return out;
+        }
+        used += units;
+        out.push(ch);
+    }
+    out
+}
+
 fn decode_tray_icon() -> Option<Icon> {
     let decoder = png::Decoder::new(Cursor::new(TRAY_PNG));
     let mut reader = decoder.read_info().ok()?;
@@ -251,7 +273,7 @@ fn build_menu(state: &AppState) -> (Menu, String) {
             .current_format
             .map(|f| format!(" · {}bit/{}k", f.bit_depth, format_khz(f.sample_rate)))
             .unwrap_or_default();
-        format!("{}{}", dev.name, fmt)
+        truncate_menu_text(&format!("{}{}", dev.name, fmt), 34)
     } else {
         l.no_audio.to_string()
     };
@@ -261,9 +283,10 @@ fn build_menu(state: &AppState) -> (Menu, String) {
     if settings.tray_show_profiles && !profiles.is_empty() {
         let sub = Submenu::new(l.profiles, true);
         for p in &profiles {
+            let label = truncate_menu_text(&p.name, 34);
             let _ = sub.append(&MenuItem::with_id(
                 format!("profile:{}", p.id),
-                &p.name,
+                label,
                 true,
                 None,
             ));
@@ -402,9 +425,10 @@ fn build_menu(state: &AppState) -> (Menu, String) {
         let sub = Submenu::new(l.active_output, true);
         for d in &devices {
             let mark = if d.is_default { "✓ " } else { "   " };
+            let label = truncate_menu_text(&format!("{mark}{}", d.name), 34);
             let _ = sub.append(&MenuItem::with_id(
                 format!("default_dev:{}", d.endpoint_id),
-                format!("{mark}{}", d.name),
+                label,
                 true,
                 None,
             ));
@@ -552,7 +576,9 @@ pub fn spawn_tray_thread(state: Arc<AppState>, shell_tx: mpsc::Sender<ShellComma
                 while let Ok(core_ev) = event_rx.try_recv() {
                     if matches!(
                         core_ev,
-                        CoreEvent::TrayMenuChanged | CoreEvent::DevicesChanged
+                        CoreEvent::TrayMenuChanged
+                            | CoreEvent::DevicesChanged
+                            | CoreEvent::HardwareSynced { .. }
                     ) {
                         need_rebuild = true;
                     }
