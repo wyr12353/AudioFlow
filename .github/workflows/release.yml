@@ -62,9 +62,9 @@ jobs:
           components: clippy
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@v0.0.6
+        uses: Mozilla-Actions/sccache-action@v0.0.11
         with:
-          version: "v0.8.2"
+          version: "v0.21.0"
 
       - name: Restore release Rust cache
         uses: Swatinem/rust-cache@v2
