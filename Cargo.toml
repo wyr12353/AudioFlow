@@ -30,6 +30,11 @@ codegen-units = 256
 [profile.release]
 panic = "abort"
 codegen-units = 16
-lto = true
+lto = "thin"
 opt-level = "s"
 strip = true
+
+[profile.dist]
+inherits = "release"
+codegen-units = 1
+lto = "fat"

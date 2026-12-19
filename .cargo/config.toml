@@ -1,0 +1,7 @@
+[alias]
+build-app = "build -p audioflow-gpui"
+build-release = "build --release -p audioflow-gpui"
+build-dist = "build --profile dist -p audioflow-gpui"
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
