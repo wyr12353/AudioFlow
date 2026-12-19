@@ -34,7 +34,7 @@ SetCompressor /SOLID lzma
 
 Section "Install"
   SetOutPath "$INSTDIR"
-  File "..\target\release\audioflow.exe"
+  File "..\target\dist\audioflow.exe"
 
   WriteRegStr HKCU "Software\AudioFlow" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\AudioFlow" "DisplayName" "AudioFlow"
