@@ -65,7 +65,7 @@ impl AppState {
         }
         let mut settings = lock_unpoison(&self.settings);
         let mut profiles = lock_unpoison(&self.profiles);
-        backup.settings.window_bounds = settings.window_bounds;
+        backup.settings.window_bounds = settings.window_bounds.clone();
         storage::restore_backup_files(&backup.settings, &backup.profiles)?;
         *settings = backup.settings.clone();
         *profiles = backup.profiles.clone();

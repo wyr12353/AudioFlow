@@ -1,4 +1,3 @@
-use audioflow_core::model::WindowBounds;
 use audioflow_core::storage;
 use gpui_kit::{App, Styled, Window, WindowBackgroundAppearance};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -586,45 +585,3 @@ pub fn show_and_focus_window(hwnd_raw: isize) {
 
 #[cfg(not(windows))]
 pub fn show_and_focus_window(_hwnd_raw: isize) {}
-
-#[cfg(windows)]
-pub fn query_window_bounds(hwnd_raw: isize) -> Option<WindowBounds> {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowPlacement, IsIconic, SW_SHOWMAXIMIZED, WINDOWPLACEMENT,
-    };
-
-    if hwnd_raw == 0 {
-        return None;
-    }
-    unsafe {
-        let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
-        if IsIconic(hwnd).as_bool() {
-            return None;
-        }
-        let mut placement = WINDOWPLACEMENT {
-            length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
-            ..Default::default()
-        };
-        GetWindowPlacement(hwnd, &mut placement).ok()?;
-        // rcNormalPosition keeps the restore size when the window is maximized.
-        let rect = placement.rcNormalPosition;
-        let width = (rect.right - rect.left).max(0) as u32;
-        let height = (rect.bottom - rect.top).max(0) as u32;
-        if width < 980 || height < 680 {
-            return None;
-        }
-        Some(WindowBounds {
-            x: rect.left,
-            y: rect.top,
-            width,
-            height,
-            maximized: placement.showCmd == SW_SHOWMAXIMIZED.0 as u32,
-        })
-    }
-}
-
-#[cfg(not(windows))]
-pub fn query_window_bounds(_hwnd_raw: isize) -> Option<WindowBounds> {
-    None
-}

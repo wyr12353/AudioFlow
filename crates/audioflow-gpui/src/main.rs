@@ -9,6 +9,7 @@ mod schedulers;
 mod theme;
 mod views;
 
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
@@ -24,6 +25,154 @@ use crate::platform::hud;
 use crate::platform::single_instance::SingleInstanceGuard;
 use crate::platform::tray;
 use crate::platform::ShellCommand;
+
+const WINDOW_MIN_WIDTH: f32 = 980.0;
+const WINDOW_MIN_HEIGHT: f32 = 680.0;
+const WINDOW_DEFAULT_WIDTH: f32 = 1060.0;
+const WINDOW_DEFAULT_HEIGHT: f32 = 720.0;
+
+/// Snapshot the main window geometry in GPUI's coordinate space (logical client
+/// pixels), matching what `WindowOptions::window_bounds` expects on restore.
+///
+/// Win32 `GetWindowPlacement` returns physical pixels of the outer window rect
+/// (frame included); feeding those back as logical pixels made GPUI scale them
+/// by the display factor again on the next launch, so on a 125% display the
+/// window grew every restart until it stuck at the maximized tracking size.
+fn capture_window_bounds(window: &Window, cx: &App) -> Option<audioflow_core::model::WindowBounds> {
+    let (rect, maximized) = match window.window_bounds() {
+        WindowBounds::Windowed(rect) => (rect, false),
+        WindowBounds::Maximized(rect) => (rect, true),
+        WindowBounds::Fullscreen(rect) => (rect, true),
+    };
+    let width = f32::from(rect.size.width);
+    let height = f32::from(rect.size.height);
+    if !width.is_finite()
+        || !height.is_finite()
+        || width < WINDOW_MIN_WIDTH
+        || height < WINDOW_MIN_HEIGHT
+    {
+        return None;
+    }
+    let display_uuid = window
+        .display(cx)
+        .and_then(|display| display.uuid().ok())
+        .map(|uuid| uuid.to_string());
+    Some(audioflow_core::model::WindowBounds {
+        x: f32::from(rect.origin.x).round() as i32,
+        y: f32::from(rect.origin.y).round() as i32,
+        width: width.round() as u32,
+        height: height.round() as u32,
+        maximized,
+        display_uuid,
+    })
+}
+
+fn persist_window_bounds(state: &AppState, window: &Window, cx: &App) {
+    if !lock_unpoison(&state.settings).remember_window_bounds {
+        return;
+    }
+    let Some(bounds) = capture_window_bounds(window, cx) else {
+        return;
+    };
+    let mut cfg = lock_unpoison(&state.settings);
+    if !cfg.remember_window_bounds || cfg.window_bounds.as_ref() == Some(&bounds) {
+        return;
+    }
+    cfg.window_bounds = Some(bounds);
+    if let Err(error) = storage::save_settings(&cfg) {
+        logger::record(
+            "WARN",
+            "window",
+            &format!("failed to save window bounds: {error}"),
+        );
+    }
+}
+
+/// Pick the startup window bounds and target display.
+///
+/// Saved geometry is logical client pixels captured on a specific display. On
+/// startup the display is looked up by its stable UUID (then by whichever
+/// display contains the saved center, then the primary display), and the
+/// rectangle is clamped inside that display's visible work area. This keeps a
+/// window parked on a secondary monitor there, and adapts gracefully to DPI
+/// scale changes, smaller resolutions and taskbar changes.
+fn resolve_initial_window(
+    settings: &audioflow_core::model::AppSettings,
+    cx: &App,
+) -> (WindowBounds, Option<DisplayId>) {
+    let default_bounds = || {
+        WindowBounds::centered(
+            None,
+            size(px(WINDOW_DEFAULT_WIDTH), px(WINDOW_DEFAULT_HEIGHT)),
+            cx,
+        )
+    };
+    let Some(saved) = settings
+        .remember_window_bounds
+        .then(|| settings.window_bounds.clone())
+        .flatten()
+    else {
+        return (default_bounds(), None);
+    };
+
+    let displays = cx.displays();
+    let saved_x = saved.x as f32;
+    let saved_y = saved.y as f32;
+    let saved_w = (saved.width as f32).max(WINDOW_MIN_WIDTH);
+    let saved_h = (saved.height as f32).max(WINDOW_MIN_HEIGHT);
+    let center_x = saved_x + saved_w * 0.5;
+    let center_y = saved_y + saved_h * 0.5;
+
+    let by_uuid = saved.display_uuid.as_deref().and_then(|uuid| {
+        displays
+            .iter()
+            .find(|d| d.uuid().ok().is_some_and(|u| u.to_string() == uuid))
+            .cloned()
+    });
+    let by_position = displays
+        .iter()
+        .find(|d| {
+            let bounds = d.bounds();
+            let left = f32::from(bounds.origin.x);
+            let top = f32::from(bounds.origin.y);
+            center_x >= left
+                && center_x <= left + f32::from(bounds.size.width)
+                && center_y >= top
+                && center_y <= top + f32::from(bounds.size.height)
+        })
+        .cloned();
+    let Some(display): Option<Rc<dyn PlatformDisplay>> = by_uuid
+        .or(by_position)
+        .or_else(|| cx.primary_display())
+        .or_else(|| displays.first().cloned())
+    else {
+        return (default_bounds(), None);
+    };
+
+    let display_id = display.id();
+    let visible = display.visible_bounds();
+    let vis_left = f32::from(visible.origin.x);
+    let vis_top = f32::from(visible.origin.y);
+    let vis_w = f32::from(visible.size.width).max(1.0);
+    let vis_h = f32::from(visible.size.height).max(1.0);
+
+    // Shrink to the work area when the display is smaller than the saved
+    // window; never grow beyond the remembered logical size.
+    let width = saved_w.min(vis_w).max(WINDOW_MIN_WIDTH.min(vis_w));
+    let height = saved_h.min(vis_h).max(WINDOW_MIN_HEIGHT.min(vis_h));
+    let max_x = vis_left + (vis_w - width).max(0.0);
+    let max_y = vis_top + (vis_h - height).max(0.0);
+    let x = saved_x.clamp(vis_left, max_x);
+    let y = saved_y.clamp(vis_top, max_y);
+
+    let rect = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
+    let bounds = if saved.maximized {
+        WindowBounds::Maximized(rect)
+    } else {
+        WindowBounds::Windowed(rect)
+    };
+    (bounds, Some(display_id))
+}
 
 fn main() {
     let cli_args: Vec<String> = std::env::args().collect();
@@ -100,25 +249,11 @@ fn main() {
             gpui_kit::init(cx);
 
             let settings = lock_unpoison(&state_for_app.settings).clone();
-            let bounds = if settings.remember_window_bounds {
-                settings.window_bounds.map(|b| {
-                    let rect = Bounds::new(
-                        point(px(b.x as f32), px(b.y as f32)),
-                        size(px(b.width.max(980) as f32), px(b.height.max(680) as f32)),
-                    );
-                    if b.maximized {
-                        WindowBounds::Maximized(rect)
-                    } else {
-                        WindowBounds::Windowed(rect)
-                    }
-                })
-            } else {
-                None
-            }
-            .unwrap_or_else(|| WindowBounds::centered(None, size(px(1060.0), px(720.0)), cx));
+            let (bounds, display_id) = resolve_initial_window(&settings, cx);
 
             let options = WindowOptions {
                 window_bounds: Some(bounds),
+                display_id,
                 titlebar: Some(TitlebarOptions {
                     title: Some("AudioFlow".into()),
                     appears_transparent: true,
@@ -135,6 +270,7 @@ fn main() {
             };
 
             let state_open = Arc::clone(&state_for_app);
+            let state_shell = Arc::clone(&state_for_app);
             let allow_quit_open = Arc::clone(&allow_quit_for_app);
 
             cx.spawn(async move |cx| {
@@ -149,27 +285,9 @@ fn main() {
 
                         let close_state = Arc::clone(&state_open);
                         let close_quit = Arc::clone(&allow_quit_open);
-                        window.on_window_should_close(cx, move |window, _cx| {
+                        window.on_window_should_close(cx, move |window, cx| {
                             let cur_hwnd = dwm::window_hwnd_raw(window).unwrap_or(0);
-                            {
-                                let mut cfg = lock_unpoison(&close_state.settings);
-                                if cfg.remember_window_bounds {
-                                    if let Some(wb) = dwm::query_window_bounds(cur_hwnd) {
-                                        if cfg.window_bounds != Some(wb) {
-                                            cfg.window_bounds = Some(wb);
-                                            if let Err(error) = storage::save_settings(&cfg) {
-                                                logger::record(
-                                                    "WARN",
-                                                    "window",
-                                                    &format!(
-                                                        "failed to save window bounds: {error}"
-                                                    ),
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            persist_window_bounds(&close_state, window, cx);
                             if close_quit.load(Ordering::Acquire) {
                                 return true;
                             }
@@ -225,6 +343,9 @@ fn main() {
                             }
                             ShellCommand::QuitApp => {
                                 allow_quit_for_app.store(true, Ordering::Release);
+                                let _ = cx.update_window(win_handle, |_, window, cx| {
+                                    persist_window_bounds(&state_shell, window, cx);
+                                });
                                 cx.update(|cx| cx.quit());
                                 return;
                             }

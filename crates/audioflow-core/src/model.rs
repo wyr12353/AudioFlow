@@ -604,7 +604,11 @@ fn default_peq_target_preset() -> String {
     "none".to_string()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Current `window_bounds` coordinate space: logical client pixels as reported
+/// by GPUI's `Window::window_bounds()`.
+pub const WINDOW_BOUNDS_SCHEMA: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowBounds {
     pub x: i32,
@@ -612,6 +616,10 @@ pub struct WindowBounds {
     pub width: u32,
     pub height: u32,
     pub maximized: bool,
+    /// Stable (persistable) UUID of the display the window was last placed on.
+    /// `None` for older entries; startup then locates the display by position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_uuid: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -649,6 +657,12 @@ pub struct AppSettings {
     pub remember_window_bounds: bool,
     #[serde(default)]
     pub window_bounds: Option<WindowBounds>,
+    /// Coordinate-space version of `window_bounds`.
+    /// Older builds wrote raw Win32 physical-pixel window rects, which GPUI then
+    /// re-scaled as logical pixels (inflating the window on every restart).
+    /// `0`/missing marks those legacy values so they are dropped once on load.
+    #[serde(default)]
+    pub window_bounds_schema: u32,
     #[serde(default)]
     pub start_always_on_top: bool,
 
@@ -753,6 +767,7 @@ impl Default for AppSettings {
             hide_non_hardware_devices: false,
             remember_window_bounds: true,
             window_bounds: None,
+            window_bounds_schema: WINDOW_BOUNDS_SCHEMA,
             start_always_on_top: false,
             dashboard_show_format: true,
             dashboard_show_amp: true,

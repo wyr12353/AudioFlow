@@ -143,6 +143,13 @@ pub fn sanitize_settings(settings: &mut AppSettings) {
     if settings.hud_position != "top" && settings.hud_position != "bottom" {
         settings.hud_position = "top".to_string();
     }
+    if settings.window_bounds_schema < crate::model::WINDOW_BOUNDS_SCHEMA {
+        // Legacy bounds were raw Win32 physical pixels (window rect incl. frame)
+        // that GPUI re-scaled as logical pixels, so they cannot be trusted.
+        // Drop them once; the next close re-saves correct logical bounds.
+        settings.window_bounds = None;
+        settings.window_bounds_schema = crate::model::WINDOW_BOUNDS_SCHEMA;
+    }
     sanitize_hotkey(&mut settings.hotkeys.cycle_default_output);
     sanitize_hotkey(&mut settings.hotkeys.toggle_peq);
     sanitize_hotkey(&mut settings.hotkeys.cycle_gain_mode);
@@ -166,7 +173,7 @@ fn sanitize_hotkey(slot: &mut Option<crate::model::HotkeyBinding>) {
 pub fn merge_runtime_settings(current: &AppSettings, next: &mut AppSettings) {
     sanitize_settings(next);
     next.window_bounds = if next.remember_window_bounds {
-        current.window_bounds
+        current.window_bounds.clone()
     } else {
         None
     };
@@ -828,9 +835,10 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
             width: 1280,
             height: 720,
             maximized: true,
+            display_uuid: Some("0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0".into()),
         };
         let current = AppSettings {
-            window_bounds: Some(bounds),
+            window_bounds: Some(bounds.clone()),
             ..AppSettings::default()
         };
         let mut next = AppSettings {
@@ -841,6 +849,7 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
                 width: 1100,
                 height: 700,
                 maximized: false,
+                display_uuid: None,
             }),
             ..AppSettings::default()
         };
@@ -851,6 +860,36 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
         next.remember_window_bounds = false;
         merge_runtime_settings(&current, &mut next);
         assert_eq!(next.window_bounds, None);
+    }
+
+    #[test]
+    fn legacy_physical_window_bounds_are_dropped_once() {
+        // Pre-fix builds stored raw Win32 physical pixels without a schema tag.
+        let legacy = r#"{"rememberWindowBounds":true,"windowBounds":{"x":514,"y":187,"width":1778,"height":1082,"maximized":false}}"#;
+        let mut settings: AppSettings = serde_json::from_str(legacy).unwrap();
+        assert_eq!(settings.window_bounds_schema, 0);
+        assert!(settings.window_bounds.is_some());
+        sanitize_settings(&mut settings);
+        assert_eq!(settings.window_bounds, None);
+        assert_eq!(
+            settings.window_bounds_schema,
+            crate::model::WINDOW_BOUNDS_SCHEMA
+        );
+
+        // Logical bounds written by the fixed build survive sanitize + JSON round-trips.
+        let bounds = crate::model::WindowBounds {
+            x: 140,
+            y: 90,
+            width: 1120,
+            height: 760,
+            maximized: false,
+            display_uuid: None,
+        };
+        settings.window_bounds = Some(bounds.clone());
+        let json = serde_json::to_string(&settings).unwrap();
+        let mut reloaded: AppSettings = serde_json::from_str(&json).unwrap();
+        sanitize_settings(&mut reloaded);
+        assert_eq!(reloaded.window_bounds, Some(bounds));
     }
 
     #[test]
