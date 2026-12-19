@@ -31,6 +31,9 @@ use audioflow_core::share_card::{self, ShareCardOptions, ShareCardViewMode};
 use audioflow_core::soft_eq;
 use audioflow_core::test_tone::{TestToneEngine, TestToneMode};
 use audioflow_core::{lock_unpoison, process_watcher, storage, updater, AppState};
+use gpui_kit::base::{
+    ScrollbarEntrance, ScrollbarMotion, ScrollbarStyles, ScrollbarTheme,
+};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::theme::{Theme, ThemeMode};
@@ -873,10 +876,50 @@ impl AudioFlowApp {
             theme.colors.accent = pal.accent_soft;
             theme.colors.accent_foreground = pal.accent;
             theme.scrollbar_mode = ScrollbarMode::Scrolling;
-            theme.colors.scrollbar = pal.border_subtle;
-            theme.colors.scrollbar_thumb = pal.text_muted.opacity(0.42);
+            theme.colors.scrollbar = transparent_black();
+            theme.colors.scrollbar_thumb = pal.text_muted.opacity(0.4);
             theme.colors.scrollbar_thumb_hover = pal.text_secondary.opacity(0.68);
         });
+        gpui_kit::base::Theme::global_mut(cx).scrollbar = ScrollbarTheme::new()
+            .with_mode(ScrollbarMode::Scrolling)
+            .with_motion(
+                ScrollbarMotion::default()
+                    .with_idle(Duration::from_millis(1200))
+                    .with_enter(Duration::from_millis(100))
+                    .with_exit(Duration::from_millis(180))
+                    .with_expand(Duration::from_millis(70))
+                    .with_entrance(ScrollbarEntrance::Fade)
+                    .with_thumb_hover_entrance(ScrollbarEntrance::Fade),
+            )
+            .with_styles(
+                ScrollbarStyles::default()
+                    .track(|style| style.bg(transparent_black()).width(px(8.0)))
+                    .track_hover(|style| style.bg(transparent_black()).width(px(8.0)))
+                    .track_active(|style| style.bg(transparent_black()).width(px(8.0)))
+                    .thumb(|style| {
+                        style
+                            .bg(pal.text_muted.opacity(0.4))
+                            .width(px(4.0))
+                            .inset(px(0.0))
+                            .radius(px(2.0))
+                            .min_length(px(36.0))
+                    })
+                    .thumb_hover(|style| {
+                        style
+                            .bg(pal.text_secondary.opacity(0.62))
+                            .width(px(5.0))
+                            .inset(px(0.0))
+                            .radius(px(2.5))
+                    })
+                    .thumb_active(|style| {
+                        style
+                            .bg(pal.text_secondary.opacity(0.75))
+                            .width(px(6.0))
+                            .inset(px(0.0))
+                            .radius(px(3.0))
+                    }),
+            );
+        cx.refresh_windows();
     }
 
     pub fn palette(&self) -> AppPalette {
