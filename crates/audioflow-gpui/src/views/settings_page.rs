@@ -10,6 +10,7 @@ use crate::anim::{AnimState, Easing};
 use crate::app::{ActiveModal, ActivePage, AudioFlowApp, SettingsSection};
 use crate::backdrop_blur;
 use crate::i18n::{is_chinese_lang, t, LANGUAGE_OPTIONS};
+use crate::platform::file_dialog;
 use crate::theme::{AppPalette, FONT_BODY, FONT_CAPTION, FONT_MONO, FONT_PAGE};
 use crate::views::widgets::{
     action_btn, animated_toggle_switch, card_box, danger_btn, format_audio_format,
@@ -1350,12 +1351,11 @@ pub fn render(
                             t(lang, "exportBackupLabel"),
                             None,
                             action_btn("bk-export", t(lang, "exportBackupBtn"), false, pal)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(p) = rfd::FileDialog::new()
+                                .on_click(cx.listener(|_this, _, _, cx| {
+                                    let dialog = rfd::FileDialog::new()
                                         .add_filter("JSON Backup", &["json"])
-                                        .set_file_name("audioflow-backup.json")
-                                        .save_file()
-                                    {
+                                        .set_file_name("audioflow-backup.json");
+                                    file_dialog::save_file(cx, dialog, |this, p, cx| {
                                         let settings = lock_unpoison(&this.state.settings).clone();
                                         let profiles = lock_unpoison(&this.state.profiles).clone();
                                         match storage::export_backup_json(&settings, &profiles)
@@ -1372,7 +1372,7 @@ pub fn render(
                                             ),
                                             Err(e) => this.notify(e, true, cx),
                                         }
-                                    }
+                                    });
                                 }))
                                 .into_any_element(),
                             true,
@@ -1382,16 +1382,15 @@ pub fn render(
                             t(lang, "importBackupLabel"),
                             None,
                             action_btn("bk-import", t(lang, "importBackupBtn"), false, pal)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(p) = rfd::FileDialog::new()
-                                        .add_filter("JSON Backup", &["json"])
-                                        .pick_file()
-                                    {
+                                .on_click(cx.listener(|_this, _, _, cx| {
+                                    let dialog = rfd::FileDialog::new()
+                                        .add_filter("JSON Backup", &["json"]);
+                                    file_dialog::pick_file(cx, dialog, |this, p, cx| {
                                         this.open_modal(
                                             ActiveModal::ConfirmImportBackup { path: p },
                                             cx,
                                         );
-                                    }
+                                    });
                                 }))
                                 .into_any_element(),
                             false,

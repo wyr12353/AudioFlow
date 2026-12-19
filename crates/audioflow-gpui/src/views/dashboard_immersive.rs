@@ -16,6 +16,7 @@ use crate::anim::Easing;
 use crate::app::{ActiveModal, ActivePage, AudioFlowApp};
 use crate::backdrop_blur;
 use crate::i18n::{is_chinese_lang, t};
+use crate::platform::file_dialog;
 use crate::theme::{AppPalette, FONT_CAPTION, FONT_HERO, FONT_MONO, FONT_SECTION};
 use crate::views::widgets::{
     action_btn, animated_pill_segmented, animated_toggle_switch, card_box, danger_btn,
@@ -680,13 +681,12 @@ pub fn render_soft_eq_card(
                 )
                 .child(
                     action_btn("install-soft-eq-local", t(lang, "softEqLocalBtn"), false, pal)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("Installer", &["exe"])
-                                .pick_file()
-                            {
+                        .on_click(cx.listener(|_this, _, _, cx| {
+                            let dialog = rfd::FileDialog::new()
+                                .add_filter("Installer", &["exe"]);
+                            file_dialog::pick_file(cx, dialog, |this, path, cx| {
                                 this.install_soft_eq_from_file(path, cx);
-                            }
+                            });
                         })),
                 );
         } else {

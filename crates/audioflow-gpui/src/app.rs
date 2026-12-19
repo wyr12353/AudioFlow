@@ -31,7 +31,7 @@ use gpui_kit::*;
 use crate::anim::{AnimState, Easing};
 use crate::backdrop_blur;
 use crate::i18n::{t, t_fmt, t_refresh_success};
-use crate::platform::dwm;
+use crate::platform::{dwm, file_dialog};
 use crate::schedulers::{
     apply_settings_atomic, HwWriteCoordinator, PeqRamCoordinator,
     VolumeWriteCoordinator, HW_SLIDER_DEBOUNCE, PEQ_RAM_DEBOUNCE, VOLUME_DEBOUNCE,
@@ -969,19 +969,20 @@ impl AudioFlowApp {
         let Some(dev) = self.active_device().cloned() else {
             return;
         };
-        if let Some(src) = rfd::FileDialog::new()
+        let dialog = rfd::FileDialog::new()
             .add_filter("Image", &["png", "jpg", "jpeg", "webp"])
-            .pick_file()
-        {
+            .set_title(t(self.lang(), "devicePhotoUpload"));
+        file_dialog::pick_file(cx, dialog, move |this, src, cx| {
             match device_images::save_custom_device_image(dev.vid, dev.pid, &dev.name, &src) {
                 Ok(res) => {
                     let key = device_images::device_image_key(dev.vid, dev.pid, &dev.name);
-                    self.device_image_paths.insert(key, res.path);
-                    self.notify(t(self.lang(), "devicePhotoUpload"), false, cx);
+                    this.device_image_paths.insert(key, res.path);
+                    let message = t(this.lang(), "devicePhotoUpload");
+                    this.notify(message, false, cx);
                 }
-                Err(e) => self.notify(e, true, cx),
+                Err(e) => this.notify(e, true, cx),
             }
-        }
+        });
     }
 
     pub fn reset_custom_device_image(&mut self, cx: &mut Context<Self>) {
@@ -2531,14 +2532,6 @@ impl AudioFlowApp {
                 })
                 .collect::<String>()
         );
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("PNG Image", &["png"])
-            .set_file_name(&default_name)
-            .save_file()
-        else {
-            return;
-        };
-
         let sub_raw = self
             .share_subtitle_input
             .read(cx)
@@ -2565,32 +2558,37 @@ impl AudioFlowApp {
             },
             dark: self.share_card_dark,
         };
-        self.share_card_saving = true;
-        cx.notify();
+        let dialog = rfd::FileDialog::new()
+            .add_filter("PNG Image", &["png"])
+            .set_file_name(&default_name);
+        file_dialog::save_file(cx, dialog, move |this, path, cx| {
+            this.share_card_saving = true;
+            cx.notify();
 
-        cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move {
-                    let bytes = share_card::render_share_card_png(&opts)?;
-                    storage::write_bytes_atomic(&path, &bytes)
-                        .map_err(|e| format!("Failed to write PNG: {e}"))?;
-                    Ok::<String, String>(path.display().to_string())
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.share_card_saving = false;
-                match res {
-                    Ok(p) => {
-                        this.active_modal = ActiveModal::None;
-                        this.notify(format!("Saved PNG: {p}"), false, cx);
+            cx.spawn(async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let bytes = share_card::render_share_card_png(&opts)?;
+                        storage::write_bytes_atomic(&path, &bytes)
+                            .map_err(|e| format!("Failed to write PNG: {e}"))?;
+                        Ok::<String, String>(path.display().to_string())
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.share_card_saving = false;
+                    match res {
+                        Ok(p) => {
+                            this.active_modal = ActiveModal::None;
+                            this.notify(format!("Saved PNG: {p}"), false, cx);
+                        }
+                        Err(e) => this.notify(e, true, cx),
                     }
-                    Err(e) => this.notify(e, true, cx),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+                    cx.notify();
+                });
+            })
+            .detach();
+        });
     }
 
     pub fn install_soft_eq(&mut self, cx: &mut Context<Self>) {

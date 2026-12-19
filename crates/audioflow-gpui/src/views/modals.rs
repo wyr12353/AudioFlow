@@ -11,6 +11,7 @@ use gpui_kit::*;
 use crate::anim::Easing;
 use crate::app::{ActiveModal, AudioFlowApp, AutoEqImportTab, AutoEqModalMode};
 use crate::i18n::t;
+use crate::platform::file_dialog;
 use crate::theme::{AppPalette, FONT_SECTION, RADIUS_CARD};
 use crate::views::widgets::{
     action_btn, animated_pill_segmented, check_box, danger_btn, format_audio_format,
@@ -306,12 +307,12 @@ fn render_autoeq_modal(
                     )
                     .child(
                         action_btn("aeq-save-exp", t(lang, "saveTxtFile"), true, pal).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                if let Some(p) = rfd::FileDialog::new()
+                            cx.listener(move |_this, _, _, cx| {
+                                let dialog = rfd::FileDialog::new()
                                     .add_filter("AutoEQ Text", &["txt"])
-                                    .set_file_name("AudioFlow-PEQ.txt")
-                                    .save_file()
-                                {
+                                    .set_file_name("AudioFlow-PEQ.txt");
+                                let save_txt = save_txt.clone();
+                                file_dialog::save_file(cx, dialog, move |this, p, cx| {
                                     match std::fs::write(&p, &save_txt) {
                                         Ok(()) => {
                                             this.active_modal = ActiveModal::None;
@@ -321,7 +322,7 @@ fn render_autoeq_modal(
                                             this.notify(format!("Write failed: {e}"), true, cx)
                                         }
                                     }
-                                }
+                                });
                             }),
                         ),
                     ),
@@ -636,11 +637,10 @@ fn render_autoeq_modal(
                 .justify_between()
                 .child(
                     action_btn("aeq-pick-file", t(lang, "chooseTxtFile"), false, pal).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            if let Some(p) = rfd::FileDialog::new()
-                                .add_filter("AutoEQ / APO", &["txt"])
-                                .pick_file()
-                            {
+                        cx.listener(|_this, _, _, cx| {
+                            let dialog = rfd::FileDialog::new()
+                                .add_filter("AutoEQ / APO", &["txt"]);
+                            file_dialog::pick_file(cx, dialog, |this, p, cx| {
                                 match storage::read_text_file_bounded(
                                     &p.display().to_string(),
                                     1024 * 1024,
@@ -648,7 +648,7 @@ fn render_autoeq_modal(
                                     Ok(content) => this.apply_autoeq_text_str(&content, cx),
                                     Err(e) => this.notify(e, true, cx),
                                 }
-                            }
+                            });
                         }),
                     ),
                 )
@@ -698,11 +698,10 @@ fn render_autoeq_modal(
                         )
                         .child(
                             action_btn("fit-pick-csv", t(lang, "autoFitLoadCsv"), false, pal)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(p) = rfd::FileDialog::new()
-                                        .add_filter("FR CSV/TXT", &["csv", "txt"])
-                                        .pick_file()
-                                    {
+                                .on_click(cx.listener(|_this, _, _, cx| {
+                                    let dialog = rfd::FileDialog::new()
+                                        .add_filter("FR CSV/TXT", &["csv", "txt"]);
+                                    file_dialog::pick_file(cx, dialog, |this, p, cx| {
                                         match storage::read_text_file_bounded(
                                             &p.display().to_string(),
                                             2 * 1024 * 1024,
@@ -719,7 +718,7 @@ fn render_autoeq_modal(
                                             }
                                             Err(e) => this.notify(e, true, cx),
                                         }
-                                    }
+                                    });
                                 })),
                         ),
                 )
