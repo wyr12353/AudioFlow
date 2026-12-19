@@ -64,6 +64,19 @@ jobs:
       - name: Build Release Binary (GPUI)
         run: cargo build --release -p audioflow-gpui
 
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          $nsisDir = @(
+            (Join-Path ${env:ProgramFiles(x86)} "NSIS"),
+            (Join-Path $env:ProgramFiles "NSIS")
+          ) | Where-Object { Test-Path (Join-Path $_ "makensis.exe") } | Select-Object -First 1
+          if (-not $nsisDir) {
+            throw "NSIS installation directory was not found"
+          }
+          $nsisDir | Out-File -FilePath $env:GITHUB_PATH -Append
+
       - name: Build NSIS Installer
         shell: pwsh
         run: |
