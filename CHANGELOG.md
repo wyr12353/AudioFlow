@@ -2,6 +2,50 @@
 
 All notable changes to AudioFlow are documented here. / 本项目的重要变更记录于此文件。
 
+## [0.6.3] - 2026-12-19
+
+### ✨ 新功能
+
+- **内置 WHQL 签名 `libusb-win32 v1.4.0.2` 一键过滤驱动**：天使吉米（LUNA AT / LUNA / SPACE）与山灵 / ONIX / EarFun A 代小尾巴支持在设备卡片与设置中一键安装/卸载驱动，免装第三方软件或手动配置 Zadig；主程序保持非管理员运行，提权助手严格校验硬编码解码器 `VID:PID` 白名单与临时结果文件路径。
+- **左右独立双声道 PEQ 与实时频谱（RTA）**：支持 RME ADI-2、Equalizer APO 等设备切换联动 / 左 / 右声道独立调校与互拷；PEQ 调音台集成 WASAPI 回环实时频谱与峰值电平监控，并支持单段 Solo 独奏与表格内联数字编辑。
+- **全局快捷键与无焦点悬浮 HUD**：支持 7 组全局热键（切换默认输出、开关 PEQ、切换增益、静音、音量增/减、显示/隐藏主窗口）及任意场景预设热键，带冲突检测；原生 Win32 `UpdateLayeredWindow` 悬浮 HUD 不抢占全屏游戏或输入焦点，支持位置与停留时长自定义。
+- **进程/游戏前台自动切预设**：支持「仅前台窗口触发」、多预设优先级排序与退出无损恢复。
+- **全面个性化与精细设备管理**：新增 6 套自定义主题强调色、记忆侧边栏折叠状态、跳过启动动画、自定义设备别名（全局同步至侧边栏、仪表盘、托盘、HUD 与分享卡片）、按设备独立隐藏/恢复、音量提示音开关、热键音量步进（`1% / 2% / 5%`）、悬浮 HUD 停留时长（`1.2s–3.0s`）、后台硬件轮询开关，以及 PEQ 默认参考目标曲线、A/B 默认响度匹配与默认 RTA 开关。
+- **完善 GitHub 项目文档**：重写中英及多语言 README，新增 `CONTRIBUTING.md`、`SECURITY.md` 与 PR 模板。
+
+### 🐛 修复与优化
+
+- 拆分 `audioflow-core` 与 `audioflow-gpui` 核心模块，恢复迁移过程中的界面细节与设置页跨分组逐项搜索。
+- 强化硬件写入失败后的状态回读与回滚，修复 RME ADI-2 切回单声道 PEQ 及保存关闭状态的一致性问题。
+- 全局热键改为独立串行工作线程执行，并在切换增益后同步更新未保存 PEQ 草稿中的非 PEQ 字段。
+- 优化仅前台触发规则时的进程监控开销，避免不必要的全量进程快照。
+
+### 📦 安装包与校验
+
+- **Windows x64 安装包**：`AudioFlow_0.6.3_x64-setup.exe`
+- **SHA-256 校验文件**：`SHA256SUMS.txt`（支持应用内自动更新自动校验）
+
+### ✨ What's New (English)
+
+- **Built-in WHQL-Signed `libusb-win32 v1.4.0.2` Filter Driver**: One-click driver install/uninstall directly inside AudioFlow for Tanchjim (LUNA AT / LUNA / SPACE) and Shanling / ONIX / EarFun A-Gen EP0 dongles — no third-party suites or manual Zadig setup required. The main app remains non-elevated while the single-shot UAC helper enforces a strict DAC `VID:PID` allowlist and canonical temp-directory validation.
+- **Dual-Channel (L/R) PEQ & Live WASAPI RTA Spectrum**: Independent Left/Right PEQ editing with L↔R copy on supported devices (RME ADI-2, Equalizer APO), real-time loopback FFT spectrum overlay, peak metering, per-band Solo audition, and inline numeric table editing.
+- **Global Hotkeys & Non-Activating Floating HUD**: 7 system global hotkeys (Cycle Output, Toggle PEQ, Cycle Gain, Toggle Mute, Volume Up/Down, Show/Hide Main Window) plus per-profile hotkeys with live conflict detection, paired with a native Win32 layered HUD that never steals focus.
+- **Foreground-Only Process Triggers & Priority Ordering**: Trigger scene profiles on app launch or foreground focus with automatic restoration on exit.
+- **Expanded Personalization & Device Management**: Added 6 accent color presets, remembered collapsed sidebar, optional startup splash skip, custom device aliases (synced across sidebar, dashboard, tray, HUD & share cards), per-device hiding/restoring, volume chime toggle, volume hotkey step (`1% / 2% / 5%`), HUD duration (`1.2s–3.0s`), live hardware polling toggle, and PEQ studio defaults (target curve, A/B loudness match, RTA).
+- **Updated GitHub Documentation**: Rewrote READMEs across all 8 languages and added `CONTRIBUTING.md`, `SECURITY.md`, and PR templates.
+
+### 🐛 Fixes & Improvements (English)
+
+- Modularized `audioflow-core` and `audioflow-gpui` views/actions, restored migrated UI polish, and added cross-section per-item Settings search.
+- Hardened hardware write failure reconciliation/rollback and fixed RME ADI-2 linked-mode sync and disabled-state commit handling.
+- Moved global hotkey execution onto a dedicated worker thread and synced non-PEQ hardware updates even when an unsaved PEQ draft is open.
+- Skipped full process snapshots in `process_watcher` when only foreground-only profile triggers are configured.
+
+### 📦 Installer & Verification (English)
+
+- **Windows x64 Installer**: `AudioFlow_0.6.3_x64-setup.exe`
+- **SHA-256 Checksums**: `SHA256SUMS.txt` (automatically verified by the built-in updater)
+
 ## [0.6.2] - 2026-12-19
 
 ### ✨ 新功能

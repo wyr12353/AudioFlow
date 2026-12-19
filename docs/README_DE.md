@@ -2,18 +2,28 @@
   <img src="./banner.jpg" alt="AudioFlow" width="100%" />
 </p>
 
+<h1 align="center">AudioFlow</h1>
+
+<p align="center">
+  <strong>Natives Rust + GPUI GPU-beschleunigtes Windows-Kontrollzentrum für USB-DACs, Dongles, Desktop-Amps & kabellose Kopfhörer</strong><br />
+  Ohne WebView2 / Electron · Hardware-PEQ, Chip-Steuerung & Systemaudio für 20+ Marken und 300+ Geräte
+</p>
+
 <p align="center">
   <a href="https://github.com/wyr12353/AudioFlow/releases/latest">
-    <img src="https://img.shields.io/github/v/release/wyr12353/AudioFlow?logo=github" alt="Latest Release" />
+    <img src="https://img.shields.io/github/v/release/wyr12353/AudioFlow?logo=github&style=flat-square&color=2563eb" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/wyr12353/AudioFlow/releases">
+    <img src="https://img.shields.io/github/downloads/wyr12353/AudioFlow/total?style=flat-square&color=10b981" alt="Downloads" />
   </a>
   <a href="https://github.com/wyr12353/AudioFlow/actions/workflows/ci.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/wyr12353/AudioFlow/ci.yml?logo=githubactions&logoColor=white&label=CI" alt="CI Status" />
+    <img src="https://img.shields.io/github/actions/workflow/status/wyr12353/AudioFlow/ci.yml?logo=githubactions&logoColor=white&label=CI&style=flat-square" alt="CI Status" />
   </a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078d4" alt="Platform" />
-  <img src="https://img.shields.io/badge/UI-GPUI%20%2B%20gpui--kit-24C8DB" alt="GPUI" />
-  <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=white" alt="Rust 2021" />
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64)-0078d4?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/UI-GPUI%20%2B%20gpui--kit-24C8DB?style=flat-square" alt="GPUI" />
+  <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=white&style=flat-square" alt="Rust 2021" />
   <a href="../LICENSE">
-    <img src="https://img.shields.io/badge/License-GPL--3.0-97ca00" alt="License" />
+    <img src="https://img.shields.io/badge/License-GPL--3.0-97ca00?style=flat-square" alt="License" />
   </a>
 </p>
 
@@ -29,82 +39,38 @@
 </p>
 
 <p align="center">
-  <a href="../SUPPORTED_DEVICES.md">📋 Unterstützte Geräte (300+)</a> ·
   <a href="https://github.com/wyr12353/AudioFlow/releases/latest">📦 Installer herunterladen</a> ·
-  <a href="https://github.com/wyr12353/AudioFlow/issues/new/choose">🐛 Fehler melden / Gerät anfragen</a>
+  <a href="../SUPPORTED_DEVICES.md">📋 Geräteliste (300+)</a> ·
+  <a href="../CHANGELOG.md">📝 Änderungsprotokoll</a> ·
+  <a href="https://github.com/wyr12353/AudioFlow/issues/new/choose">🐛 Problem / Gerät melden</a>
 </p>
-
-# AudioFlow
-
-Ein leichtgewichtiges, natives **Windows-Kontrollzentrum mit GPU-Beschleunigung für USB-DACs, Dongles, Desktop-Verstärker, DSP-IEMs und kabellose Kopfhörer**, entwickelt mit **Rust, GPUI und `gpui-kit`** und ohne WebView2-Abhängigkeit. Seit **v0.6.0** verwendet AudioFlow weder Tauri noch React oder ein Web-Frontend; Node.js, pnpm und eine Web-Build-Kette sind nicht erforderlich. Steuern Sie Hardware-Parametric-EQ (PEQ), DAC-Chip-Register, Bluetooth-EQ, PCM-Abtastraten, Szenen-Profile und systemweiten Software-EQ in einer einzigen nativen App — mit **8 integrierten UI-Sprachen**.
-
----
-
-## 📸 Screenshots
-
-<p align="center">
-  <img src="./screenshots/dashboard.jpg" alt="AudioFlow Geräte-Dashboard" width="100%" />
-</p>
-<p align="center"><em>Geräte-Dashboard: PCM-Abtastrate / Bittiefe, bidirektionale Windows-Lautstärkesynchronisation, Gain, Verstärkermodus, DAC-Filter & LED-Steuerung</em></p>
-
-<table>
-  <tr>
-    <td width="55%" align="center">
-      <img src="./screenshots/peq-studio.png" alt="AudioFlow Interaktives Hardware-PEQ-Studio" width="100%" /><br />
-      <em>Interaktives PEQ-Studio: Logarithmische Frequenzkurve, lautheitsangepasster A/B-Vergleich, Testtöne & PNG-Export</em>
-    </td>
-    <td width="45%" align="center">
-      <img src="./screenshots/autoeq-library.png" alt="AudioFlow AutoEQ-Bibliothek" width="100%" /><br />
-      <em>8.850+ AutoEQ-Online-Bibliothek, Text-/Datei-Import & automatische Anpassung gemessener Frequenzgänge</em>
-    </td>
-  </tr>
-</table>
 
 ---
 
 ## ✨ Hauptfunktionen
 
-- **Interaktives Hardware-PEQ-Studio**
-  - Logarithmischer Frequenzgang-Editor: Punkte ziehen für Frequenz & Gain, Mausrad für Q-Faktor, Doppelklick zum Zurücksetzen (`PK / LSQ / HSQ / LP / HP`)
-  - **Rückgängig / Wiederholen (`Ctrl+Z` / `Ctrl+Y`)**, Frequenzsortierung, Band-Reset & Kopieren in freie Bänder
-  - **Hardware-Multi-Slot-Umschaltung**: Direkter Wechsel zwischen integrierten Slots bei FiiO (`USER 1–3`), Topping (`Profile 1–3`), Airoha (`Custom 1–4`) und iBasso Family A
-  - **Live-RAM-Vorschau + Flash-Speicherung** und automatischer Anti-Clipping-Preamp (Auto Preamp)
-  - **Lautheitsangepasster A/B-Blindvergleich**: Pegelausgleich zwischen Kurve A und B (oder Bypass) zur Vermeidung von Lautheits-Bias
-  - **PNG-Share-Cards mit einem Klick**: Exportiert übersichtliche EQ-Kurven & Parameterkarten
-- **Integrierter Akustik-Testtongenerator**
-  - Direkt im PEQ-Bereich verfügbar: **Sinus-Sweep (20 Hz–20 kHz)**, **Rosa Rauschen**, **Links/Rechts-Kanaltrennung** und **Phasen-/Polaritätstest**
-  - Synchronisierter Frequenz-Cursor auf dem PEQ-Graphen mit **„-3 dB Notch hier“-Button** zur sofortigen Beseitigung von Zischlauten oder Resonanzen
-  - Gehörschonender Start bei `-24 dBFS` mit sanftem Ein-/Ausblenden
-- **Online-AutoEQ-Bibliothek (8.850+ Kopfhörer) & Messkurven-Auto-Fit**
-  - Zwischengespeicherte AutoEQ-Datenbank mit sofortiger Offline-Suche; vollständiger `.txt`-Import/Export für `squig.link` & `Equalizer APO`
-  - Import von REW- / `squig.link`-CSV-Messungen mit automatischer Anpassung an Harman IE 2019, OE 2018, IEF Neutral 2023 oder eigene Zielkurven inkl. Abweichungsansicht & RMSE
-- **Herstellerspezifische DAC- & Amp-Hardwaresteuerung**
-  - Gain (2-/3-stufig), DAC-Digitalfilter, Verstärkermodus (Class AB / Class H / Röhre / Transistor / Boost / Single-Dual DAC), Kanalbalance, Mikrofon-Gain & ENC, LED-Steuerung
-  - Modellspezifische Extras: DRE, DEPOP, RME Crossfeed & Loudness, HPF, S/PDIF, Kopfhörer-/RCA-Ausgang, Displayhelligkeit & Auto-Standby
-- **Kabelgebundene + Kabellose Multi-Transport-Engine**
-  - Natives Windows USB HID, USB-MIDI (RME ADI-2), USB Serial (JDS Labs Element IV / FiiO DSP), Classic Bluetooth SPP, Windows WinRT BLE GATT sowie passives `libusb0` (Tanchjim LUNA AT / Shanling A-Gen, ohne mitgelieferte Kernel-Treiber)
-- **Native Windows Core Audio & Equalizer APO Soft-EQ**
-  - Treiberloser PCM-Formatwechsel (bis `32-bit / 384 kHz`), Standard-Ausgabegerät per Klick wechseln, bidirektionale Lautstärke- & Mute-Synchronisation
-  - **DAC-exklusives sicheres Lautstärkelimit**: Schützt empfindliche IEMs an Hardware-DACs, ohne Lautsprecher einzuschränken
-  - **Equalizer APO-Integration mit einem Klick**: Schaltet dasselbe 10-Band-PEQ-Studio auch für reine DACs, Onboard-Audio und Standard-Bluetooth-Kopfhörer frei
+- **Interaktives PEQ-Studio (Dual-Channel L/R)**: Logarithmischer Kurveneditor mit Drag & Mausrad-Q, Band-Solo, WASAPI Live-Spektrum (RTA), Undo/Redo, Auto-Preamp, RAM-Live-Vorschau + Flash-Speicherung, Hardware-Slot-Wechsel, Lautheits-abgeglichener A/B-Vergleich, integrierte Testtöne, 8.850+ AutoEQ-Bibliothek, FR-Auto-Fit & PNG-Share-Cards.
+- **Multi-Brand-Steuerung & integrierter WHQL-`libusb-win32`-Treiber**: Nativ über USB HID, USB-MIDI (RME ADI-2), USB Serial, Bluetooth SPP, WinRT BLE & EP0. Ein-Klick-Installation/-Deinstallation des Filtertreibers für Tanchjim (LUNA AT / LUNA / SPACE) und Shanling / ONIX / EarFun A-Gen — ohne Administratorrechte im Normalbetrieb und mit strikter `VID:PID`-Allowlist.
+- **Globale Hotkeys, fokusfreies HUD & Automatisierung**: 7 globale Hotkeys (Ausgang wechseln, PEQ, Gain, Mute, Lautstärke +/- mit Schrittweite, Hauptfenster ein-/ausblenden) + Profil-Hotkeys, natives Win32-Layered-HUD, App-/Vordergrund-Auto-Profilwechsel, DAC-Lautstärkelimit und Equalizer-APO-Integration.
+- **Personalisierung & 8 Sprachen**: 6 Akzentfarben, Windows-11-Mica/Acrylic-Materialien, Geräte-Aliase & Ausblenden einzelner Geräte, eingeklappte Seitenleiste merken, Startanimation überspringen, JSON-Backup und SHA-256-verifizierte Updates.
 
 ---
 
-## 📦 Download & Kompilierung
+## 📦 Download & Aus dem Quellcode bauen
 
-Laden Sie den aktuellen Windows-Installer (`AudioFlow_x.x.x_x64-setup.exe`) unter [GitHub Releases](https://github.com/wyr12353/AudioFlow/releases/latest) herunter oder kompilieren Sie selbst:
+Laden Sie `AudioFlow_x.x.x_x64-setup.exe` aus den [Releases](https://github.com/wyr12353/AudioFlow/releases/latest) herunter oder bauen Sie selbst:
 
 ```powershell
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release -p audioflow-gpui
 New-Item -ItemType Directory -Force -Path installer\out
-makensis /DAPP_VERSION="0.6.2" installer\audioflow.nsi
+makensis /DAPP_VERSION="0.6.3" installer\audioflow.nsi
 ```
 
 ---
 
 ## 🤝 Danksagung & Lizenz
 
-- Die Protokollimplementierung basiert unter anderem auf Community-Projekten wie [jeromeof/devicePEQ](https://github.com/jeromeof/devicePEQ), [minidsp-rs](https://github.com/mrene/minidsp-rs) und [AutoEQ](https://github.com/jaakkopasanen/AutoEq).
-- Lizenziert unter der [GPL-3.0](../LICENSE).
+- Basiert auf Community-Forschung von [jeromeof/devicePEQ](https://github.com/jeromeof/devicePEQ), [minidsp-rs](https://github.com/mrene/minidsp-rs), [AutoEQ](https://github.com/jaakkopasanen/AutoEq) und [libusb-win32](https://github.com/mcuee/libusb-win32) (LGPL-2.1).
+- Veröffentlicht unter [GPL-3.0](../LICENSE).

@@ -2,18 +2,28 @@
   <img src="./banner.jpg" alt="AudioFlow" width="100%" />
 </p>
 
+<h1 align="center">AudioFlow</h1>
+
+<p align="center">
+  <strong>純 Rust + GPUI 原生 GPU 加速的 Windows DAC 耳擴 / 小尾巴 / 藍牙耳機控制中心</strong><br />
+  免裝臃腫原廠軟體 · 零 WebView2 / Electron 依賴 · 一站式掌控 20+ 品牌、300+ 型號硬體 PEQ 與系統音訊
+</p>
+
 <p align="center">
   <a href="https://github.com/wyr12353/AudioFlow/releases/latest">
-    <img src="https://img.shields.io/github/v/release/wyr12353/AudioFlow?logo=github" alt="Latest Release" />
+    <img src="https://img.shields.io/github/v/release/wyr12353/AudioFlow?logo=github&style=flat-square&color=2563eb" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/wyr12353/AudioFlow/releases">
+    <img src="https://img.shields.io/github/downloads/wyr12353/AudioFlow/total?style=flat-square&color=10b981" alt="Downloads" />
   </a>
   <a href="https://github.com/wyr12353/AudioFlow/actions/workflows/ci.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/wyr12353/AudioFlow/ci.yml?logo=githubactions&logoColor=white&label=CI" alt="CI Status" />
+    <img src="https://img.shields.io/github/actions/workflow/status/wyr12353/AudioFlow/ci.yml?logo=githubactions&logoColor=white&label=CI&style=flat-square" alt="CI Status" />
   </a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078d4" alt="Platform" />
-  <img src="https://img.shields.io/badge/UI-GPUI%20%2B%20gpui--kit-24C8DB" alt="GPUI" />
-  <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=white" alt="Rust 2021" />
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64)-0078d4?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/UI-GPUI%20%2B%20gpui--kit-24C8DB?style=flat-square" alt="GPUI" />
+  <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=white&style=flat-square" alt="Rust 2021" />
   <a href="../LICENSE">
-    <img src="https://img.shields.io/badge/License-GPL--3.0-97ca00" alt="License" />
+    <img src="https://img.shields.io/badge/License-GPL--3.0-97ca00?style=flat-square" alt="License" />
   </a>
 </p>
 
@@ -29,14 +39,11 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/wyr12353/AudioFlow/releases/latest">📦 下載最新安裝檔</a> ·
   <a href="../SUPPORTED_DEVICES.md">📋 完整支援機型清單 (300+)</a> ·
-  <a href="https://github.com/wyr12353/AudioFlow/releases/latest">📦 下載安裝檔</a> ·
+  <a href="../CHANGELOG.md">📝 更新日誌</a> ·
   <a href="https://github.com/wyr12353/AudioFlow/issues/new/choose">🐛 回報與新裝置適配</a>
 </p>
-
-# AudioFlow
-
-輕量級 **Windows 原生 GPU 加速 DAC 耳擴 / 小尾巴 / 無線耳機控制中心**（基於 **GPUI + `gpui-kit` + Rust** 建置，零 WebView2 依賴）。從 **v0.6.0** 起，介面與桌面宿主已由 Tauri + React 完整遷移為原生 GPUI，不再需要 Node.js、pnpm 或 Web 前端建置鏈。無需安裝原廠臃腫套件，一個原生桌面應用程式即可一站式管理 **20+ 品牌、300+ 型號** 的硬體參數等化器（PEQ）、晶片專屬功能開關、藍牙無線調音、取樣率 / 位元深度、場景預設與系統軟 EQ，並原生支援 **8 種介面語言**。
 
 ---
 
@@ -45,17 +52,16 @@
 <p align="center">
   <img src="./screenshots/dashboard.jpg" alt="AudioFlow 裝置控制台與硬體參數" width="100%" />
 </p>
-<p align="center"><em>裝置控制台：取樣率 / 位元深度切換、系統音量雙向同步、推力增益、功放模式、DAC 數位濾波與 LED 控制</em></p>
 
 <table>
   <tr>
     <td width="55%" align="center">
       <img src="./screenshots/peq-studio.png" alt="AudioFlow 互動式硬體 PEQ 調音台" width="100%" /><br />
-      <em>互動式硬體 PEQ 調音台：對數頻響曲線、A/B 等響度盲測、試聽訊號與分享卡片</em>
+      <em>互動式 PEQ 調音台：對數頻響曲線、即時頻譜（RTA）、雙聲道獨立調校與 A/B 等響度盲測</em>
     </td>
     <td width="45%" align="center">
       <img src="./screenshots/autoeq-library.png" alt="AudioFlow 線上 AutoEQ 曲庫" width="100%" /><br />
-      <em>內建 8,850+ AutoEQ 線上曲庫、本機貼上/匯入及實測頻響自動擬合</em>
+      <em>內建 8,850+ AutoEQ 線上曲庫、本機匯入與實測頻響自動擬合</em>
     </td>
   </tr>
 </table>
@@ -64,50 +70,28 @@
 
 ## ✨ 核心特色
 
-- **互動式硬體 PEQ 調音台**
-  - 對數頻響曲線圖：拖曳調頻點與增益、滾輪微調 Q 值、雙擊歸零，支援 `PK / LSQ / HSQ / LP / HP`
-  - **復原 / 重做（`Ctrl+Z` / `Ctrl+Y`）**、一鍵依頻率排序、單段歸零與複製到空頻段
-  - **機身多槽位切換**：FiiO（`USER 1~3`）、Topping（`Profile 1~3`）、Airoha（`Custom 1~4`）、iBasso Family A 等直接切換讀寫硬體預設槽
-  - **RAM 即時預覽 + Flash 寫入儲存**、自動防削波前級（Auto Preamp）
-  - **A/B 等響度盲測對比**：一鍵平直對比並自動補償響度差，消除「越大聲越好聽」的心理偏差
-  - **一鍵匯出 PNG 調音分享卡片**：自動排版頻響曲線與各段參數，方便社群分享
-- **內建聲學試聽訊號工具**
-  - 無需外部軟體，在 PEQ 卡片內即可展開 **正弦波掃頻（20 Hz–20 kHz）**、**粉紅噪音**、**左右聲道測試** 與 **反相極性測試**
-  - 掃頻時曲線圖同步顯示垂直頻率游標，定位齒音 / 共振峰後可 **一鍵在目前頻點建立 -3 dB 衰減頻段**
-  - 預設 `-24 dBFS` 柔順淡入淡出保護聽力，切換裝置或收起工具列自動停止播放
-- **線上 8,850+ AutoEQ 曲庫 & 實測曲線自動擬合**
-  - 內建 AutoEQ 線上曲庫快取與離線秒搜，一鍵套用主流耳機調音；完整相容 `squig.link` / `Equalizer APO` `.txt` 匯入匯出
-  - 支援匯入 REW / `squig.link` 實測頻響 CSV，自動擬合目標曲線（Harman IE / OE、IEF Neutral、自訂目標），支援響應視圖 / 偏差視圖切換與 RMSE 誤差顯示
-- **多品牌晶片專屬硬體控制**（依機型能力動態顯示）
-  - 推力增益（2 段 / 3 段）、DAC 數位濾波器、功放工作模式（Class AB / Class H / 真空管 / 電晶體 / Boost / 單雙 DAC）、左右聲道平衡、麥克風增益與降噪（ENC）、LED 指示燈
-  - 進階特色功能：DRE 動態範圍增強、防爆音（DEPOP）、Crossfeed 交叉饋電、響度補償、高通濾波（HPF）、SPDIF 同軸輸出、耳機 / RCA 輸出切換、螢幕亮度與自動待機等
-- **有線 + 藍牙無線全通道覆蓋**
-  - 原生支援 USB HID、USB-MIDI（RME ADI-2）、USB 序列埠（JDS Labs / FiiO DSP）、經典藍牙 SPP、Windows 原生低功耗藍牙（BLE GATT）及被動 `libusb0`（LUNA AT / 山靈 A 代，零內建核心驅動）
-- **Windows 系統音訊原生控制 & 系統級軟 EQ**
-  - 免驅動切換 PCM 取樣率與位元深度（最高 `32-bit / 384 kHz`）、一鍵切換預設輸出、系統音量 / 靜音即時雙向同步
-  - **DAC 專屬安全音量上限保護**：僅保護硬體 DAC 防炸耳，不影響喇叭與顯示器
-  - **一鍵接入開源 Equalizer APO 軟 EQ**：無硬體 EQ 的入門小尾巴、純解碼、內建音效卡與一般藍牙耳機也能享有同款 10 段參數等化器
-- **輕量原生桌面體驗 & 多語言支援**
-  - 原生 NSIS 安裝檔、非同步裝置掃描、無邊框自繪標題列（支援視窗置頂）、深淺主題自適應（零白畫面閃爍）
-  - 內建 **8 種介面語言**（简体中文 / 繁體中文 / English / 日本語 / 한국어 / Deutsch / Français / Español）
+- **互動式硬體 PEQ 調音台（支援左右雙聲道獨立 EQ）**：拖曳調頻點與增益、滾輪微調 Q 值、單段 Solo 獨奏、表格內聯編輯、WASAPI 即時頻譜（RTA）、復原/重做、Auto Preamp、RAM 即時預覽 + Flash 寫入、機身多槽位切換、A/B 等響度盲測、內建聲學試聽訊號、8,850+ AutoEQ 曲庫與 PNG 分享卡片。
+- **多品牌硬體控制 & 內建 WHQL 簽章 `libusb-win32` 一鍵驅動**：原生支援 USB HID、USB-MIDI（RME ADI-2）、USB 序列埠、藍牙 SPP、Windows WinRT BLE GATT 與 EP0；天使吉米（LUNA AT / LUNA / SPACE）與山靈 / ONIX / EarFun A 代支援應用內一鍵安裝/移除過濾驅動，日常保持標準使用者權限並嚴格檢驗 `VID:PID` 白名單。
+- **全域快捷鍵、無焦點懸浮 HUD 與自動化**：7 組全域快捷鍵（輸出切換、PEQ 開關、增益、靜音、音量增減與自訂步進、顯示/隱藏主視窗）+ 預設專屬熱鍵；原生 Win32 分層懸浮 HUD 不搶遊戲焦點；支援前景/背景程式自動切換場景預設、插拔自動化、DAC 專屬安全音量上限、一鍵接入 Equalizer APO 軟 EQ。
+- **深度個人化與 8 種介面語言**：6 套主題強調色、Windows 11 Mica/Acrylic 材質、自訂裝置別名與單裝置隱藏/恢復、記憶側邊欄摺疊與跳過啟動動畫、JSON 備份還原與 SHA-256 驗證自動更新。
 
 ---
 
 ## 📦 安裝與從原始碼建置
 
-前往 [Releases](https://github.com/wyr12353/AudioFlow/releases/latest) 下載最新 Windows 安裝檔（`AudioFlow_x.x.x_x64-setup.exe`），或使用以下指令建置：
+前往 [Releases](https://github.com/wyr12353/AudioFlow/releases/latest) 下載最新 Windows x64 安裝檔（`AudioFlow_x.x.x_x64-setup.exe`），或使用 Rust 建置：
 
 ```powershell
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release -p audioflow-gpui
 New-Item -ItemType Directory -Force -Path installer\out
-makensis /DAPP_VERSION="0.6.2" installer\audioflow.nsi
+makensis /DAPP_VERSION="0.6.3" installer\audioflow.nsi
 ```
 
 ---
 
 ## 🤝 致謝與授權
 
-- 部分開源硬體協定參考了 [jeromeof/devicePEQ](https://github.com/jeromeof/devicePEQ)、[minidsp-rs](https://github.com/mrene/minidsp-rs) 及 [AutoEQ](https://github.com/jaakkopasanen/AutoEq) 社群資料。
+- 部分開源硬體協定參考了 [jeromeof/devicePEQ](https://github.com/jeromeof/devicePEQ)、[minidsp-rs](https://github.com/mrene/minidsp-rs)、[AutoEQ](https://github.com/jaakkopasanen/AutoEq) 與 [libusb-win32](https://github.com/mcuee/libusb-win32)（LGPL-2.1）。
 - 本專案基於 [GPL-3.0](../LICENSE) 開源授權條款釋出。
