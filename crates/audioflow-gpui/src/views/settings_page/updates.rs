@@ -44,7 +44,7 @@ pub(super) fn collect_update_groups(
         ),
         pal,
     );
-    g_upd.push_row(
+    g_upd.push_hint(
         query,
         t(lang, "aboutChannelLabel"),
         Some(t(lang, "aboutChannelDesc")),

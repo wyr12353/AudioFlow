@@ -56,7 +56,7 @@ pub(super) fn collect_backup_groups(
             .into_any_element(),
         pal,
     );
-    g_data.push_row(
+    g_data.push_hint(
         query,
         t(lang, "openDataDirLabel"),
         Some(format!("{} · {}", t(lang, "openDataDirDesc"), data_dir_str)),

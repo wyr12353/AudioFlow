@@ -212,7 +212,7 @@ pub(super) fn collect_audio_groups(
                     let mut list = div()
                         .id("set-dd-fb-scroll")
                         .max_h(px(240.0))
-                        .overflow_y_scroll()
+                        .overflow_y_scrollbar()
                         .flex()
                         .flex_col()
                         .gap(px(4.0));
@@ -367,7 +367,7 @@ pub(super) fn collect_audio_groups(
                 ),
                 pal,
             );
-            g_plug.push_row(
+            g_plug.push_hint(
                 query,
                 t(lang, "liveSyncLabel"),
                 Some(t(lang, "liveSyncDesc")),
@@ -428,7 +428,7 @@ pub(super) fn collect_audio_groups(
                 let mut list = div()
                     .id("set-dd-peq-target-scroll")
                     .max_h(px(268.0))
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .flex()
                     .flex_col()
                     .gap(px(4.0));
@@ -637,7 +637,7 @@ pub(super) fn collect_audio_groups(
                 ),
                 pal,
             );
-            let show_safe_vol = g_peq.push_row(
+            let show_safe_vol = g_peq.push_hint(
                 query,
                 t(lang, "safeVolLabel"),
                 Some(t(lang, "safeVolDesc")),
@@ -718,7 +718,7 @@ pub(super) fn collect_audio_groups(
             }
 
             let mut g_soft = FilteredGroup::new();
-            g_soft.push_row(
+            g_soft.push_hint(
                 query,
                 t(lang, "softEqEngineLabel"),
                 Some(t(lang, "softEqEngineDesc")),
@@ -805,7 +805,7 @@ pub(super) fn collect_audio_groups(
                     pal.text_muted,
                 ));
             }
-            g_soft.push_row(
+            g_soft.push_hint(
                 query,
                 t(lang, "libusb0SettingsLabel"),
                 Some(t(lang, "libusb0SettingsDesc")),

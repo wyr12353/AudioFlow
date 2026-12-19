@@ -32,6 +32,7 @@ use audioflow_core::soft_eq;
 use audioflow_core::test_tone::{TestToneEngine, TestToneMode};
 use audioflow_core::{lock_unpoison, process_watcher, storage, updater, AppState};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -209,6 +210,7 @@ pub struct AudioFlowApp {
     pub active_page: ActivePage,
     pub settings_section: SettingsSection,
     pub active_modal: ActiveModal,
+    pub modal_closing: bool,
     pub format_menu_open: bool,
     pub profiles_menu_open: bool,
     pub target_menu_open: bool,
@@ -642,6 +644,7 @@ impl AudioFlowApp {
             active_page: ActivePage::Device,
             settings_section: SettingsSection::Appearance,
             active_modal: ActiveModal::None,
+            modal_closing: false,
             format_menu_open: false,
             profiles_menu_open: false,
             target_menu_open: false,
@@ -869,6 +872,10 @@ impl AudioFlowApp {
             theme.colors.primary = pal.accent;
             theme.colors.accent = pal.accent_soft;
             theme.colors.accent_foreground = pal.accent;
+            theme.scrollbar_mode = ScrollbarMode::Scrolling;
+            theme.colors.scrollbar = pal.border_subtle;
+            theme.colors.scrollbar_thumb = pal.text_muted.opacity(0.42);
+            theme.colors.scrollbar_thumb_hover = pal.text_secondary.opacity(0.68);
         });
     }
 
@@ -1086,8 +1093,31 @@ impl AudioFlowApp {
         self.band_type_menu_idx = None;
         self.settings_menu_open = None;
         self.active_modal = modal;
+        self.modal_closing = false;
         self.anim.trigger_enter("modal-enter", 200);
         cx.notify();
+    }
+
+    pub fn close_modal(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.active_modal, ActiveModal::None) || self.modal_closing {
+            return;
+        }
+        self.modal_closing = true;
+        self.anim.animate_to("modal-enter", 0.0, 150, Easing::EaseOut);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(160))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.modal_closing {
+                    this.active_modal = ActiveModal::None;
+                    this.modal_closing = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
 

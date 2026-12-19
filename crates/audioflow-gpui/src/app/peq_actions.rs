@@ -1024,7 +1024,7 @@ impl AudioFlowApp {
                     Ok(parsed) => {
                         this.share_curve_label = Some(format!("AutoEQ · {name}"));
                         this.update_peq_bands(parsed.bands, Some(parsed.preamp_db), true, cx);
-                        this.active_modal = ActiveModal::None;
+                        this.close_modal(cx);
                         this.notify(format!("AutoEQ: {name}"), false, cx);
                     }
                     Err(e) => this.notify(e, true, cx),
@@ -1054,7 +1054,7 @@ impl AudioFlowApp {
         match storage::parse_autoeq_txt(raw, band_count, gain_min, gain_max) {
             Ok(parsed) => {
                 self.update_peq_bands(parsed.bands, Some(parsed.preamp_db), true, cx);
-                self.active_modal = ActiveModal::None;
+                self.close_modal(cx);
                 self.notify(t(self.lang(), "toastImported"), false, cx);
             }
             Err(e) => self.notify(e, true, cx),

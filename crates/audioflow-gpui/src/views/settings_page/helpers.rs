@@ -24,7 +24,7 @@ pub(super) fn settings_dropdown(
         let mut list = div()
             .id(SharedString::from(format!("{menu_id}-scroll")))
             .max_h(px(268.0))
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .flex()
             .flex_col()
             .gap(px(4.0));
@@ -179,6 +179,18 @@ pub(super) fn setting_row(
     first: bool,
     pal: &AppPalette,
 ) -> Div {
+    setting_row_inner(title, desc, control, first, pal, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn setting_row_inner(
+    title: impl Into<SharedString>,
+    desc: Option<SharedString>,
+    control: AnyElement,
+    first: bool,
+    pal: &AppPalette,
+    show_description: bool,
+) -> Div {
     let mut row = div()
         .py(px(14.0))
         .when(!first, |el| el.border_t_1().border_color(pal.border_subtle))
@@ -206,14 +218,16 @@ pub(super) fn setting_row(
                 .text_color(pal.text_primary)
                 .child(title.into()),
         );
-    if let Some(d) = desc {
-        text_col = text_col.child(
-            div()
-                .text_size(px(FONT_CAPTION))
-                .line_height(px(17.5))
-                .text_color(pal.text_secondary)
-                .child(d),
-        );
+    if show_description {
+        if let Some(d) = desc {
+            text_col = text_col.child(
+                div()
+                    .text_size(px(FONT_CAPTION))
+                    .line_height(px(17.5))
+                    .text_color(pal.text_secondary)
+                    .child(d),
+            );
+        }
     }
 
     row = row
@@ -254,13 +268,47 @@ impl FilteredGroup {
         control: AnyElement,
         pal: &AppPalette,
     ) -> bool {
+        self.push_row_inner(query, title, desc, keywords, control, pal, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn push_hint(
+        &mut self,
+        query: &str,
+        title: String,
+        desc: Option<String>,
+        keywords: &str,
+        control: AnyElement,
+        pal: &AppPalette,
+    ) -> bool {
+        self.push_row_inner(query, title, desc, keywords, control, pal, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_row_inner(
+        &mut self,
+        query: &str,
+        title: String,
+        desc: Option<String>,
+        keywords: &str,
+        control: AnyElement,
+        pal: &AppPalette,
+        show_description: bool,
+    ) -> bool {
         if !setting_matches(query, &title, desc.as_deref(), keywords) {
             return false;
         }
         let first = self.rows.is_empty();
         self.rows.push(
-            setting_row(title, desc.map(SharedString::from), control, first, pal)
-                .into_any_element(),
+            setting_row_inner(
+                title,
+                desc.map(SharedString::from),
+                control,
+                first,
+                pal,
+                show_description,
+            )
+            .into_any_element(),
         );
         true
     }

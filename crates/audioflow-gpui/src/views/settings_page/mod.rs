@@ -237,15 +237,6 @@ pub fn render(
         );
 
     let is_searching = !query.is_empty();
-    let active_desc = match app.settings_section {
-        SettingsSection::Appearance => t(lang, "secAppearanceDesc"),
-        SettingsSection::Tray => t(lang, "secGeneralDesc"),
-        SettingsSection::Audio => t(lang, "secAudioDesc"),
-        SettingsSection::Backup => t(lang, "secDataDesc"),
-        SettingsSection::Diagnostics => t(lang, "secDiagnosticsDesc"),
-        SettingsSection::Updates => t(lang, "secAboutDesc"),
-    };
-
     // Right section content cards — unified per-item search results when query is non-empty
     let section_body: AnyElement = if is_searching {
         let mut results = Vec::new();
@@ -310,27 +301,13 @@ pub fn render(
                 .gap(px(16.0))
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .min_w(px(0.0))
-                                .text_size(px(FONT_PAGE))
-                                .line_height(px(32.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(pal.text_primary)
-                                .truncate()
-                                .child(page_title),
-                        )
-                        .when(!is_searching, |el| {
-                            el.child(
-                                div()
-                                    .text_size(px(13.5))
-                                    .text_color(pal.text_secondary)
-                                    .child(active_desc),
-                            )
-                        }),
+                        .min_w(px(0.0))
+                        .text_size(px(FONT_PAGE))
+                        .line_height(px(32.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(pal.text_primary)
+                        .truncate()
+                        .child(page_title),
                 )
                 .child(section_body),
         );

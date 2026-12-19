@@ -19,7 +19,7 @@ pub fn render_profiles_popover_floating(
     let mut list = div()
         .id("profiles-popover-scroll")
         .max_h(px(272.0))
-        .overflow_y_scroll()
+        .overflow_y_scrollbar()
         .flex()
         .flex_col()
         .gap(px(6.0));
@@ -313,7 +313,7 @@ pub fn render_format_popover_floating(
     let mut list = div()
         .id("format-popover-scroll")
         .max_h(px(268.0))
-        .overflow_y_scroll()
+        .overflow_y_scrollbar()
         .flex()
         .flex_col()
         .gap(px(5.0));

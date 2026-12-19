@@ -140,7 +140,7 @@ impl AudioFlowApp {
             if self.editing_band_cell.is_some() {
                 self.cancel_band_cell_edit(cx);
             } else if !matches!(self.active_modal, ActiveModal::None) {
-                self.active_modal = ActiveModal::None;
+                self.close_modal(cx);
             } else if self.any_popover_open() {
                 self.close_all_popovers(cx);
             } else if self.active_page == ActivePage::Settings {

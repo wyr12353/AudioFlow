@@ -115,7 +115,7 @@ fn main() {
             } else {
                 None
             }
-            .unwrap_or_else(|| WindowBounds::centered(None, size(px(1220.0), px(840.0)), cx));
+            .unwrap_or_else(|| WindowBounds::centered(None, size(px(1060.0), px(720.0)), cx));
 
             let options = WindowOptions {
                 window_bounds: Some(bounds),

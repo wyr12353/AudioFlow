@@ -373,7 +373,7 @@ pub(super) fn collect_appearance_groups(
             "device alias rename hide show visibility {} {} 设备 别名 重命名 隐藏 显示 管理",
             dev.name, display_name
         );
-        g_devs.push_row(query, display_name, desc, &kw, ctrl.into_any_element(), pal);
+        g_devs.push_hint(query, display_name, desc, &kw, ctrl.into_any_element(), pal);
     }
     for (idx, hidden_key) in s.hidden_device_keys.iter().enumerate() {
         if app.devices.iter().any(|d| &d.device_key == hidden_key) {

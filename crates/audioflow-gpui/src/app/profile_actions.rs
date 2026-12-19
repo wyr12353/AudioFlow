@@ -118,7 +118,7 @@ impl AudioFlowApp {
             window,
             cx,
         );
-        self.active_modal = ActiveModal::None;
+        self.close_modal(cx);
         self.notify(t(self.lang(), "toastDeviceAliasSaved"), false, cx);
         cx.notify();
     }
@@ -456,7 +456,7 @@ impl AudioFlowApp {
                 if can_snapshot_active {
                     self.active_profile_id = Some(id);
                 }
-                self.active_modal = ActiveModal::None;
+                self.close_modal(cx);
                 self.state.events.emit(CoreEvent::HotkeysConfigChanged);
                 self.state.events.emit(CoreEvent::TrayMenuChanged);
                 self.notify(t(self.lang(), "toastProfileSaved"), false, cx);
@@ -515,7 +515,7 @@ impl AudioFlowApp {
                 if self.active_profile_id.as_deref() == Some(id.as_str()) {
                     self.active_profile_id = None;
                 }
-                self.active_modal = ActiveModal::None;
+                self.close_modal(cx);
                 self.state.events.emit(CoreEvent::HotkeysConfigChanged);
                 self.state.events.emit(CoreEvent::TrayMenuChanged);
                 self.notify(t(self.lang(), "toastProfileDeleted"), false, cx);
@@ -662,7 +662,7 @@ impl AudioFlowApp {
                     this.share_card_saving = false;
                     match res {
                         Ok(_p) => {
-                            this.active_modal = ActiveModal::None;
+                            this.close_modal(cx);
                             this.notify(t(this.lang(), "toastPngSaved"), false, cx);
                         }
                         Err(e) => this.notify(e, true, cx),

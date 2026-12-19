@@ -66,8 +66,9 @@ fn modal_shell(
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.active_modal = ActiveModal::None;
-                    cx.notify();
+                    if !this.modal_closing {
+                        this.close_modal(cx);
+                    }
                 }),
             )
             .on_scroll(|_, _, cx| {
@@ -174,8 +175,7 @@ fn modal_shell(
                                         move |s| s.bg(h)
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.active_modal = ActiveModal::None;
-                                        cx.notify();
+                                        this.close_modal(cx);
                                     }))
                                     .child(lucide_icon(IconName::X, 15.0, pal.text_secondary)),
                             ),
@@ -201,7 +201,18 @@ fn modal_shell(
                             .gap(px(10.0))
                             .child(footer),
                     ),
-            ),
+            )
+            .when(app.modal_closing, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        }),
+                )
+            }),
     )
     .with_priority(10)
     .into_any_element()
@@ -311,8 +322,7 @@ fn render_autoeq_modal(
                     .child(
                         action_btn("aeq-exp-close", t(lang, "close"), false, pal).on_click(
                             cx.listener(|this, _, _, cx| {
-                                this.active_modal = ActiveModal::None;
-                                cx.notify();
+                                this.close_modal(cx);
                             }),
                         ),
                     )
@@ -326,7 +336,7 @@ fn render_autoeq_modal(
                                 file_dialog::save_file(cx, dialog, move |this, p, cx| {
                                     match std::fs::write(&p, &save_txt) {
                                         Ok(()) => {
-                                            this.active_modal = ActiveModal::None;
+                                            this.close_modal(cx);
                                             this.notify(t(this.lang(), "toastExported"), false, cx);
                                         }
                                         Err(e) => {
@@ -617,8 +627,7 @@ fn render_autoeq_modal(
 
             let f = action_btn("aeq-close", t(lang, "close"), false, pal)
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.active_modal = ActiveModal::None;
-                    cx.notify();
+                    this.close_modal(cx);
                 }))
                 .into_any_element();
             (b, f, false)
@@ -682,8 +691,7 @@ fn render_autoeq_modal(
                         .child(
                             action_btn("aeq-paste-cancel", t(lang, "cancel"), false, pal).on_click(
                                 cx.listener(|this, _, _, cx| {
-                                    this.active_modal = ActiveModal::None;
-                                    cx.notify();
+                                    this.close_modal(cx);
                                 }),
                             ),
                         )
@@ -1075,8 +1083,7 @@ fn render_autoeq_modal(
                         .child(
                             action_btn("fit-cancel", t(lang, "cancel"), false, pal).on_click(
                                 cx.listener(|this, _, _, cx| {
-                                    this.active_modal = ActiveModal::None;
-                                    cx.notify();
+                                    this.close_modal(cx);
                                 }),
                             ),
                         )
@@ -1099,7 +1106,7 @@ fn render_autoeq_modal(
                                             true,
                                             cx,
                                         );
-                                        this.active_modal = ActiveModal::None;
+                                        this.close_modal(cx);
                                         this.notify(t(this.lang(), "toastAutoFitApplied"), false, cx);
                                     })),
                             )
@@ -1679,8 +1686,7 @@ fn render_profile_modal(
         .child(
             action_btn("prof-cancel", t(lang, "cancel"), false, pal).on_click(cx.listener(
                 |this, _, _, cx| {
-                    this.active_modal = ActiveModal::None;
-                    cx.notify();
+                    this.close_modal(cx);
                 },
             )),
         )
@@ -1868,8 +1874,7 @@ fn render_share_card_modal(
         .child(
             action_btn("sc-cancel", t(lang, "close"), false, pal).on_click(cx.listener(
                 |this, _, _, cx| {
-                    this.active_modal = ActiveModal::None;
-                    cx.notify();
+                    this.close_modal(cx);
                 },
             )),
         )
@@ -1942,8 +1947,7 @@ fn render_confirm_delete(
         .child(
             action_btn("del-cancel", t(lang, "cancel"), false, pal).on_click(cx.listener(
                 |this, _, _, cx| {
-                    this.active_modal = ActiveModal::None;
-                    cx.notify();
+                    this.close_modal(cx);
                 },
             )),
         )
@@ -1989,8 +1993,7 @@ fn render_confirm_reset(
         .child(
             action_btn("rst-cancel", t(lang, "cancel"), false, pal).on_click(cx.listener(
                 |this, _, _, cx| {
-                    this.active_modal = ActiveModal::None;
-                    cx.notify();
+                    this.close_modal(cx);
                 },
             )),
         )
@@ -2005,7 +2008,7 @@ fn render_confirm_reset(
                     this.sidebar_collapsed = defaults.sidebar_collapsed_default;
                     this.update_settings_with(|s| *s = defaults.clone(), window, cx);
                     this.apply_default_target_preset();
-                    this.active_modal = ActiveModal::None;
+                    this.close_modal(cx);
                     this.notify(t(this.lang(), "toastSettingsReset"), false, cx);
                 },
             )),
@@ -2046,15 +2049,14 @@ fn render_confirm_switch_device(
         .child(
             action_btn("sw-cancel", t(lang, "cancel"), false, pal).on_click(cx.listener(
                 |this, _, _, cx| {
-                    this.active_modal = ActiveModal::None;
-                    cx.notify();
+                    this.close_modal(cx);
                 },
             )),
         )
         .child(
             danger_btn("sw-confirm", t(lang, "discardAndSwitch"), pal).on_click(cx.listener(
                 move |this, _, _, cx| {
-                    this.active_modal = ActiveModal::None;
+                    this.close_modal(cx);
                     this.perform_select_device(endpoint_id.clone(), true, cx);
                 },
             )),
@@ -2094,15 +2096,14 @@ fn render_confirm_write_only(
         .child(
             action_btn("wo-cancel", t(lang, "cancel"), false, pal).on_click(cx.listener(
                 |this, _, _, cx| {
-                    this.active_modal = ActiveModal::None;
-                    cx.notify();
+                    this.close_modal(cx);
                 },
             )),
         )
         .child(
             danger_btn("wo-confirm", t(lang, "confirmWriteOnlyBtn"), pal).on_click(cx.listener(
                 |this, _, _, cx| {
-                    this.active_modal = ActiveModal::None;
+                    this.close_modal(cx);
                     this.commit_peq_flash_confirmed(cx);
                 },
             )),
@@ -2143,15 +2144,14 @@ fn render_confirm_import_backup(
         .child(
             action_btn("imp-cancel", t(lang, "cancel"), false, pal).on_click(cx.listener(
                 |this, _, _, cx| {
-                    this.active_modal = ActiveModal::None;
-                    cx.notify();
+                    this.close_modal(cx);
                 },
             )),
         )
         .child(
             action_btn("imp-confirm", t(lang, "importBackupBtn"), true, pal).on_click(
                 cx.listener(move |this, _, window, cx| {
-                    this.active_modal = ActiveModal::None;
+                    this.close_modal(cx);
                     this.import_backup_from_path(path.clone(), window, cx);
                 }),
             ),
@@ -2255,8 +2255,7 @@ fn render_edit_device_alias(
                 .child(
                     action_btn("alias-cancel", t(lang, "cancel"), false, pal).on_click(cx.listener(
                         |this, _, _, cx| {
-                            this.active_modal = ActiveModal::None;
-                            cx.notify();
+                            this.close_modal(cx);
                         },
                     )),
                 )
