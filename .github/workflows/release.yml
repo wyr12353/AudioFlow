@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -58,8 +59,6 @@ jobs:
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
 
       - name: Setup sccache
         uses: Mozilla-Actions/sccache-action@v0.0.11
@@ -73,11 +72,20 @@ jobs:
           save-if: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' }}
           cache-on-failure: false
 
-      - name: Verify Clippy & Tests
+      - name: Verify Commit CI
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace --all-targets
+          $sha = (git rev-parse HEAD).Trim()
+          $runs = @(gh run list --workflow ci.yml --commit $sha --limit 20 --json headSha,status,conclusion | ConvertFrom-Json)
+          $passed = @($runs | Where-Object {
+            $_.headSha -eq $sha -and $_.status -eq "completed" -and $_.conclusion -eq "success"
+          })
+          if ($passed.Count -eq 0) {
+            throw "No successful CI run found for commit $sha"
+          }
+          Write-Host "Verified successful CI run for $sha"
 
       - name: Build Release Binary (GPUI)
         run: cargo build --release -p audioflow-gpui
