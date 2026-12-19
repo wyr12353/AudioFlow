@@ -7,19 +7,22 @@ pub fn render_profiles_popover_floating(
     trigger_h: f32,
     cx: &mut Context<AudioFlowApp>,
 ) -> Option<AnyElement> {
-    if !app.profiles_menu_open {
+    if app.rendered_popover != Some(PopoverSlot::Profiles) {
         return None;
     }
     let lang = app.lang();
     let profiles = app.matching_profiles_for_active();
     let count = profiles.len();
-    let p_anim = app.anim.enter_progress("popover-enter");
+    let p_anim = app.popover_progress.clamp(0.0, 1.0);
     let slide_y = (1.0 - p_anim) * -6.0;
 
     let mut list = div()
-        .id("profiles-popover-scroll")
         .max_h(px(272.0))
-        .overflow_y_scrollbar()
+        .overflow_y_smooth_scrollbar()
+        .id("profiles-popover-scroll")
+        .scrollbar_compact()
+        .scrollbar_inset_y(px(3.0))
+        .scrollbar_right(px(-6.5))
         .flex()
         .flex_col()
         .gap(px(6.0));
@@ -303,17 +306,21 @@ pub fn render_format_popover_floating(
     trigger_h: f32,
     cx: &mut Context<AudioFlowApp>,
 ) -> Option<AnyElement> {
-    if !app.format_menu_open || dev.supported_formats.is_empty() {
+    if app.rendered_popover != Some(PopoverSlot::Format) || dev.supported_formats.is_empty() {
         return None;
     }
     let ep_id = dev.endpoint_id.clone();
-    let p_anim = app.anim.enter_progress("popover-enter");
+    let p_anim = app.popover_progress.clamp(0.0, 1.0);
     let slide_y = (1.0 - p_anim) * -6.0;
 
     let mut list = div()
-        .id("format-popover-scroll")
         .max_h(px(268.0))
-        .overflow_y_scrollbar()
+        .pr(px(4.0))
+        .overflow_y_smooth_scrollbar()
+        .id("format-popover-scroll")
+        .scrollbar_compact()
+        .scrollbar_inset_y(px(3.0))
+        .scrollbar_right(px(-3.5))
         .flex()
         .flex_col()
         .gap(px(5.0));

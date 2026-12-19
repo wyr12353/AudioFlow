@@ -6,6 +6,7 @@ mod backdrop_blur;
 mod i18n;
 mod platform;
 mod schedulers;
+mod smooth_scroll;
 mod theme;
 mod views;
 
@@ -175,6 +176,14 @@ fn resolve_initial_window(
 }
 
 fn main() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = format!("{info}");
+        logger::record("PANIC", "app", &msg);
+        eprintln!("[PANIC] {msg}");
+        default_hook(info);
+    }));
+
     let cli_args: Vec<String> = std::env::args().collect();
     if let Some(exit_code) = audioflow_core::libusb0_driver::maybe_handle_cli_helper_args(&cli_args)
     {

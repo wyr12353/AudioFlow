@@ -18,13 +18,17 @@ pub(super) fn settings_dropdown(
         .unwrap_or_default();
     let on_select = std::rc::Rc::new(on_select);
 
-    let popover = if is_open {
-        let p_anim = app.anim.enter_progress("popover-enter");
+    let popover = if app.rendered_popover == Some(PopoverSlot::Settings(menu_id)) {
+        let p_anim = app.popover_progress.clamp(0.0, 1.0);
         let slide_y = (1.0 - p_anim) * -6.0;
         let mut list = div()
-            .id(SharedString::from(format!("{menu_id}-scroll")))
             .max_h(px(268.0))
-            .overflow_y_scrollbar()
+            .pr(px(4.0))
+            .overflow_y_smooth_scrollbar()
+            .id(SharedString::from(format!("{menu_id}-scroll")))
+            .scrollbar_compact()
+            .scrollbar_inset_y(px(3.0))
+            .scrollbar_right(px(-3.0))
             .flex()
             .flex_col()
             .gap(px(4.0));
@@ -142,7 +146,6 @@ pub(super) fn settings_dropdown(
                     this.close_all_popovers(cx);
                     if opening {
                         this.settings_menu_open = Some(menu_id);
-                        this.anim.trigger_enter("popover-enter", 180);
                     }
                     cx.notify();
                 }))

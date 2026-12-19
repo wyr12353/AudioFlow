@@ -2,7 +2,7 @@ use audioflow_core::model::{
     DacFilter, DacWorkMode, FilterType, GainMode, HardwareControlsPatch,
 };
 use gpui_kit::assets::IconName;
-use gpui_kit::component::scroll::ScrollableElement;
+use crate::smooth_scroll::SmoothScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -317,9 +317,6 @@ pub fn render(
                                     let opening = !this.profiles_menu_open;
                                     this.close_all_popovers(cx);
                                     this.profiles_menu_open = opening;
-                                    if opening {
-                                        this.anim.trigger_enter("popover-enter", 180);
-                                    }
                                     cx.notify();
                                 }))
                                 .child(lucide_icon(IconName::Bookmark, 14.0, pal.text_secondary))
@@ -413,9 +410,6 @@ pub fn render(
                                     let opening = !this.format_menu_open;
                                     this.close_all_popovers(cx);
                                     this.format_menu_open = opening;
-                                    if opening {
-                                        this.anim.trigger_enter("popover-enter", 180);
-                                    }
                                     cx.notify();
                                 }))
                                 .child(cur_fmt)
@@ -1469,7 +1463,9 @@ pub fn render(
         .flex_col()
         .items_center()
         .child(root_col)
-        .overflow_y_scrollbar()
+        .overflow_y_smooth_scrollbar()
         .id("bento-scroll")
+        .scrollbar_inset_y(px(8.0))
+        .scrollbar_right(px(2.0))
         .into_any_element()
 }

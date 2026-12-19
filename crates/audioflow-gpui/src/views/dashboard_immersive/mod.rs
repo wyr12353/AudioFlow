@@ -10,12 +10,12 @@ use audioflow_core::model::{
     UnifiedDevice,
 };
 use gpui_kit::assets::IconName;
-use gpui_kit::component::scroll::ScrollableElement;
+use crate::smooth_scroll::SmoothScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::anim::Easing;
-use crate::app::{ActiveModal, ActivePage, AudioFlowApp};
+use crate::app::{ActiveModal, ActivePage, AudioFlowApp, PopoverSlot};
 use crate::backdrop_blur;
 use crate::i18n::{is_chinese_lang, t};
 use crate::platform::file_dialog;
@@ -380,9 +380,6 @@ pub fn render(
                                                 let opening = !this.profiles_menu_open;
                                                 this.close_all_popovers(cx);
                                                 this.profiles_menu_open = opening;
-                                                if opening {
-                                                    this.anim.trigger_enter("popover-enter", 180);
-                                                }
                                                 cx.notify();
                                             })),
                                         )
@@ -510,9 +507,6 @@ pub fn render(
                                     let opening = !this.format_menu_open;
                                     this.close_all_popovers(cx);
                                     this.format_menu_open = opening;
-                                    if opening {
-                                        this.anim.trigger_enter("popover-enter", 180);
-                                    }
                                     cx.notify();
                                 }))
                                 .child(cur_fmt)
@@ -1476,7 +1470,9 @@ pub fn render(
                 .child(hero)
                 .child(body_col),
         )
-        .overflow_y_scrollbar()
+        .overflow_y_smooth_scrollbar()
         .id("immersive-scroll")
+        .scrollbar_inset_y(px(8.0))
+        .scrollbar_right(px(2.0))
         .into_any_element()
 }

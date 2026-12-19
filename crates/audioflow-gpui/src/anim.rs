@@ -1,16 +1,84 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use audioflow_core::model::DacFilter;
-use gpui_kit::Hsla;
+use gpui_kit::{Hsla, SpringConfig, SpringState};
+
+/// Physical spring presets built on official GPUI 0.3.0 `SpringConfig`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpringPreset {
+    /// Crisp, lightly underdamped (`zeta ≈ 0.87`) for segmented pills and nav indicators.
+    Snappy,
+    /// Playful, tactile overshoot (`zeta ≈ 0.61`) for toggle switches.
+    Bouncy,
+    /// Critically damped (`zeta ≈ 1.0`, zero overshoot, ~220ms feel) for layout dimensions like sidebar width.
+    Smooth,
+}
+
+impl SpringPreset {
+    pub const fn config(self) -> SpringConfig {
+        match self {
+            Self::Snappy => SpringConfig::new(580.0, 42.0, 1.0),
+            Self::Bouncy => SpringConfig::new(560.0, 29.0, 1.0),
+            Self::Smooth => SpringConfig::new(900.0, 60.0, 1.0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SpringTrack {
+    state: SpringState,
+    target: f32,
+    config: SpringConfig,
+    epsilon: f32,
+    last_tick: Instant,
+    active: bool,
+}
+
+impl SpringTrack {
+    fn settled(target: f32, config: SpringConfig, epsilon: f32, now: Instant) -> Self {
+        Self {
+            state: SpringState {
+                position: target,
+                velocity: 0.0,
+            },
+            target,
+            config,
+            epsilon,
+            last_tick: now,
+            active: false,
+        }
+    }
+
+    fn advance(&mut self, now: Instant) -> f32 {
+        if !self.active {
+            self.last_tick = now;
+            return self.target;
+        }
+        let dt = now
+            .saturating_duration_since(self.last_tick)
+            .as_secs_f32()
+            .clamp(0.0, 0.05);
+        self.last_tick = now;
+        if dt > 0.0 {
+            self.state = self.config.step(self.state, self.target, dt);
+        }
+        if self.config.is_settled(self.state, self.target, self.epsilon) {
+            self.state = SpringState {
+                position: self.target,
+                velocity: 0.0,
+            };
+            self.active = false;
+        }
+        self.state.position
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Easing {
     /// CSS `cubic-bezier(0.22, 1, 0.36, 1)` (`--ease-out`)
     EaseOut,
-    /// CSS `cubic-bezier(0.34, 1.35, 0.64, 1)` (`--ease-spring`)
-    Spring,
 }
 
 /// Evaluates a 1D cubic Bezier curve `B(u)` for control points `(0,0), (x1,y1), (x2,y2), (1,1)`
@@ -40,7 +108,6 @@ fn cubic_bezier(t: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
 pub fn eval_easing(easing: Easing, t: f32) -> f32 {
     match easing {
         Easing::EaseOut => cubic_bezier(t, 0.22, 1.0, 0.36, 1.0),
-        Easing::Spring => cubic_bezier(t, 0.34, 1.35, 0.64, 1.0),
     }
 }
 
@@ -151,7 +218,9 @@ const REFRESH_TURN_SECS: f32 = 0.72;
 /// is in progress, `AudioFlowApp::render` requests the next animation frame.
 /// When all animations settle, 0 frames are requested (zero idle GPU/CPU load).
 pub struct AnimState {
+    reduce_motion: Cell<bool>,
     tweens: RefCell<HashMap<String, Tween>>,
+    springs: RefCell<HashMap<String, SpringTrack>>,
     filter_morph: RefCell<Option<FilterMorph>>,
     theme_ripple: RefCell<Option<ThemeRipple>>,
     refresh_spin: RefCell<Option<RefreshSpin>>,
@@ -166,17 +235,29 @@ impl Default for AnimState {
 impl AnimState {
     pub fn new() -> Self {
         Self {
+            reduce_motion: Cell::new(false),
             tweens: RefCell::new(HashMap::new()),
+            springs: RefCell::new(HashMap::new()),
             filter_morph: RefCell::new(None),
             theme_ripple: RefCell::new(None),
             refresh_spin: RefCell::new(None),
         }
     }
 
+    /// Syncs the OS/app reduced-motion preference once per frame from `cx.reduce_motion()`.
+    pub fn set_reduce_motion(&self, reduce: bool) {
+        self.reduce_motion.set(reduce);
+    }
+
     /// Reads the smooth value for `key`, automatically starting a new tween from the
     /// current interpolated position whenever `target` changes.
     pub fn sample(&self, key: &str, target: f32, duration_ms: u64, easing: Easing) -> f32 {
         let now = Instant::now();
+        let duration = if self.reduce_motion.get() {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(duration_ms)
+        };
         let mut map = self.tweens.borrow_mut();
         if let Some(existing) = map.get_mut(key) {
             if (existing.to - target).abs() > 1e-3 {
@@ -185,7 +266,7 @@ impl AnimState {
                     from: current,
                     to: target,
                     started: now,
-                    duration: Duration::from_millis(duration_ms),
+                    duration,
                     easing,
                 };
             }
@@ -206,6 +287,52 @@ impl AnimState {
         }
     }
 
+    /// Samples an analytic, velocity-preserving GPUI 0.3.0 spring for normalized values (`0..1` / indices).
+    pub fn sample_spring(&self, key: &str, target: f32, preset: SpringPreset) -> f32 {
+        self.sample_spring_with_epsilon(key, target, preset, 0.001, Instant::now())
+    }
+
+    /// Samples an analytic, velocity-preserving GPUI 0.3.0 spring for pixel coordinates.
+    pub fn sample_spring_px(&self, key: &str, target: f32, preset: SpringPreset) -> f32 {
+        self.sample_spring_with_epsilon(key, target, preset, 0.2, Instant::now())
+    }
+
+    fn sample_spring_with_epsilon(
+        &self,
+        key: &str,
+        target: f32,
+        preset: SpringPreset,
+        epsilon: f32,
+        now: Instant,
+    ) -> f32 {
+        let config = preset.config();
+        let reduce = self.reduce_motion.get();
+        let mut map = self.springs.borrow_mut();
+        if let Some(track) = map.get_mut(key) {
+            track.config = config;
+            track.epsilon = epsilon;
+            if reduce {
+                *track = SpringTrack::settled(target, config, epsilon, now);
+                return target;
+            }
+            if (track.target - target).abs() > epsilon * 0.5 {
+                // Advance to `now` first so retargeting preserves instantaneous velocity.
+                let _ = track.advance(now);
+                track.target = target;
+                track.last_tick = now;
+                track.active = !config.is_settled(track.state, target, epsilon);
+            }
+            track.advance(now)
+        } else {
+            // First observation snaps immediately (no unwanted entry motion on initial mount)
+            map.insert(
+                key.to_string(),
+                SpringTrack::settled(target, config, epsilon, now),
+            );
+            target
+        }
+    }
+
     /// Triggers a one-shot 0.0 -> 1.0 entrance animation (for modals, popovers, toasts).
     pub fn trigger_enter(&self, key: &str, duration_ms: u64) {
         self.trigger_from_to(key, 0.0, 1.0, duration_ms, Easing::EaseOut);
@@ -221,34 +348,18 @@ impl AnimState {
         easing: Easing,
     ) {
         let now = Instant::now();
+        let duration = if self.reduce_motion.get() {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(duration_ms)
+        };
         self.tweens.borrow_mut().insert(
             key.to_string(),
             Tween {
                 from,
                 to,
                 started: now,
-                duration: Duration::from_millis(duration_ms),
-                easing,
-            },
-        );
-    }
-
-    /// Smoothly animates an existing tween from its current interpolated value to `to`
-    /// (if no tween exists yet, starts from `1.0 - to` so enter/exit still animates).
-    pub fn animate_to(&self, key: &str, to: f32, duration_ms: u64, easing: Easing) {
-        let now = Instant::now();
-        let mut map = self.tweens.borrow_mut();
-        let current = map
-            .get(key)
-            .map(|tw| tw.value_at(now))
-            .unwrap_or(1.0 - to);
-        map.insert(
-            key.to_string(),
-            Tween {
-                from: current,
-                to,
-                started: now,
-                duration: Duration::from_millis(duration_ms),
+                duration,
                 easing,
             },
         );
@@ -389,6 +500,9 @@ impl AnimState {
         if self.tweens.borrow().values().any(|tw| tw.is_active(now)) {
             return true;
         }
+        if self.springs.borrow().values().any(|sp| sp.active) {
+            return true;
+        }
         if self
             .filter_morph
             .borrow()
@@ -438,5 +552,58 @@ mod tests {
         assert!(anim.has_active());
         // After busy ends, it finishes the current revolution without panicking.
         assert!(anim.refresh_spin_angle(false).is_some());
+    }
+
+    #[test]
+    fn spring_retargets_preserving_velocity_and_settles() {
+        let anim = AnimState::new();
+        let t0 = Instant::now();
+        // First observation snaps immediately.
+        assert_eq!(
+            anim.sample_spring_with_epsilon("sw", 0.0, SpringPreset::Bouncy, 0.001, t0),
+            0.0
+        );
+        assert!(!anim.has_active());
+
+        // Retarget to 1.0 -> spring becomes active and moves forward.
+        let _ = anim.sample_spring_with_epsilon("sw", 1.0, SpringPreset::Bouncy, 0.001, t0);
+        assert!(anim.has_active());
+        let mid = anim.sample_spring_with_epsilon(
+            "sw",
+            1.0,
+            SpringPreset::Bouncy,
+            0.001,
+            t0 + Duration::from_millis(40),
+        );
+        assert!(mid > 0.1 && mid < 1.2);
+
+        // Retarget back to 0.0 mid-flight and advance until settled.
+        let mut t = t0 + Duration::from_millis(40);
+        let mut val = anim.sample_spring_with_epsilon("sw", 0.0, SpringPreset::Bouncy, 0.001, t);
+        for _ in 0..80 {
+            t += Duration::from_millis(16);
+            val = anim.sample_spring_with_epsilon("sw", 0.0, SpringPreset::Bouncy, 0.001, t);
+            if !anim.has_active() {
+                break;
+            }
+        }
+        assert!(!anim.has_active());
+        assert!((val - 0.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn spring_respects_reduce_motion() {
+        let anim = AnimState::new();
+        anim.set_reduce_motion(true);
+        let t0 = Instant::now();
+        assert_eq!(
+            anim.sample_spring_with_epsilon("tab", 0.0, SpringPreset::Snappy, 0.001, t0),
+            0.0
+        );
+        assert_eq!(
+            anim.sample_spring_with_epsilon("tab", 2.0, SpringPreset::Snappy, 0.001, t0),
+            2.0
+        );
+        assert!(!anim.has_active());
     }
 }

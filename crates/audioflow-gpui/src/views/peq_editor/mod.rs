@@ -12,12 +12,13 @@ use audioflow_core::model::{FilterType, PeqBand};
 use audioflow_core::test_tone::TestToneMode;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::scroll::ScrollableElement;
+use crate::smooth_scroll::SmoothScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::app::{
     AbSlot, ActivePage, AudioFlowApp, AutoEqModalMode, BandCellField, PeqChannelEdit, PeqViewMode,
+    PopoverSlot,
 };
 use crate::i18n::t;
 use crate::theme::{AppPalette, FONT_MONO, FONT_SECTION};
@@ -986,8 +987,8 @@ pub fn render(
                     })),
                 )
                 .child({
-                    let target_popover = if app.target_menu_open {
-                        let p_anim = app.anim.enter_progress("popover-enter");
+                    let target_popover = if app.rendered_popover == Some(PopoverSlot::Target) {
+                        let p_anim = app.popover_progress.clamp(0.0, 1.0);
                         let slide_y = (1.0 - p_anim) * -6.0;
                         let presets = [
                             ("none", t(lang, "targetNone")),
@@ -1153,9 +1154,6 @@ pub fn render(
                                     let opening = !this.target_menu_open;
                                     this.close_all_popovers(cx);
                                     this.target_menu_open = opening;
-                                    if opening {
-                                        this.anim.trigger_enter("popover-enter", 180);
-                                    }
                                     cx.notify();
                                 }))
                                 .child(target_preset_label(app, &app.target_preset_id, lang))
@@ -1339,8 +1337,10 @@ pub fn render(
                                 .pb(px(32.0))
                                 .child(studio_card),
                         )
-                        .overflow_y_scrollbar()
-                        .id("peq-scroll"),
+                        .overflow_y_smooth_scrollbar()
+                        .id("peq-scroll")
+                        .scrollbar_inset_y(px(8.0))
+                        .scrollbar_right(px(2.0)),
                 ),
         )
         .into_any_element()

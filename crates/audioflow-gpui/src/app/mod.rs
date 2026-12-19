@@ -32,7 +32,7 @@ use audioflow_core::soft_eq;
 use audioflow_core::test_tone::{TestToneEngine, TestToneMode};
 use audioflow_core::{lock_unpoison, process_watcher, storage, updater, AppState};
 use gpui_kit::base::{
-    ScrollbarEntrance, ScrollbarMotion, ScrollbarStyles, ScrollbarTheme,
+    Presence, ScrollbarEntrance, ScrollbarMotion, ScrollbarStyles, ScrollbarTheme, Transition,
 };
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::scroll::ScrollbarMode;
@@ -40,7 +40,7 @@ use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::anim::{AnimState, Easing};
+use crate::anim::AnimState;
 use crate::backdrop_blur;
 use crate::i18n::{t, t_fmt, t_refresh_success};
 use crate::platform::{dwm, file_dialog};
@@ -189,6 +189,15 @@ pub enum HotkeyRecordTarget {
     ProfileDraft,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopoverSlot {
+    Format,
+    Profiles,
+    Target,
+    BandType(usize),
+    Settings(&'static str),
+}
+
 #[derive(Debug, Clone)]
 pub struct ToastBanner {
     pub text: String,
@@ -214,11 +223,15 @@ pub struct AudioFlowApp {
     pub settings_section: SettingsSection,
     pub active_modal: ActiveModal,
     pub modal_closing: bool,
+    pub modal_progress: f32,
     pub format_menu_open: bool,
     pub profiles_menu_open: bool,
     pub target_menu_open: bool,
     pub band_type_menu_idx: Option<usize>,
     pub settings_menu_open: Option<&'static str>,
+    pub rendered_popover: Option<PopoverSlot>,
+    popover_gen: u64,
+    pub popover_progress: f32,
     pub sidebar_collapsed: bool,
     pub hero_media_hovered: bool,
     pub pinned_on_top: bool,
@@ -648,11 +661,15 @@ impl AudioFlowApp {
             settings_section: SettingsSection::Appearance,
             active_modal: ActiveModal::None,
             modal_closing: false,
+            modal_progress: 0.0,
             format_menu_open: false,
             profiles_menu_open: false,
             target_menu_open: false,
             band_type_menu_idx: None,
             settings_menu_open: None,
+            rendered_popover: None,
+            popover_gen: 0,
+            popover_progress: 0.0,
             sidebar_collapsed: sidebar_collapsed_init,
             hero_media_hovered: false,
             pinned_on_top,
@@ -857,6 +874,19 @@ impl AudioFlowApp {
         };
         Theme::change(mode, Some(window), cx);
         let pal = AppPalette::resolve_with_accent(theme_pref, "none", accent_color, false);
+        let (sb_thumb, sb_thumb_hover, sb_thumb_active): (Hsla, Hsla, Hsla) = if pal.dark {
+            (
+                rgba(0xffffff42).into(),
+                rgba(0xffffff6c).into(),
+                rgba(0xffffff94).into(),
+            )
+        } else {
+            (
+                rgba(0x0f172a36).into(),
+                rgba(0x0f172a5c).into(),
+                rgba(0x0f172a82).into(),
+            )
+        };
         Theme::update(cx, |theme| {
             theme.focus_ring = false;
             theme.radius = px(crate::theme::RADIUS_CONTROL);
@@ -877,46 +907,46 @@ impl AudioFlowApp {
             theme.colors.accent_foreground = pal.accent;
             theme.scrollbar_mode = ScrollbarMode::Scrolling;
             theme.colors.scrollbar = transparent_black();
-            theme.colors.scrollbar_thumb = pal.text_muted.opacity(0.4);
-            theme.colors.scrollbar_thumb_hover = pal.text_secondary.opacity(0.68);
+            theme.colors.scrollbar_thumb = sb_thumb;
+            theme.colors.scrollbar_thumb_hover = sb_thumb_hover;
         });
         gpui_kit::base::Theme::global_mut(cx).scrollbar = ScrollbarTheme::new()
             .with_mode(ScrollbarMode::Scrolling)
             .with_motion(
                 ScrollbarMotion::default()
-                    .with_idle(Duration::from_millis(1200))
-                    .with_enter(Duration::from_millis(100))
-                    .with_exit(Duration::from_millis(180))
-                    .with_expand(Duration::from_millis(70))
+                    .with_idle(Duration::from_millis(1050))
+                    .with_enter(Duration::from_millis(110))
+                    .with_exit(Duration::from_millis(220))
+                    .with_expand(Duration::from_millis(90))
                     .with_entrance(ScrollbarEntrance::Fade)
                     .with_thumb_hover_entrance(ScrollbarEntrance::Fade),
             )
             .with_styles(
                 ScrollbarStyles::default()
-                    .track(|style| style.bg(transparent_black()).width(px(8.0)))
-                    .track_hover(|style| style.bg(transparent_black()).width(px(8.0)))
-                    .track_active(|style| style.bg(transparent_black()).width(px(8.0)))
+                    .track(|style| style.bg(transparent_black()).width(px(12.0)))
+                    .track_hover(|style| style.bg(transparent_black()).width(px(12.0)))
+                    .track_active(|style| style.bg(transparent_black()).width(px(12.0)))
                     .thumb(|style| {
                         style
-                            .bg(pal.text_muted.opacity(0.4))
-                            .width(px(4.0))
-                            .inset(px(0.0))
-                            .radius(px(2.0))
+                            .bg(sb_thumb)
+                            .width(px(4.5))
+                            .inset(px(3.0))
+                            .radius(px(999.0))
                             .min_length(px(36.0))
                     })
                     .thumb_hover(|style| {
                         style
-                            .bg(pal.text_secondary.opacity(0.62))
-                            .width(px(5.0))
-                            .inset(px(0.0))
-                            .radius(px(2.5))
+                            .bg(sb_thumb_hover)
+                            .width(px(6.5))
+                            .inset(px(2.5))
+                            .radius(px(999.0))
                     })
                     .thumb_active(|style| {
                         style
-                            .bg(pal.text_secondary.opacity(0.75))
-                            .width(px(6.0))
-                            .inset(px(0.0))
-                            .radius(px(3.0))
+                            .bg(sb_thumb_active)
+                            .width(px(7.0))
+                            .inset(px(2.5))
+                            .radius(px(999.0))
                     }),
             );
         cx.refresh_windows();
@@ -1059,63 +1089,45 @@ impl AudioFlowApp {
     pub fn notify(&mut self, text: impl Into<String>, is_error: bool, cx: &mut Context<Self>) {
         self.toast_seq += 1;
         let seq = self.toast_seq;
-        let was_visible = self.toast.is_some();
         self.toast = Some(ToastBanner {
             text: text.into(),
             is_error,
             seq,
             dismissing: false,
         });
-        if was_visible {
-            self.anim.animate_to("toast-enter", 1.0, 220, Easing::EaseOut);
-        } else {
-            self.anim
-                .trigger_from_to("toast-enter", 0.0, 1.0, 260, Easing::EaseOut);
-        }
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(3800))
                 .await;
-            let mut started_exit = false;
             let _ = this.update(cx, |this, cx| {
                 if let Some(b) = &mut this.toast {
                     if b.seq == seq && !b.dismissing {
                         b.dismissing = true;
-                        this.anim
-                            .animate_to("toast-enter", 0.0, 240, Easing::EaseOut);
-                        started_exit = true;
                         cx.notify();
                     }
-                }
-            });
-            if !started_exit {
-                return;
-            }
-            cx.background_executor()
-                .timer(Duration::from_millis(260))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this
-                    .toast
-                    .as_ref()
-                    .is_some_and(|b| b.seq == seq && b.dismissing)
-                {
-                    this.toast = None;
-                    this.toast_blur_snapshot = None;
-                    cx.notify();
                 }
             });
         })
         .detach();
     }
 
+    pub fn open_popover_slot(&self) -> Option<PopoverSlot> {
+        if self.format_menu_open {
+            Some(PopoverSlot::Format)
+        } else if self.profiles_menu_open {
+            Some(PopoverSlot::Profiles)
+        } else if self.target_menu_open {
+            Some(PopoverSlot::Target)
+        } else if let Some(idx) = self.band_type_menu_idx {
+            Some(PopoverSlot::BandType(idx))
+        } else {
+            self.settings_menu_open.map(PopoverSlot::Settings)
+        }
+    }
+
     pub fn any_popover_open(&self) -> bool {
-        self.format_menu_open
-            || self.profiles_menu_open
-            || self.target_menu_open
-            || self.band_type_menu_idx.is_some()
-            || self.settings_menu_open.is_some()
+        self.open_popover_slot().is_some()
     }
 
     pub fn close_all_popovers(&mut self, cx: &mut Context<Self>) {
@@ -1135,9 +1147,9 @@ impl AudioFlowApp {
         self.target_menu_open = false;
         self.band_type_menu_idx = None;
         self.settings_menu_open = None;
+        self.rendered_popover = None;
         self.active_modal = modal;
         self.modal_closing = false;
-        self.anim.trigger_enter("modal-enter", 200);
         cx.notify();
     }
 
@@ -1146,21 +1158,7 @@ impl AudioFlowApp {
             return;
         }
         self.modal_closing = true;
-        self.anim.animate_to("modal-enter", 0.0, 150, Easing::EaseOut);
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(160))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.modal_closing {
-                    this.active_modal = ActiveModal::None;
-                    this.modal_closing = false;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
 
 
@@ -1260,9 +1258,59 @@ impl AudioFlowApp {
 
 impl Render for AudioFlowApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.anim.set_reduce_motion(cx.reduce_motion());
+
+        let modal_open = !matches!(self.active_modal, ActiveModal::None) && !self.modal_closing;
+        let modal_presence = Presence::new("modal-presence", modal_open)
+            .transition(Transition::new(Duration::from_millis(if modal_open {
+                200
+            } else {
+                180
+            })))
+            .sample(window, cx);
+        self.modal_progress = modal_presence.progress;
+        if !modal_presence.should_render() && self.modal_closing {
+            self.active_modal = ActiveModal::None;
+            self.modal_closing = false;
+        }
+
+        let current_popover = self.open_popover_slot();
+        if let Some(slot) = current_popover {
+            if self.rendered_popover != Some(slot) {
+                self.rendered_popover = Some(slot);
+                self.popover_gen = self.popover_gen.wrapping_add(1);
+            }
+        }
+        let popover_presence = Presence::new(
+            ElementId::from(("popover-presence", self.popover_gen as usize)),
+            current_popover.is_some(),
+        )
+        .transition(Transition::new(Duration::from_millis(
+            if current_popover.is_some() { 180 } else { 150 },
+        )))
+        .sample(window, cx);
+        self.popover_progress = popover_presence.progress;
+        if !popover_presence.should_render() && current_popover.is_none() {
+            self.rendered_popover = None;
+        }
+
+        let toast_visible = self.toast.as_ref().is_some_and(|t| !t.dismissing);
+        let toast_presence = Presence::new("toast-presence", toast_visible)
+            .transition(Transition::new(Duration::from_millis(if toast_visible {
+                240
+            } else {
+                200
+            })))
+            .sample(window, cx);
+        if !toast_presence.should_render() && !toast_visible {
+            self.toast = None;
+            self.toast_blur_snapshot = None;
+        }
+
         let pal = self.palette();
-        let overlay_open =
-            self.any_popover_open() || !matches!(self.active_modal, ActiveModal::None);
+        let overlay_open = self.any_popover_open()
+            || self.rendered_popover.is_some()
+            || !matches!(self.active_modal, ActiveModal::None);
         if overlay_open && self.overlay_blur_snapshot.is_none() {
             self.overlay_blur_snapshot =
                 backdrop_blur::capture_window_client_blur(window, pal.dark, cx);
@@ -1354,8 +1402,8 @@ impl Render for AudioFlowApp {
         }
 
         if let Some(toast) = &self.toast {
-            let tp = self.anim.enter_progress("toast-enter").clamp(0.0, 1.0);
-            if tp > 0.005 {
+            let tp = toast_presence.progress.clamp(0.0, 1.0);
+            if toast_presence.should_render() && tp > 0.005 {
                 let offset_y = (1.0 - tp) * 14.0;
                 let (glaze, fallback_bg, border, fg) = if toast.is_error {
                     let err_glaze: Hsla = if pal.dark {

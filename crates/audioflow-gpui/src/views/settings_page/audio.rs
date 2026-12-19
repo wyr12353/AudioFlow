@@ -206,13 +206,18 @@ pub(super) fn collect_audio_groups(
                     })
                     .or_else(|| s.fallback_output_device_name.clone())
                     .unwrap_or_else(|| t(lang, "fallbackDeviceUnset"));
-                let popover = if is_open {
-                    let p_anim = app.anim.enter_progress("popover-enter");
+                let popover =
+                    if app.rendered_popover == Some(PopoverSlot::Settings("set-dd-fallback-dev")) {
+                        let p_anim = app.popover_progress.clamp(0.0, 1.0);
                     let slide_y = (1.0 - p_anim) * -6.0;
                     let mut list = div()
-                        .id("set-dd-fb-scroll")
                         .max_h(px(240.0))
-                        .overflow_y_scrollbar()
+                        .pr(px(4.0))
+                        .overflow_y_smooth_scrollbar()
+                        .id("set-dd-fb-scroll")
+                        .scrollbar_compact()
+                        .scrollbar_inset_y(px(3.0))
+                        .scrollbar_right(px(-3.0))
                         .flex()
                         .flex_col()
                         .gap(px(4.0));
@@ -326,7 +331,6 @@ pub(super) fn collect_audio_groups(
                                 this.close_all_popovers(cx);
                                 if opening {
                                     this.settings_menu_open = Some("set-dd-fallback-dev");
-                                    this.anim.trigger_enter("popover-enter", 180);
                                 }
                                 cx.notify();
                             }))
@@ -422,13 +426,18 @@ pub(super) fn collect_audio_groups(
                 .map(|(_, l)| l.clone())
                 .unwrap_or_else(|| SharedString::from(t(lang, "targetNone")));
             let is_target_open = app.settings_menu_open == Some("set-dd-peq-target");
-            let target_popover = if is_target_open {
-                let p_anim = app.anim.enter_progress("popover-enter");
+            let target_popover =
+                if app.rendered_popover == Some(PopoverSlot::Settings("set-dd-peq-target")) {
+                    let p_anim = app.popover_progress.clamp(0.0, 1.0);
                 let slide_y = (1.0 - p_anim) * -6.0;
                 let mut list = div()
-                    .id("set-dd-peq-target-scroll")
                     .max_h(px(268.0))
-                    .overflow_y_scrollbar()
+                    .pr(px(4.0))
+                    .overflow_y_smooth_scrollbar()
+                    .id("set-dd-peq-target-scroll")
+                    .scrollbar_compact()
+                    .scrollbar_inset_y(px(3.0))
+                    .scrollbar_right(px(-3.0))
                     .flex()
                     .flex_col()
                     .gap(px(4.0));
@@ -545,7 +554,6 @@ pub(super) fn collect_audio_groups(
                             this.close_all_popovers(cx);
                             if opening {
                                 this.settings_menu_open = Some("set-dd-peq-target");
-                                this.anim.trigger_enter("popover-enter", 180);
                             }
                             cx.notify();
                         }))

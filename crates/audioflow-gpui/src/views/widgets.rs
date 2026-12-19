@@ -12,7 +12,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::anim::{lerp_f32, lerp_hsla, AnimState, Easing};
+use crate::anim::{lerp_f32, lerp_hsla, AnimState, SpringPreset};
 use crate::backdrop_blur;
 use crate::i18n::{is_chinese_lang, t};
 use crate::theme::{
@@ -549,7 +549,7 @@ pub fn segmented_container(pal: &AppPalette) -> Div {
         .border_color(pal.border_subtle)
 }
 
-/// Exact `.segmented` with GPU-painted sliding pill thumb (`240ms cubic-bezier(0.22,1,0.36,1)`).
+/// Exact `.segmented` with GPU-painted sliding pill thumb powered by GPUI 0.3.0 spring physics.
 #[allow(clippy::too_many_arguments)]
 pub fn animated_pill_segmented<F>(
     anim_key: &str,
@@ -567,7 +567,7 @@ where
 {
     let count = labels.len().max(1);
     let clamped_idx = active_idx.min(count - 1);
-    let slide = anim.sample(anim_key, clamped_idx as f32, 240, Easing::EaseOut);
+    let slide = anim.sample_spring(anim_key, clamped_idx as f32, SpringPreset::Snappy);
     let thumb_color = if green_on_index1 {
         lerp_hsla(pal.accent, pal.led_green, slide.clamp(0.0, 1.0))
     } else {
@@ -658,14 +658,14 @@ where
         .child(row)
 }
 
-/// Exact `.af-switch` plump pill switch with spring knob slide (`220ms cubic-bezier(0.34,1.35,0.64,1)`).
+/// Exact `.af-switch` plump pill switch with GPUI 0.3.0 bouncy spring knob physics.
 pub fn animated_toggle_switch(
     id: &'static str,
     checked: bool,
     anim: &AnimState,
     pal: &AppPalette,
 ) -> Stateful<Div> {
-    let p = anim.sample(id, if checked { 1.0 } else { 0.0 }, 220, Easing::Spring);
+    let p = anim.sample_spring(id, if checked { 1.0 } else { 0.0 }, SpringPreset::Bouncy);
     let track_bg = lerp_hsla(pal.bg_elevated_hover, pal.accent, p);
     let knob_bg = lerp_hsla(pal.text_secondary, rgb(0xffffff).into(), p);
     let knob_left = 3.0 + p * 20.0;

@@ -10,12 +10,12 @@ use audioflow_core::updater;
 use audioflow_core::{lock_unpoison, storage};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::scroll::ScrollableElement;
+use crate::smooth_scroll::SmoothScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::anim::{AnimState, Easing};
-use crate::app::{ActiveModal, ActivePage, AudioFlowApp, SettingsSection};
+use crate::anim::{AnimState, SpringPreset};
+use crate::app::{ActiveModal, ActivePage, AudioFlowApp, PopoverSlot, SettingsSection};
 use crate::backdrop_blur;
 use crate::i18n::{is_chinese_lang, t, LANGUAGE_OPTIONS};
 use crate::platform::file_dialog;
@@ -216,21 +216,21 @@ pub fn render(
                 .mt(px(2.0))
                 .when_some(active_nav_idx, |el, idx| {
                     // Each nav item is 42px tall + 3px gap = 45px vertical stride
-                    let slide_y = app.anim.sample(
-                        "settings-nav-active-y",
-                        idx as f32 * 45.0,
-                        240,
-                        Easing::EaseOut,
-                    );
                     el.child(
                         div()
                             .absolute()
-                            .top(px(slide_y))
                             .left(px(0.0))
                             .right(px(0.0))
                             .h(px(42.0))
                             .rounded(px(10.0))
-                            .bg(pal.accent_soft),
+                            .bg(pal.accent_soft)
+                            .with_spring(
+                                "settings-nav-active-y",
+                                SpringAnimation::new(SpringPreset::Snappy.config())
+                                    .to(px(idx as f32 * 45.0))
+                                    .with_epsilon(0.2),
+                                |pill, top| pill.top(top),
+                            ),
                     )
                 })
                 .child(nav_col),
@@ -321,8 +321,10 @@ pub fn render(
         .child(
             settings_content
                 .h_full()
-                .overflow_y_scrollbar()
-                .id("settings-scroll"),
+                .overflow_y_smooth_scrollbar()
+                .id("settings-scroll")
+                .scrollbar_inset_y(px(8.0))
+                .scrollbar_right(px(2.0)),
         );
 
     div()

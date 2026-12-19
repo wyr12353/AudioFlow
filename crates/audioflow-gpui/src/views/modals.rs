@@ -4,11 +4,11 @@ use audioflow_core::model::{DacWorkMode, FilterType};
 use audioflow_core::storage;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::scroll::ScrollableElement;
+use crate::smooth_scroll::SmoothScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::anim::Easing;
+use crate::anim::SpringPreset;
 use crate::app::{ActiveModal, AudioFlowApp, AutoEqImportTab, AutoEqModalMode};
 use crate::i18n::t;
 use crate::platform::file_dialog;
@@ -32,7 +32,7 @@ fn modal_shell(
     footer: AnyElement,
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
-    let p = app.anim.enter_progress("modal-enter").clamp(0.0, 1.0);
+    let p = app.modal_progress.clamp(0.0, 1.0);
     let slide_y = (1.0 - p) * 10.0;
     let header_bg: Hsla = if pal.dark {
         rgba(0x0f121a52).into()
@@ -296,8 +296,11 @@ fn render_autoeq_modal(
                     .text_size(px(13.0))
                     .text_color(pal.text_primary)
                     .child(export_txt)
-                    .overflow_y_scrollbar()
-                    .id("autoeq-export-scroll"),
+                    .overflow_y_smooth_scrollbar()
+                    .id("autoeq-export-scroll")
+                    .scrollbar_compact()
+                    .scrollbar_inset_y(px(6.0))
+                    .scrollbar_right(px(2.0)),
             )
             .into_any_element();
 
@@ -372,7 +375,7 @@ fn render_autoeq_modal(
     };
     let slide_tab = app
         .anim
-        .sample("autoeq-tab-indicator", tab_idx, 240, Easing::EaseOut);
+        .sample_spring("autoeq-tab-indicator", tab_idx, SpringPreset::Snappy);
     let accent = pal.accent;
     let underline = canvas(
         |bounds, _, _| bounds,
@@ -619,8 +622,12 @@ fn render_autoeq_modal(
                         .child(
                             results_col
                                 .w_full()
-                                .overflow_y_scrollbar()
-                                .id("aeq-results-scroll"),
+                                .pr(px(10.0))
+                                .overflow_y_smooth_scrollbar()
+                                .id("aeq-results-scroll")
+                                .scrollbar_compact()
+                                .scrollbar_inset_y(px(6.0))
+                                .scrollbar_right(px(2.0)),
                         ),
                 )
                 .into_any_element();
@@ -707,11 +714,13 @@ fn render_autoeq_modal(
         }
         AutoEqImportTab::Fit => {
             let mut fit_col = div()
-                .id("autoeq-fit-scroll")
                 .px(px(22.0))
                 .py(px(18.0))
                 .h(px(420.0))
-                .overflow_y_scrollbar()
+                .overflow_y_smooth_scrollbar()
+                .id("autoeq-fit-scroll")
+                .scrollbar_inset_y(px(8.0))
+                .scrollbar_right(px(2.0))
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
@@ -1713,8 +1722,10 @@ fn render_profile_modal(
         pal,
         body_col
             .max_h(px(480.0))
-            .overflow_y_scrollbar()
+            .overflow_y_smooth_scrollbar()
             .id("prof-modal-scroll")
+            .scrollbar_inset_y(px(8.0))
+            .scrollbar_right(px(2.0))
             .into_any_element(),
         footer,
         cx,

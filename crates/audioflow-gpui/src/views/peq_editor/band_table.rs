@@ -159,8 +159,8 @@ pub(super) fn render_band_table(
                 ))
                 // Filter Type pill dropdown (90x36px `.af-select-compact`) with floating popover
                 .child({
-                    let ft_popover = if type_open {
-                        let p_anim = app.anim.enter_progress("popover-enter");
+                    let ft_popover = if app.rendered_popover == Some(PopoverSlot::BandType(idx)) {
+                        let p_anim = app.popover_progress.clamp(0.0, 1.0);
                         let slide_y = (1.0 - p_anim) * -6.0;
                         let mut flist = div().flex().flex_col().gap(px(2.0));
                         for &ft in &supported_fts {
@@ -266,9 +266,6 @@ pub(super) fn render_band_table(
                                         this.close_all_popovers(cx);
                                         this.band_type_menu_idx =
                                             if opening { Some(idx) } else { None };
-                                        if opening {
-                                            this.anim.trigger_enter("popover-enter", 180);
-                                        }
                                         cx.notify();
                                     }))
                                     .child(filter_label(cur_ft))

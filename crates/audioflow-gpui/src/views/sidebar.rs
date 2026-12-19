@@ -1,9 +1,9 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::component::scroll::ScrollableElement;
+use crate::smooth_scroll::SmoothScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::anim::Easing;
+use crate::anim::SpringPreset;
 use crate::app::{ActivePage, AudioFlowApp};
 use crate::i18n::t;
 use crate::theme::{AppPalette, FONT_BODY, FONT_MICRO, RADIUS_INNER};
@@ -17,11 +17,10 @@ pub fn render(
 ) -> AnyElement {
     let lang = app.lang();
     let collapsed = app.sidebar_collapsed;
-    let anim_w = app.anim.sample(
+    let anim_w = app.anim.sample_spring_px(
         "sidebar-width",
         if collapsed { 58.0 } else { 264.0 },
-        280,
-        Easing::EaseOut,
+        SpringPreset::Smooth,
     );
     let label_opacity = ((anim_w - 86.0) / 110.0).clamp(0.0, 1.0);
     let show_labels = label_opacity > 0.02;
@@ -330,20 +329,23 @@ pub fn render(
         .w_full()
         .when_some(active_dev_idx, |el, idx| {
             // Each row is 58px tall + 6px gap = 64px vertical stride
-            let slide_y = app
-                .anim
-                .sample("sidebar-dev-active-y", idx as f32 * 64.0, 240, Easing::EaseOut);
             el.child(
                 div()
                     .absolute()
-                    .top(px(slide_y))
                     .left(px(0.0))
                     .right(px(0.0))
                     .h(px(58.0))
                     .rounded(px(12.0))
                     .bg(active_pill_bg)
                     .border_1()
-                    .border_color(active_pill_border),
+                    .border_color(active_pill_border)
+                    .with_spring(
+                        "sidebar-dev-active-y",
+                        SpringAnimation::new(SpringPreset::Snappy.config())
+                            .to(px(idx as f32 * 64.0))
+                            .with_epsilon(0.2),
+                        |pill, top| pill.top(top),
+                    ),
             )
         })
         .child(list_col);
@@ -402,8 +404,11 @@ pub fn render(
                 .min_h(px(100.0))
                 .w_full()
                 .child(list_with_indicator)
-                .overflow_y_scrollbar()
-                .id("sidebar-device-scroll"),
+                .overflow_y_smooth_scrollbar()
+                .id("sidebar-device-scroll")
+                .scrollbar_compact()
+                .scrollbar_inset_y(px(4.0))
+                .scrollbar_right(px(-5.0)),
         )
         .child(
             div()

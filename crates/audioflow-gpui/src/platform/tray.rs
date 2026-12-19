@@ -4,7 +4,7 @@ use std::sync::{mpsc, Arc};
 use audioflow_core::events::CoreEvent;
 use audioflow_core::model::{AppSettings, AudioFormat, GainMode, SceneProfile, UnifiedDevice};
 use audioflow_core::{lock_unpoison, AppState};
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tray_icon::menu::{CheckMenuItem, ContextMenu, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::platform::ShellCommand;
@@ -244,6 +244,25 @@ fn truncate_menu_text(text: &str, max_units: usize) -> String {
     out
 }
 
+#[cfg(windows)]
+fn remove_menu_check_gutter(hmenu: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetMenuInfo, HMENU, MENUINFO, MIM_STYLE, MNS_NOCHECK,
+    };
+    if hmenu == 0 {
+        return;
+    }
+    let info = MENUINFO {
+        cbSize: std::mem::size_of::<MENUINFO>() as u32,
+        fMask: MIM_STYLE,
+        dwStyle: MNS_NOCHECK,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = SetMenuInfo(HMENU(hmenu as *mut std::ffi::c_void), &info);
+    }
+}
+
 fn decode_tray_icon() -> Option<Icon> {
     let decoder = png::Decoder::new(Cursor::new(TRAY_PNG));
     let mut reader = decoder.read_info().ok()?;
@@ -276,6 +295,9 @@ fn build_menu(state: &AppState) -> (Menu, String) {
         .or_else(|| devices.first());
 
     let menu = Menu::new();
+    #[cfg(windows)]
+    remove_menu_check_gutter(menu.hpopupmenu());
+
     let header_text = if let Some(dev) = active_dev {
         let name = settings
             .device_aliases
@@ -287,17 +309,46 @@ fn build_menu(state: &AppState) -> (Menu, String) {
             .current_format
             .map(|f| format!(" · {}bit/{}k", f.bit_depth, format_khz(f.sample_rate)))
             .unwrap_or_default();
-        truncate_menu_text(&format!("{name}{fmt}"), 34)
+        truncate_menu_text(&format!("{name}{fmt}"), 28)
     } else {
         l.no_audio.to_string()
     };
     let _ = menu.append(&MenuItem::with_id("noop_header", header_text, false, None));
+
+    if !devices.is_empty() {
+        let sub = Submenu::new(l.active_output, true);
+        for d in devices
+            .iter()
+            .filter(|d| d.is_default || !settings.hidden_device_keys.contains(&d.device_key))
+        {
+            let name = settings
+                .device_aliases
+                .get(&d.device_key)
+                .filter(|s| !s.trim().is_empty())
+                .map(String::as_str)
+                .unwrap_or(&d.name);
+            let label = truncate_menu_text(name, 28);
+            let _ = sub.append(&CheckMenuItem::with_id(
+                format!("default_dev:{}", d.endpoint_id),
+                label,
+                true,
+                d.is_default,
+                None,
+            ));
+        }
+        let _ = menu.append(&sub);
+    }
+
     let _ = menu.append(&PredefinedMenuItem::separator());
+
+    let mut has_middle = false;
 
     if settings.tray_show_profiles && !profiles.is_empty() {
         let sub = Submenu::new(l.profiles, true);
+        #[cfg(windows)]
+        remove_menu_check_gutter(sub.hpopupmenu());
         for p in &profiles {
-            let label = truncate_menu_text(&p.name, 34);
+            let label = truncate_menu_text(&p.name, 28);
             let _ = sub.append(&MenuItem::with_id(
                 format!("profile:{}", p.id),
                 label,
@@ -306,6 +357,7 @@ fn build_menu(state: &AppState) -> (Menu, String) {
             ));
         }
         let _ = menu.append(&sub);
+        has_middle = true;
     }
 
     if let Some(dev) = active_dev {
@@ -323,42 +375,31 @@ fn build_menu(state: &AppState) -> (Menu, String) {
                     .map(|c| c.has_medium_gain)
                     .unwrap_or(false);
                 let sub = Submenu::new(l.gain, true);
-                let low_mark = if cur_gain == GainMode::Low {
-                    "✓ "
-                } else {
-                    "   "
-                };
-                let med_mark = if cur_gain == GainMode::Medium {
-                    "✓ "
-                } else {
-                    "   "
-                };
-                let high_mark = if cur_gain == GainMode::High {
-                    "✓ "
-                } else {
-                    "   "
-                };
-                let _ = sub.append(&MenuItem::with_id(
+                let _ = sub.append(&CheckMenuItem::with_id(
                     format!("set_gain:{}:low", dev.endpoint_id),
-                    format!("{low_mark}{}", l.low_gain),
+                    l.low_gain,
                     true,
+                    cur_gain == GainMode::Low,
                     None,
                 ));
                 if has_med {
-                    let _ = sub.append(&MenuItem::with_id(
+                    let _ = sub.append(&CheckMenuItem::with_id(
                         format!("set_gain:{}:medium", dev.endpoint_id),
-                        format!("{med_mark}{}", l.med_gain),
+                        l.med_gain,
                         true,
+                        cur_gain == GainMode::Medium,
                         None,
                     ));
                 }
-                let _ = sub.append(&MenuItem::with_id(
+                let _ = sub.append(&CheckMenuItem::with_id(
                     format!("set_gain:{}:high", dev.endpoint_id),
-                    format!("{high_mark}{}", l.high_gain),
+                    l.high_gain,
                     true,
+                    cur_gain == GainMode::High,
                     None,
                 ));
                 let _ = menu.append(&sub);
+                has_middle = true;
             }
         }
 
@@ -371,21 +412,22 @@ fn build_menu(state: &AppState) -> (Menu, String) {
         {
             if let Some(cur_led) = dev.hardware.as_ref().and_then(|h| h.led_enabled) {
                 let sub = Submenu::new(l.led, true);
-                let on_mark = if cur_led { "✓ " } else { "   " };
-                let off_mark = if !cur_led { "✓ " } else { "   " };
-                let _ = sub.append(&MenuItem::with_id(
+                let _ = sub.append(&CheckMenuItem::with_id(
                     format!("set_led:{}:on", dev.endpoint_id),
-                    format!("{on_mark}{}", l.on),
+                    l.on,
                     true,
+                    cur_led,
                     None,
                 ));
-                let _ = sub.append(&MenuItem::with_id(
+                let _ = sub.append(&CheckMenuItem::with_id(
                     format!("set_led:{}:off", dev.endpoint_id),
-                    format!("{off_mark}{}", l.off),
+                    l.off,
                     true,
+                    !cur_led,
                     None,
                 ));
                 let _ = menu.append(&sub);
+                has_middle = true;
             }
         }
 
@@ -407,23 +449,15 @@ fn build_menu(state: &AppState) -> (Menu, String) {
                     .iter()
                     .find(|sf| sf.bit_depth == bits && sf.sample_rate == rate)
                 {
-                    let active_mark = if dev.current_format == Some(*f) {
-                        "✓ "
-                    } else {
-                        "   "
-                    };
-                    let text = format!(
-                        "{active_mark}{}-bit / {} kHz",
-                        f.bit_depth,
-                        format_khz(f.sample_rate)
-                    );
-                    let _ = sub.append(&MenuItem::with_id(
+                    let text = format!("{}-bit / {} kHz", f.bit_depth, format_khz(f.sample_rate));
+                    let _ = sub.append(&CheckMenuItem::with_id(
                         format!(
                             "fmt:{}:{}:{}:{}",
                             dev.endpoint_id, f.channels, f.bit_depth, f.sample_rate
                         ),
                         text,
                         true,
+                        dev.current_format == Some(*f),
                         None,
                     ));
                     added += 1;
@@ -431,35 +465,14 @@ fn build_menu(state: &AppState) -> (Menu, String) {
             }
             if added > 0 {
                 let _ = menu.append(&sub);
+                has_middle = true;
             }
         }
     }
 
-    if !devices.is_empty() {
-        let sub = Submenu::new(l.active_output, true);
-        for d in devices
-            .iter()
-            .filter(|d| d.is_default || !settings.hidden_device_keys.contains(&d.device_key))
-        {
-            let mark = if d.is_default { "✓ " } else { "   " };
-            let name = settings
-                .device_aliases
-                .get(&d.device_key)
-                .filter(|s| !s.trim().is_empty())
-                .map(String::as_str)
-                .unwrap_or(&d.name);
-            let label = truncate_menu_text(&format!("{mark}{name}"), 34);
-            let _ = sub.append(&MenuItem::with_id(
-                format!("default_dev:{}", d.endpoint_id),
-                label,
-                true,
-                None,
-            ));
-        }
-        let _ = menu.append(&sub);
+    if has_middle {
+        let _ = menu.append(&PredefinedMenuItem::separator());
     }
-
-    let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&MenuItem::with_id("open_main", l.open_main, true, None));
     let _ = menu.append(&MenuItem::with_id("quit_app", l.quit, true, None));
 
