@@ -14,7 +14,7 @@ body:
     id: version
     attributes:
       label: AudioFlow 版本与设备固件版本 / App & Firmware Version
-      placeholder: 例如：AudioFlow v0.6.0 / FW v1.2
+      placeholder: 例如：AudioFlow v0.6.1 / FW v1.2
     validations:
       required: true
   - type: checkboxes

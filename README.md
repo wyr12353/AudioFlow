@@ -142,7 +142,7 @@ cargo build --release -p audioflow-gpui
 
 # 可选：构建 NSIS 安装包
 New-Item -ItemType Directory -Force -Path installer\out
-makensis /DAPP_VERSION="0.6.0" installer\audioflow.nsi
+makensis /DAPP_VERSION="0.6.1" installer\audioflow.nsi
 ```
 
 工作区由两个 crate 组成：
