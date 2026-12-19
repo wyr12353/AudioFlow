@@ -23,7 +23,7 @@ All notable changes to AudioFlow are documented here. / 本项目的重要变更
 ### ⚙️ CI 与发布
 
 - GitHub Actions 组合使用 Swatinem `rust-cache` 与 sccache：PR 只恢复缓存，`main` 保存开发缓存，版本标签保存 Release 缓存，避免无状态 runner 重复编译 GPUI 依赖和挤占缓存配额。
-- CI 与 Release 关闭增量编译和调试信息，减少缓存体积与链接压力；过程宏保持默认优化级别，Release LTO 使用适中的 16 个 codegen units。
+- CI 与 Release 关闭增量编译和调试信息，减少缓存体积与链接压力；过程宏保持默认优化级别，Release 使用 thin LTO、16 个 codegen units，并在 Windows 上通过 `rust-lld` 链接。
 - Clippy 与测试统一使用 `--workspace --all-targets`，复用相同 feature set 和构建产物；移除被全目标测试覆盖的重复 `cargo build` 检查，并在日志中输出 sccache 命中统计。
 
 ### 📦 安装包与校验
@@ -50,7 +50,7 @@ All notable changes to AudioFlow are documented here. / 本项目的重要变更
 ### ⚙️ CI & Release (English)
 
 - Combined Swatinem `rust-cache` with sccache in GitHub Actions: pull requests only restore caches, `main` saves the development cache, and version tags save the release cache, avoiding repeated GPUI compilation on stateless runners and overconsuming cache quota.
-- Disabled incremental compilation and debug information in CI and Release builds to shrink caches and reduce linker pressure; procedural macros retain their default optimization level, and Release LTO now uses a moderate 16 codegen units.
+- Disabled incremental compilation and debug information in CI and Release builds to shrink caches and reduce linker pressure; procedural macros retain their default optimization level, and Release builds now use thin LTO, 16 codegen units, and `rust-lld` linking on Windows.
 - Aligned Clippy and tests on `--workspace --all-targets` so both reuse the same feature set and build artifacts, removed the redundant `cargo build` preflight covered by all-target tests, and added sccache hit statistics to workflow logs.
 
 ### 📦 Installer & Verification (English)
