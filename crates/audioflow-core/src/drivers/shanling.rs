@@ -15,7 +15,7 @@ use crate::model::{
 };
 use crate::state::lock_unpoison;
 
-// Shanling C-Gen (EH50 / P1) HID protocol constants (see docs/SHANLING_PROTOCOL.md §2–§3).
+// Shanling C-Gen (EH50 / P1) HID protocol constants (see reverse-engineering/protocols/shanling/SHANLING_PROTOCOL.md §2–§3).
 // Never touch the firmware upgrade channel (HidUpdateProtocol, INPUT_REPORT_ID = 2).
 const REPORT_ID_OUT: u8 = 0x01;
 const REPORT_ID_PARAM: u8 = 0x03;

@@ -3,7 +3,7 @@
 """Generate docs/AudioFlow_支持设备列表.xlsx directly from device-db/*.json.
 
 Single-source-of-truth exporter: reads the exact same JSON catalog compiled into
-src-tauri/src/device_db.rs so the developer reference spreadsheet never drifts
+crates/audioflow-core/src/device_db.rs so the developer reference spreadsheet never drifts
 from runtime code.
 """
 
