@@ -498,5 +498,20 @@
   "themeImageDefault": "Par défaut",
   "toastThemeImageAdded": "Image de thème enregistrée et appliquée",
   "toastThemeImageDeleted": "Image de thème supprimée",
-  "toastThemeImageReset": "Retour à l'arrière-plan par défaut"
+  "toastThemeImageReset": "Retour à l'arrière-plan par défaut",
+  "updateModalTitle": "Mise à jour d'AudioFlow",
+  "updateModalPreparing": "Préparation du téléchargement…",
+  "updateModalDownloading": "Téléchargement du nouvel installateur…",
+  "updateModalVerifying": "Vérification de l'intégrité de l'installateur…",
+  "updateModalStarting": "Démarrage de l'installateur…",
+  "updateModalHint": "Laissez AudioFlow ouvert ; l'installation et le redémarrage se font automatiquement une fois le téléchargement terminé.",
+  "updateModalErrorTitle": "Échec de la mise à jour",
+  "updateModalRetry": "Réessayer",
+  "updateModalClose": "Fermer",
+  "updateHelperTitle": "Installation de la mise à jour",
+  "updateHelperDesc": "Installation d'AudioFlow v{version}. L'application redémarrera automatiquement une fois terminé.",
+  "updateHelperStatus": "Écriture des fichiers de l'application…",
+  "updateHelperFinishing": "Installation terminée. Démarrage d'AudioFlow…",
+  "updateHelperFailedTitle": "L'installation n'a pas pu se terminer",
+  "updateHelperBack": "Retour à AudioFlow"
 }

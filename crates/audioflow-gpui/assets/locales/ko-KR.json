@@ -498,5 +498,20 @@
   "themeImageDefault": "기본 배경",
   "toastThemeImageAdded": "테마 이미지가 저장 및 적용되었습니다",
   "toastThemeImageDeleted": "저장된 테마 이미지가 삭제되었습니다",
-  "toastThemeImageReset": "기본 테마 배경으로 전환되었습니다"
+  "toastThemeImageReset": "기본 테마 배경으로 전환되었습니다",
+  "updateModalTitle": "AudioFlow 업데이트 중",
+  "updateModalPreparing": "다운로드 준비 중…",
+  "updateModalDownloading": "새 설치 프로그램 다운로드 중…",
+  "updateModalVerifying": "설치 프로그램 무결성 확인 중…",
+  "updateModalStarting": "설치 프로그램 시작 중…",
+  "updateModalHint": "AudioFlow를 열어 두세요. 다운로드가 끝나면 자동으로 설치하고 다시 시작합니다.",
+  "updateModalErrorTitle": "업데이트 실패",
+  "updateModalRetry": "다시 시도",
+  "updateModalClose": "닫기",
+  "updateHelperTitle": "업데이트 설치 중",
+  "updateHelperDesc": "AudioFlow v{version}을(를) 설치하는 중입니다. 완료되면 자동으로 다시 시작됩니다.",
+  "updateHelperStatus": "앱 파일 쓰는 중…",
+  "updateHelperFinishing": "설치가 완료되었습니다. AudioFlow 시작 중…",
+  "updateHelperFailedTitle": "설치를 완료하지 못했습니다",
+  "updateHelperBack": "AudioFlow로 돌아가기"
 }

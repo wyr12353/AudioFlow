@@ -848,7 +848,7 @@ pub struct UpdateCheckResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppUpdateProgress {
-    /// "downloading" | "launching" | "error"
+    /// "preparing" | "downloading" | "verifying" | "launching" | "error"
     pub stage: String,
     pub downloaded_bytes: u64,
     pub total_bytes: u64,

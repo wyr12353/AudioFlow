@@ -8,6 +8,7 @@ mod platform;
 mod schedulers;
 mod smooth_scroll;
 mod theme;
+mod update_helper;
 mod views;
 
 use std::rc::Rc;
@@ -184,7 +185,15 @@ fn main() {
         default_hook(info);
     }));
 
-    let cli_args: Vec<String> = std::env::args().collect();
+    let cli_args_os: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(helper_args) = update_helper::parse_args(&cli_args_os) {
+        update_helper::run(helper_args);
+        return;
+    }
+    let cli_args: Vec<String> = cli_args_os
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
     if let Some(exit_code) = audioflow_core::libusb0_driver::maybe_handle_cli_helper_args(&cli_args)
     {
         std::process::exit(exit_code);

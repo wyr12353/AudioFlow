@@ -772,9 +772,18 @@ impl AudioFlowApp {
         if self.state.app_updating.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.update_progress = Some(AppUpdateProgress {
+            stage: "preparing".into(),
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            percent: Some(0),
+            message: None,
+        });
+        self.open_modal(ActiveModal::UpdateProgress, cx);
         let state = Arc::clone(&self.state);
         let allow_quit = Arc::clone(&self.allow_quit);
         let sha_url = upd.checksum_url;
+        let latest_version = upd.latest_version.clone();
         let asset = upd
             .asset_name
             .unwrap_or_else(|| "AudioFlow-setup.exe".into());
@@ -804,11 +813,15 @@ impl AudioFlowApp {
                         let mut last_emit = std::time::Instant::now()
                             .checked_sub(Duration::from_secs(1))
                             .unwrap_or_else(std::time::Instant::now);
+                        let mut last_dl = 0u64;
+                        let mut last_total = 0u64;
                         updater::download_update_installer(
                             &url,
                             &dest,
                             audioflow_core::APP_VERSION,
                             |dl, tot| {
+                                last_dl = dl;
+                                last_total = tot;
                                 if dl == 0
                                     || (tot > 0 && dl >= tot)
                                     || last_emit.elapsed() >= Duration::from_millis(120)
@@ -818,14 +831,15 @@ impl AudioFlowApp {
                                 }
                             },
                         )?;
+                        emit("verifying", last_dl, last_total, None);
                         updater::verify_update_checksum(
                             &dest,
                             &asset,
                             sha_url.as_deref(),
                             audioflow_core::APP_VERSION,
                         )?;
-                        emit("launching", 0, 0, None);
-                        updater::launch_update_installer(&dest)?;
+                        emit("launching", last_dl, last_total, None);
+                        updater::launch_update_helper(&dest, &latest_version)?;
                         Ok(())
                     })();
                     if let Err(ref error) = res {
@@ -836,13 +850,25 @@ impl AudioFlowApp {
                 .await;
             let succeeded = res.is_ok();
             let _ = this.update(cx, |this, cx| {
-                match res {
-                    Ok(()) => {
-                        this.notify(t(this.lang(), "toastUpdateLaunching"), false, cx);
-                    }
-                    Err(error) => {
-                        this.state.app_updating.store(false, Ordering::SeqCst);
-                        this.notify(error, true, cx);
+                if let Err(error) = res {
+                    this.state.app_updating.store(false, Ordering::SeqCst);
+                    this.update_progress = Some(AppUpdateProgress {
+                        stage: "error".into(),
+                        downloaded_bytes: 0,
+                        total_bytes: 0,
+                        percent: None,
+                        message: Some(error),
+                    });
+                    if !matches!(this.active_modal, ActiveModal::UpdateProgress) {
+                        this.notify(
+                            this
+                                .update_progress
+                                .as_ref()
+                                .and_then(|p| p.message.clone())
+                                .unwrap_or_default(),
+                            true,
+                            cx,
+                        );
                     }
                 }
                 cx.notify();

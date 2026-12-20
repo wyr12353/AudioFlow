@@ -10,7 +10,7 @@ use crate::anim::SpringPreset;
 use crate::app::{ActiveModal, AudioFlowApp, AutoEqImportTab, AutoEqModalMode};
 use crate::i18n::t;
 use crate::platform::file_dialog;
-use crate::theme::{AppPalette, FONT_SECTION, RADIUS_CARD};
+use crate::theme::{AppPalette, FONT_CAPTION, FONT_MONO, FONT_SECTION, RADIUS_CARD};
 use crate::views::widgets::{
     action_btn, animated_pill_segmented, check_box, danger_btn, format_audio_format,
     format_dac_filter_short, format_gain_mode, frosted_surface_box, lucide_icon, pill,
@@ -23,6 +23,7 @@ fn modal_frame(
     app: &AudioFlowApp,
     pal: &AppPalette,
     card_inner: Div,
+    dismissible: bool,
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
     let p = app.modal_progress.clamp(0.0, 1.0);
@@ -61,8 +62,8 @@ fn modal_frame(
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if !this.modal_closing {
+                cx.listener(move |this, _, _, cx| {
+                    if dismissible && !this.modal_closing {
                         this.close_modal(cx);
                     }
                 }),
@@ -189,7 +190,7 @@ fn modal_shell(
                 .child(footer),
         );
 
-    modal_frame(width, Some(max_h), app, pal, card_inner, cx)
+    modal_frame(width, Some(max_h), app, pal, card_inner, true, cx)
 }
 
 /// Compact, single-surface confirmation dialog without heavy header/footer divider bands.
@@ -304,7 +305,269 @@ fn confirm_modal_shell(
                 .child(confirm_btn.on_click(cx.listener(on_confirm))),
         );
 
-    modal_frame(388.0, None, app, pal, card_inner, cx)
+    modal_frame(388.0, None, app, pal, card_inner, true, cx)
+}
+
+fn render_update_modal(
+    app: &AudioFlowApp,
+    pal: &AppPalette,
+    cx: &mut Context<AudioFlowApp>,
+) -> AnyElement {
+    let lang = app.lang();
+    let prog = app.update_progress.as_ref();
+    let stage = prog.map(|p| p.stage.as_str()).unwrap_or("preparing");
+    let is_error = stage == "error";
+    let latest_version = app
+        .latest_update
+        .as_ref()
+        .map(|u| u.latest_version.clone())
+        .unwrap_or_default();
+    let current_version = audioflow_core::APP_VERSION;
+
+    let title = if is_error {
+        t(lang, "updateModalErrorTitle")
+    } else {
+        t(lang, "updateModalTitle")
+    };
+    let status_text = match stage {
+        "downloading" => t(lang, "updateModalDownloading"),
+        "verifying" => t(lang, "updateModalVerifying"),
+        "launching" => t(lang, "updateModalStarting"),
+        "preparing" => t(lang, "updateModalPreparing"),
+        _ => String::new(),
+    };
+
+    let finished_stage = matches!(stage, "verifying" | "launching");
+    let percent_u8 = if finished_stage {
+        100
+    } else {
+        prog.and_then(|p| p.percent).unwrap_or(0).min(100)
+    };
+    let bar_ratio = if finished_stage {
+        1.0
+    } else {
+        (percent_u8 as f32 / 100.0).clamp(0.0, 1.0)
+    };
+    let downloaded = prog.map(|p| p.downloaded_bytes).unwrap_or(0);
+    let total = prog.map(|p| p.total_bytes).unwrap_or(0);
+    let size_text = if stage == "downloading" && total > 0 {
+        format!(
+            "{:.1} / {:.1} MB",
+            downloaded as f64 / (1024.0 * 1024.0),
+            total as f64 / (1024.0 * 1024.0)
+        )
+    } else {
+        String::new()
+    };
+    let error_text = prog
+        .and_then(|p| p.message.clone())
+        .unwrap_or_else(|| t(lang, "aboutUpdateFailed"));
+
+    let (icon, icon_bg, icon_fg) = if is_error {
+        (IconName::TriangleAlert, pal.danger_soft, pal.danger)
+    } else {
+        (IconName::Download, pal.accent_soft, pal.accent)
+    };
+    let bar_color = if is_error {
+        pal.danger
+    } else if finished_stage {
+        pal.ok
+    } else {
+        pal.accent
+    };
+
+    let mut card_inner = div()
+        .relative()
+        .px(px(20.0))
+        .pt(px(18.0))
+        .pb(px(18.0))
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .w(px(32.0))
+                                .h(px(32.0))
+                                .rounded(px(10.0))
+                                .bg(icon_bg)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .flex_shrink_0()
+                                .child(lucide_icon(icon, 15.0, icon_fg)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FONT_SECTION))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text_primary)
+                                .child(title),
+                        ),
+                )
+                .when(is_error, |el| {
+                    el.child(
+                        div()
+                            .id("update-modal-close-x")
+                            .cursor_pointer()
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .rounded(px(8.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .hover({
+                                let h = pal.bg_elevated;
+                                move |s| s.bg(h)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close_modal(cx);
+                            }))
+                            .child(lucide_icon(IconName::X, 14.0, pal.text_secondary)),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    pill(
+                        format!("v{current_version}"),
+                        pal.bg_elevated,
+                        pal.text_secondary,
+                    )
+                    .font_family(FONT_MONO),
+                )
+                .when(!latest_version.is_empty(), |el| {
+                    el.child(lucide_icon(IconName::ArrowUpRight, 14.0, pal.text_muted))
+                        .child(
+                            pill(
+                                format!("v{latest_version}"),
+                                pal.accent,
+                                pal.accent_contrast,
+                            )
+                            .font_family(FONT_MONO),
+                        )
+                }),
+        );
+
+    if is_error {
+        card_inner = card_inner
+            .child(
+                div()
+                    .w_full()
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .rounded(px(12.0))
+                    .bg(pal.danger_soft)
+                    .text_size(px(FONT_CAPTION))
+                    .line_height(px(19.0))
+                    .text_color(pal.danger)
+                    .child(error_text),
+            )
+            .child(
+                div()
+                    .pt(px(2.0))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(
+                        action_btn("upd-modal-close", t(lang, "updateModalClose"), false, pal)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close_modal(cx);
+                            })),
+                    )
+                    .child(
+                        action_btn("upd-modal-retry", t(lang, "updateModalRetry"), true, pal)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.download_and_install_update(cx);
+                            })),
+                    ),
+            );
+    } else {
+        card_inner = card_inner
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_primary)
+                            .child(status_text),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(26.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(if finished_stage { pal.ok } else { pal.accent })
+                            .child(format!("{percent_u8}%")),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(px(8.0))
+                    .rounded(px(999.0))
+                    .bg(pal.bg_canvas)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(bar_ratio.clamp(0.04, 1.0)))
+                            .rounded(px(999.0))
+                            .bg(bar_color),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .when(!size_text.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(12.5))
+                                .text_color(pal.text_secondary)
+                                .child(size_text),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_right()
+                            .text_size(px(12.0))
+                            .line_height(px(17.0))
+                            .text_color(pal.text_muted)
+                            .child(t(lang, "updateModalHint")),
+                    ),
+            );
+    }
+
+    modal_frame(460.0, None, app, pal, card_inner, is_error, cx)
 }
 
 pub fn render_active_modal(
@@ -427,6 +690,7 @@ pub fn render_active_modal(
             pal,
             cx,
         )),
+        ActiveModal::UpdateProgress => Some(render_update_modal(app, pal, cx)),
     }
 }
 

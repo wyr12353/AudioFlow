@@ -11,6 +11,41 @@ use crate::soft_eq;
 pub const GITHUB_REPO_URL: &str = "https://github.com/wyr12353/AudioFlow";
 const REPO_SLUG: &str = "wyr12353/AudioFlow";
 
+/// Public GitHub reverse proxies used as fallbacks when direct GitHub access is
+/// blocked or too slow. Mirrors are prefix based: the canonical GitHub URL is
+/// appended as-is (`<prefix>/https://github.com/...`).
+///
+/// Order matters: mirrors are tried after the direct GitHub URL fails.
+///
+/// `ghfast.top` proxies release assets and the github.com web release JSON;
+/// `gh-proxy.org` additionally proxies `api.github.com`, so full release
+/// metadata (notes, asset size) still works when GitHub is blocked.
+pub const UPDATE_MIRROR_PREFIXES: &[&str] = &["https://ghfast.top", "https://gh-proxy.org"];
+
+/// Per-request timeouts so a blocked direct GitHub connection fails over to
+/// mirrors quickly instead of hanging on WinHTTP defaults (60 s).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RequestTimeouts {
+    pub resolve_ms: i32,
+    pub connect_ms: i32,
+    pub send_ms: i32,
+    pub receive_ms: i32,
+}
+
+const UPDATE_CHECK_TIMEOUTS: RequestTimeouts = RequestTimeouts {
+    resolve_ms: 2500,
+    connect_ms: 3500,
+    send_ms: 5000,
+    receive_ms: 7000,
+};
+
+const UPDATE_DOWNLOAD_TIMEOUTS: RequestTimeouts = RequestTimeouts {
+    resolve_ms: 4000,
+    connect_ms: 5000,
+    send_ms: 8000,
+    receive_ms: 20_000,
+};
+
 #[derive(Debug, Deserialize)]
 struct GitHubAsset {
     name: String,
@@ -165,15 +200,9 @@ struct GitHubWebLatest {
     tag_name: String,
 }
 
-fn check_via_web_latest(current_version: &str) -> Result<UpdateCheckResult, String> {
-    let body = http_get_host_json(
-        "github.com",
-        &format!("/{REPO_SLUG}/releases/latest"),
-        "application/json",
-        current_version,
-    )?;
+fn parse_web_latest_json(current_version: &str, body: &str) -> Result<UpdateCheckResult, String> {
     let parsed: GitHubWebLatest =
-        serde_json::from_str(&body).map_err(|e| format!("Invalid GitHub web release JSON: {e}"))?;
+        serde_json::from_str(body).map_err(|e| format!("Invalid GitHub web release JSON: {e}"))?;
     let tag = parsed.tag_name.trim().to_string();
     let latest_version = tag.trim_start_matches(['v', 'V']).to_string();
     let asset_name = format!("AudioFlow_{latest_version}_x64-setup.exe");
@@ -194,6 +223,27 @@ fn check_via_web_latest(current_version: &str) -> Result<UpdateCheckResult, Stri
     })
 }
 
+fn parse_api_releases(
+    current_version: &str,
+    include_pre: bool,
+    body: &str,
+) -> Result<UpdateCheckResult, String> {
+    if include_pre {
+        let releases: Vec<GitHubRelease> =
+            serde_json::from_str(body).map_err(|e| format!("Invalid GitHub releases JSON: {e}"))?;
+        let best = releases
+            .into_iter()
+            .filter(|r| !r.draft)
+            .max_by(|a, b| parse_semver(&a.tag_name).cmp(&parse_semver(&b.tag_name)))
+            .ok_or_else(|| "No published releases found".to_string())?;
+        Ok(to_check_result(current_version, best))
+    } else {
+        let rel: GitHubRelease =
+            serde_json::from_str(body).map_err(|e| format!("Invalid GitHub release JSON: {e}"))?;
+        Ok(to_check_result(current_version, rel))
+    }
+}
+
 pub fn check_for_updates(
     current_version: &str,
     channel: &str,
@@ -204,34 +254,70 @@ pub fn check_for_updates(
     } else {
         format!("/repos/{REPO_SLUG}/releases/latest")
     };
+    let mut errors = Vec::new();
 
-    match http_get_host_json(
+    // 1. GitHub API direct.
+    let direct_api = http_get_host_json(
         "api.github.com",
         &api_path,
         "application/vnd.github+json",
         current_version,
-    ) {
-        Ok(body) => {
-            if include_pre {
-                let releases: Vec<GitHubRelease> = serde_json::from_str(&body)
-                    .map_err(|e| format!("Invalid GitHub releases JSON: {e}"))?;
-                let best = releases
-                    .into_iter()
-                    .filter(|r| !r.draft)
-                    .max_by(|a, b| parse_semver(&a.tag_name).cmp(&parse_semver(&b.tag_name)))
-                    .ok_or_else(|| "No published releases found".to_string())?;
-                Ok(to_check_result(current_version, best))
-            } else {
-                let rel: GitHubRelease = serde_json::from_str(&body)
-                    .map_err(|e| format!("Invalid GitHub release JSON: {e}"))?;
-                Ok(to_check_result(current_version, rel))
-            }
-        }
-        Err(api_err) => {
-            // Fallback to github.com/releases/latest JSON (unaffected by api.github.com 60 req/hr IP limit)
-            check_via_web_latest(current_version).map_err(|_| api_err)
+    )
+    .and_then(|body| parse_api_releases(current_version, include_pre, &body));
+    match direct_api {
+        Ok(res) => return Ok(res),
+        Err(e) => errors.push(format!("api.github.com: {e}")),
+    }
+
+    // 2. Same API through mirrors (gh-proxy.org forwards api.github.com).
+    let canonical_api = format!("https://api.github.com{api_path}");
+    for prefix in UPDATE_MIRROR_PREFIXES {
+        let candidate = mirror_prefixed(prefix, &canonical_api);
+        let res = http_get_url_text(
+            &candidate,
+            "application/vnd.github+json",
+            current_version,
+            Some(UPDATE_CHECK_TIMEOUTS),
+        )
+        .and_then(|body| parse_api_releases(current_version, include_pre, &body));
+        match res {
+            Ok(res) => return Ok(res),
+            Err(e) => errors.push(format!("{} (api): {e}", mirror_host(prefix))),
         }
     }
+
+    // 3. github.com web release JSON (unaffected by api.github.com rate
+    // limits), direct first and then mirrors.
+    let web_path = format!("/{REPO_SLUG}/releases/latest");
+    let direct_web = http_get_host_json_with(
+        "github.com",
+        &web_path,
+        "application/json",
+        current_version,
+        Some(UPDATE_CHECK_TIMEOUTS),
+    )
+    .and_then(|body| parse_web_latest_json(current_version, &body));
+    match direct_web {
+        Ok(res) => return Ok(res),
+        Err(e) => errors.push(format!("github.com: {e}")),
+    }
+    let canonical_web = format!("https://github.com{web_path}");
+    for prefix in UPDATE_MIRROR_PREFIXES {
+        let candidate = mirror_prefixed(prefix, &canonical_web);
+        let res = http_get_url_text(
+            &candidate,
+            "application/json",
+            current_version,
+            Some(UPDATE_CHECK_TIMEOUTS),
+        )
+        .and_then(|body| parse_web_latest_json(current_version, &body));
+        match res {
+            Ok(res) => return Ok(res),
+            Err(e) => errors.push(format!("{}: {e}", mirror_host(prefix))),
+        }
+    }
+
+    Err(format!("Update check failed: {}", errors.join("; ")))
 }
 
 pub fn update_temp_path(asset_name: &str) -> PathBuf {
@@ -250,9 +336,57 @@ pub fn update_temp_path(asset_name: &str) -> PathBuf {
         .join(final_name)
 }
 
+fn mirror_prefixed(prefix: &str, canonical: &str) -> String {
+    format!("{}/{}", prefix.trim_end_matches('/'), canonical)
+}
+
+fn mirror_host(prefix: &str) -> &str {
+    prefix.trim_start_matches("https://").trim_end_matches('/')
+}
+
+/// Returns the canonical `https://github.com/wyr12353/AudioFlow/...` URL for a
+/// trusted release URL, unwrapping a mirror prefix when present.
+fn canonical_release_url(url: &str) -> Option<&str> {
+    let repo_base = format!("{GITHUB_REPO_URL}/");
+    if url.starts_with(&repo_base) {
+        return Some(url);
+    }
+    UPDATE_MIRROR_PREFIXES.iter().find_map(|prefix| {
+        let rest = url
+            .strip_prefix(prefix.trim_end_matches('/'))?
+            .strip_prefix('/')?;
+        rest.starts_with(&repo_base).then_some(rest)
+    })
+}
+
+/// Builds the ordered download candidates for a release asset URL: the direct
+/// GitHub URL first, then each mirror prefix.
+fn release_url_candidates(url: &str) -> Vec<String> {
+    if let Some(canonical) = canonical_release_url(url) {
+        let mut candidates = Vec::with_capacity(1 + UPDATE_MIRROR_PREFIXES.len());
+        candidates.push(canonical.to_string());
+        for prefix in UPDATE_MIRROR_PREFIXES {
+            candidates.push(mirror_prefixed(prefix, canonical));
+        }
+        return candidates;
+    }
+    vec![url.to_string()]
+}
+
+fn source_label(url: &str) -> String {
+    if url.starts_with(&format!("{GITHUB_REPO_URL}/")) {
+        return "GitHub".to_string();
+    }
+    url.strip_prefix("https://")
+        .and_then(|rest| rest.split('/').next())
+        .map(|host| format!("mirror {host}"))
+        .unwrap_or_else(|| "mirror".to_string())
+}
+
 pub fn is_trusted_release_url(url: &str) -> bool {
     url.starts_with(&format!("{GITHUB_REPO_URL}/"))
         || url.starts_with("https://objects.githubusercontent.com/")
+        || canonical_release_url(url).is_some()
 }
 
 pub fn parse_sha256sums_entry(text: &str, asset_name: &str) -> Option<String> {
@@ -306,6 +440,23 @@ pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
     }
 }
 
+/// Fetches `SHA256SUMS.txt`, trying GitHub directly first and then mirrors.
+fn fetch_checksum_text(url: &str, current_version: &str) -> Result<String, String> {
+    let mut errors = Vec::new();
+    for candidate in release_url_candidates(url) {
+        match http_get_url_text(
+            &candidate,
+            "text/plain",
+            current_version,
+            Some(UPDATE_CHECK_TIMEOUTS),
+        ) {
+            Ok(text) => return Ok(text),
+            Err(e) => errors.push(format!("{}: {e}", source_label(&candidate))),
+        }
+    }
+    Err(errors.join("; "))
+}
+
 /// Verifies a downloaded update installer against `SHA256SUMS.txt` (fail-closed).
 /// Deletes `dest` immediately if checksum metadata is missing, untrusted, or mismatched.
 pub fn verify_update_checksum(
@@ -326,11 +477,10 @@ pub fn verify_update_checksum(
         return Err("Checksum URL is outside the trusted GitHub release origin".to_string());
     }
     #[cfg(windows)]
-    let sums_text =
-        win_net::get_https_url_text(url, "text/plain", current_version).map_err(|e| {
-            let _ = fs::remove_file(dest);
-            format!("Failed to fetch SHA256SUMS.txt for installer verification: {e}")
-        })?;
+    let sums_text = fetch_checksum_text(url, current_version).map_err(|e| {
+        let _ = fs::remove_file(dest);
+        format!("Failed to fetch SHA256SUMS.txt for installer verification: {e}")
+    })?;
     #[cfg(not(windows))]
     let sums_text = {
         let _ = current_version;
@@ -359,7 +509,7 @@ pub fn download_update_installer<F>(
     url: &str,
     dest: &Path,
     current_version: &str,
-    on_progress: F,
+    mut on_progress: F,
 ) -> Result<(), String>
 where
     F: FnMut(u64, u64),
@@ -367,7 +517,30 @@ where
     if !is_trusted_release_url(url) {
         return Err("Update URL is outside the trusted GitHub release origin".to_string());
     }
-    download_https_pe_installer(url, dest, current_version, None, on_progress)
+    let mut failures = Vec::new();
+    let candidates = release_url_candidates(url);
+    for (index, candidate) in candidates.iter().enumerate() {
+        if index > 0 {
+            // Restart the progress display before retrying through the next source.
+            on_progress(0, 0);
+        }
+        let attempt = download_https_pe_installer_with_timeouts(
+            candidate,
+            dest,
+            current_version,
+            None,
+            Some(UPDATE_DOWNLOAD_TIMEOUTS),
+            &mut on_progress,
+        );
+        match attempt {
+            Ok(()) => return Ok(()),
+            Err(err) => failures.push(format!("{}: {err}", source_label(candidate))),
+        }
+    }
+    Err(format!(
+        "Failed to download update from GitHub or mirrors ({})",
+        failures.join(" | ")
+    ))
 }
 
 pub(crate) fn download_https_pe_installer<F>(
@@ -380,13 +553,27 @@ pub(crate) fn download_https_pe_installer<F>(
 where
     F: FnMut(u64, u64),
 {
+    download_https_pe_installer_with_timeouts(url, dest, version, cancel, None, on_progress)
+}
+
+pub(crate) fn download_https_pe_installer_with_timeouts<F>(
+    url: &str,
+    dest: &Path,
+    version: &str,
+    cancel: Option<&AtomicBool>,
+    timeouts: Option<RequestTimeouts>,
+    on_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(u64, u64),
+{
     #[cfg(windows)]
     {
-        win_net::download_https_url(url, dest, version, cancel, on_progress)
+        win_net::download_https_url(url, dest, version, cancel, timeouts, on_progress)
     }
     #[cfg(not(windows))]
     {
-        let _ = (url, dest, version, cancel, on_progress);
+        let _ = (url, dest, version, cancel, timeouts, on_progress);
         Err("HTTPS download is only supported on Windows".to_string())
     }
 }
@@ -403,9 +590,119 @@ pub(crate) fn shell_open_target(target: &str) -> Result<(), String> {
     }
 }
 
-pub fn launch_update_installer(installer_path: &Path) -> Result<(), String> {
+/// Temporary copy of the running executable used to display the self-drawn
+/// "installing update" window. It lives outside the install directory so Inno
+/// Setup can replace the installed `audioflow.exe` while the helper is alive.
+pub fn update_helper_exe_path() -> PathBuf {
+    std::env::temp_dir()
+        .join("AudioFlow")
+        .join("updates")
+        .join("audioflow-update-helper.exe")
+}
+
+/// Stages a copy of the current executable in the temp directory and starts it
+/// with `--update-helper <installer> <relaunch_exe> <version> <pid>`.
+///
+/// The helper shows the custom install progress window, waits for this process
+/// (`pid`) to exit, and runs the downloaded installer silently instead of
+/// letting Inno Setup draw its own wizard.
+pub fn launch_update_helper(installer_path: &Path, new_version: &str) -> Result<(), String> {
     soft_eq::validate_pe_installer(installer_path)?;
-    shell_open_target(&installer_path.display().to_string())
+    let current_exe = std::env::current_exe()
+        .map_err(|e| format!("Failed to locate the running executable: {e}"))?;
+    let helper = update_helper_exe_path();
+    if let Some(parent) = helper.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to prepare the update helper directory: {e}"))?;
+    }
+    if helper.exists() {
+        let _ = fs::remove_file(&helper);
+    }
+    fs::copy(&current_exe, &helper)
+        .map_err(|e| format!("Failed to stage the update helper: {e}"))?;
+    std::process::Command::new(&helper)
+        .arg("--update-helper")
+        .arg(installer_path)
+        .arg(&current_exe)
+        .arg(new_version)
+        .arg(std::process::id().to_string())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to start the update helper: {e}"))
+}
+
+/// Runs the downloaded Inno Setup installer without its own window so the
+/// update helper can draw the install progress UI itself.
+pub fn run_update_installer_silent(installer_path: &Path) -> Result<(), String> {
+    soft_eq::validate_pe_installer(installer_path)?;
+    let status = std::process::Command::new(installer_path)
+        .arg("/VERYSILENT")
+        .arg("/SUPPRESSMSGBOXES")
+        .arg("/NORESTART")
+        .arg("/CLOSEAPPLICATIONS")
+        .status()
+        .map_err(|e| format!("Failed to start the installer: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Installer exited with code {}",
+            status
+                .code()
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "unknown".to_string())
+        ))
+    }
+}
+
+/// Launches the installed executable, either after a silent update finishes or
+/// to bring the app back when installation failed.
+pub fn launch_installed_app(exe_path: &Path) -> Result<(), String> {
+    if !exe_path.exists() {
+        return Err(format!(
+            "Installed executable not found: {}",
+            exe_path.display()
+        ));
+    }
+    std::process::Command::new(exe_path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to launch {}: {e}", exe_path.display()))
+}
+
+/// Resolves the executable to relaunch after a successful install. Prefers the
+/// install directory recorded by Inno Setup (`HKCU\Software\AudioFlow\InstallDir`),
+/// which also covers updates started from a portable copy, and falls back to
+/// the previously running executable.
+pub fn resolve_updated_app_exe(previous_exe: &Path) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(dir) = win_net::read_install_dir() {
+        let candidate = Path::new(&dir).join("audioflow.exe");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    previous_exe.to_path_buf()
+}
+
+/// Launches the freshly installed executable (falls back to `previous_exe` when
+/// the installer did not record an install directory).
+pub fn launch_updated_app(previous_exe: &Path) -> Result<(), String> {
+    launch_installed_app(&resolve_updated_app_exe(previous_exe))
+}
+
+/// Blocks until process `pid` exits or `timeout` elapses. Returns `true` when
+/// the process is gone (including when it had already exited).
+pub fn wait_for_process_exit(pid: u32, timeout: std::time::Duration) -> bool {
+    #[cfg(windows)]
+    {
+        win_net::wait_for_process_exit(pid, timeout)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (pid, timeout);
+        true
+    }
 }
 
 pub fn open_allowed_url(url: &str) -> Result<(), String> {
@@ -451,13 +748,46 @@ fn http_get_host_json(
     accept: &str,
     current_version: &str,
 ) -> Result<String, String> {
+    http_get_host_json_with(
+        host,
+        path,
+        accept,
+        current_version,
+        Some(UPDATE_CHECK_TIMEOUTS),
+    )
+}
+
+fn http_get_host_json_with(
+    host: &str,
+    path: &str,
+    accept: &str,
+    current_version: &str,
+    timeouts: Option<RequestTimeouts>,
+) -> Result<String, String> {
     #[cfg(windows)]
     {
-        win_net::get_https_text(host, path, accept, current_version)
+        win_net::get_https_text_timed(host, path, accept, current_version, timeouts)
     }
     #[cfg(not(windows))]
     {
-        let _ = (host, path, accept, current_version);
+        let _ = (host, path, accept, current_version, timeouts);
+        Err("Update check is only supported on Windows".to_string())
+    }
+}
+
+fn http_get_url_text(
+    url: &str,
+    accept: &str,
+    current_version: &str,
+    timeouts: Option<RequestTimeouts>,
+) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        win_net::get_https_url_text_timed(url, accept, current_version, timeouts)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (url, accept, current_version, timeouts);
         Err("Update check is only supported on Windows".to_string())
     }
 }
@@ -473,8 +803,8 @@ mod win_net {
     use windows::Win32::Networking::WinHttp::{
         WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
         WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-        WinHttpSendRequest, WinHttpSetOption, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
+        WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
         WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP, WINHTTP_QUERY_CONTENT_LENGTH,
         WINHTTP_QUERY_ETAG, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
     };
@@ -551,9 +881,61 @@ mod win_net {
         Ok(hex)
     }
 
-    pub fn get_https_url_text(url: &str, accept: &str, version: &str) -> Result<String, String> {
+    /// Reads the install directory recorded by the Inno Setup installer.
+    pub fn read_install_dir() -> Option<String> {
+        use windows::Win32::Foundation::ERROR_SUCCESS;
+        use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+
+        let subkey = utf16_z("Software\\AudioFlow");
+        let value = utf16_z("InstallDir");
+        let mut buf = vec![0u16; 512];
+        let mut bytes = (buf.len() * 2) as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                PCWSTR(subkey.as_ptr()),
+                PCWSTR(value.as_ptr()),
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr() as *mut c_void),
+                Some(&mut bytes),
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let len = (bytes as usize / 2).min(buf.len());
+        let text = String::from_utf16_lossy(&buf[..len]);
+        let trimmed = text.trim_end_matches('\0').trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    }
+
+    pub fn wait_for_process_exit(pid: u32, timeout: std::time::Duration) -> bool {
+        use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::{
+            OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+        };
+
+        unsafe {
+            let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
+                // Already exited (or not openable): nothing left to wait for.
+                return true;
+            };
+            let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+            let result = WaitForSingleObject(handle, ms);
+            let _ = CloseHandle(handle);
+            result == WAIT_OBJECT_0
+        }
+    }
+
+    pub fn get_https_url_text_timed(
+        url: &str,
+        accept: &str,
+        version: &str,
+        timeouts: Option<RequestTimeouts>,
+    ) -> Result<String, String> {
         let (host, _port, path) = parse_https_url(url)?;
-        get_https_text(host, path, accept, version)
+        get_https_text_timed(host, path, accept, version, timeouts)
     }
 
     struct WinHttpHandle(*mut c_void);
@@ -565,6 +947,23 @@ mod win_net {
                     let _ = WinHttpCloseHandle(self.0);
                 }
             }
+        }
+    }
+
+    /// Applies per-request timeouts to a WinHTTP session. Without this, a
+    /// blocked host can stall on WinHTTP's 60 s defaults before we fail over.
+    fn apply_timeouts(h_session: *mut c_void, timeouts: Option<RequestTimeouts>) {
+        let Some(t) = timeouts else {
+            return;
+        };
+        unsafe {
+            let _ = WinHttpSetTimeouts(
+                h_session,
+                t.resolve_ms,
+                t.connect_ms,
+                t.send_ms,
+                t.receive_ms,
+            );
         }
     }
 
@@ -586,13 +985,14 @@ mod win_net {
         Ok((host, port, path))
     }
 
-    pub fn get_https_text(
+    pub fn get_https_text_timed(
         host: &str,
         path: &str,
         accept: &str,
         version: &str,
+        timeouts: Option<RequestTimeouts>,
     ) -> Result<String, String> {
-        let resp = get_https_text_with_etag(host, path, accept, version, None)?;
+        let resp = get_https_text_with_etag_timed(host, path, accept, version, None, timeouts)?;
         Ok(resp.body)
     }
 
@@ -602,6 +1002,17 @@ mod win_net {
         accept: &str,
         version: &str,
         if_none_match: Option<&str>,
+    ) -> Result<HttpTextResponse, String> {
+        get_https_text_with_etag_timed(host, path, accept, version, if_none_match, None)
+    }
+
+    pub fn get_https_text_with_etag_timed(
+        host: &str,
+        path: &str,
+        accept: &str,
+        version: &str,
+        if_none_match: Option<&str>,
+        timeouts: Option<RequestTimeouts>,
     ) -> Result<HttpTextResponse, String> {
         let agent = utf16_z(&format!("AudioFlow/{version}"));
         let host_w = utf16_z(host);
@@ -626,6 +1037,7 @@ mod win_net {
                 return Err(format!("WinHttpOpen failed: {:?}", GetLastError()));
             }
             let _session = WinHttpHandle(h_session);
+            apply_timeouts(h_session, timeouts);
 
             let redirect_policy =
                 WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP.to_ne_bytes();
@@ -758,6 +1170,7 @@ mod win_net {
         dest: &Path,
         version: &str,
         cancel: Option<&AtomicBool>,
+        timeouts: Option<RequestTimeouts>,
         mut on_progress: F,
     ) -> Result<(), String>
     where
@@ -791,6 +1204,7 @@ mod win_net {
                 return Err(format!("WinHttpOpen failed: {:?}", GetLastError()));
             }
             let _session = WinHttpHandle(h_session);
+            apply_timeouts(h_session, timeouts);
 
             let redirect_policy =
                 WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP.to_ne_bytes();
@@ -1007,6 +1421,142 @@ mod tests {
                 "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
             );
         }
+    }
+
+    #[test]
+    fn release_url_candidates_prefer_direct_then_mirrors() {
+        let canonical = "https://github.com/wyr12353/AudioFlow/releases/download/v0.6.5/AudioFlow_0.6.5_x64-setup.exe";
+        let candidates = release_url_candidates(canonical);
+        assert_eq!(candidates.len(), 1 + UPDATE_MIRROR_PREFIXES.len());
+        assert_eq!(candidates[0], canonical);
+        for (i, prefix) in UPDATE_MIRROR_PREFIXES.iter().enumerate() {
+            assert_eq!(candidates[i + 1], format!("{prefix}/{canonical}"));
+            assert!(is_trusted_release_url(&candidates[i + 1]));
+        }
+        // A mirror-prefixed URL is normalised back to direct-first ordering.
+        let via_mirror = format!("{}/{}", UPDATE_MIRROR_PREFIXES[1], canonical);
+        assert_eq!(release_url_candidates(&via_mirror), candidates);
+    }
+
+    #[test]
+    fn trusted_release_url_rejects_foreign_and_spoofed_mirror_urls() {
+        assert!(is_trusted_release_url(
+            "https://github.com/wyr12353/AudioFlow/releases/download/v0.6.5/SHA256SUMS.txt"
+        ));
+        assert!(is_trusted_release_url(
+            "https://objects.githubusercontent.com/github-production-release-asset/1"
+        ));
+        for mirror in UPDATE_MIRROR_PREFIXES {
+            for bad in [
+                "https://example.com/AudioFlow_0.6.5_x64-setup.exe".to_string(),
+                format!("{mirror}/https://github.com/evil/AudioFlow/releases/download/v1/a.exe"),
+                format!(
+                    "{mirror}/https://github.com/wyr12353/AudioFlow-evil/releases/download/v1/a.exe"
+                ),
+                format!(
+                    "{mirror}.evil.com/https://github.com/wyr12353/AudioFlow/releases/download/v1/a.exe"
+                ),
+            ] {
+                assert!(!is_trusted_release_url(&bad), "should reject {bad}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn live_update_mirror_smoke() {
+        // Release metadata through each mirror: API first, then github.com web JSON.
+        let api = format!("https://api.github.com/repos/{REPO_SLUG}/releases/latest");
+        let web = format!("https://github.com/{REPO_SLUG}/releases/latest");
+        for prefix in UPDATE_MIRROR_PREFIXES {
+            let api_res = http_get_url_text(
+                &mirror_prefixed(prefix, &api),
+                "application/vnd.github+json",
+                "0.0.0",
+                Some(UPDATE_CHECK_TIMEOUTS),
+            )
+            .and_then(|body| parse_api_releases("0.0.0", false, &body));
+            match api_res {
+                Ok(res) => println!("{prefix} api latest = v{}", res.latest_version),
+                Err(api_err) => {
+                    let res = http_get_url_text(
+                        &mirror_prefixed(prefix, &web),
+                        "application/json",
+                        "0.0.0",
+                        Some(UPDATE_CHECK_TIMEOUTS),
+                    )
+                    .and_then(|body| parse_web_latest_json("0.0.0", &body))
+                    .unwrap_or_else(|e| panic!("{prefix} metadata failed: api={api_err}; web={e}"));
+                    assert!(!res.latest_version.is_empty());
+                    println!(
+                        "{prefix} web latest = v{} (api: {api_err})",
+                        res.latest_version
+                    );
+                }
+            }
+        }
+        // Installer asset through each mirror, downloaded straight from the
+        // mirror (bypassing the direct-first fallback).
+        let asset =
+            format!("{GITHUB_REPO_URL}/releases/download/v0.6.5/AudioFlow_0.6.5_x64-setup.exe");
+        for prefix in UPDATE_MIRROR_PREFIXES {
+            let url = mirror_prefixed(prefix, &asset);
+            let dest = std::env::temp_dir().join("audioflow_mirror_smoke.exe");
+            let _ = fs::remove_file(&dest);
+            let mut calls = 0usize;
+            download_https_pe_installer_with_timeouts(
+                &url,
+                &dest,
+                "0.6.5",
+                None,
+                Some(UPDATE_DOWNLOAD_TIMEOUTS),
+                |_dl, _tot| calls += 1,
+            )
+            .unwrap_or_else(|e| panic!("{prefix} download failed: {e}"));
+            let bytes = fs::read(&dest).unwrap();
+            let _ = fs::remove_file(&dest);
+            assert!(
+                bytes.starts_with(b"MZ"),
+                "{prefix} did not return a PE file"
+            );
+            assert!(
+                bytes.len() > 1_000_000,
+                "{prefix} returned a truncated file"
+            );
+            assert!(calls > 1, "{prefix} reported no progress");
+            println!("{prefix} asset ok ({} bytes)", bytes.len());
+        }
+        // Full update path: canonical URL with direct-first fallback to
+        // mirrors, followed by fail-closed checksum verification.
+        let sums = format!("{GITHUB_REPO_URL}/releases/download/v0.6.5/SHA256SUMS.txt");
+        let dest = std::env::temp_dir().join("audioflow_update_fallback_smoke.exe");
+        let _ = fs::remove_file(&dest);
+        download_update_installer(&asset, &dest, "0.6.5", |_dl, _tot| {})
+            .expect("fallback download failed");
+        verify_update_checksum(&dest, "AudioFlow_0.6.5_x64-setup.exe", Some(&sums), "0.6.5")
+            .expect("checksum verification failed");
+        let _ = fs::remove_file(&dest);
+        println!("fallback download + checksum verification ok");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn wait_for_process_exit_handles_running_and_missing_pids() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit", "0"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        assert!(wait_for_process_exit(
+            pid,
+            std::time::Duration::from_secs(5)
+        ));
+        let _ = child.wait();
+        // A PID that does not exist is reported as already exited.
+        assert!(wait_for_process_exit(
+            u32::MAX,
+            std::time::Duration::from_millis(50)
+        ));
     }
 
     #[test]

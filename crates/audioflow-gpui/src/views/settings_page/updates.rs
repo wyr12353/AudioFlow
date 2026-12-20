@@ -116,7 +116,7 @@ pub(super) fn render_updates(
                 lucide_icon(IconName::RefreshCw, 15.0, pal.text_primary)
             };
 
-            let mut about_col = div().flex().flex_col().gap(px(18.0)).child(
+            let about_col = div().flex().flex_col().gap(px(18.0)).child(
                 div()
                     .flex()
                     .flex_col()
@@ -234,87 +234,6 @@ pub(super) fn render_updates(
                             }),
                     ),
             );
-
-            if let Some(prog) = &app.update_progress {
-                let stage_text = if prog.stage == "launching" {
-                    t(lang, "aboutUpdatingLaunching")
-                } else if prog.stage == "error" {
-                    prog.message
-                        .clone()
-                        .unwrap_or_else(|| t(lang, "aboutUpdateFailed"))
-                } else {
-                    t(lang, "aboutUpdatingDownloading")
-                };
-                let is_dl = prog.stage == "downloading";
-                let pct_f = prog
-                    .percent
-                    .map(|p| (p.min(100) as f32) / 100.0)
-                    .unwrap_or(if is_dl { 0.0 } else { 1.0 });
-                let size_str = if is_dl && prog.total_bytes > 0 {
-                    let dl_mb = prog.downloaded_bytes as f64 / (1024.0 * 1024.0);
-                    let tot_mb = prog.total_bytes as f64 / (1024.0 * 1024.0);
-                    format!(
-                        "{dl_mb:.1} / {tot_mb:.1} MB ({}%)",
-                        prog.percent.unwrap_or(0)
-                    )
-                } else if is_dl {
-                    format!("{}%", prog.percent.unwrap_or(0))
-                } else {
-                    String::new()
-                };
-                about_col = about_col.child(
-                    card_box(pal)
-                        .px(px(16.0))
-                        .py(px(12.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .text_size(px(13.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(if prog.stage == "error" {
-                                            pal.danger
-                                        } else {
-                                            pal.text_primary
-                                        })
-                                        .child(stage_text),
-                                )
-                                .when(!size_str.is_empty(), |el| {
-                                    el.child(
-                                        div()
-                                            .font_family(FONT_MONO)
-                                            .text_size(px(12.5))
-                                            .text_color(pal.text_secondary)
-                                            .child(size_str),
-                                    )
-                                }),
-                        )
-                        .when(prog.stage != "error", |el| {
-                            el.child(
-                                div()
-                                    .w_full()
-                                    .h(px(6.0))
-                                    .rounded(px(999.0))
-                                    .bg(pal.bg_canvas)
-                                    .overflow_hidden()
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .w(relative(pct_f.clamp(0.04, 1.0)))
-                                            .rounded(px(999.0))
-                                            .bg(pal.accent),
-                                    ),
-                            )
-                        }),
-                );
-            }
 
             let about_icon_row = |icon: IconName,
                                   title: String,

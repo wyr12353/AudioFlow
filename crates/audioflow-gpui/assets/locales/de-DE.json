@@ -498,5 +498,20 @@
   "themeImageDefault": "Standard",
   "toastThemeImageAdded": "Themenbild gespeichert und angewendet",
   "toastThemeImageDeleted": "Gespeichertes Themenbild gelöscht",
-  "toastThemeImageReset": "Standard-Hintergrund wiederhergestellt"
+  "toastThemeImageReset": "Standard-Hintergrund wiederhergestellt",
+  "updateModalTitle": "AudioFlow wird aktualisiert",
+  "updateModalPreparing": "Download wird vorbereitet…",
+  "updateModalDownloading": "Neuer Installer wird heruntergeladen…",
+  "updateModalVerifying": "Integrität des Installers wird geprüft…",
+  "updateModalStarting": "Installer wird gestartet…",
+  "updateModalHint": "Lassen Sie AudioFlow geöffnet; nach dem Download wird automatisch installiert und neu gestartet.",
+  "updateModalErrorTitle": "Update fehlgeschlagen",
+  "updateModalRetry": "Erneut versuchen",
+  "updateModalClose": "Schließen",
+  "updateHelperTitle": "Update wird installiert",
+  "updateHelperDesc": "AudioFlow v{version} wird installiert und danach automatisch neu gestartet.",
+  "updateHelperStatus": "Anwendungsdateien werden geschrieben…",
+  "updateHelperFinishing": "Installation abgeschlossen. AudioFlow wird gestartet…",
+  "updateHelperFailedTitle": "Installation konnte nicht abgeschlossen werden",
+  "updateHelperBack": "Zurück zu AudioFlow"
 }

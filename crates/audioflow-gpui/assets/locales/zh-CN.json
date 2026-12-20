@@ -498,5 +498,20 @@
   "themeImageDefault": "默认背景",
   "toastThemeImageAdded": "已保存并应用主题图片",
   "toastThemeImageDeleted": "已删除保存的主题图片",
-  "toastThemeImageReset": "已切回默认主题背景"
+  "toastThemeImageReset": "已切回默认主题背景",
+  "updateModalTitle": "正在更新 AudioFlow",
+  "updateModalPreparing": "正在准备下载…",
+  "updateModalDownloading": "正在下载新版本安装包…",
+  "updateModalVerifying": "正在校验安装包完整性…",
+  "updateModalStarting": "正在启动安装程序…",
+  "updateModalHint": "请保持 AudioFlow 开启，下载完成后将自动安装并重新启动。",
+  "updateModalErrorTitle": "更新失败",
+  "updateModalRetry": "重试",
+  "updateModalClose": "关闭",
+  "updateHelperTitle": "正在安装更新",
+  "updateHelperDesc": "正在安装 AudioFlow v{version}，完成后将自动重新启动。",
+  "updateHelperStatus": "正在写入程序文件…",
+  "updateHelperFinishing": "安装完成，正在启动 AudioFlow…",
+  "updateHelperFailedTitle": "安装未能完成",
+  "updateHelperBack": "返回 AudioFlow"
 }

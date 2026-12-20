@@ -498,5 +498,20 @@
   "themeImageDefault": "デフォルト",
   "toastThemeImageAdded": "テーマ画像を保存して適用しました",
   "toastThemeImageDeleted": "保存済みテーマ画像を削除しました",
-  "toastThemeImageReset": "デフォルトのテーマ背景に戻しました"
+  "toastThemeImageReset": "デフォルトのテーマ背景に戻しました",
+  "updateModalTitle": "AudioFlow を更新中",
+  "updateModalPreparing": "ダウンロードを準備中…",
+  "updateModalDownloading": "新しいインストーラーをダウンロード中…",
+  "updateModalVerifying": "インストーラーの整合性を確認中…",
+  "updateModalStarting": "インストーラーを起動中…",
+  "updateModalHint": "AudioFlow を閉じずにお待ちください。ダウンロード完了後、自動的にインストールして再起動します。",
+  "updateModalErrorTitle": "更新に失敗しました",
+  "updateModalRetry": "再試行",
+  "updateModalClose": "閉じる",
+  "updateHelperTitle": "更新をインストール中",
+  "updateHelperDesc": "AudioFlow v{version} をインストールしています。完了すると自動的に再起動します。",
+  "updateHelperStatus": "アプリのファイルを書き込み中…",
+  "updateHelperFinishing": "インストールが完了しました。AudioFlow を起動中…",
+  "updateHelperFailedTitle": "インストールを完了できませんでした",
+  "updateHelperBack": "AudioFlow に戻る"
 }

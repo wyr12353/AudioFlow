@@ -417,7 +417,7 @@ pub fn validate_pe_installer(path: &Path) -> Result<(), String> {
     let meta = fs::metadata(path).map_err(|e| format!("Installer file unreadable: {e}"))?;
     if meta.len() < 1_000_000 {
         return Err(format!(
-            "Downloaded file is too small ({} bytes) and does not appear to be a valid Equalizer APO installer",
+            "Downloaded file is too small ({} bytes) and does not appear to be a valid Windows installer",
             meta.len()
         ));
     }

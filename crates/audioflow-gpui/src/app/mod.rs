@@ -175,6 +175,7 @@ pub enum ActiveModal {
     ConfirmWriteOnlyCommit,
     ConfirmImportBackup { path: PathBuf },
     EditDeviceAlias { device_key: String, original_name: String },
+    UpdateProgress,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1140,6 +1141,15 @@ impl AudioFlowApp {
         if matches!(self.active_modal, ActiveModal::None) || self.modal_closing {
             return;
         }
+        if matches!(self.active_modal, ActiveModal::UpdateProgress) {
+            let can_dismiss = self
+                .update_progress
+                .as_ref()
+                .is_none_or(|progress| progress.stage == "error");
+            if !can_dismiss {
+                return;
+            }
+        }
         self.modal_closing = true;
         cx.notify();
     }
@@ -1259,6 +1269,11 @@ impl Render for AudioFlowApp {
             .sample(window, cx);
         self.modal_progress = modal_presence.progress;
         if !modal_presence.should_render() && self.modal_closing {
+            // Keep `update_progress` while the modal fades out so the error
+            // state stays on screen; clear it once the modal is fully closed.
+            if matches!(self.active_modal, ActiveModal::UpdateProgress) {
+                self.update_progress = None;
+            }
             self.active_modal = ActiveModal::None;
             self.modal_closing = false;
         }
