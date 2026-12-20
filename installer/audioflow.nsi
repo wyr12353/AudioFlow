@@ -2,7 +2,7 @@
 !include "MUI2.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "0.6.3"
+  !define APP_VERSION "0.6.5"
 !endif
 
 Name "AudioFlow ${APP_VERSION}"

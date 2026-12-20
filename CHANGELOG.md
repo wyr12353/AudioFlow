@@ -2,6 +2,46 @@
 
 All notable changes to AudioFlow are documented here. / 本项目的重要变更记录于此文件。
 
+## [0.6.5] - 2026-12-20
+
+### ✨ 新功能
+
+- **内置常用 EQ 曲线库**：PEQ 调音台新增「常用曲线」气泡菜单，内置 5 套音乐风格曲线（流行 / 古典 / 人声·民谣 / 低音增强 / ACG·电子）与 3 套游戏听声辨位曲线（CS2 / 三角洲行动 / FPS 通用脚步），一键套用到当前 PEQ 草稿；按设备实际滤波类型、频段数量与增益范围自动适配，并给出应用提示。
+- **自定义主题背景图片库**：设置 → 外观新增「自定义主题图片」，支持添加多张本地 PNG / JPG / WebP 图片并保存为图库，点击缩略图即可一键切换主页背景（优先于设备照片），可随时切回默认背景或删除已保存图片；当前选中的背景随设置持久化。
+- **全新平滑滚动与弹簧动效**：统一引入指数平滑滚动容器与紧凑滚动条，设置页、模态弹窗、气泡菜单与列表滚动更顺滑，并在到达边界时自然传递给外层滚动容器；侧边栏、分段切换、开关、模态进出与标题栏图钉等改用基于物理弹簧的过渡动画，同时遵循系统「减少动态效果」设置。
+- **托盘菜单原生重排**：默认输出折叠为带勾选标记的子菜单，增益与滤波状态改为原生单选项，去除 Win32 菜单左侧勾选留白，并收紧长设备名与预设名的截断长度。
+
+### 🐛 修复与优化
+
+- **修复窗口位置与大小记忆失效**：改为按 GPUI 逻辑像素保存客户区矩形，并记住窗口所在显示器的 UUID；启动时按该显示器的可见工作区夹紧尺寸与位置，多显示器 / 副屏、分辨率或 DPI 缩放变化、任务栏位置变化后均可正确恢复；关闭窗口与托盘退出都会保存，旧版物理像素设置自动丢弃一次并升级格式。
+- **优化预设应用与状态同步**：应用预设时仅在采样率 / 位深或音量真正变化时才切换音频格式与音量（降低音量先于硬件写入，升高在硬件成功后写入），避免音频流无谓重建与瞬态爆音；应用完成后不再触发耗时数秒的全量端点 / HID 重扫；实时 RAM 预览与硬件状态同步加入更精确的 PEQ 比较与去重。
+- **PEQ 调音台与弹窗细节**：PEQ 频响图滚轮微调 Q 取消（滚轮回归页面平滑滚动），保留拖拽调节频率 / 增益与双击归零；常用曲线弹层、气泡锚定壳、模态过渡、频段表格布局、试听信号条、设置页滚动条与标题栏控制按钮统一整理优化。
+- **驱动与解析健壮性**：修正并加固 Airoha、飞傲（FiiO）串口帧解析、Fosi SysEx 命令帧、RME、山灵 Gaia、SPP、天使吉米 LUNA、拓品、WalkPlay 等多品牌驱动读写与提交路径；AutoEQ / CSV 解析忽略 NaN / Infinity 等非法数值；备份恢复写入逻辑统一收口，清理死代码与未使用依赖。
+
+### 📦 安装包与校验
+
+- **Windows x64 安装包**：`AudioFlow_0.6.5_x64-setup.exe`
+- **SHA-256 校验文件**：`SHA256SUMS.txt`（支持应用内自动更新自动校验）
+
+### ✨ What's New (English)
+
+- **Built-in Curated EQ Preset Library**: New "EQ Presets" popover in PEQ studio with 5 music curves (Pop, Classical, Vocal / Acoustic, Bass Boost, ACG / Electronic) and 3 competitive gaming curves (CS2, Delta Force, FPS Footsteps). One click applies a curve to the current PEQ draft, adapting bands to the device's filter types, band count and gain range.
+- **Custom Theme Image Gallery**: Appearance settings add "Custom Theme Images" — save multiple local PNG / JPG / WebP backgrounds into a managed gallery, click any tile to switch the dashboard backdrop instantly (taking precedence over the device photo), reset to the default background or delete saved images. The active choice persists in settings.
+- **Smooth Scrolling & Spring Animations**: Exponential wheel-smoothing containers and compact scrollbars across settings, modals, popovers and lists, with natural scroll chaining at boundaries; physics-based spring transitions for sidebar, segmented controls, toggles, modal presence and the title bar pin icon, honoring the system reduced-motion preference.
+- **Reworked Native Tray Menu**: Default output is folded into a checked submenu, gain and filter states use native radio items, the Win32 check gutter is removed, and long device / profile names truncate more compactly.
+
+### 🐛 Fixes & Improvements (English)
+
+- **Fixed Window Bounds Persistence**: Window client rects are now saved in GPUI logical pixels together with the display UUID. On launch the rectangle is clamped into that display's visible work area, so secondary monitors, resolution / DPI scale changes and taskbar changes all restore correctly. Bounds save on both window close and tray quit, and legacy physical-pixel bounds are dropped once and migrated to the new format.
+- **Smarter Profile Apply & State Sync**: Applying a profile now switches audio format / volume only when they actually differ (lowering volume before hardware writes, raising it after hardware succeeds), avoiding needless stream teardown and transient pops. Post-apply multi-second full endpoint / HID rescans are skipped, and PEQ comparison / deduplication is tightened for live RAM preview and hardware state sync.
+- **PEQ Studio & Popup Polish**: Wheel-over-graph Q tuning is removed (the wheel scrolls the page smoothly again), while drag-to-tune and double-click-to-zero remain. Unified anchored popover shells, modal transitions, band table layout, test-tone bar, settings scrollbars and title bar buttons.
+- **Driver & Parsing Hardening**: Refined read / write / commit paths for Airoha, FiiO serial frame parsing, Fosi SysEx command frames, RME, Shanling Gaia, SPP, Tanchjim LUNA, Topping and WalkPlay; AutoEQ / CSV parsing now ignores non-finite values such as NaN and Infinity; consolidated atomic backup restore writes and removed dead code and unused dependencies.
+
+### 📦 Installer & Verification (English)
+
+- **Windows x64 Installer**: `AudioFlow_0.6.5_x64-setup.exe`
+- **SHA-256 Checksums**: `SHA256SUMS.txt` (automatically verified by the built-in updater)
+
 ## [0.6.3] - 2026-12-19
 
 ### ✨ 新功能

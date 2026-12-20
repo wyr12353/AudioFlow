@@ -155,7 +155,7 @@ cargo build --release -p audioflow-gpui
 
 # Optional: build NSIS installer
 New-Item -ItemType Directory -Force -Path installer\out
-makensis /DAPP_VERSION="0.6.3" installer\audioflow.nsi
+makensis /DAPP_VERSION="0.6.5" installer\audioflow.nsi
 ```
 
 ### Workspace Layout
