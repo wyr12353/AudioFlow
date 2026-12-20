@@ -323,12 +323,13 @@ mod win_impl {
                         let _ = device.Close();
                         return Err(format!("BLE notification enable failed ({status:?})"));
                     }
-                    Err(e) => {
+                    Err(e) if require_rx => {
                         let _ = rx.RemoveValueChanged(token);
                         let _ = service.Close();
                         let _ = device.Close();
                         return Err(e);
                     }
+                    Err(_) => {}
                 }
             }
 

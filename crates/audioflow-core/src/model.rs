@@ -641,6 +641,9 @@ pub struct AppSettings {
     /// "blue" | "emerald" | "amber" | "rose" | "violet" | "slate"
     #[serde(default = "default_accent_color")]
     pub accent_color: String,
+    /// Optional ID of an active saved custom theme image (`theme_images/index.json`).
+    #[serde(default)]
+    pub active_theme_image_id: Option<String>,
     #[serde(default)]
     pub sidebar_collapsed_default: bool,
     #[serde(default)]
@@ -759,6 +762,7 @@ impl Default for AppSettings {
             dashboard_layout: default_dashboard_layout(),
             chrome_material: default_chrome_material(),
             accent_color: default_accent_color(),
+            active_theme_image_id: None,
             sidebar_collapsed_default: false,
             skip_splash: false,
             device_aliases: std::collections::HashMap::new(),
@@ -888,6 +892,14 @@ pub struct SavedTargetCurve {
     pub id: String,
     pub name: String,
     pub csv: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedThemeImage {
+    pub id: String,
+    pub name: String,
+    pub file_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

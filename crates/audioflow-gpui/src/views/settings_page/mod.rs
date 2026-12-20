@@ -21,8 +21,8 @@ use crate::i18n::{is_chinese_lang, t, LANGUAGE_OPTIONS};
 use crate::platform::file_dialog;
 use crate::theme::{AppPalette, FONT_BODY, FONT_CAPTION, FONT_MONO, FONT_PAGE};
 use crate::views::widgets::{
-    action_btn, animated_toggle_switch, card_box, danger_btn, format_audio_format,
-    format_profile_summary, frosted_popover_box, interactive_slider, lucide_icon, pill,
+    action_btn, anchored_popover_shell, animated_toggle_switch, card_box, danger_btn,
+    format_audio_format, format_profile_summary, interactive_slider, lucide_icon, pill,
     refresh_icon_canvas,
 };
 
@@ -76,7 +76,6 @@ pub fn render(
         .filter(|(section, _, _)| section.matches_query(&query, lang))
         .cloned()
         .collect();
-    let has_visible_section = !visible_nav.is_empty();
 
     let active_title = nav_items
         .iter()
@@ -110,9 +109,15 @@ pub fn render(
                 .flex()
                 .items_center()
                 .gap(px(10.0))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.settings_section != sec {
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let clearing_search = !this.settings_query.is_empty();
+                    if this.settings_section != sec || clearing_search {
                         this.close_all_popovers(cx);
+                        if clearing_search {
+                            this.settings_query.clear();
+                            this.settings_search_input
+                                .update(cx, |state, cx| state.set_value("", window, cx));
+                        }
                         this.settings_section = sec;
                         if sec == SettingsSection::Diagnostics {
                             this.refresh_diagnostics();
@@ -246,6 +251,9 @@ pub fn render(
         results.extend(tray::collect_tray_groups(app, s, lang, &query, pal, cx));
         results.extend(audio::collect_audio_groups(app, s, lang, &query, pal, cx));
         results.extend(backup::collect_backup_groups(app, lang, &query, pal, cx));
+        if SettingsSection::Diagnostics.matches_query(&query, lang) {
+            results.push(diagnostics::render_diagnostics(app, s, lang, pal, cx));
+        }
         results.extend(updates::collect_update_groups(app, s, lang, &query, pal, cx));
         if results.is_empty() {
             card_box(pal)
@@ -260,12 +268,6 @@ pub fn render(
             }
             col.into_any_element()
         }
-    } else if !has_visible_section {
-        card_box(pal)
-            .text_size(px(14.0))
-            .text_color(pal.text_muted)
-            .child(t(lang, "settingsSearchEmpty"))
-            .into_any_element()
     } else {
         match app.settings_section {
             SettingsSection::Appearance => appearance::render_appearance(app, s, lang, pal, cx),

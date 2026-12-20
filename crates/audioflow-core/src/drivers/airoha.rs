@@ -110,17 +110,12 @@ impl AirohaHidDriver {
             let Ok(rx) = ch.read_input_vec(rem) else {
                 continue;
             };
-            if rx.len() < 2 {
+            if rx.len() < 2 || rx[0] != REPORT_ID_IN {
                 continue;
             }
-            let payload = if rx[0] == REPORT_ID_IN {
-                &rx[1..]
-            } else {
-                &rx[..]
-            };
-            stream.extend_from_slice(payload);
+            stream.extend_from_slice(&rx[1..]);
 
-            if let Some(pos) = find_subslice(&stream, &RESPONSE_HEADER) {
+            if let Some(pos) = stream.windows(RESPONSE_HEADER.len()).position(|w| w == RESPONSE_HEADER) {
                 if pos > 0 {
                     stream.drain(..pos);
                 }
@@ -128,7 +123,6 @@ impl AirohaHidDriver {
                     if let Some(parsed) = parse_race_peq_response(&stream[..READ_RESPONSE_LENGTH]) {
                         return Ok(parsed);
                     }
-                    stream.remove(0);
                 }
             } else if stream.len() > 512 {
                 let keep = stream.len().saturating_sub(4);
@@ -523,9 +517,9 @@ pub fn parse_race_peq_response(data: &[u8]) -> Option<ParsedAirohaPeq> {
         } else {
             fallback
         };
-        let gain = (((gain_raw as f32) / 100.0) * 100.0).round() / 100.0;
+        let gain = (gain_raw as f32) / 100.0;
         let q = if q_raw > 0 {
-            (((q_raw as f32) / 100.0) * 100.0).round() / 100.0
+            (q_raw as f32) / 100.0
         } else {
             1.0
         };
@@ -557,11 +551,6 @@ pub fn wrap_race_to_hid_reports(race_frame: &[u8]) -> Vec<[u8; HID_REPORT_SIZE]>
         out.push(rep);
     }
     out
-}
-
-#[cfg(windows)]
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 #[cfg(test)]

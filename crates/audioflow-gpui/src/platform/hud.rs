@@ -66,7 +66,6 @@ mod win_impl {
         hold_ms: f32,
         x: i32,
         y: i32,
-        visible: bool,
     }
 
     impl Drop for ActiveHud {
@@ -85,6 +84,12 @@ mod win_impl {
     }
 
     fn create_dib_from_bitmap(bmp: &HudBitmap) -> Option<HBITMAP> {
+        let expected_len = (bmp.width as usize)
+            .checked_mul(bmp.height as usize)?
+            .checked_mul(4)?;
+        if expected_len == 0 || bmp.bgra.len() != expected_len {
+            return None;
+        }
         unsafe {
             let bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
@@ -100,13 +105,14 @@ mod win_impl {
             };
             let mut bits: *mut c_void = null_mut();
             let hdc = GetDC(HWND(null_mut()));
-            let hbm = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+            let hbm_res = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0);
             ReleaseDC(HWND(null_mut()), hdc);
+            let hbm = hbm_res.ok()?;
             if bits.is_null() {
                 let _ = DeleteObject(hbm);
                 return None;
             }
-            std::ptr::copy_nonoverlapping(bmp.bgra.as_ptr(), bits as *mut u8, bmp.bgra.len());
+            std::ptr::copy_nonoverlapping(bmp.bgra.as_ptr(), bits as *mut u8, expected_len);
             Some(hbm)
         }
     }
@@ -191,7 +197,6 @@ mod win_impl {
             hold_ms: msg.hold_ms.clamp(600.0, 5000.0),
             x,
             y,
-            visible: true,
         };
         composite_hud(hwnd, &active, 16);
         unsafe {
@@ -215,7 +220,6 @@ mod win_impl {
             let hold_ms = hud.hold_ms;
             let total = FADE_IN_MS + hold_ms + FADE_OUT_MS;
             if elapsed >= total {
-                hud.visible = false;
                 hide = true;
                 *slot = None;
                 return;
@@ -314,7 +318,7 @@ mod win_impl {
             let _ = hwnd_tx.send(hwnd.0 as isize);
 
             let mut msg = MSG::default();
-            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }

@@ -34,7 +34,7 @@ pub fn record(level: &str, scope: &str, message: &str) {
     let line = format!("[{}] [{}] [{}] {}", format_timestamp(), level, scope, clean_msg);
 
     {
-        let mut guard = ring().lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = crate::state::lock_unpoison(ring());
         if guard.len() >= MAX_RING_ENTRIES {
             guard.pop_front();
         }
@@ -43,10 +43,7 @@ pub fn record(level: &str, scope: &str, message: &str) {
 
     #[cfg(not(test))]
     {
-        let _file_guard = FILE_LOCK
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _file_guard = crate::state::lock_unpoison(FILE_LOCK.get_or_init(|| Mutex::new(())));
         let path = storage::app_data_dir().join("audioflow.log");
         if let Ok(meta) = fs::metadata(&path) {
             if meta.len() >= MAX_LOG_FILE_BYTES {
@@ -69,7 +66,7 @@ pub fn info(scope: &str, message: &str) {
 }
 
 pub fn recent_entries(limit: usize) -> Vec<String> {
-    let guard = ring().lock().unwrap_or_else(|e| e.into_inner());
+    let guard = crate::state::lock_unpoison(ring());
     let skip = guard.len().saturating_sub(limit);
     guard.iter().skip(skip).cloned().collect()
 }

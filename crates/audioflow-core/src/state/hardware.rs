@@ -88,6 +88,7 @@ impl AppState {
             },
         );
         soft_eq::write_apo_files(&preview_store, false)?;
+        self.peq_epochs.mark_live_preview(endpoint_id);
         Ok(true)
     }
 
@@ -100,6 +101,7 @@ impl AppState {
         bands_right: Option<Vec<PeqBand>>,
     ) -> Result<(), String> {
         self.peq_epochs.invalidate_endpoint(endpoint_id);
+        self.peq_epochs.take_live_preview(endpoint_id);
         let (device_name, guid, _) = self.endpoint_name_and_guid(endpoint_id)?;
         let norm_bands = soft_eq::normalize_bands(&bands);
         let dual_channel_peq = bands_right.is_some();
@@ -143,6 +145,7 @@ impl AppState {
 
     pub fn set_soft_eq_enabled(&self, endpoint_id: &str, enabled: bool) -> Result<(), String> {
         self.peq_epochs.invalidate_endpoint(endpoint_id);
+        self.peq_epochs.take_live_preview(endpoint_id);
         let (device_name, guid, _) = self.endpoint_name_and_guid(endpoint_id)?;
         let (cur_gain, cur_bands, cur_dual, cur_right) = lock_unpoison(&self.devices)
             .iter()
@@ -525,17 +528,25 @@ impl AppState {
         bands_right: Option<&[PeqBand]>,
         generation: Option<u64>,
     ) -> Result<bool, String> {
-        let (_topology, endpoint_lock) = self.device_io.begin_endpoint(endpoint_id);
-        let _endpoint_guard = lock_unpoison(&endpoint_lock);
         validate_peq_parameters(global_gain_db, bands)?;
         if let Some(rb) = bands_right {
             validate_peq_parameters(global_gain_db, rb)?;
         }
+        // Register epoch BEFORE waiting on endpoint_lock so concurrent Flash commit / toggle /
+        // slot switch / profile apply invalidates this preview before it can run.
         let Some((expected_epoch, gen)) =
             self.peq_epochs.register_ram_write(endpoint_id, generation)
         else {
             return Ok(false);
         };
+        let (_topology, endpoint_lock) = self.device_io.begin_endpoint(endpoint_id);
+        let _endpoint_guard = lock_unpoison(&endpoint_lock);
+        if !self
+            .peq_epochs
+            .is_ram_write_current(endpoint_id, expected_epoch, gen)
+        {
+            return Ok(false);
+        }
         if self.is_soft_eq_endpoint(endpoint_id) {
             let result = self.apply_soft_eq_live(
                 endpoint_id,
@@ -579,18 +590,9 @@ impl AppState {
                 bands,
             )?;
         }
+        self.peq_epochs.mark_live_preview(endpoint_id);
         self.mark_manual_device_change(endpoint_id);
         Ok(true)
-    }
-
-    pub fn commit_peq_flash(
-        &self,
-        endpoint_id: &str,
-        enabled: bool,
-        global_gain_db: f32,
-        bands: Vec<PeqBand>,
-    ) -> Result<(), String> {
-        self.commit_peq_flash_dual(endpoint_id, enabled, global_gain_db, bands, None)
     }
 
     pub fn commit_peq_flash_dual(
@@ -601,12 +603,13 @@ impl AppState {
         bands: Vec<PeqBand>,
         bands_right: Option<Vec<PeqBand>>,
     ) -> Result<(), String> {
-        let (_topology, endpoint_lock) = self.device_io.begin_endpoint(endpoint_id);
-        let _endpoint_guard = lock_unpoison(&endpoint_lock);
         validate_peq_parameters(global_gain_db, &bands)?;
         if let Some(rb) = bands_right.as_deref() {
             validate_peq_parameters(global_gain_db, rb)?;
         }
+        self.peq_epochs.invalidate_endpoint(endpoint_id);
+        let (_topology, endpoint_lock) = self.device_io.begin_endpoint(endpoint_id);
+        let _endpoint_guard = lock_unpoison(&endpoint_lock);
         self.peq_epochs.invalidate_endpoint(endpoint_id);
         if self.is_soft_eq_endpoint(endpoint_id) {
             let result = self.commit_soft_eq(
@@ -658,6 +661,7 @@ impl AppState {
             self.reconcile_failed_hardware_write(endpoint_id, &resolved);
             return Err(error);
         }
+        self.peq_epochs.take_live_preview(endpoint_id);
         let dual_channel_peq = bands_right.is_some();
         let saved_right = bands_right.unwrap_or_default();
         self.mutate_device(endpoint_id, |d| {
@@ -674,6 +678,7 @@ impl AppState {
     }
 
     pub fn set_peq_enabled(&self, endpoint_id: &str, enabled: bool) -> Result<(), String> {
+        self.peq_epochs.invalidate_endpoint(endpoint_id);
         let (_topology, endpoint_lock) = self.device_io.begin_endpoint(endpoint_id);
         let _endpoint_guard = lock_unpoison(&endpoint_lock);
         self.peq_epochs.invalidate_endpoint(endpoint_id);
@@ -705,6 +710,7 @@ impl AppState {
     }
 
     pub fn select_peq_slot(&self, endpoint_id: &str, slot: u8) -> Result<HardwareState, String> {
+        self.peq_epochs.invalidate_endpoint(endpoint_id);
         let (_topology, endpoint_lock) = self.device_io.begin_endpoint(endpoint_id);
         let _endpoint_guard = lock_unpoison(&endpoint_lock);
         self.peq_epochs.invalidate_endpoint(endpoint_id);
@@ -726,6 +732,7 @@ impl AppState {
                 return Err(error);
             }
         };
+        self.peq_epochs.take_live_preview(endpoint_id);
         self.mutate_device(endpoint_id, |d| {
             d.hardware = Some(next_hw.clone());
         });

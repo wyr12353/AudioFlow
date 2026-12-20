@@ -174,10 +174,11 @@ where
         self
     }
 
-    /// Offsets the floating scrollbar overlay horizontally from the container's
-    /// right edge (negative values tuck it neatly into the parent's right gutter).
+    /// Offsets the floating scrollbar overlay inward from the container's right edge.
+    /// Values are clamped to `>= 0px` so the scrollbar always stays inside the
+    /// container's clip mask and is never half-clipped.
     pub fn scrollbar_right(mut self, right: Pixels) -> Self {
-        self.scrollbar_right = right;
+        self.scrollbar_right = right.max(px(0.0));
         self
     }
 

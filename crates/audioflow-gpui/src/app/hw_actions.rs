@@ -188,7 +188,7 @@ impl AudioFlowApp {
         cx.spawn(async move |this, cx| {
             let mut immediate = true;
             loop {
-                let Some(next) = queue.try_take_next(&endpoint_id) else {
+                if !queue.has_queued_for(&endpoint_id) {
                     if !queue.keep_worker_alive(&endpoint_id) {
                         break;
                     }
@@ -196,12 +196,18 @@ impl AudioFlowApp {
                         .timer(Duration::from_millis(1))
                         .await;
                     continue;
-                };
+                }
                 if immediate {
                     immediate = false;
                 } else {
                     cx.background_executor().timer(VOLUME_DEBOUNCE).await;
                 }
+                let Some(next) = queue.try_take_next(&endpoint_id) else {
+                    if !queue.keep_worker_alive(&endpoint_id) {
+                        break;
+                    }
+                    continue;
+                };
                 let st = Arc::clone(&state);
                 let ep = next.endpoint_id.clone();
                 let res = cx
@@ -316,7 +322,7 @@ impl AudioFlowApp {
         let state = Arc::clone(&self.state);
         cx.spawn(async move |this, cx| {
             loop {
-                let Some(next) = hw_queue.try_take_next(&ep_id) else {
+                let Some(should_debounce) = hw_queue.peek_debounce(&ep_id) else {
                     if !hw_queue.keep_worker_alive(&ep_id) {
                         break;
                     }
@@ -325,9 +331,15 @@ impl AudioFlowApp {
                         .await;
                     continue;
                 };
-                if next.debounce {
+                if should_debounce {
                     cx.background_executor().timer(HW_SLIDER_DEBOUNCE).await;
                 }
+                let Some(next) = hw_queue.try_take_next(&ep_id) else {
+                    if !hw_queue.keep_worker_alive(&ep_id) {
+                        break;
+                    }
+                    continue;
+                };
                 let _ = this.update(cx, |this, cx| {
                     this.hw_saving = true;
                     cx.notify();
@@ -354,8 +366,7 @@ impl AudioFlowApp {
                                     == Some(next.endpoint_id.as_str())
                                 {
                                     if next.reloads_all {
-                                        this.committed_hw = Some(hw.clone());
-                                        this.draft_hw = Some(hw);
+                                        this.reset_peq_session_for_hw(Some(hw));
                                     } else {
                                         this.committed_hw = Some(hw.clone());
                                         if let Some(draft) = this.draft_hw.as_mut() {

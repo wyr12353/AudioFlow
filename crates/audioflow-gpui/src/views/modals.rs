@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use audioflow_core::model::{DacWorkMode, FilterType};
 use audioflow_core::storage;
 use gpui_kit::assets::IconName;
@@ -15,42 +13,40 @@ use crate::platform::file_dialog;
 use crate::theme::{AppPalette, FONT_SECTION, RADIUS_CARD};
 use crate::views::widgets::{
     action_btn, animated_pill_segmented, check_box, danger_btn, format_audio_format,
-    format_dac_filter_short, format_gain_mode, lucide_icon, pill, segmented_container,
-    segmented_option,
+    format_dac_filter_short, format_gain_mode, frosted_surface_box, lucide_icon, pill,
+    segmented_container, segmented_option,
 };
 
-#[allow(clippy::too_many_arguments)]
-fn modal_shell(
-    title: impl Into<SharedString>,
-    icon: IconName,
-    danger_icon: bool,
+fn modal_frame(
     width: f32,
-    split_footer: bool,
+    max_h: Option<f32>,
     app: &AudioFlowApp,
     pal: &AppPalette,
-    body: AnyElement,
-    footer: AnyElement,
+    card_inner: Div,
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
     let p = app.modal_progress.clamp(0.0, 1.0);
     let slide_y = (1.0 - p) * 10.0;
-    let header_bg: Hsla = if pal.dark {
-        rgba(0x0f121a52).into()
-    } else {
-        rgba(0xf8fafc75).into()
-    };
-    let modal_fallback: Hsla = if pal.dark {
-        rgb(0x1d212b).into()
-    } else {
-        rgb(0xffffff).into()
-    };
-    let modal_glaze = pal.modal_bg;
-    let modal_blur = app.overlay_blur_snapshot.clone();
-    let (icon_bg, icon_fg) = if danger_icon {
-        (pal.danger_soft, pal.danger)
-    } else {
-        (pal.accent_soft, pal.accent)
-    };
+    let card = frosted_surface_box(
+        pal,
+        app.overlay_blur_snapshot.clone(),
+        RADIUS_CARD,
+        pal.modal_bg,
+        pal.border_strong,
+    )
+    .id("modal-card")
+    .w(px(width))
+    .max_w_full()
+    .when_some(max_h, |el, mh| el.max_h(px(mh)))
+    .mt(px(slide_y))
+    .when(p < 0.999, |el| el.opacity(p))
+    .flex()
+    .flex_col()
+    .overflow_hidden()
+    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+        cx.stop_propagation();
+    })
+    .child(card_inner);
 
     deferred(
         div()
@@ -74,134 +70,7 @@ fn modal_shell(
             .on_scroll(|_, _, cx| {
                 cx.stop_propagation();
             })
-            .child(
-                div()
-                    .id("modal-card")
-                    .relative()
-                    .w(px(width))
-                    .max_w_full()
-                    .max_h(px(680.0))
-                    .mt(px(slide_y))
-                    .when(p < 0.999, |el| el.opacity(p))
-                    .rounded(px(RADIUS_CARD))
-                    .when(modal_blur.is_none(), |el| el.bg(modal_fallback))
-                    .border_1()
-                    .border_color(pal.border_strong)
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .when_some(modal_blur, |el, snapshot| {
-                        el.child(
-                            div().absolute().inset_0().child(
-                                canvas(
-                                    |bounds, _, _| bounds,
-                                    move |card_bounds, _, window, _| {
-                                        let radii = Corners::all(px(RADIUS_CARD));
-                                        let viewport =
-                                            Bounds::new(Point::default(), window.viewport_size());
-                                        let img_bounds =
-                                            crate::backdrop_blur::padded_image_bounds(
-                                                viewport, &snapshot,
-                                            );
-                                        let _ = window.paint_image(
-                                            card_bounds,
-                                            img_bounds,
-                                            radii,
-                                            snapshot.clone(),
-                                            0,
-                                            false,
-                                        );
-                                        window.paint_quad(
-                                            fill(card_bounds, modal_glaze)
-                                                .corner_radii(px(RADIUS_CARD)),
-                                        );
-                                    },
-                                )
-                                .size_full(),
-                            ),
-                        )
-                    })
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        div()
-                            .px(px(20.0))
-                            .py(px(16.0))
-                            .rounded_t(px(RADIUS_CARD - 1.0))
-                            .bg(header_bg)
-                            .border_b_1()
-                            .border_color(pal.border_subtle)
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.0))
-                                    .child(
-                                        div()
-                                            .w(px(30.0))
-                                            .h(px(30.0))
-                                            .rounded(px(10.0))
-                                            .bg(icon_bg)
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(lucide_icon(icon, 15.0, icon_fg)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(FONT_SECTION))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(pal.text_primary)
-                                            .child(title.into()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("modal-close-x")
-                                    .cursor_pointer()
-                                    .w(px(32.0))
-                                    .h(px(32.0))
-                                    .rounded(px(8.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .hover({
-                                        let h = pal.bg_elevated;
-                                        move |s| s.bg(h)
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.close_modal(cx);
-                                    }))
-                                    .child(lucide_icon(IconName::X, 15.0, pal.text_secondary)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .overflow_hidden()
-                            .child(body),
-                    )
-                    .child(
-                        div()
-                            .px(px(20.0))
-                            .py(px(14.0))
-                            .bg(header_bg)
-                            .border_t_1()
-                            .border_color(pal.border_subtle)
-                            .flex()
-                            .items_center()
-                            .when(split_footer, |el| el.justify_between())
-                            .when(!split_footer, |el| el.justify_end())
-                            .gap(px(10.0))
-                            .child(footer),
-                    ),
-            )
+            .child(card)
             .when(app.modal_closing, |el| {
                 el.child(
                     div()
@@ -218,33 +87,334 @@ fn modal_shell(
     .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
+fn modal_shell(
+    title: impl Into<SharedString>,
+    icon: IconName,
+    danger_icon: bool,
+    width: f32,
+    max_h: f32,
+    split_footer: bool,
+    app: &AudioFlowApp,
+    pal: &AppPalette,
+    body: AnyElement,
+    footer: AnyElement,
+    cx: &mut Context<AudioFlowApp>,
+) -> AnyElement {
+    let header_bg: Hsla = if pal.dark {
+        rgba(0x0f121a52).into()
+    } else {
+        rgba(0xf8fafc75).into()
+    };
+    let (icon_bg, icon_fg) = if danger_icon {
+        (pal.danger_soft, pal.danger)
+    } else {
+        (pal.accent_soft, pal.accent)
+    };
+
+    let card_inner = div()
+        .relative()
+        .flex_1()
+        .min_h(px(0.0))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .px(px(20.0))
+                .py(px(16.0))
+                .rounded_t(px(RADIUS_CARD - 1.0))
+                .bg(header_bg)
+                .border_b_1()
+                .border_color(pal.border_subtle)
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .w(px(30.0))
+                                .h(px(30.0))
+                                .rounded(px(10.0))
+                                .bg(icon_bg)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(lucide_icon(icon, 15.0, icon_fg)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FONT_SECTION))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text_primary)
+                                .child(title.into()),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("modal-close-x")
+                        .cursor_pointer()
+                        .w(px(32.0))
+                        .h(px(32.0))
+                        .rounded(px(8.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .hover({
+                            let h = pal.bg_elevated;
+                            move |s| s.bg(h)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.close_modal(cx);
+                        }))
+                        .child(lucide_icon(IconName::X, 15.0, pal.text_secondary)),
+                ),
+        )
+        .child(div().flex_1().min_h(px(0.0)).overflow_hidden().child(body))
+        .child(
+            div()
+                .px(px(20.0))
+                .py(px(14.0))
+                .bg(header_bg)
+                .border_t_1()
+                .border_color(pal.border_subtle)
+                .flex()
+                .items_center()
+                .when(split_footer, |el| el.justify_between())
+                .when(!split_footer, |el| el.justify_end())
+                .gap(px(10.0))
+                .child(footer),
+        );
+
+    modal_frame(width, Some(max_h), app, pal, card_inner, cx)
+}
+
+/// Compact, single-surface confirmation dialog without heavy header/footer divider bands.
+#[allow(clippy::too_many_arguments)]
+fn confirm_modal_shell(
+    title: impl Into<SharedString>,
+    message: impl Into<SharedString>,
+    icon: IconName,
+    danger_icon: bool,
+    cancel_id: &'static str,
+    confirm_id: &'static str,
+    confirm_label: impl Into<SharedString>,
+    app: &AudioFlowApp,
+    pal: &AppPalette,
+    on_confirm: impl Fn(&mut AudioFlowApp, &ClickEvent, &mut Window, &mut Context<AudioFlowApp>) + 'static,
+    cx: &mut Context<AudioFlowApp>,
+) -> AnyElement {
+    let lang = app.lang();
+    let (icon_bg, icon_fg) = if danger_icon {
+        (pal.danger_soft, pal.danger)
+    } else {
+        (pal.accent_soft, pal.accent)
+    };
+    let confirm_btn = if danger_icon {
+        danger_btn(confirm_id, confirm_label, pal)
+    } else {
+        action_btn(confirm_id, confirm_label, true, pal)
+    };
+
+    let card_inner = div()
+        .relative()
+        .px(px(18.0))
+        .pt(px(16.0))
+        .pb(px(15.0))
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .w(px(28.0))
+                                .h(px(28.0))
+                                .rounded(px(9.0))
+                                .bg(icon_bg)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .flex_shrink_0()
+                                .child(lucide_icon(icon, 14.5, icon_fg)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FONT_SECTION))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text_primary)
+                                .child(title.into()),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("modal-close-x")
+                        .cursor_pointer()
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .rounded(px(8.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .hover({
+                            let h = pal.bg_elevated;
+                            move |s| s.bg(h)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.close_modal(cx);
+                        }))
+                        .child(lucide_icon(IconName::X, 14.5, pal.text_secondary)),
+                ),
+        )
+        .child(
+            div()
+                .pl(px(38.0))
+                .pr(px(4.0))
+                .text_size(px(13.5))
+                .text_color(pal.text_secondary)
+                .child(message.into()),
+        )
+        .child(
+            div()
+                .pt(px(6.0))
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(8.0))
+                .child(
+                    action_btn(cancel_id, t(lang, "cancel"), false, pal).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.close_modal(cx);
+                        },
+                    )),
+                )
+                .child(confirm_btn.on_click(cx.listener(on_confirm))),
+        );
+
+    modal_frame(388.0, None, app, pal, card_inner, cx)
+}
+
 pub fn render_active_modal(
     app: &AudioFlowApp,
     pal: &AppPalette,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<AudioFlowApp>,
 ) -> Option<AnyElement> {
+    let max_h = (f32::from(window.viewport_size().height) - 48.0).clamp(320.0, 680.0);
+    let lang = app.lang();
     match &app.active_modal {
         ActiveModal::None => None,
-        ActiveModal::AutoEq(mode) => Some(render_autoeq_modal(app, *mode, pal, cx)),
+        ActiveModal::AutoEq(mode) => Some(render_autoeq_modal(app, *mode, max_h, pal, cx)),
         ActiveModal::Profile { editing_id } => {
-            Some(render_profile_modal(app, editing_id.clone(), pal, cx))
+            Some(render_profile_modal(app, editing_id.clone(), max_h, pal, cx))
         }
-        ActiveModal::ShareCard => Some(render_share_card_modal(app, pal, cx)),
-        ActiveModal::ConfirmDeleteProfile { id, name } => Some(render_confirm_delete(
+        ActiveModal::ShareCard => Some(render_share_card_modal(app, max_h, pal, cx)),
+        ActiveModal::ConfirmDeleteProfile { id, name } => {
+            let id = id.clone();
+            Some(confirm_modal_shell(
+                t(lang, "confirmDeleteTitle"),
+                format!("{} \"{name}\"?", t(lang, "delete")),
+                IconName::TriangleAlert,
+                true,
+                "del-cancel",
+                "del-confirm",
+                t(lang, "delete"),
+                app,
+                pal,
+                move |this, _, _, cx| this.delete_profile(id.clone(), cx),
+                cx,
+            ))
+        }
+        ActiveModal::ConfirmResetSettings => Some(confirm_modal_shell(
+            t(lang, "confirmResetTitle"),
+            t(lang, "confirmResetMsg"),
+            IconName::TriangleAlert,
+            true,
+            "rst-cancel",
+            "rst-confirm",
+            t(lang, "resetSettingsBtn"),
             app,
-            id.clone(),
-            name.clone(),
             pal,
+            |this, _, window, cx| {
+                let defaults = audioflow_core::model::AppSettings::default();
+                this.auto_preamp = defaults.auto_preamp_default;
+                this.loudness_match = defaults.peq_loudness_match_default;
+                this.rta_enabled = defaults.peq_rta_default;
+                this.audio_meter.set_rta_enabled(this.rta_enabled);
+                this.sidebar_collapsed = defaults.sidebar_collapsed_default;
+                this.update_settings_with(|s| *s = defaults.clone(), window, cx);
+                this.apply_default_target_preset();
+                this.close_modal(cx);
+                this.notify(t(this.lang(), "toastSettingsReset"), false, cx);
+            },
             cx,
         )),
-        ActiveModal::ConfirmResetSettings => Some(render_confirm_reset(app, pal, cx)),
         ActiveModal::ConfirmSwitchDevice { endpoint_id } => {
-            Some(render_confirm_switch_device(app, endpoint_id.clone(), pal, cx))
+            let endpoint_id = endpoint_id.clone();
+            Some(confirm_modal_shell(
+                t(lang, "confirmSwitchDeviceTitle"),
+                t(lang, "confirmSwitchDeviceMsg"),
+                IconName::TriangleAlert,
+                true,
+                "sw-cancel",
+                "sw-confirm",
+                t(lang, "discardAndSwitch"),
+                app,
+                pal,
+                move |this, _, _, cx| {
+                    this.close_modal(cx);
+                    this.perform_select_device(endpoint_id.clone(), true, cx);
+                },
+                cx,
+            ))
         }
-        ActiveModal::ConfirmWriteOnlyCommit => Some(render_confirm_write_only(app, pal, cx)),
+        ActiveModal::ConfirmWriteOnlyCommit => Some(confirm_modal_shell(
+            t(lang, "confirmWriteOnlyTitle"),
+            t(lang, "confirmWriteOnlyMsg"),
+            IconName::TriangleAlert,
+            true,
+            "wo-cancel",
+            "wo-confirm",
+            t(lang, "confirmWriteOnlyBtn"),
+            app,
+            pal,
+            |this, _, _, cx| {
+                this.close_modal(cx);
+                this.commit_peq_flash_confirmed(cx);
+            },
+            cx,
+        )),
         ActiveModal::ConfirmImportBackup { path } => {
-            Some(render_confirm_import_backup(app, path.clone(), pal, cx))
+            let path = path.clone();
+            Some(confirm_modal_shell(
+                t(lang, "confirmImportTitle"),
+                t(lang, "confirmImportMsg"),
+                IconName::Download,
+                false,
+                "imp-cancel",
+                "imp-confirm",
+                t(lang, "importBackupBtn"),
+                app,
+                pal,
+                move |this, _, window, cx| {
+                    this.close_modal(cx);
+                    this.import_backup_from_path(path.clone(), window, cx);
+                },
+                cx,
+            ))
         }
         ActiveModal::EditDeviceAlias {
             device_key,
@@ -253,6 +423,7 @@ pub fn render_active_modal(
             app,
             device_key.clone(),
             original_name.clone(),
+            max_h,
             pal,
             cx,
         )),
@@ -262,6 +433,7 @@ pub fn render_active_modal(
 fn render_autoeq_modal(
     app: &AudioFlowApp,
     mode: AutoEqModalMode,
+    max_h: f32,
     pal: &AppPalette,
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
@@ -358,6 +530,7 @@ fn render_autoeq_modal(
             IconName::Upload,
             false,
             560.0,
+            max_h,
             true,
             app,
             pal,
@@ -1080,9 +1253,12 @@ fn render_autoeq_modal(
                         false,
                         pal,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.run_fr_autofit(cx);
-                    })),
+                    .when(app.fit_running, |el| el.opacity(0.6).cursor_default())
+                    .when(!app.fit_running, |el| {
+                        el.on_click(cx.listener(|this, _, _, cx| {
+                            this.run_fr_autofit(cx);
+                        }))
+                    }),
                 )
                 .child(
                     div()
@@ -1138,6 +1314,7 @@ fn render_autoeq_modal(
         IconName::Download,
         false,
         560.0,
+        max_h,
         split_footer,
         app,
         pal,
@@ -1150,6 +1327,7 @@ fn render_autoeq_modal(
 fn render_profile_modal(
     app: &AudioFlowApp,
     editing_id: Option<String>,
+    max_h: f32,
     pal: &AppPalette,
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
@@ -1717,11 +1895,12 @@ fn render_profile_modal(
         },
         false,
         500.0,
+        max_h,
         false,
         app,
         pal,
         body_col
-            .max_h(px(480.0))
+            .max_h(px((max_h - 140.0).max(200.0)))
             .overflow_y_smooth_scrollbar()
             .id("prof-modal-scroll")
             .scrollbar_inset_y(px(8.0))
@@ -1734,6 +1913,7 @@ fn render_profile_modal(
 
 fn render_share_card_modal(
     app: &AudioFlowApp,
+    max_h: f32,
     pal: &AppPalette,
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
@@ -1889,7 +2069,8 @@ fn render_share_card_modal(
                 },
             )),
         )
-        .child(
+        .child({
+            let copy_busy = app.share_copying || app.share_rendering;
             action_btn(
                 "sc-copy",
                 if app.share_copying {
@@ -1900,12 +2081,15 @@ fn render_share_card_modal(
                 false,
                 pal,
             )
-            .when(app.share_copying || app.share_rendering, |el| el.opacity(0.6))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.copy_share_card_png(cx);
-            })),
-        )
-        .child(
+            .when(copy_busy, |el| el.opacity(0.6).cursor_default())
+            .when(!copy_busy, |el| {
+                el.on_click(cx.listener(|this, _, _, cx| {
+                    this.copy_share_card_png(cx);
+                }))
+            })
+        })
+        .child({
+            let save_busy = app.share_card_saving || app.share_rendering;
             action_btn(
                 "sc-save",
                 if app.share_card_saving {
@@ -1916,10 +2100,13 @@ fn render_share_card_modal(
                 true,
                 pal,
             )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.save_share_card_png(cx);
-            })),
-        )
+            .when(save_busy, |el| el.opacity(0.6).cursor_default())
+            .when(!save_busy, |el| {
+                el.on_click(cx.listener(|this, _, _, cx| {
+                    this.save_share_card_png(cx);
+                }))
+            })
+        })
         .into_any_element();
 
     modal_shell(
@@ -1927,252 +2114,7 @@ fn render_share_card_modal(
         IconName::ImageDown,
         false,
         780.0,
-        false,
-        app,
-        pal,
-        body,
-        footer,
-        cx,
-    )
-}
-
-fn render_confirm_delete(
-    app: &AudioFlowApp,
-    id: String,
-    name: String,
-    pal: &AppPalette,
-    cx: &mut Context<AudioFlowApp>,
-) -> AnyElement {
-    let lang = app.lang();
-    let body = div()
-        .px(px(22.0))
-        .py(px(18.0))
-        .text_size(px(14.0))
-        .text_color(pal.text_primary)
-        .child(format!("{} \"{name}\"?", t(lang, "delete")))
-        .into_any_element();
-    let footer = div()
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .child(
-            action_btn("del-cancel", t(lang, "cancel"), false, pal).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.close_modal(cx);
-                },
-            )),
-        )
-        .child(
-            danger_btn("del-confirm", t(lang, "delete"), pal).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.delete_profile(id.clone(), cx);
-                },
-            )),
-        )
-        .into_any_element();
-    modal_shell(
-        t(lang, "confirmDeleteTitle"),
-        IconName::TriangleAlert,
-        true,
-        420.0,
-        false,
-        app,
-        pal,
-        body,
-        footer,
-        cx,
-    )
-}
-
-fn render_confirm_reset(
-    app: &AudioFlowApp,
-    pal: &AppPalette,
-    cx: &mut Context<AudioFlowApp>,
-) -> AnyElement {
-    let lang = app.lang();
-    let body = div()
-        .px(px(22.0))
-        .py(px(18.0))
-        .text_size(px(14.0))
-        .text_color(pal.text_primary)
-        .child(t(lang, "confirmResetMsg"))
-        .into_any_element();
-    let footer = div()
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .child(
-            action_btn("rst-cancel", t(lang, "cancel"), false, pal).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.close_modal(cx);
-                },
-            )),
-        )
-        .child(
-            danger_btn("rst-confirm", t(lang, "resetSettingsBtn"), pal).on_click(cx.listener(
-                |this, _, window, cx| {
-                    let defaults = audioflow_core::model::AppSettings::default();
-                    this.auto_preamp = defaults.auto_preamp_default;
-                    this.loudness_match = defaults.peq_loudness_match_default;
-                    this.rta_enabled = defaults.peq_rta_default;
-                    this.audio_meter.set_rta_enabled(this.rta_enabled);
-                    this.sidebar_collapsed = defaults.sidebar_collapsed_default;
-                    this.update_settings_with(|s| *s = defaults.clone(), window, cx);
-                    this.apply_default_target_preset();
-                    this.close_modal(cx);
-                    this.notify(t(this.lang(), "toastSettingsReset"), false, cx);
-                },
-            )),
-        )
-        .into_any_element();
-    modal_shell(
-        t(lang, "confirmResetTitle"),
-        IconName::TriangleAlert,
-        true,
-        420.0,
-        false,
-        app,
-        pal,
-        body,
-        footer,
-        cx,
-    )
-}
-
-fn render_confirm_switch_device(
-    app: &AudioFlowApp,
-    endpoint_id: String,
-    pal: &AppPalette,
-    cx: &mut Context<AudioFlowApp>,
-) -> AnyElement {
-    let lang = app.lang();
-    let body = div()
-        .px(px(22.0))
-        .py(px(18.0))
-        .text_size(px(14.0))
-        .text_color(pal.text_primary)
-        .child(t(lang, "confirmSwitchDeviceMsg"))
-        .into_any_element();
-    let footer = div()
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .child(
-            action_btn("sw-cancel", t(lang, "cancel"), false, pal).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.close_modal(cx);
-                },
-            )),
-        )
-        .child(
-            danger_btn("sw-confirm", t(lang, "discardAndSwitch"), pal).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.close_modal(cx);
-                    this.perform_select_device(endpoint_id.clone(), true, cx);
-                },
-            )),
-        )
-        .into_any_element();
-    modal_shell(
-        t(lang, "confirmSwitchDeviceTitle"),
-        IconName::TriangleAlert,
-        true,
-        420.0,
-        false,
-        app,
-        pal,
-        body,
-        footer,
-        cx,
-    )
-}
-
-fn render_confirm_write_only(
-    app: &AudioFlowApp,
-    pal: &AppPalette,
-    cx: &mut Context<AudioFlowApp>,
-) -> AnyElement {
-    let lang = app.lang();
-    let body = div()
-        .px(px(22.0))
-        .py(px(18.0))
-        .text_size(px(14.0))
-        .text_color(pal.text_primary)
-        .child(t(lang, "confirmWriteOnlyMsg"))
-        .into_any_element();
-    let footer = div()
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .child(
-            action_btn("wo-cancel", t(lang, "cancel"), false, pal).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.close_modal(cx);
-                },
-            )),
-        )
-        .child(
-            danger_btn("wo-confirm", t(lang, "confirmWriteOnlyBtn"), pal).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.close_modal(cx);
-                    this.commit_peq_flash_confirmed(cx);
-                },
-            )),
-        )
-        .into_any_element();
-    modal_shell(
-        t(lang, "confirmWriteOnlyTitle"),
-        IconName::TriangleAlert,
-        true,
-        420.0,
-        false,
-        app,
-        pal,
-        body,
-        footer,
-        cx,
-    )
-}
-
-fn render_confirm_import_backup(
-    app: &AudioFlowApp,
-    path: PathBuf,
-    pal: &AppPalette,
-    cx: &mut Context<AudioFlowApp>,
-) -> AnyElement {
-    let lang = app.lang();
-    let body = div()
-        .px(px(22.0))
-        .py(px(18.0))
-        .text_size(px(14.0))
-        .text_color(pal.text_primary)
-        .child(t(lang, "confirmImportMsg"))
-        .into_any_element();
-    let footer = div()
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .child(
-            action_btn("imp-cancel", t(lang, "cancel"), false, pal).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.close_modal(cx);
-                },
-            )),
-        )
-        .child(
-            action_btn("imp-confirm", t(lang, "importBackupBtn"), true, pal).on_click(
-                cx.listener(move |this, _, window, cx| {
-                    this.close_modal(cx);
-                    this.import_backup_from_path(path.clone(), window, cx);
-                }),
-            ),
-        )
-        .into_any_element();
-    modal_shell(
-        t(lang, "confirmImportTitle"),
-        IconName::Download,
-        false,
-        420.0,
+        max_h,
         false,
         app,
         pal,
@@ -2186,6 +2128,7 @@ fn render_edit_device_alias(
     app: &AudioFlowApp,
     device_key: String,
     original_name: String,
+    max_h: f32,
     pal: &AppPalette,
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
@@ -2285,6 +2228,7 @@ fn render_edit_device_alias(
         IconName::Pencil,
         false,
         440.0,
+        max_h,
         true,
         app,
         pal,

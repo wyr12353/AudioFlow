@@ -105,7 +105,28 @@ pub struct ResolvedDriver {
     pub peq_slot: u8,
 }
 
-pub(super) fn hardware_states_match_for_sync(
+fn peq_bands_match_for_sync(a: &[PeqBand], b: &[PeqBand]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            x.index == y.index
+                && x.enabled == y.enabled
+                && x.filter_type == y.filter_type
+                && (x.freq - y.freq).abs() <= 0.5
+                && (x.gain - y.gain).abs() <= 0.05
+                && (x.q - y.q).abs() <= 0.02
+        })
+}
+
+pub fn peq_states_match_for_sync(current: &HardwareState, actual: &HardwareState) -> bool {
+    current.peq_slot == actual.peq_slot
+        && current.peq_enabled == actual.peq_enabled
+        && (current.global_gain_db - actual.global_gain_db).abs() <= 0.05
+        && current.dual_channel_peq == actual.dual_channel_peq
+        && peq_bands_match_for_sync(&current.bands, &actual.bands)
+        && peq_bands_match_for_sync(&current.bands_right, &actual.bands_right)
+}
+
+pub fn hardware_states_match_for_sync(
     current: &HardwareState,
     actual: &HardwareState,
 ) -> bool {
@@ -114,9 +135,7 @@ pub(super) fn hardware_states_match_for_sync(
         (None, None) => true,
         _ => false,
     };
-    current.peq_slot == actual.peq_slot
-        && current.peq_enabled == actual.peq_enabled
-        && (current.global_gain_db - actual.global_gain_db).abs() <= 0.05
+    peq_states_match_for_sync(current, actual)
         && current.gain_mode == actual.gain_mode
         && current.dac_filter == actual.dac_filter
         && current.dac_work_mode == actual.dac_work_mode
@@ -126,37 +145,14 @@ pub(super) fn hardware_states_match_for_sync(
         && current.dre_enabled == actual.dre_enabled
         && current.depop_enabled == actual.depop_enabled
         && current.extra_values == actual.extra_values
-        && current.dual_channel_peq == actual.dual_channel_peq
-        && current.bands.len() == actual.bands.len()
-        && current.bands.iter().zip(&actual.bands).all(|(a, b)| {
-            a.index == b.index
-                && a.enabled == b.enabled
-                && a.filter_type == b.filter_type
-                && (a.freq - b.freq).abs() <= 0.5
-                && (a.gain - b.gain).abs() <= 0.05
-                && (a.q - b.q).abs() <= 0.02
-        })
-        && current.bands_right.len() == actual.bands_right.len()
-        && current
-            .bands_right
-            .iter()
-            .zip(&actual.bands_right)
-            .all(|(a, b)| {
-                a.index == b.index
-                    && a.enabled == b.enabled
-                    && a.filter_type == b.filter_type
-                    && (a.freq - b.freq).abs() <= 0.5
-                    && (a.gain - b.gain).abs() <= 0.05
-                    && (a.q - b.q).abs() <= 0.02
-            })
 }
 
 /// Per-endpoint epoch tracker guaranteeing latest-wins ordering for PEQ RAM previews
 /// and discarding stale in-flight writes after Flash commits, toggles, slot switches, or device switches.
 #[derive(Debug, Default)]
 pub struct PeqEpochTracker {
-    /// endpoint_id (lowercased) -> (server_epoch, latest_client_gen)
-    inner: Mutex<HashMap<String, (u64, u64)>>,
+    /// endpoint_id (lowercased) -> (server_epoch, latest_client_gen, live_preview_dirty)
+    inner: Mutex<HashMap<String, (u64, u64, bool)>>,
 }
 
 impl PeqEpochTracker {
@@ -167,7 +163,7 @@ impl PeqEpochTracker {
     ) -> Option<(u64, u64)> {
         let key = endpoint_id.to_ascii_lowercase();
         let mut guard = lock_unpoison(&self.inner);
-        let entry = guard.entry(key).or_insert((0, 0));
+        let entry = guard.entry(key).or_insert((0, 0, false));
         let gen = match client_gen {
             Some(g) => {
                 if g < entry.1 {
@@ -194,14 +190,32 @@ impl PeqEpochTracker {
         let guard = lock_unpoison(&self.inner);
         guard
             .get(&key)
-            .map(|&(epoch, latest_gen)| epoch == expected_server_epoch && latest_gen == client_gen)
+            .map(|&(epoch, latest_gen, _)| {
+                epoch == expected_server_epoch && latest_gen == client_gen
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn mark_live_preview(&self, endpoint_id: &str) {
+        let key = endpoint_id.to_ascii_lowercase();
+        let mut guard = lock_unpoison(&self.inner);
+        let entry = guard.entry(key).or_insert((0, 0, false));
+        entry.2 = true;
+    }
+
+    pub fn take_live_preview(&self, endpoint_id: &str) -> bool {
+        let key = endpoint_id.to_ascii_lowercase();
+        let mut guard = lock_unpoison(&self.inner);
+        guard
+            .get_mut(&key)
+            .map(|entry| std::mem::replace(&mut entry.2, false))
             .unwrap_or(false)
     }
 
     pub fn invalidate_endpoint(&self, endpoint_id: &str) -> u64 {
         let key = endpoint_id.to_ascii_lowercase();
         let mut guard = lock_unpoison(&self.inner);
-        let entry = guard.entry(key).or_insert((0, 0));
+        let entry = guard.entry(key).or_insert((0, 0, false));
         entry.0 = entry.0.wrapping_add(1);
         entry.0
     }
@@ -231,7 +245,6 @@ pub struct AppState {
     pub start_minimized: bool,
     pub single_instance_active: bool,
     pub tray_available: AtomicBool,
-    pub shown_once: AtomicBool,
     pub startup_scan_complete: AtomicBool,
     pub hotkey_conflicts: Mutex<HashMap<String, String>>,
     pub events: Arc<EventHub>,
@@ -267,7 +280,6 @@ impl AppState {
             start_minimized,
             single_instance_active,
             tray_available: AtomicBool::new(false),
-            shown_once: AtomicBool::new(false),
             startup_scan_complete: AtomicBool::new(false),
             hotkey_conflicts: Mutex::new(HashMap::new()),
             events: Arc::new(EventHub::new()),

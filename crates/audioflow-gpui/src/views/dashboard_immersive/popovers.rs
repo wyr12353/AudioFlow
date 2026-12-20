@@ -14,15 +14,15 @@ pub fn render_profiles_popover_floating(
     let profiles = app.matching_profiles_for_active();
     let count = profiles.len();
     let p_anim = app.popover_progress.clamp(0.0, 1.0);
-    let slide_y = (1.0 - p_anim) * -6.0;
 
     let mut list = div()
         .max_h(px(272.0))
+        .pr(px(8.0))
         .overflow_y_smooth_scrollbar()
         .id("profiles-popover-scroll")
         .scrollbar_compact()
         .scrollbar_inset_y(px(3.0))
-        .scrollbar_right(px(-6.5))
+        .scrollbar_right(px(0.0))
         .flex()
         .flex_col()
         .gap(px(6.0));
@@ -106,6 +106,32 @@ pub fn render_profiles_popover_floating(
                 );
             }
 
+            let inactive_card_bg: Hsla = if pal.dark {
+                rgba(0xffffff0d).into()
+            } else {
+                rgba(0x0f172a08).into()
+            };
+            let inactive_card_hover_bg: Hsla = if pal.dark {
+                rgba(0xffffff16).into()
+            } else {
+                rgba(0x0f172a10).into()
+            };
+            let inactive_card_border: Hsla = if pal.dark {
+                rgba(0xffffff1a).into()
+            } else {
+                pal.border_subtle
+            };
+            let apply_btn_bg: Hsla = if pal.dark {
+                rgba(0xffffff16).into()
+            } else {
+                rgba(0x0f172a0d).into()
+            };
+            let apply_btn_hover_bg: Hsla = if pal.dark {
+                rgba(0xffffff24).into()
+            } else {
+                rgba(0x0f172a18).into()
+            };
+
             list = list.child(
                 div()
                     .flex_shrink_0()
@@ -119,17 +145,27 @@ pub fn render_profiles_popover_floating(
                     .bg(if is_active {
                         pal.accent_soft.opacity(0.6)
                     } else {
-                        pal.bg_canvas
+                        inactive_card_bg
                     })
                     .border_1()
                     .border_color(if is_active {
                         pal.accent.opacity(0.55)
                     } else {
-                        pal.border_subtle
+                        inactive_card_border
                     })
                     .hover({
-                        let b = pal.border_strong;
-                        move |s| s.border_color(b)
+                        let b = if is_active {
+                            pal.accent.opacity(0.75)
+                        } else {
+                            pal.border_strong
+                        };
+                        move |s| {
+                            if is_active {
+                                s.border_color(b)
+                            } else {
+                                s.bg(inactive_card_hover_bg).border_color(b)
+                            }
+                        }
                     })
                     .child(
                         div()
@@ -161,41 +197,28 @@ pub fn render_profiles_popover_floating(
                             .items_center()
                             .gap(px(4.0))
                             .flex_shrink_0()
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("apply-prof-btn-{}", p.id)))
-                                    .cursor_pointer()
-                                    .h(px(26.0))
-                                    .px(px(8.0))
-                                    .rounded(px(7.0))
-                                    .bg(if is_active {
-                                        pal.accent
-                                    } else {
-                                        pal.bg_elevated
-                                    })
-                                    .hover({
-                                        let h = if is_active {
-                                            pal.accent_hover
-                                        } else {
-                                            pal.bg_elevated_hover
-                                        };
-                                        move |s| s.bg(h)
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if is_active {
-                                        pal.accent_contrast
-                                    } else {
-                                        pal.text_primary
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.profiles_menu_open = false;
-                                        this.apply_profile(pid_btn.clone(), cx);
-                                    }))
-                                    .child(t(lang, "presetApply")),
-                            )
+                            .when(!is_active, |el| {
+                                el.child(
+                                    div()
+                                        .id(SharedString::from(format!("apply-prof-btn-{}", p.id)))
+                                        .cursor_pointer()
+                                        .h(px(26.0))
+                                        .px(px(8.0))
+                                        .rounded(px(7.0))
+                                        .bg(apply_btn_bg)
+                                        .hover(move |s| s.bg(apply_btn_hover_bg))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_primary)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.profiles_menu_open = false;
+                                            this.apply_profile(pid_btn.clone(), cx);
+                                        }))
+                                        .child(t(lang, "presetApply")),
+                                )
+                            })
                             .child(
                                 div()
                                     .id(SharedString::from(format!("edit-prof-{}", p.id)))
@@ -247,26 +270,17 @@ pub fn render_profiles_popover_floating(
         }
     }
 
-    let popover = frosted_popover_box(pal, app.overlay_blur_snapshot.clone())
-        .absolute()
-        .top(px(trigger_h + 6.0 + slide_y))
-        .when(align_right, |el| el.right(px(0.0)))
-        .when(!align_right, |el| el.left(px(0.0)))
+    let content = div()
         .w(px(332.0))
-        .p(px(10.0))
-        .occlude()
-        .when(p_anim < 0.999, |el| el.opacity(p_anim))
+        .pl(px(10.0))
+        .py(px(10.0))
+        .pr(px(4.0))
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
-        })
-        .on_scroll(|_, _, cx| {
-            cx.stop_propagation();
-        })
         .child(
             div()
+                .mr(px(6.0))
                 .px(px(4.0))
                 .pb(px(6.0))
                 .border_b_1()
@@ -295,7 +309,29 @@ pub fn render_profiles_popover_floating(
         )
         .child(list);
 
-    Some(deferred(popover).with_priority(2).into_any_element())
+    let anchor = if align_right {
+        Anchor::TopRight
+    } else {
+        Anchor::TopLeft
+    };
+    Some(
+        div()
+            .absolute()
+            .top(px(trigger_h))
+            .when(align_right, |el| el.right_0())
+            .when(!align_right, |el| el.left_0())
+            .w(px(0.0))
+            .h(px(0.0))
+            .child(anchored_popover_shell(
+                pal,
+                app.overlay_blur_snapshot.clone(),
+                anchor,
+                0.0,
+                p_anim,
+                content,
+            ))
+            .into_any_element(),
+    )
 }
 
 pub fn render_format_popover_floating(
@@ -311,16 +347,15 @@ pub fn render_format_popover_floating(
     }
     let ep_id = dev.endpoint_id.clone();
     let p_anim = app.popover_progress.clamp(0.0, 1.0);
-    let slide_y = (1.0 - p_anim) * -6.0;
 
     let mut list = div()
         .max_h(px(268.0))
-        .pr(px(4.0))
+        .pr(px(8.0))
         .overflow_y_smooth_scrollbar()
         .id("format-popover-scroll")
         .scrollbar_compact()
         .scrollbar_inset_y(px(3.0))
-        .scrollbar_right(px(-3.5))
+        .scrollbar_right(px(0.0))
         .flex()
         .flex_col()
         .gap(px(5.0));
@@ -381,28 +416,30 @@ pub fn render_format_popover_floating(
         );
     }
 
-    let mut popover = frosted_popover_box(pal, app.overlay_blur_snapshot.clone())
-        .absolute()
-        .top(px(trigger_h + 6.0 + slide_y))
-        .left(px(0.0))
-        .p(px(6.0))
-        .occlude()
-        .when(p_anim < 0.999, |el| el.opacity(p_anim))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
-        })
-        .on_scroll(|_, _, cx| {
-            cx.stop_propagation();
-        })
-        .child(list);
-
-    popover = if let Some(w) = min_width {
-        popover.w(px(w))
+    let mut content = div().pl(px(6.0)).py(px(6.0)).pr(px(2.0)).child(list);
+    content = if let Some(w) = min_width {
+        content.w(px(w))
     } else {
-        popover.right(px(0.0))
+        content.min_w(px(240.0))
     };
 
-    Some(deferred(popover).with_priority(2).into_any_element())
+    Some(
+        div()
+            .absolute()
+            .top(px(trigger_h))
+            .left_0()
+            .w(px(0.0))
+            .h(px(0.0))
+            .child(anchored_popover_shell(
+                pal,
+                app.overlay_blur_snapshot.clone(),
+                Anchor::TopLeft,
+                0.0,
+                p_anim,
+                content,
+            ))
+            .into_any_element(),
+    )
 }
 
 pub type GlassBackdrop = (Rc<Cell<Bounds<Pixels>>>, Option<std::sync::Arc<RenderImage>>);

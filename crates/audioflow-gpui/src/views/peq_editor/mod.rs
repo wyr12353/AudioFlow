@@ -24,9 +24,9 @@ use crate::i18n::t;
 use crate::theme::{AppPalette, FONT_MONO, FONT_SECTION};
 use crate::views::dashboard_immersive::{device_meta_line, device_scheme_badge};
 use crate::views::widgets::{
-    action_btn, animated_pill_segmented, animated_toggle_switch, card_box, check_box,
-    frosted_popover_box, interactive_slider, interactive_slider_opts, lucide_icon, pill,
-    pill_with_icon, segmented_container, segmented_option, text_tooltip,
+    action_btn, anchored_popover_shell, animated_pill_segmented, animated_toggle_switch, card_box,
+    check_box, frosted_popover_box, interactive_slider_opts, lucide_icon, pill, pill_with_icon,
+    segmented_container, segmented_option, text_tooltip,
 };
 
 
@@ -159,10 +159,11 @@ fn subtle_tool_btn(
 pub fn render(
     app: &AudioFlowApp,
     pal: &AppPalette,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
     let lang = app.lang();
+    let vp_h = f32::from(window.viewport_size().height);
     let Some(dev) = app.active_device().cloned() else {
         return div().into_any_element();
     };
@@ -174,7 +175,7 @@ pub fn render(
     };
 
     let (gmin, gmax) = global_gain_range(Some(&caps));
-    let combined = compute_combined_curve(&draft.bands);
+    let combined = compute_combined_curve(app.active_peq_bands(&draft));
     let dev_stats = app.overlay.as_ref().map(|ov| {
         compute_deviation_curve(&combined.total_db, &ov.target_db, ov.measured_db.as_deref())
     });
@@ -259,15 +260,17 @@ pub fn render(
         .when(!meta_str.is_empty(), |el| {
             el.child(
                 div()
-                    .flex_shrink(2.0)
+                    .id("peq-header-meta")
+                    .flex_shrink(0.5)
                     .min_w(px(0.0))
-                    .max_w(px(300.0))
+                    .max_w(px(640.0))
                     .py(px(2.0))
                     .line_height(px(22.0))
                     .truncate()
                     .font_family(FONT_MONO)
-                    .text_size(px(14.5))
+                    .text_size(px(13.5))
                     .text_color(pal.text_muted)
+                    .tooltip(text_tooltip(meta_str.clone()))
                     .child(meta_str),
             )
         });
@@ -373,6 +376,141 @@ pub fn render(
                             el.on_click(cx.listener(|this, _, _, cx| {
                                 this.peq_redo(cx);
                             }))
+                        })
+                })
+                .child({
+                    let eq_preset_popover = if app.rendered_popover == Some(PopoverSlot::EqPreset) {
+                        use audioflow_core::eq_presets::{EqPresetCategory, BUILTIN_EQ_PRESETS};
+
+                        let p_anim = app.popover_progress.clamp(0.0, 1.0);
+                        let slide_y = (1.0 - p_anim) * -6.0;
+                        let max_list_h = (vp_h - 112.0).clamp(160.0, 336.0);
+                        let mut list = div()
+                            .max_h(px(max_list_h))
+                            .pr(px(8.0))
+                            .overflow_y_smooth_scrollbar()
+                            .id("peq-preset-popover-scroll")
+                            .scrollbar_compact()
+                            .scrollbar_inset_y(px(3.0))
+                            .scrollbar_right(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0));
+
+                        let categories = [
+                            (EqPresetCategory::Music, t(lang, "eqPresetCatMusic")),
+                            (EqPresetCategory::Gaming, t(lang, "eqPresetCatGaming")),
+                        ];
+                        for (cat_idx, (cat, cat_title)) in categories.into_iter().enumerate() {
+                            list = list.child(
+                                div()
+                                    .px(px(8.0))
+                                    .pt(px(if cat_idx == 0 { 2.0 } else { 8.0 }))
+                                    .pb(px(2.0))
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_muted)
+                                    .child(cat_title),
+                            );
+                            for preset in BUILTIN_EQ_PRESETS.iter().filter(|p| p.category == cat) {
+                                let pid = preset.id;
+                                list = list.child(
+                                    div()
+                                        .id(SharedString::from(format!("peq-curv-{pid}")))
+                                        .cursor_pointer()
+                                        .flex_shrink_0()
+                                        .px(px(10.0))
+                                        .py(px(7.0))
+                                        .rounded(px(8.0))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .hover({
+                                            let h = pal.bg_elevated;
+                                            move |s| s.bg(h)
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.eq_preset_menu_open = false;
+                                            this.apply_builtin_eq_preset(pid, cx);
+                                        }))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.text_primary)
+                                                .child(t(lang, preset.name_key)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(pal.text_muted)
+                                                .child(t(lang, preset.desc_key)),
+                                        ),
+                                );
+                            }
+                        }
+
+                        Some(
+                            deferred(
+                                anchored()
+                                    .anchor(Anchor::TopLeft)
+                                    .offset(point(px(0.0), px(6.0 + slide_y)))
+                                    .snap_to_window_with_margin(Edges::all(px(12.0)))
+                                    .child(
+                                        frosted_popover_box(pal, app.overlay_blur_snapshot.clone())
+                                            .w(px(268.0))
+                                            .pl(px(6.0))
+                                            .py(px(6.0))
+                                            .pr(px(2.0))
+                                            .occlude()
+                                            .when(p_anim < 0.999, |el| el.opacity(p_anim))
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_scroll(|_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .child(list),
+                                    ),
+                            )
+                            .with_priority(2),
+                        )
+                    } else {
+                        None
+                    };
+
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            toolbar_ghost_btn(
+                                "peq-builtin-presets",
+                                Some(IconName::Sparkles),
+                                Some(t(lang, "eqPresetsBtn").into()),
+                                app.eq_preset_menu_open,
+                                pal,
+                            )
+                            .child(lucide_icon(
+                                IconName::ChevronDown,
+                                12.0,
+                                if app.eq_preset_menu_open {
+                                    pal.accent_contrast
+                                } else {
+                                    pal.text_secondary
+                                },
+                            ))
+                            .when(peq_locked, |el| el.opacity(0.4).cursor_default())
+                            .when(!peq_locked, |el| {
+                                el.on_click(cx.listener(|this, _, _, cx| {
+                                    let opening = !this.eq_preset_menu_open;
+                                    this.close_all_popovers(cx);
+                                    this.eq_preset_menu_open = opening;
+                                    cx.notify();
+                                }))
+                            }),
+                        )
+                        .when_some(eq_preset_popover, |el, pop| {
+                            el.child(div().relative().h(px(0.0)).child(pop))
                         })
                 })
                 .child(
@@ -639,7 +777,7 @@ pub fn render(
                                 0.5,
                                 None,
                                 false,
-                                app.auto_preamp,
+                                app.auto_preamp || peq_locked,
                                 pal,
                                 move |v, _, cx| {
                                     let _ = entity_gain.update(cx, |this, cx| {
@@ -989,7 +1127,6 @@ pub fn render(
                 .child({
                     let target_popover = if app.rendered_popover == Some(PopoverSlot::Target) {
                         let p_anim = app.popover_progress.clamp(0.0, 1.0);
-                        let slide_y = (1.0 - p_anim) * -6.0;
                         let presets = [
                             ("none", t(lang, "targetNone")),
                             ("harman_ie_2019", t(lang, "targetHarmanIe")),
@@ -1103,29 +1240,28 @@ pub fn render(
                                     ),
                             );
                         }
-                        Some(
-                            deferred(
-                                frosted_popover_box(pal, app.overlay_blur_snapshot.clone())
-                                    .absolute()
-                                    .top(px(42.0 + slide_y))
-                                    .right(px(0.0))
-                                    .w(px(214.0))
-                                    .p(px(5.0))
-                                    .occlude()
-                                    .when(p_anim < 0.999, |el| el.opacity(p_anim))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .child(list),
-                            )
-                            .with_priority(2),
-                        )
+                        Some(anchored_popover_shell(
+                            pal,
+                            app.overlay_blur_snapshot.clone(),
+                            Anchor::TopLeft,
+                            0.0,
+                            p_anim,
+                            div()
+                                .w(px(214.0))
+                                .p(px(5.0))
+                                .child(
+                                    list.id("peq-target-pop-list")
+                                        .max_h(px((vp_h - 140.0).clamp(160.0, 320.0)))
+                                        .overflow_y_smooth_scrollbar(),
+                                ),
+                        ))
                     } else {
                         None
                     };
 
                     div()
-                        .relative()
+                        .flex()
+                        .flex_col()
                         .child(
                             div()
                                 .id("peq-target-dropdown")
@@ -1163,12 +1299,14 @@ pub fn render(
                                     pal.text_secondary,
                                 )),
                         )
-                        .when_some(target_popover, |el, pop| el.child(pop))
+                        .when_some(target_popover, |el, pop| {
+                            el.child(div().relative().h(px(0.0)).child(pop))
+                        })
                 }),
         );
 
     // Collapsible Acoustic Test Tone Panel
-    let test_tone_panel = test_tone_bar::render_test_tone_panel(app, lang, pal, cx);
+    let test_tone_panel = test_tone_bar::render_test_tone_panel(app, peq_locked, lang, pal, cx);
 
     let table = band_table::render_band_table(app, &draft, &caps, lang, pal, cx);
 
@@ -1293,6 +1431,7 @@ pub fn render(
                     .absolute()
                     .inset_0()
                     .cursor_default()
+                    .block_mouse_except_scroll()
                     .on_mouse_down(MouseButton::Left, |_, window, cx| {
                         window.prevent_default();
                         cx.stop_propagation();

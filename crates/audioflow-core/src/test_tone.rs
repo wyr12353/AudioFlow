@@ -168,9 +168,6 @@ impl SynthState {
 pub struct TestToneEngine {
     params: Arc<SharedParams>,
     stream: Arc<Mutex<Option<Stream>>>,
-    mode: TestToneMode,
-    freq_hz: f32,
-    level_db: f32,
 }
 
 impl Default for TestToneEngine {
@@ -190,9 +187,6 @@ impl TestToneEngine {
                 level_linear_bits: AtomicU32::new(db_to_linear(-24.0).to_bits()),
             }),
             stream: Arc::new(Mutex::new(None)),
-            mode: TestToneMode::Sine,
-            freq_hz: 1000.0,
-            level_db: -24.0,
         }
     }
 
@@ -200,25 +194,8 @@ impl TestToneEngine {
         self.params.playing.load(Ordering::Relaxed)
     }
 
-    pub fn mode(&self) -> TestToneMode {
-        self.mode
-    }
-
-    pub fn freq_hz(&self) -> f32 {
-        self.freq_hz
-    }
-
-    pub fn level_db(&self) -> f32 {
-        self.level_db
-    }
-
     fn ensure_stream(&mut self) -> Result<(), String> {
-        if self
-            .stream
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_some()
-        {
+        if crate::state::lock_unpoison(&self.stream).is_some() {
             return Ok(());
         }
         let host = cpal::default_host();
@@ -306,46 +283,41 @@ impl TestToneEngine {
         stream
             .play()
             .map_err(|e| format!("Failed to start audio stream: {e}"))?;
-        *self
-            .stream
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(stream);
+        *crate::state::lock_unpoison(&self.stream) = Some(stream);
         Ok(())
     }
 
     pub fn start(&mut self, mode: TestToneMode, freq_hz: f32, level_db: f32) -> Result<(), String> {
         self.params.playback_epoch.fetch_add(1, Ordering::SeqCst);
-        self.mode = mode;
-        self.freq_hz = freq_hz.clamp(20.0, 20_000.0);
-        self.level_db = level_db.clamp(MIN_LEVEL_DB, MAX_LEVEL_DB);
+        let freq = freq_hz.clamp(20.0, 20_000.0);
+        let level = level_db.clamp(MIN_LEVEL_DB, MAX_LEVEL_DB);
         self.params.mode.store(mode as u8, Ordering::Relaxed);
         self.params
             .freq_hz_bits
-            .store(self.freq_hz.to_bits(), Ordering::Relaxed);
+            .store(freq.to_bits(), Ordering::Relaxed);
         self.params
             .level_linear_bits
-            .store(db_to_linear(self.level_db).to_bits(), Ordering::Relaxed);
+            .store(db_to_linear(level).to_bits(), Ordering::Relaxed);
         self.ensure_stream()?;
         self.params.playing.store(true, Ordering::Relaxed);
         Ok(())
     }
 
     pub fn set_frequency(&mut self, freq_hz: f32) {
-        self.freq_hz = freq_hz.clamp(20.0, 20_000.0);
+        let freq = freq_hz.clamp(20.0, 20_000.0);
         self.params
             .freq_hz_bits
-            .store(self.freq_hz.to_bits(), Ordering::Relaxed);
+            .store(freq.to_bits(), Ordering::Relaxed);
     }
 
     pub fn set_level_db(&mut self, level_db: f32) {
-        self.level_db = level_db.clamp(MIN_LEVEL_DB, MAX_LEVEL_DB);
+        let level = level_db.clamp(MIN_LEVEL_DB, MAX_LEVEL_DB);
         self.params
             .level_linear_bits
-            .store(db_to_linear(self.level_db).to_bits(), Ordering::Relaxed);
+            .store(db_to_linear(level).to_bits(), Ordering::Relaxed);
     }
 
     pub fn set_mode(&mut self, mode: TestToneMode) {
-        self.mode = mode;
         self.params.mode.store(mode as u8, Ordering::Relaxed);
     }
 
@@ -356,9 +328,7 @@ impl TestToneEngine {
         let params = Arc::clone(&self.params);
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(80));
-            let mut stream = stream
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut stream = crate::state::lock_unpoison(&stream);
             if !params.playing.load(Ordering::Relaxed)
                 && params.playback_epoch.load(Ordering::SeqCst) == epoch
             {
@@ -369,10 +339,7 @@ impl TestToneEngine {
 
     pub fn release_stream(&mut self) {
         self.params.playing.store(false, Ordering::Relaxed);
-        self.stream
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        crate::state::lock_unpoison(&self.stream).take();
     }
 }
 

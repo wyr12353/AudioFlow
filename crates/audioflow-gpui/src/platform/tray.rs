@@ -307,9 +307,9 @@ fn build_menu(state: &AppState) -> (Menu, String) {
             .unwrap_or(&dev.name);
         let fmt = dev
             .current_format
-            .map(|f| format!(" · {}bit/{}k", f.bit_depth, format_khz(f.sample_rate)))
+            .map(|f| format!(" · {}/{}k", f.bit_depth, format_khz(f.sample_rate)))
             .unwrap_or_default();
-        truncate_menu_text(&format!("{name}{fmt}"), 28)
+        truncate_menu_text(&format!("{name}{fmt}"), 22)
     } else {
         l.no_audio.to_string()
     };
@@ -327,7 +327,7 @@ fn build_menu(state: &AppState) -> (Menu, String) {
                 .filter(|s| !s.trim().is_empty())
                 .map(String::as_str)
                 .unwrap_or(&d.name);
-            let label = truncate_menu_text(name, 28);
+            let label = truncate_menu_text(name, 24);
             let _ = sub.append(&CheckMenuItem::with_id(
                 format!("default_dev:{}", d.endpoint_id),
                 label,
@@ -348,7 +348,7 @@ fn build_menu(state: &AppState) -> (Menu, String) {
         #[cfg(windows)]
         remove_menu_check_gutter(sub.hpopupmenu());
         for p in &profiles {
-            let label = truncate_menu_text(&p.name, 28);
+            let label = truncate_menu_text(&p.name, 24);
             let _ = sub.append(&MenuItem::with_id(
                 format!("profile:{}", p.id),
                 label,

@@ -8,6 +8,7 @@ pub mod diagnostics;
 #[allow(clippy::new_without_default)]
 pub mod drivers;
 pub mod eq_fit;
+pub mod eq_presets;
 pub mod events;
 pub mod hotplug;
 pub mod hud_render;

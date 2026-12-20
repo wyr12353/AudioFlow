@@ -157,6 +157,11 @@ pub fn parse_gaia_ack(buf: &[u8], expected_cmd: u16) -> Option<GaiaAck> {
             i += 1;
             continue;
         }
+        let vendor = u16::from_be_bytes([buf[i + 4], buf[i + 5]]);
+        if vendor != GAIA_VENDOR_CSR {
+            i += 1;
+            continue;
+        }
         let flags = buf[i + 2];
         let payload_len = buf[i + 3] as usize;
         let has_checksum = (flags & 0x01) != 0;
@@ -164,9 +169,8 @@ pub fn parse_gaia_ack(buf: &[u8], expected_cmd: u16) -> Option<GaiaAck> {
         if i + frame_len > buf.len() {
             break;
         }
-        let vendor = u16::from_be_bytes([buf[i + 4], buf[i + 5]]);
         let cmd = u16::from_be_bytes([buf[i + 6], buf[i + 7]]);
-        if vendor == GAIA_VENDOR_CSR && cmd == target && payload_len >= 1 {
+        if cmd == target && payload_len >= 1 {
             let status = buf[i + 8];
             let data = buf[i + 9..i + 8 + payload_len].to_vec();
             return Some(GaiaAck { cmd, status, data });
@@ -272,6 +276,22 @@ impl ShanlingGaiaDriver {
         })?;
         parse_gaia_ack(&rx, cmd)
             .ok_or_else(|| format!("GAIA timeout waiting for ACK 0x{:04X}", cmd | GAIA_ACK_MASK))
+    }
+
+    fn exchange_ok(
+        ch: &SerialChannel,
+        cmd: u16,
+        payload: &[u8],
+        timeout: Duration,
+    ) -> Result<GaiaAck, String> {
+        let ack = Self::exchange(ch, cmd, payload, timeout)?;
+        if ack.status != GAIA_STATUS_SUCCESS {
+            return Err(format!(
+                "GAIA command 0x{cmd:04X} rejected (status=0x{:02X})",
+                ack.status
+            ));
+        }
+        Ok(ack)
     }
 }
 
@@ -496,7 +516,7 @@ impl DacDriver for ShanlingGaiaDriver {
         let ch = SerialChannel::open_path(path, GAIA_BAUD)?;
 
         // Select custom User EQ bank (preset 1)
-        let _ = Self::exchange(&ch, CMD_SET_EQ_CONTROL, &[USER_EQ_BANK], Duration::from_millis(250));
+        Self::exchange_ok(&ch, CMD_SET_EQ_CONTROL, &[USER_EQ_BANK], Duration::from_millis(250))?;
 
         let mut stored = flat_bands(freqs);
         for (idx, dst) in stored.iter_mut().enumerate() {
@@ -508,11 +528,11 @@ impl DacDriver for ShanlingGaiaDriver {
             let [hi, lo] = encode_gaia_gain_db(eff_gain);
             let param_id = (((idx as u8) + 1) << 4) | PARAM_TYPE_GAIN;
             let payload = [USER_EQ_BANK, param_id, hi, lo, 0x00];
-            let _ = Self::exchange(&ch, CMD_SET_EQ_PARAM, &payload, Duration::from_millis(200));
+            Self::exchange_ok(&ch, CMD_SET_EQ_PARAM, &payload, Duration::from_millis(200))?;
         }
 
         // Enable user EQ after updating bands
-        let _ = Self::exchange(&ch, CMD_SET_USER_EQ, &[1], Duration::from_millis(250));
+        Self::exchange_ok(&ch, CMD_SET_USER_EQ, &[1], Duration::from_millis(250))?;
 
         let mut guard = lock_unpoison(&self.cache);
         let entry = guard.entry(path.to_ascii_lowercase()).or_default();
@@ -527,7 +547,7 @@ impl DacDriver for ShanlingGaiaDriver {
 
     fn set_peq_enabled(&self, path: &str, _slot: u8, enabled: bool) -> Result<(), String> {
         let ch = SerialChannel::open_path(path, GAIA_BAUD)?;
-        let _ = Self::exchange(
+        Self::exchange_ok(
             &ch,
             CMD_SET_USER_EQ,
             &[if enabled { 1 } else { 0 }],
@@ -557,7 +577,7 @@ impl DacDriver for ShanlingGaiaDriver {
             0
         };
         let ch = SerialChannel::open_path(path, GAIA_BAUD)?;
-        let _ = Self::exchange(&ch, CMD_SET_GAIN, &[val], Duration::from_millis(300))?;
+        Self::exchange_ok(&ch, CMD_SET_GAIN, &[val], Duration::from_millis(300))?;
         Ok(())
     }
 
@@ -566,7 +586,7 @@ impl DacDriver for ShanlingGaiaDriver {
         let base = encode_standard_5filter(filter);
         let val = if model.filter_one_based() { base + 1 } else { base };
         let ch = SerialChannel::open_path(path, GAIA_BAUD)?;
-        let _ = Self::exchange(&ch, CMD_SET_FILTER, &[val], Duration::from_millis(300))?;
+        Self::exchange_ok(&ch, CMD_SET_FILTER, &[val], Duration::from_millis(300))?;
         Ok(())
     }
 
@@ -577,7 +597,7 @@ impl DacDriver for ShanlingGaiaDriver {
         }
         let val = if mode == DacWorkMode::ClassH { 1 } else { 0 };
         let ch = SerialChannel::open_path(path, GAIA_BAUD)?;
-        let _ = Self::exchange(&ch, CMD_SET_DUAL_DAC, &[val], Duration::from_millis(300))?;
+        Self::exchange_ok(&ch, CMD_SET_DUAL_DAC, &[val], Duration::from_millis(300))?;
         Ok(())
     }
 
@@ -588,7 +608,7 @@ impl DacDriver for ShanlingGaiaDriver {
         }
         let val = encode_gaia_balance(balance, model == GaiaModel::Up6);
         let ch = SerialChannel::open_path(path, GAIA_BAUD)?;
-        let _ = Self::exchange(&ch, CMD_SET_BALANCE, &[val], Duration::from_millis(300))?;
+        Self::exchange_ok(&ch, CMD_SET_BALANCE, &[val], Duration::from_millis(300))?;
         Ok(())
     }
 }

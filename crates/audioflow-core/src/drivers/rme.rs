@@ -481,8 +481,8 @@ mod win_midi {
         midiInAddBuffer, midiInClose, midiInGetDevCapsW, midiInGetNumDevs, midiInOpen,
         midiInPrepareHeader, midiInReset, midiInStart, midiInStop, midiInUnprepareHeader,
         midiOutClose, midiOutGetDevCapsW, midiOutGetNumDevs, midiOutLongMsg, midiOutOpen,
-        midiOutPrepareHeader, midiOutUnprepareHeader, CALLBACK_FUNCTION, CALLBACK_NULL, HMIDIIN,
-        HMIDIOUT, MIDIHDR, MIDIINCAPSW, MIDIOUTCAPSW,
+        midiOutPrepareHeader, midiOutReset, midiOutUnprepareHeader, CALLBACK_FUNCTION,
+        CALLBACK_NULL, HMIDIIN, HMIDIOUT, MHDR_DONE, MIDIHDR, MIDIINCAPSW, MIDIOUTCAPSW,
     };
 
     const MIM_LONGDATA: u32 = 0x3C4;
@@ -602,8 +602,7 @@ mod win_midi {
         }
     }
 
-    pub fn send_sysex(port_name: &str, msg: &[u8]) -> Result<(), String> {
-        let (_, out_id) = resolve_port_ids(port_name)?;
+    fn send_sysex_to_port(out_id: u32, msg: &[u8]) -> Result<(), String> {
         let mut h_out = HMIDIOUT::default();
         let r = unsafe { midiOutOpen(&mut h_out, out_id, 0, 0, CALLBACK_NULL) };
         if r != 0 {
@@ -625,8 +624,21 @@ mod win_midi {
             return Err(format!("midiOutPrepareHeader failed (MMRESULT={prep})"));
         }
         let send = unsafe { midiOutLongMsg(h_out, &hdr, hdr_sz) };
-        std::thread::sleep(Duration::from_millis(25));
+        let is_done = |h: &MIDIHDR| -> bool {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+            (unsafe { std::ptr::addr_of!(h.dwFlags).read_unaligned() } & MHDR_DONE) != 0
+        };
+        if send == 0 {
+            // Wait until WinMM marks MHDR_DONE before unpreparing/freeing `tx_buf` & `hdr`.
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while !is_done(&hdr) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         unsafe {
+            if !is_done(&hdr) {
+                let _ = midiOutReset(h_out);
+            }
             let _ = midiOutUnprepareHeader(h_out, &mut hdr, hdr_sz);
             let _ = midiOutClose(h_out);
         }
@@ -634,6 +646,11 @@ mod win_midi {
             return Err(format!("midiOutLongMsg failed (MMRESULT={send})"));
         }
         Ok(())
+    }
+
+    pub fn send_sysex(port_name: &str, msg: &[u8]) -> Result<(), String> {
+        let (_, out_id) = resolve_port_ids(port_name)?;
+        send_sysex_to_port(out_id, msg)
     }
 
     pub fn request_sysex(
@@ -684,34 +701,7 @@ mod win_midi {
             let _ = midiInStart(h_in);
         }
 
-        let send_res = (|| -> Result<(), String> {
-            let mut h_out = HMIDIOUT::default();
-            let r_out = unsafe { midiOutOpen(&mut h_out, out_id, 0, 0, CALLBACK_NULL) };
-            if r_out != 0 {
-                return Err(format!("midiOutOpen failed (MMRESULT={r_out})"));
-            }
-            let mut tx_buf = req.to_vec();
-            let mut hdr = MIDIHDR {
-                lpData: PSTR(tx_buf.as_mut_ptr()),
-                dwBufferLength: tx_buf.len() as u32,
-                ..Default::default()
-            };
-            let prep = unsafe { midiOutPrepareHeader(h_out, &mut hdr, hdr_sz) };
-            let send = if prep == 0 {
-                unsafe { midiOutLongMsg(h_out, &hdr, hdr_sz) }
-            } else {
-                prep
-            };
-            std::thread::sleep(Duration::from_millis(20));
-            unsafe {
-                let _ = midiOutUnprepareHeader(h_out, &mut hdr, hdr_sz);
-                let _ = midiOutClose(h_out);
-            }
-            if send != 0 {
-                return Err(format!("midiOutLongMsg failed (MMRESULT={send})"));
-            }
-            Ok(())
-        })();
+        let send_res = send_sysex_to_port(out_id, req);
 
         let mut stream = Vec::new();
         if send_res.is_ok() {

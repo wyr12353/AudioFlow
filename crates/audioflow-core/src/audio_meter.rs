@@ -75,10 +75,6 @@ impl AudioMeterEngine {
         }
     }
 
-    pub fn is_running_for(&self, endpoint_id: &str) -> bool {
-        self.active_endpoint.as_deref() == Some(endpoint_id) && self.stop_flag.is_some()
-    }
-
     pub fn set_rta_enabled(&self, enabled: bool) {
         self.shared.rta_enabled.store(enabled, Ordering::Release);
         if !enabled {
@@ -101,7 +97,9 @@ impl AudioMeterEngine {
         self.shared
             .rta_enabled
             .store(rta_enabled, Ordering::Release);
-        if self.active_endpoint.as_deref() == Some(endpoint_id.as_str()) && self.stop_flag.is_some()
+        if self.active_endpoint.as_deref() == Some(endpoint_id.as_str())
+            && self.stop_flag.is_some()
+            && self.worker.as_ref().is_some_and(|h| !h.is_finished())
         {
             return;
         }
@@ -264,7 +262,7 @@ mod win_loopback {
     use windows::Win32::Media::Audio::{
         IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator,
         AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
-        WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+        WAVEFORMATEXTENSIBLE,
     };
     use windows::Win32::Media::KernelStreaming::WAVE_FORMAT_EXTENSIBLE;
     use windows::Win32::System::Com::{
@@ -314,24 +312,37 @@ mod win_loopback {
             return;
         };
 
+        // Reconnect automatically if the endpoint is invalidated (e.g. sample rate / bit depth change).
+        while !stop.load(Ordering::Acquire) {
+            if !run_capture_session(endpoint_id, stop, shared) {
+                return;
+            }
+            if !stop.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(120));
+            }
+        }
+    }
+
+    /// Runs a single WASAPI loopback session. Returns `true` if invalidated and worth retrying.
+    fn run_capture_session(endpoint_id: &str, stop: &AtomicBool, shared: &SharedMeter) -> bool {
         unsafe {
             let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
             else {
-                return;
+                return false;
             };
             let id_w = utf16_z(endpoint_id);
             let Ok(device) = enumerator.GetDevice(PCWSTR(id_w.as_ptr())) else {
-                return;
+                return false;
             };
             let Ok(client): Result<IAudioClient, _> = device.Activate(CLSCTX_ALL, None) else {
-                return;
+                return false;
             };
             let Ok(wf_ptr) = client.GetMixFormat() else {
-                return;
+                return false;
             };
             if wf_ptr.is_null() {
-                return;
+                return false;
             }
             let wf = *wf_ptr;
             let channels = wf.nChannels.max(1) as usize;
@@ -357,13 +368,13 @@ mod win_loopback {
             );
             CoTaskMemFree(Some(wf_ptr as *const std::ffi::c_void));
             if init_res.is_err() {
-                return;
+                return false;
             }
             let Ok(capture): Result<IAudioCaptureClient, _> = client.GetService() else {
-                return;
+                return false;
             };
             if client.Start().is_err() {
-                return;
+                return false;
             }
 
             let mut ring = [0.0_f32; FFT_SIZE];
@@ -385,8 +396,10 @@ mod win_loopback {
                 let mut block_peak_r = 0.0_f32;
                 let mut saw_audio = false;
 
+                let mut invalidated = false;
                 loop {
                     let Ok(pkt_frames) = capture.GetNextPacketSize() else {
+                        invalidated = true;
                         break;
                     };
                     if pkt_frames == 0 {
@@ -399,6 +412,7 @@ mod win_loopback {
                         .GetBuffer(&mut data_ptr, &mut num_frames, &mut flags, None, None)
                         .is_err()
                     {
+                        invalidated = true;
                         break;
                     }
                     let silent = (flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0
@@ -510,12 +524,16 @@ mod win_loopback {
                     }
                 }
 
+                if invalidated {
+                    let _ = client.Stop();
+                    return true;
+                }
+
                 thread::sleep(Duration::from_millis(16));
             }
 
             let _ = client.Stop();
-            let _ = wf;
-            let _ = std::mem::size_of::<WAVEFORMATEX>();
+            false
         }
     }
 }

@@ -53,9 +53,7 @@ pub(crate) fn snapshot_file_bytes(path: &Path) -> Result<Option<Vec<u8>>, String
 pub(crate) fn restore_file_snapshot(path: &Path, prev: Option<&[u8]>) {
     match prev {
         Some(bytes) => {
-            if let Ok(stage) = write_staged_file(path, bytes) {
-                let _ = fs::rename(&stage, path);
-            }
+            let _ = write_bytes_atomic(path, bytes);
         }
         None => {
             let _ = fs::remove_file(path);
@@ -114,6 +112,12 @@ pub fn sanitize_settings(settings: &mut AppSettings) {
     ) {
         settings.accent_color = "blue".to_string();
     }
+    settings.active_theme_image_id = settings
+        .active_theme_image_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(64).collect());
     settings.volume_step_percent = match settings.volume_step_percent {
         1 | 2 | 5 => settings.volume_step_percent,
         v if v <= 1 => 1,
@@ -388,10 +392,8 @@ pub fn load_custom_targets() -> Vec<crate::model::SavedTargetCurve> {
 }
 
 pub fn save_custom_targets(targets: &[crate::model::SavedTargetCurve]) -> Result<(), String> {
-    let dir = app_data_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create config dir: {e}"))?;
     let json = serde_json::to_string_pretty(targets).map_err(|e| e.to_string())?;
-    write_atomic(&dir.join("custom_targets.json"), &json)
+    write_atomic(&app_data_dir().join("custom_targets.json"), &json)
 }
 
 pub fn save_profiles(profiles: &[SceneProfile]) -> Result<(), String> {
@@ -426,7 +428,9 @@ pub fn parse_autoeq_txt(
             let rest = line[7..].trim();
             if let Some(num_tok) = rest.split_whitespace().next() {
                 if let Ok(v) = num_tok.replace(',', ".").parse::<f32>() {
-                    preamp_db = v.clamp(-30.0, 30.0);
+                    if v.is_finite() {
+                        preamp_db = v.clamp(-30.0, 30.0);
+                    }
                 }
             }
             continue;
@@ -463,17 +467,23 @@ pub fn parse_autoeq_txt(
                 let key = tokens[i].to_ascii_uppercase();
                 if key == "FC" && i + 1 < tokens.len() {
                     if let Ok(v) = tokens[i + 1].replace(',', ".").parse::<f32>() {
-                        freq = Some(v.clamp(20.0, 20000.0));
+                        if v.is_finite() {
+                            freq = Some(v.clamp(20.0, 20000.0));
+                        }
                     }
                     i += 2;
                 } else if key == "GAIN" && i + 1 < tokens.len() {
                     if let Ok(v) = tokens[i + 1].replace(',', ".").parse::<f32>() {
-                        gain = v.clamp(gain_min, gain_max);
+                        if v.is_finite() {
+                            gain = v.clamp(gain_min, gain_max);
+                        }
                     }
                     i += 2;
                 } else if key == "Q" && i + 1 < tokens.len() {
                     if let Ok(v) = tokens[i + 1].replace(',', ".").parse::<f32>() {
-                        q = v.clamp(0.1, 16.0);
+                        if v.is_finite() {
+                            q = v.clamp(0.1, 16.0);
+                        }
                     }
                     i += 2;
                 } else {

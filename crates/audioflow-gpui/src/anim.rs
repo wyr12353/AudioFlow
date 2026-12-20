@@ -33,11 +33,18 @@ struct SpringTrack {
     config: SpringConfig,
     epsilon: f32,
     last_tick: Instant,
+    last_frame: u64,
     active: bool,
 }
 
 impl SpringTrack {
-    fn settled(target: f32, config: SpringConfig, epsilon: f32, now: Instant) -> Self {
+    fn settled(
+        target: f32,
+        config: SpringConfig,
+        epsilon: f32,
+        now: Instant,
+        frame: u64,
+    ) -> Self {
         Self {
             state: SpringState {
                 position: target,
@@ -47,6 +54,7 @@ impl SpringTrack {
             config,
             epsilon,
             last_tick: now,
+            last_frame: frame,
             active: false,
         }
     }
@@ -75,15 +83,8 @@ impl SpringTrack {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Easing {
-    /// CSS `cubic-bezier(0.22, 1, 0.36, 1)` (`--ease-out`)
-    EaseOut,
-}
-
-/// Evaluates a 1D cubic Bezier curve `B(u)` for control points `(0,0), (x1,y1), (x2,y2), (1,1)`
-/// using 6 Newton-Raphson iterations to solve `x(u) = t`, then returning `y(u)`.
-fn cubic_bezier(t: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
+/// Evaluates CSS `cubic-bezier(0.22, 1, 0.36, 1)` (`--ease-out`) using 6 Newton-Raphson iterations.
+pub fn ease_out(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     if t <= 0.0 {
         return 0.0;
@@ -91,6 +92,7 @@ fn cubic_bezier(t: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
     if t >= 1.0 {
         return 1.0;
     }
+    let (x1, y1, x2, y2) = (0.22_f32, 1.0_f32, 0.36_f32, 1.0_f32);
     let mut u = t;
     for _ in 0..6 {
         let mu = 1.0 - u;
@@ -105,9 +107,13 @@ fn cubic_bezier(t: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
     3.0 * mu * mu * u * y1 + 3.0 * mu * u * u * y2 + u * u * u
 }
 
-pub fn eval_easing(easing: Easing, t: f32) -> f32 {
-    match easing {
-        Easing::EaseOut => cubic_bezier(t, 0.22, 1.0, 0.36, 1.0),
+fn timed_progress(started: Instant, duration: Duration, now: Instant) -> f32 {
+    let elapsed = now.saturating_duration_since(started).as_secs_f32();
+    let dur = duration.as_secs_f32().max(0.001);
+    if elapsed >= dur {
+        1.0
+    } else {
+        ease_out(elapsed / dur)
     }
 }
 
@@ -135,18 +141,15 @@ struct Tween {
     to: f32,
     started: Instant,
     duration: Duration,
-    easing: Easing,
+    last_frame: u64,
 }
 
 impl Tween {
     fn value_at(&self, now: Instant) -> f32 {
-        let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
-        let dur = self.duration.as_secs_f32().max(0.001);
-        if elapsed >= dur {
+        if now.saturating_duration_since(self.started) >= self.duration {
             self.to
         } else {
-            let p = eval_easing(self.easing, elapsed / dur);
-            lerp_f32(self.from, self.to, p)
+            lerp_f32(self.from, self.to, timed_progress(self.started, self.duration, now))
         }
     }
 
@@ -161,17 +164,12 @@ pub struct FilterMorph {
     pub cur: DacFilter,
     pub started: Instant,
     pub duration: Duration,
+    last_frame: u64,
 }
 
 impl FilterMorph {
     pub fn progress(&self, now: Instant) -> f32 {
-        let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
-        let dur = self.duration.as_secs_f32().max(0.001);
-        if elapsed >= dur {
-            1.0
-        } else {
-            eval_easing(Easing::EaseOut, elapsed / dur)
-        }
+        timed_progress(self.started, self.duration, now)
     }
 
     pub fn is_active(&self, now: Instant) -> bool {
@@ -191,13 +189,7 @@ pub struct ThemeRipple {
 
 impl ThemeRipple {
     pub fn progress(&self, now: Instant) -> f32 {
-        let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
-        let dur = self.duration.as_secs_f32().max(0.001);
-        if elapsed >= dur {
-            1.0
-        } else {
-            eval_easing(Easing::EaseOut, elapsed / dur)
-        }
+        timed_progress(self.started, self.duration, now)
     }
 
     pub fn is_active(&self, now: Instant) -> bool {
@@ -209,21 +201,23 @@ impl ThemeRipple {
 struct RefreshSpin {
     started: Instant,
     stop_at: Option<Instant>,
+    last_frame: u64,
 }
 
 const REFRESH_TURN_SECS: f32 = 0.72;
 
 /// Interior-mutable 60fps animation registry stored on `AudioFlowApp`.
 /// Views read interpolated values via `sample(...)` during render; if any animation
-/// is in progress, `AudioFlowApp::render` requests the next animation frame.
-/// When all animations settle, 0 frames are requested (zero idle GPU/CPU load).
+/// sampled on the current frame is in progress, `AudioFlowApp::render` requests the next frame.
+/// Unmounted/off-page tracks automatically stop requesting frames (zero idle GPU/CPU load).
 pub struct AnimState {
     reduce_motion: Cell<bool>,
+    frame_id: Cell<u64>,
     tweens: RefCell<HashMap<String, Tween>>,
     springs: RefCell<HashMap<String, SpringTrack>>,
     filter_morph: RefCell<Option<FilterMorph>>,
     theme_ripple: RefCell<Option<ThemeRipple>>,
-    refresh_spin: RefCell<Option<RefreshSpin>>,
+    refresh_spins: RefCell<HashMap<String, RefreshSpin>>,
 }
 
 impl Default for AnimState {
@@ -236,12 +230,18 @@ impl AnimState {
     pub fn new() -> Self {
         Self {
             reduce_motion: Cell::new(false),
+            frame_id: Cell::new(0),
             tweens: RefCell::new(HashMap::new()),
             springs: RefCell::new(HashMap::new()),
             filter_morph: RefCell::new(None),
             theme_ripple: RefCell::new(None),
-            refresh_spin: RefCell::new(None),
+            refresh_spins: RefCell::new(HashMap::new()),
         }
+    }
+
+    /// Marks the start of a render pass so `has_active()` only counts tracks visible this frame.
+    pub fn begin_frame(&self) {
+        self.frame_id.set(self.frame_id.get().wrapping_add(1));
     }
 
     /// Syncs the OS/app reduced-motion preference once per frame from `cx.reduce_motion()`.
@@ -251,8 +251,9 @@ impl AnimState {
 
     /// Reads the smooth value for `key`, automatically starting a new tween from the
     /// current interpolated position whenever `target` changes.
-    pub fn sample(&self, key: &str, target: f32, duration_ms: u64, easing: Easing) -> f32 {
+    pub fn sample(&self, key: &str, target: f32, duration_ms: u64) -> f32 {
         let now = Instant::now();
+        let frame = self.frame_id.get();
         let duration = if self.reduce_motion.get() {
             Duration::ZERO
         } else {
@@ -267,8 +268,10 @@ impl AnimState {
                     to: target,
                     started: now,
                     duration,
-                    easing,
+                    last_frame: frame,
                 };
+            } else {
+                existing.last_frame = frame;
             }
             existing.value_at(now)
         } else {
@@ -280,7 +283,7 @@ impl AnimState {
                     to: target,
                     started: now,
                     duration: Duration::ZERO,
-                    easing,
+                    last_frame: frame,
                 },
             );
             target
@@ -307,12 +310,14 @@ impl AnimState {
     ) -> f32 {
         let config = preset.config();
         let reduce = self.reduce_motion.get();
+        let frame = self.frame_id.get();
         let mut map = self.springs.borrow_mut();
         if let Some(track) = map.get_mut(key) {
             track.config = config;
             track.epsilon = epsilon;
+            track.last_frame = frame;
             if reduce {
-                *track = SpringTrack::settled(target, config, epsilon, now);
+                *track = SpringTrack::settled(target, config, epsilon, now, frame);
                 return target;
             }
             if (track.target - target).abs() > epsilon * 0.5 {
@@ -327,26 +332,14 @@ impl AnimState {
             // First observation snaps immediately (no unwanted entry motion on initial mount)
             map.insert(
                 key.to_string(),
-                SpringTrack::settled(target, config, epsilon, now),
+                SpringTrack::settled(target, config, epsilon, now, frame),
             );
             target
         }
     }
 
-    /// Triggers a one-shot 0.0 -> 1.0 entrance animation (for modals, popovers, toasts).
+    /// Triggers a one-shot 0.0 -> 1.0 entrance animation.
     pub fn trigger_enter(&self, key: &str, duration_ms: u64) {
-        self.trigger_from_to(key, 0.0, 1.0, duration_ms, Easing::EaseOut);
-    }
-
-    /// Starts a tween explicitly from `from` to `to`.
-    pub fn trigger_from_to(
-        &self,
-        key: &str,
-        from: f32,
-        to: f32,
-        duration_ms: u64,
-        easing: Easing,
-    ) {
         let now = Instant::now();
         let duration = if self.reduce_motion.get() {
             Duration::ZERO
@@ -356,11 +349,11 @@ impl AnimState {
         self.tweens.borrow_mut().insert(
             key.to_string(),
             Tween {
-                from,
-                to,
+                from: 0.0,
+                to: 1.0,
                 started: now,
                 duration,
-                easing,
+                last_frame: self.frame_id.get(),
             },
         );
     }
@@ -368,28 +361,45 @@ impl AnimState {
     /// Reads an entrance tween's current progress (defaults to 1.0 if not triggered).
     pub fn enter_progress(&self, key: &str) -> f32 {
         let now = Instant::now();
-        self.tweens
-            .borrow()
-            .get(key)
-            .map(|tw| tw.value_at(now))
-            .unwrap_or(1.0)
+        let frame = self.frame_id.get();
+        if let Some(tw) = self.tweens.borrow_mut().get_mut(key) {
+            tw.last_frame = frame;
+            tw.value_at(now)
+        } else {
+            1.0
+        }
     }
 
     /// Smoothly morphs the DAC digital filter oscilloscope curve over 280ms.
     pub fn sample_filter_morph(&self, cur: DacFilter) -> (DacFilter, DacFilter, f32) {
         let now = Instant::now();
+        let frame = self.frame_id.get();
+        let reduce = self.reduce_motion.get();
         let mut slot = self.filter_morph.borrow_mut();
         match *slot {
-            Some(m) if m.cur == cur => (m.prev, m.cur, m.progress(now)),
+            Some(mut m) if m.cur == cur => {
+                m.last_frame = frame;
+                if reduce {
+                    m.duration = Duration::ZERO;
+                }
+                *slot = Some(m);
+                (m.prev, m.cur, m.progress(now))
+            }
             Some(m) => {
+                let duration = if reduce {
+                    Duration::ZERO
+                } else {
+                    Duration::from_millis(280)
+                };
                 let next = FilterMorph {
                     prev: m.cur,
                     cur,
                     started: now,
-                    duration: Duration::from_millis(280),
+                    duration,
+                    last_frame: frame,
                 };
                 *slot = Some(next);
-                (next.prev, next.cur, 0.0)
+                (next.prev, next.cur, next.progress(now))
             }
             None => {
                 *slot = Some(FilterMorph {
@@ -397,6 +407,7 @@ impl AnimState {
                     cur,
                     started: now,
                     duration: Duration::ZERO,
+                    last_frame: frame,
                 });
                 (cur, cur, 1.0)
             }
@@ -410,6 +421,10 @@ impl AnimState {
         old_bg: Hsla,
         accent: Hsla,
     ) {
+        if self.reduce_motion.get() {
+            *self.theme_ripple.borrow_mut() = None;
+            return;
+        }
         *self.theme_ripple.borrow_mut() = Some(ThemeRipple {
             origin_x,
             origin_y,
@@ -432,49 +447,59 @@ impl AnimState {
         }
     }
 
-    pub fn trigger_refresh_spin(&self) {
+    pub fn trigger_refresh_spin(&self, key: &str) {
+        if self.reduce_motion.get() {
+            return;
+        }
         let now = Instant::now();
-        let mut slot = self.refresh_spin.borrow_mut();
-        match *slot {
-            Some(mut cur) => {
+        let frame = self.frame_id.get();
+        let mut map = self.refresh_spins.borrow_mut();
+        match map.get_mut(key) {
+            Some(cur) => {
                 let elapsed = now.saturating_duration_since(cur.started).as_secs_f32();
                 let next_turn = (elapsed / REFRESH_TURN_SECS).floor() + 1.0;
                 cur.stop_at = Some(
                     cur.started + Duration::from_secs_f32(next_turn * REFRESH_TURN_SECS),
                 );
-                *slot = Some(cur);
+                cur.last_frame = frame;
             }
             None => {
-                *slot = Some(RefreshSpin {
-                    started: now,
-                    stop_at: Some(now + Duration::from_secs_f32(REFRESH_TURN_SECS)),
-                });
+                map.insert(
+                    key.to_string(),
+                    RefreshSpin {
+                        started: now,
+                        stop_at: Some(now + Duration::from_secs_f32(REFRESH_TURN_SECS)),
+                        last_frame: frame,
+                    },
+                );
             }
         }
     }
 
     /// Returns the current clockwise rotation angle in radians while refreshing or finishing
-    /// the current revolution; returns `None` once idle.
-    pub fn refresh_spin_angle(&self, busy: bool) -> Option<f32> {
+    /// the current revolution; returns `None` once idle or when reduced motion is active.
+    pub fn refresh_spin_angle(&self, key: &str, busy: bool) -> Option<f32> {
+        if self.reduce_motion.get() {
+            self.refresh_spins.borrow_mut().remove(key);
+            return None;
+        }
         let now = Instant::now();
-        let mut slot = self.refresh_spin.borrow_mut();
+        let frame = self.frame_id.get();
+        let mut map = self.refresh_spins.borrow_mut();
         if busy {
-            let cur = match *slot {
-                Some(mut s) => {
-                    s.stop_at = None;
-                    s
-                }
-                None => RefreshSpin {
-                    started: now,
-                    stop_at: None,
-                },
-            };
-            *slot = Some(cur);
+            let cur = map.entry(key.to_string()).or_insert(RefreshSpin {
+                started: now,
+                stop_at: None,
+                last_frame: frame,
+            });
+            cur.stop_at = None;
+            cur.last_frame = frame;
             let elapsed = now.saturating_duration_since(cur.started).as_secs_f32();
             return Some((elapsed / REFRESH_TURN_SECS) * std::f32::consts::TAU);
         }
 
-        if let Some(mut cur) = *slot {
+        if let Some(cur) = map.get_mut(key) {
+            cur.last_frame = frame;
             let elapsed = now.saturating_duration_since(cur.started).as_secs_f32();
             let stop_at = match cur.stop_at {
                 Some(t) => t,
@@ -482,31 +507,41 @@ impl AnimState {
                     let turns = (elapsed / REFRESH_TURN_SECS).ceil().max(1.0);
                     let t = cur.started + Duration::from_secs_f32(turns * REFRESH_TURN_SECS);
                     cur.stop_at = Some(t);
-                    *slot = Some(cur);
                     t
                 }
             };
             if now < stop_at {
                 return Some((elapsed / REFRESH_TURN_SECS) * std::f32::consts::TAU);
             }
-            *slot = None;
+            map.remove(key);
         }
         None
     }
 
-    /// Returns true if any tween, filter morph, theme ripple, or refresh spin needs another frame.
+    /// Returns true if any animation sampled on the current frame needs another frame.
     pub fn has_active(&self) -> bool {
         let now = Instant::now();
-        if self.tweens.borrow().values().any(|tw| tw.is_active(now)) {
+        let frame = self.frame_id.get();
+        if self
+            .tweens
+            .borrow()
+            .values()
+            .any(|tw| tw.last_frame == frame && tw.is_active(now))
+        {
             return true;
         }
-        if self.springs.borrow().values().any(|sp| sp.active) {
+        if self
+            .springs
+            .borrow()
+            .values()
+            .any(|sp| sp.last_frame == frame && sp.active)
+        {
             return true;
         }
         if self
             .filter_morph
             .borrow()
-            .is_some_and(|m| m.is_active(now))
+            .is_some_and(|m| m.last_frame == frame && m.is_active(now))
         {
             return true;
         }
@@ -518,9 +553,10 @@ impl AnimState {
             return true;
         }
         if self
-            .refresh_spin
+            .refresh_spins
             .borrow()
-            .is_some_and(|s| s.stop_at.is_none_or(|stop| now < stop))
+            .values()
+            .any(|s| s.last_frame == frame && s.stop_at.is_none_or(|stop| now < stop))
         {
             return true;
         }
@@ -535,23 +571,32 @@ mod tests {
     #[test]
     fn refresh_spin_expiry_does_not_panic() {
         let anim = AnimState::new();
+        anim.begin_frame();
         // Seed an already-expired spin to ensure clearing never double-borrows RefCell.
-        *anim.refresh_spin.borrow_mut() = Some(RefreshSpin {
-            started: Instant::now() - Duration::from_secs(2),
-            stop_at: Some(Instant::now() - Duration::from_secs(1)),
-        });
-        assert!(anim.refresh_spin_angle(false).is_none());
+        anim.refresh_spins.borrow_mut().insert(
+            "sidebar".into(),
+            RefreshSpin {
+                started: Instant::now() - Duration::from_secs(2),
+                stop_at: Some(Instant::now() - Duration::from_secs(1)),
+                last_frame: anim.frame_id.get(),
+            },
+        );
+        assert!(anim.refresh_spin_angle("sidebar", false).is_none());
         assert!(!anim.has_active());
     }
 
     #[test]
     fn refresh_spin_continues_while_busy_and_settles() {
         let anim = AnimState::new();
-        anim.trigger_refresh_spin();
-        assert!(anim.refresh_spin_angle(true).is_some());
+        anim.begin_frame();
+        anim.trigger_refresh_spin("sidebar");
+        assert!(anim.refresh_spin_angle("sidebar", true).is_some());
         assert!(anim.has_active());
         // After busy ends, it finishes the current revolution without panicking.
-        assert!(anim.refresh_spin_angle(false).is_some());
+        assert!(anim.refresh_spin_angle("sidebar", false).is_some());
+        // Navigating away (new frame without sampling) immediately stops requesting frames.
+        anim.begin_frame();
+        assert!(!anim.has_active());
     }
 
     #[test]

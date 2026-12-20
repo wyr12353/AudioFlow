@@ -1,11 +1,37 @@
 use crate::audio_win;
 use crate::model::{
     effective_system_volume, AudioFormat, ConfigBackup, HardwareControlsPatch, HardwareSnapshot,
-    ProfileApplyResult, SceneProfile,
+    HardwareState, PeqBand, ProfileApplyResult, SceneProfile,
 };
 use crate::storage;
 
 use super::{lock_unpoison, validate_peq_parameters, AppState};
+
+fn bands_match(a: &[PeqBand], b: &[PeqBand]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b.iter()).all(|(x, y)| {
+            x.enabled == y.enabled
+                && x.filter_type == y.filter_type
+                && (x.freq - y.freq).abs() < 0.05
+                && (x.gain - y.gain).abs() < 0.01
+                && (x.q - y.q).abs() < 0.005
+        })
+}
+
+fn peq_state_matches(
+    cur: &HardwareState,
+    enabled: bool,
+    global_gain_db: f32,
+    bands: &[PeqBand],
+    dual_channel: bool,
+    bands_right: &[PeqBand],
+) -> bool {
+    cur.peq_enabled == enabled
+        && (cur.global_gain_db - global_gain_db).abs() < 0.05
+        && cur.dual_channel_peq == dual_channel
+        && bands_match(&cur.bands, bands)
+        && (!dual_channel || bands_match(&cur.bands_right, bands_right))
+}
 
 impl AppState {
     pub fn save_profile(&self, mut profile: SceneProfile) -> Result<Vec<SceneProfile>, String> {
@@ -130,7 +156,7 @@ impl AppState {
                 validate_peq_parameters(hardware.global_gain_db, &hardware.bands_right)?;
             }
         }
-        let (target_endpoint_id, prev_format, prev_volume, is_hw_dac) = {
+        let (target_endpoint_id, prev_format, prev_volume, prev_hw, is_hw_dac) = {
             let devs = lock_unpoison(&self.devices);
             let dev = key_hint
                 .and_then(|k| devs.iter().find(|d| d.device_key == k))
@@ -145,6 +171,7 @@ impl AppState {
                 dev.endpoint_id.clone(),
                 dev.current_format,
                 dev.volume,
+                dev.hardware.clone(),
                 dev.is_hardware_dac(),
             )
         };
@@ -187,18 +214,21 @@ impl AppState {
             }
         }
 
-        // 1. Apply Windows sample rate / bit depth if included in profile
+        // 1. Apply Windows sample rate / bit depth only when it actually changed
+        //    (avoids costly audio-engine stream teardown & glitch on identical formats)
         let mut format_changed = false;
         if let Some(fmt) = audio_format {
-            audio_win::set_device_format(&target_endpoint_id, fmt)?;
-            self.mutate_device(&target_endpoint_id, |d| d.current_format = Some(fmt));
-            format_changed = true;
+            if prev_format != Some(fmt) {
+                audio_win::set_device_format(&target_endpoint_id, fmt)?;
+                self.mutate_device(&target_endpoint_id, |d| d.current_format = Some(fmt));
+                format_changed = true;
+            }
         }
 
         // 1b. If the profile lowers system volume, apply it BEFORE hardware/PEQ to avoid loud transients
         let mut volume_changed = false;
         if let Some(vol) = target_volume {
-            if vol < prev_volume {
+            if vol + 0.002 < prev_volume {
                 if let Err(err) = audio_win::set_endpoint_volume(&target_endpoint_id, vol) {
                     if format_changed {
                         if let Some(prev_fmt) = prev_format {
@@ -219,19 +249,37 @@ impl AppState {
         // 2. Apply hardware controls + PEQ (or Soft EQ) if included in profile
         let hw_step_res: Result<(), String> = if let Some(hw) = hardware {
             self.peq_epochs.invalidate_endpoint(&target_endpoint_id);
+            let had_live_preview = self.peq_epochs.take_live_preview(&target_endpoint_id);
             let dual_right = if hw.dual_channel_peq && !hw.bands_right.is_empty() {
                 Some(hw.bands_right.clone())
             } else {
                 None
             };
             if is_soft_eq {
-                self.commit_soft_eq(
-                    &target_endpoint_id,
-                    hw.peq_enabled,
-                    hw.global_gain_db,
-                    hw.bands,
-                    dual_right,
-                )
+                let target_dual = dual_right.is_some();
+                let right_slice = dual_right.as_deref().unwrap_or(&[]);
+                let already_matches = !had_live_preview
+                    && prev_hw.as_ref().is_some_and(|cur| {
+                        peq_state_matches(
+                            cur,
+                            hw.peq_enabled,
+                            hw.global_gain_db,
+                            &hw.bands,
+                            target_dual,
+                            right_slice,
+                        )
+                    });
+                if already_matches {
+                    Ok(())
+                } else {
+                    self.commit_soft_eq(
+                        &target_endpoint_id,
+                        hw.peq_enabled,
+                        hw.global_gain_db,
+                        hw.bands,
+                        dual_right,
+                    )
+                }
             } else if let Some(resolved) = resolved_driver {
                 let lock = self.registry.device_lock(&resolved.hid_path);
                 let _g = lock_unpoison(&lock);
@@ -241,14 +289,33 @@ impl AppState {
                     Ok(updated_hw) => {
                         let active_slot = updated_hw.peq_slot;
                         if resolved.caps.peq_bands > 0 {
-                            let write_res = if let Some(ref rb) = dual_right {
-                                if resolved.caps.supports_dual_channel_peq() {
+                            let effective_dual =
+                                dual_right.is_some() && resolved.caps.supports_dual_channel_peq();
+                            let right_slice = if effective_dual {
+                                dual_right.as_deref().unwrap_or(&[])
+                            } else {
+                                &[]
+                            };
+                            let peq_unchanged = !had_live_preview
+                                && !resolved.caps.write_only
+                                && peq_state_matches(
+                                    &updated_hw,
+                                    hw.peq_enabled,
+                                    hw.global_gain_db,
+                                    &hw.bands,
+                                    effective_dual,
+                                    right_slice,
+                                );
+                            if peq_unchanged {
+                                Ok(())
+                            } else {
+                                let write_res = if effective_dual {
                                     resolved.driver.apply_dual_peq_ram(
                                         &resolved.hid_path,
                                         active_slot,
                                         hw.global_gain_db,
                                         &hw.bands,
-                                        rb,
+                                        right_slice,
                                     )
                                 } else {
                                     resolved.driver.apply_peq_ram(
@@ -257,40 +324,31 @@ impl AppState {
                                         hw.global_gain_db,
                                         &hw.bands,
                                     )
-                                }
-                            } else {
-                                resolved.driver.apply_peq_ram(
-                                    &resolved.hid_path,
-                                    active_slot,
-                                    hw.global_gain_db,
-                                    &hw.bands,
-                                )
-                            };
-                            write_res
-                                .and_then(|_| {
-                                    resolved.driver.commit_peq_flash(
-                                        &resolved.hid_path,
-                                        active_slot,
-                                        hw.peq_enabled,
-                                    )
-                                })
-                                .map(|_| {
-                                    self.mutate_device(&target_endpoint_id, |d| {
-                                        if let Some(cur) = d.hardware.as_mut() {
-                                            cur.peq_enabled = hw.peq_enabled;
-                                            cur.global_gain_db = hw.global_gain_db;
-                                            cur.bands = hw.bands;
-                                            cur.dual_channel_peq =
-                                                dual_right.is_some()
-                                                    && resolved.caps.supports_dual_channel_peq();
-                                            cur.bands_right = if cur.dual_channel_peq {
-                                                dual_right.unwrap_or_default()
-                                            } else {
-                                                Vec::new()
-                                            };
-                                        }
-                                    });
-                                })
+                                };
+                                write_res
+                                    .and_then(|_| {
+                                        resolved.driver.commit_peq_flash(
+                                            &resolved.hid_path,
+                                            active_slot,
+                                            hw.peq_enabled,
+                                        )
+                                    })
+                                    .map(|_| {
+                                        self.mutate_device(&target_endpoint_id, |d| {
+                                            if let Some(cur) = d.hardware.as_mut() {
+                                                cur.peq_enabled = hw.peq_enabled;
+                                                cur.global_gain_db = hw.global_gain_db;
+                                                cur.bands = hw.bands;
+                                                cur.dual_channel_peq = effective_dual;
+                                                cur.bands_right = if effective_dual {
+                                                    dual_right.unwrap_or_default()
+                                                } else {
+                                                    Vec::new()
+                                                };
+                                            }
+                                        });
+                                    })
+                            }
                         } else {
                             Ok(())
                         }
@@ -323,22 +381,87 @@ impl AppState {
             return Err(err);
         }
 
-        // 3. If the profile raises (or keeps) system volume, apply it AFTER hardware/PEQ succeeds
+        // 3. If the profile raises system volume, apply it AFTER hardware/PEQ succeeds
         if let Some(vol) = target_volume {
-            if !volume_changed {
+            if !volume_changed && (vol - prev_volume).abs() >= 0.002 {
                 audio_win::set_endpoint_volume(&target_endpoint_id, vol)?;
                 self.mutate_device(&target_endpoint_id, |d| d.volume = vol);
             }
         }
 
-        let devices = self.refresh_devices_internal_locked(true)?;
-        let device = devices
-            .into_iter()
+        // All applied fields (format, volume, hardware controls, PEQ / Soft EQ) are already
+        // synchronized into `self.devices`; avoid triggering a multi-second full endpoint/HID rescan.
+        let device = lock_unpoison(&self.devices)
+            .iter()
             .find(|d| d.endpoint_id == target_endpoint_id)
+            .cloned()
             .ok_or_else(|| "Device disconnected during profile apply".to_string())?;
         Ok(ProfileApplyResult {
             device,
             skipped_parts,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::FilterType;
+
+    fn sample_band(freq: f32, gain: f32, q: f32) -> PeqBand {
+        PeqBand {
+            index: 0,
+            enabled: true,
+            filter_type: FilterType::PK,
+            freq,
+            gain,
+            q,
+        }
+    }
+
+    #[test]
+    fn peq_state_matches_detects_equal_and_changed_bands() {
+        let mut hw: HardwareState = serde_json::from_value(serde_json::json!({
+            "firmwareVersion": null,
+            "peqSlot": 0,
+            "peqEnabled": true,
+            "globalGainDb": -2.0,
+            "bands": []
+        }))
+        .expect("valid hardware state");
+        hw.bands = vec![sample_band(1000.0, 2.5, 1.4)];
+
+        assert!(peq_state_matches(
+            &hw,
+            true,
+            -2.01,
+            &[sample_band(1000.02, 2.502, 1.401)],
+            false,
+            &[],
+        ));
+        assert!(!peq_state_matches(
+            &hw,
+            false,
+            -2.0,
+            &[sample_band(1000.0, 2.5, 1.4)],
+            false,
+            &[],
+        ));
+        assert!(!peq_state_matches(
+            &hw,
+            true,
+            -2.0,
+            &[sample_band(1000.0, 3.0, 1.4)],
+            false,
+            &[],
+        ));
+        assert!(!peq_state_matches(
+            &hw,
+            true,
+            -2.0,
+            &[sample_band(1000.0, 2.5, 1.4)],
+            true,
+            &[sample_band(500.0, 1.0, 1.0)],
+        ));
     }
 }

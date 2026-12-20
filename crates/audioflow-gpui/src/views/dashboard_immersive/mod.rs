@@ -14,19 +14,17 @@ use crate::smooth_scroll::SmoothScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::anim::Easing;
 use crate::app::{ActiveModal, ActivePage, AudioFlowApp, PopoverSlot};
 use crate::backdrop_blur;
 use crate::i18n::{is_chinese_lang, t};
 use crate::platform::file_dialog;
 use crate::theme::{AppPalette, FONT_CAPTION, FONT_HERO, FONT_MONO, FONT_SECTION};
 use crate::views::widgets::{
-    action_btn, animated_pill_segmented, animated_toggle_switch, card_box, danger_btn,
-    device_vector_artwork_canvas, format_audio_format, format_dac_filter_desc,
-    format_dac_filter_short, format_gain_mode, format_profile_summary, format_work_mode,
-    frosted_popover_box, glass_btn, glass_pill_btn, immersive_backdrop_canvas,
-    immersive_glass_box_blurred, interactive_slider, interactive_slider_full,
-    interactive_slider_with_ticks, lucide_icon,
+    action_btn, anchored_popover_shell, animated_pill_segmented, animated_toggle_switch, card_box,
+    danger_btn, device_vector_artwork_canvas, format_audio_format, format_dac_filter_desc,
+    format_dac_filter_short, format_gain_mode, format_profile_summary, format_work_mode, glass_btn,
+    glass_pill_btn, immersive_backdrop_canvas, immersive_glass_box_blurred, interactive_slider,
+    interactive_slider_full, interactive_slider_with_ticks, lucide_icon,
     peq_mini_curve_canvas_ext, pill, pill_with_icon, text_tooltip,
 };
 
@@ -182,7 +180,7 @@ pub fn render(
 
     // 1. Full-bleed Atmospheric Hero (opaque internal atmosphere inside solid workspace)
     let active_img = app.active_device_image_path();
-    let backdrop_tex = backdrop_blur::immersive_textures(pal.dark, false, active_img.as_deref(), cx);
+    let backdrop_tex = backdrop_blur::immersive_textures(pal.dark, active_img.as_deref(), cx);
     let sharp_backdrop = backdrop_tex.as_ref().map(|t| t.sharp.clone());
     let blur_tracks_photo = backdrop_tex.as_ref().is_some_and(|t| t.is_custom_photo);
     // Only run per-card clipped image blur when a custom photo sits behind the cards;
@@ -248,7 +246,6 @@ pub fn render(
         "hero-photo-actions",
         if app.hero_media_hovered { 1.0 } else { 0.0 },
         200,
-        Easing::EaseOut,
     );
     let photo_actions = if photo_reveal > 0.01 {
         let mut actions = div()

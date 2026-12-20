@@ -6,7 +6,6 @@ use crate::smooth_scroll::SmoothScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::anim::Easing;
 use crate::app::{ActivePage, AudioFlowApp};
 use crate::i18n::t;
 use crate::theme::{AppPalette, FONT_CAPTION, FONT_MONO, FONT_SECTION};
@@ -196,7 +195,6 @@ pub fn render(
         "hero-photo-actions",
         if app.hero_media_hovered { 1.0 } else { 0.0 },
         200,
-        Easing::EaseOut,
     );
     if media_reveal > 0.01 {
         let mut media_actions = div()
@@ -449,7 +447,7 @@ pub fn render(
     let vol_pct = (dev.volume * 100.0).round() as i32;
     let anim_vol_pct = app
         .anim
-        .sample("bento-vol-arc", vol_pct as f32, 180, Easing::EaseOut);
+        .sample("bento-vol-arc", vol_pct as f32, 180);
     let safe_cap = if dev.is_hardware_dac() && app.settings.safe_volume_limit_enabled {
         Some(app.settings.safe_volume_limit_percent as f32 / 100.0)
     } else {

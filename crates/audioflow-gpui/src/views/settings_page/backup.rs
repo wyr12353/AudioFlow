@@ -139,7 +139,7 @@ fn render_profiles_manager(
                             app.devices
                                 .iter()
                                 .find(|d| d.device_key == dk)
-                                .map(|d| d.name.clone())
+                                .map(|d| app.device_display_name(d))
                                 .unwrap_or_else(|| dk.to_string())
                         })
                         .unwrap_or_else(|| t(lang, "profileGlobalDevice"));

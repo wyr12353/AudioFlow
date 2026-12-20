@@ -534,7 +534,9 @@ impl DacDriver for ToppingDriver {
                 current.clear();
             }
             current.insert(frame.cur_frame, frame.data as u32);
-            if frame.cur_frame + 1 == frame.total_len && current.len() >= frame.total_len as usize {
+            if usize::from(frame.cur_frame) + 1 == usize::from(frame.total_len)
+                && current.len() >= frame.total_len as usize
+            {
                 configs.push(std::mem::take(&mut current));
                 let target_idx = live_slot as usize;
                 if (header_seen && expected_profiles > 0 && configs.len() >= expected_profiles)

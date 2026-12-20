@@ -18,7 +18,6 @@ use crate::drivers::shanling_agen::AGenModel;
 use crate::drivers::tanchjim_luna::{match_luna_model, PID_LUNA, PID_LUNA_AT, PID_SPACE, TANCHJIM_COMTRUE_VID};
 use crate::model::UnifiedDevice;
 
-pub const LIBUSB0_VERSION: &str = "1.4.0.2";
 pub const CLI_INSTALL_ARG: &str = "--install-libusb0-filter";
 pub const CLI_UNINSTALL_ARG: &str = "--uninstall-libusb0-filter";
 

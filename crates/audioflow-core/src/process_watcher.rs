@@ -237,10 +237,10 @@ impl ProcessAutoSwitchState {
 
         // Gather best matching profile per target device_key:
         // specificity: 2 = device-specific, 1 = global
-        // priority_rank: earlier index in `profiles` has higher priority
+        // Earlier index in `profiles` breaks ties when `(specificity, foreground_only, is_current)` are equal.
         struct Candidate {
             specificity: u8,
-            priority_rank: usize,
+            foreground_only: bool,
             is_current: bool,
             profile_id: String,
             matched_process: String,
@@ -248,7 +248,7 @@ impl ProcessAutoSwitchState {
 
         let mut winners: HashMap<String, Candidate> = HashMap::new();
 
-        for (priority_rank, prof) in profiles.iter().enumerate() {
+        for prof in profiles {
             if prof.trigger_processes.is_empty() {
                 continue;
             }
@@ -282,29 +282,17 @@ impl ProcessAutoSwitchState {
                 .map(|s| s.active_profile_id == prof.id)
                 .unwrap_or(false);
 
-            let replace = match winners.get(&target_dk) {
-                None => true,
-                Some(existing) => {
-                    if specificity != existing.specificity {
-                        specificity > existing.specificity
-                    } else if existing.is_current && !prof.trigger_foreground_only {
-                        // Preserve hysteresis when current profile still runs unless a strictly higher-priority
-                        // foreground-focused or higher-ranked profile claims precedence.
-                        priority_rank < existing.priority_rank
-                    } else if is_current && !existing.is_current {
-                        priority_rank <= existing.priority_rank
-                    } else {
-                        priority_rank < existing.priority_rank
-                    }
-                }
-            };
+            let key = (specificity, prof.trigger_foreground_only, is_current);
+            let replace = winners.get(&target_dk).is_none_or(|existing| {
+                key > (existing.specificity, existing.foreground_only, existing.is_current)
+            });
 
             if replace {
                 winners.insert(
                     target_dk,
                     Candidate {
                         specificity,
-                        priority_rank,
+                        foreground_only: prof.trigger_foreground_only,
                         is_current,
                         profile_id: prof.id.clone(),
                         matched_process: matched_proc,
@@ -1024,6 +1012,31 @@ mod tests {
             &a3[0],
             ProcessSwitchAction::ApplyProfile { profile_id, capture_restore: false, .. }
                 if profile_id == "music-bg"
+        ));
+
+        // Foreground-only profile placed AFTER an active background profile must still preempt it on focus
+        let mut late_fg = make_profile("late-fg", Some("dac-1"), &["valorant.exe"], Some(0.5));
+        late_fg.trigger_foreground_only = true;
+        let bg_first = make_profile("music-first", Some("dac-1"), &["foobar2000.exe"], Some(0.3));
+        let ordered = vec![bg_first, late_fg];
+        let mut sm2 = ProcessAutoSwitchState::default();
+        let _ = sm2.reconcile_with_foreground(
+            &set(&["foobar2000.exe", "valorant.exe"]),
+            Some("foobar2000.exe"),
+            &ordered,
+            &connected,
+            Some("dac-1"),
+        );
+        let preempt = sm2.reconcile_with_foreground(
+            &set(&["foobar2000.exe", "valorant.exe"]),
+            Some("valorant.exe"),
+            &ordered,
+            &connected,
+            Some("dac-1"),
+        );
+        assert!(matches!(
+            preempt.as_slice(),
+            [ProcessSwitchAction::ApplyProfile { profile_id, .. }] if profile_id == "late-fg"
         ));
     }
 }

@@ -1406,16 +1406,38 @@ pub fn parse_fiio_spp_eq_response(data: &[u8]) -> Result<Vec<PeqBand>, String> {
     Ok(bands)
 }
 
-fn fiio_spp_exchange(ch: &SerialChannel, tx: &[u8], timeout_ms: u64) -> Result<Vec<u8>, String> {
-    ch.write_all(tx)?;
-    ch.read_until_pred(timeout_ms, |buf| {
-        if buf.len() >= 4 && buf[0] == 0xF1 && buf[1] == 0x10 {
-            let expected = u16::from_be_bytes([buf[2], buf[3]]) as usize;
-            expected >= 7 && buf.len() >= expected
-        } else {
-            false
+fn extract_fiio_spp_frame(buf: &[u8], expected_cmd1: u8, expected_cmd2: u8) -> Option<Vec<u8>> {
+    let mut i = 0usize;
+    while i + 7 <= buf.len() {
+        if buf[i] != 0xF1 || buf[i + 1] != 0x10 {
+            i += 1;
+            continue;
         }
-    })
+        let expected = u16::from_be_bytes([buf[i + 2], buf[i + 3]]) as usize;
+        if expected < 7 {
+            i += 1;
+            continue;
+        }
+        if i + expected > buf.len() {
+            return None;
+        }
+        if buf[i + 4] == expected_cmd1 && buf[i + 5] == expected_cmd2 {
+            return Some(buf[i..i + expected].to_vec());
+        }
+        i += 1;
+    }
+    None
+}
+
+fn fiio_spp_exchange(ch: &SerialChannel, tx: &[u8], timeout_ms: u64) -> Result<Vec<u8>, String> {
+    let cmd1 = tx.get(4).copied().unwrap_or(0);
+    let cmd2 = tx.get(5).copied().unwrap_or(0);
+    ch.write_all(tx)?;
+    let raw = ch.read_until_pred(timeout_ms, |buf| {
+        extract_fiio_spp_frame(buf, cmd1, cmd2).is_some()
+    })?;
+    extract_fiio_spp_frame(&raw, cmd1, cmd2)
+        .ok_or_else(|| format!("FiiO SPP: malformed response for cmd {cmd1:02X} {cmd2:02X}"))
 }
 
 pub struct FiioSppDriver;
@@ -1515,7 +1537,7 @@ impl DacDriver for FiioSppDriver {
                 q: 0.72,
             });
             let pkt = build_fiio_spp_band_write(i as u8, &b);
-            let _ = fiio_spp_exchange(&ch, &pkt, 1500);
+            let _ = fiio_spp_exchange(&ch, &pkt, 1500)?;
             std::thread::sleep(Duration::from_millis(50));
         }
         Ok(())
@@ -1610,7 +1632,12 @@ pub fn parse_nothing_eq_values_frame(frame: &[u8]) -> Result<(f32, Vec<PeqBand>)
         return Err(format!("Nothing: unexpected response command {cmd}"));
     }
     let num_bands = frame[9] as usize;
-    let preamp = f32::from_le_bytes([frame[10], frame[11], frame[12], frame[13]]);
+    let raw_preamp = f32::from_le_bytes([frame[10], frame[11], frame[12], frame[13]]);
+    let preamp = if raw_preamp.is_finite() {
+        raw_preamp.clamp(-24.0, 24.0)
+    } else {
+        0.0
+    };
     let mut bands = Vec::with_capacity(num_bands);
     let mut off = 14usize;
     let payload_end = frame.len().saturating_sub(2);
@@ -1642,13 +1669,26 @@ pub fn parse_nothing_eq_values_frame(frame: &[u8]) -> Result<(f32, Vec<PeqBand>)
             frame[off + 12],
         ]);
         off += 13;
+        let finite = freq.is_finite() && gain.is_finite() && q.is_finite();
         bands.push(PeqBand {
             index: i as u8,
-            enabled: true,
+            enabled: finite,
             filter_type,
-            freq: freq.clamp(20.0, 20000.0),
-            gain: (gain.clamp(-12.0, 12.0) * 100.0).round() / 100.0,
-            q: (q.clamp(0.1, 20.0) * 100.0).round() / 100.0,
+            freq: if finite {
+                freq.clamp(20.0, 20000.0)
+            } else {
+                default_band_freq(i, num_bands.max(1))
+            },
+            gain: if finite {
+                (gain.clamp(-12.0, 12.0) * 100.0).round() / 100.0
+            } else {
+                0.0
+            },
+            q: if finite {
+                (q.clamp(0.1, 20.0) * 100.0).round() / 100.0
+            } else {
+                0.75
+            },
         });
     }
     Ok((preamp, bands))

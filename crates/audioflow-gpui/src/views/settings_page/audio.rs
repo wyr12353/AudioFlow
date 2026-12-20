@@ -209,15 +209,14 @@ pub(super) fn collect_audio_groups(
                 let popover =
                     if app.rendered_popover == Some(PopoverSlot::Settings("set-dd-fallback-dev")) {
                         let p_anim = app.popover_progress.clamp(0.0, 1.0);
-                    let slide_y = (1.0 - p_anim) * -6.0;
-                    let mut list = div()
+                        let mut list = div()
                         .max_h(px(240.0))
-                        .pr(px(4.0))
+                        .pr(px(8.0))
                         .overflow_y_smooth_scrollbar()
                         .id("set-dd-fb-scroll")
                         .scrollbar_compact()
                         .scrollbar_inset_y(px(3.0))
-                        .scrollbar_right(px(-3.0))
+                        .scrollbar_right(px(0.0))
                         .flex()
                         .flex_col()
                         .gap(px(4.0));
@@ -283,21 +282,25 @@ pub(super) fn collect_audio_groups(
                         );
                     }
                     Some(
-                        deferred(
-                            frosted_popover_box(pal, app.overlay_blur_snapshot.clone())
-                                .absolute()
-                                .top(px(42.0 + slide_y))
-                                .right(px(0.0))
-                                .w(px(260.0))
-                                .p(px(5.0))
-                                .occlude()
-                                .when(p_anim < 0.999, |e| e.opacity(p_anim))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .child(list),
-                        )
-                        .with_priority(2),
+                        div()
+                            .absolute()
+                            .top(px(36.0))
+                            .right_0()
+                            .w(px(0.0))
+                            .h(px(0.0))
+                            .child(anchored_popover_shell(
+                                pal,
+                                app.overlay_blur_snapshot.clone(),
+                                Anchor::TopRight,
+                                0.0,
+                                p_anim,
+                                div()
+                                    .w(px(260.0))
+                                    .pl(px(5.0))
+                                    .py(px(5.0))
+                                    .pr(px(2.0))
+                                    .child(list),
+                            )),
                     )
                 } else {
                     None
@@ -429,15 +432,14 @@ pub(super) fn collect_audio_groups(
             let target_popover =
                 if app.rendered_popover == Some(PopoverSlot::Settings("set-dd-peq-target")) {
                     let p_anim = app.popover_progress.clamp(0.0, 1.0);
-                let slide_y = (1.0 - p_anim) * -6.0;
-                let mut list = div()
+                    let mut list = div()
                     .max_h(px(268.0))
-                    .pr(px(4.0))
+                    .pr(px(8.0))
                     .overflow_y_smooth_scrollbar()
                     .id("set-dd-peq-target-scroll")
                     .scrollbar_compact()
                     .scrollbar_inset_y(px(3.0))
-                    .scrollbar_right(px(-3.0))
+                    .scrollbar_right(px(0.0))
                     .flex()
                     .flex_col()
                     .gap(px(4.0));
@@ -497,24 +499,25 @@ pub(super) fn collect_audio_groups(
                     );
                 }
                 Some(
-                    deferred(
-                        frosted_popover_box(pal, app.overlay_blur_snapshot.clone())
-                            .absolute()
-                            .top(px(40.0 + slide_y))
-                            .right(px(0.0))
-                            .w(px(230.0))
-                            .p(px(5.0))
-                            .occlude()
-                            .when(p_anim < 0.999, |e| e.opacity(p_anim))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .on_scroll(|_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .child(list),
-                    )
-                    .with_priority(2),
+                    div()
+                        .absolute()
+                        .top(px(34.0))
+                        .right_0()
+                        .w(px(0.0))
+                        .h(px(0.0))
+                        .child(anchored_popover_shell(
+                            pal,
+                            app.overlay_blur_snapshot.clone(),
+                            Anchor::TopRight,
+                            0.0,
+                            p_anim,
+                            div()
+                                .w(px(230.0))
+                                .pl(px(5.0))
+                                .py(px(5.0))
+                                .pr(px(2.0))
+                                .child(list),
+                        )),
                 )
             } else {
                 None

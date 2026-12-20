@@ -270,9 +270,13 @@ pub fn parse_sha256sums_entry(text: &str, asset_name: &str) -> Option<String> {
             continue;
         }
         let mut parts = trimmed.splitn(2, char::is_whitespace);
-        let hash = parts.next()?.trim();
-        let file = parts
-            .next()?
+        let Some(hash) = parts.next().map(str::trim) else {
+            continue;
+        };
+        let Some(raw_file) = parts.next() else {
+            continue;
+        };
+        let file = raw_file
             .trim()
             .trim_start_matches('*')
             .trim_start_matches("./");

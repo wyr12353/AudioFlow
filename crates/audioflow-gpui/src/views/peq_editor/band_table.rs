@@ -79,8 +79,77 @@ pub(super) fn render_band_table(
                 .text_xs()
                 .text_color(pal.text_muted)
                 .hover(|s| s.text_color(pal.text_primary))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(txt)
         };
+
+        type BandStepFn =
+            Box<dyn Fn(&mut AudioFlowApp, &ClickEvent, &mut Window, &mut Context<AudioFlowApp>)>;
+        let render_numeric_cell =
+            |editing: bool,
+             box_id: String,
+             val_id: String,
+             minus_id: String,
+             plus_id: String,
+             display_val: String,
+             val_color: Hsla,
+             editable: bool,
+             field: BandCellField,
+             on_minus: BandStepFn,
+             on_plus: BandStepFn,
+             cx: &mut Context<AudioFlowApp>| {
+                div().flex_1().flex().justify_end().child(if editing && editable {
+                    div()
+                        .w(px(114.0))
+                        .h(px(36.0))
+                        .rounded(px(10.0))
+                        .border_1()
+                        .border_color(pal.accent)
+                        .overflow_hidden()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(Input::new(&app.band_cell_input))
+                        .into_any_element()
+                } else {
+                    div()
+                        .id(SharedString::from(box_id))
+                        .font_family(FONT_MONO)
+                        .text_size(px(14.5))
+                        .w(px(114.0))
+                        .h(px(36.0))
+                        .px(px(6.0))
+                        .rounded(px(10.0))
+                        .bg(pal.bg_canvas)
+                        .border_1()
+                        .border_color(pal.border_subtle)
+                        .hover({
+                            let b = pal.border_strong;
+                            move |s| s.border_color(b)
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(mini_step(minus_id, "−").on_click(cx.listener(on_minus)))
+                        .child(
+                            div()
+                                .id(SharedString::from(val_id))
+                                .when(editable, |el| el.cursor_text())
+                                .flex_1()
+                                .text_center()
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(val_color)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if editable {
+                                        this.start_band_cell_edit(idx, field, window, cx);
+                                    }
+                                }))
+                                .child(display_val),
+                        )
+                        .child(mini_step(plus_id, "+").on_click(cx.listener(on_plus)))
+                        .into_any_element()
+                })
+            };
 
         let row_bg = if is_sel {
             pal.accent_soft
@@ -145,23 +214,21 @@ pub(super) fn render_band_table(
                 )
                 // Blue checkbox (20x20px `.af-checkbox`)
                 .child(div().w(px(64.0)).flex().justify_center().child(
-                    check_box(SharedString::from(format!("b-en-{idx}")), cur_en, pal).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(mut next) = this.active_peq_bands_cloned()
-                            {
+                    check_box(SharedString::from(format!("b-en-{idx}")), cur_en, pal)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(mut next) = this.active_peq_bands_cloned() {
                                 if let Some(band) = next.get_mut(idx) {
                                     band.enabled = !band.enabled;
                                     this.update_peq_bands(next, None, true, cx);
                                 }
                             }
-                        }),
-                    ),
+                        })),
                 ))
                 // Filter Type pill dropdown (90x36px `.af-select-compact`) with floating popover
                 .child({
                     let ft_popover = if app.rendered_popover == Some(PopoverSlot::BandType(idx)) {
                         let p_anim = app.popover_progress.clamp(0.0, 1.0);
-                        let slide_y = (1.0 - p_anim) * -6.0;
                         let mut flist = div().flex().flex_col().gap(px(2.0));
                         for &ft in &supported_fts {
                             let active = cur_ft == ft;
@@ -197,9 +264,7 @@ pub(super) fn render_band_table(
                                     .text_color(if active { pal.accent } else { pal.text_primary })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.band_type_menu_idx = None;
-                                        if let Some(mut next) =
-                                            this.active_peq_bands_cloned()
-                                        {
+                                        if let Some(mut next) = this.active_peq_bands_cloned() {
                                             if let Some(band) = next.get_mut(idx) {
                                                 band.filter_type = ft;
                                                 this.update_peq_bands(next, None, true, cx);
@@ -212,31 +277,23 @@ pub(super) fn render_band_table(
                                     }),
                             );
                         }
-                        Some(
-                            deferred(
-                                frosted_popover_box(pal, app.overlay_blur_snapshot.clone())
-                                    .absolute()
-                                    .top(px(42.0 + slide_y))
-                                    .left(px(0.0))
-                                    .w(px(96.0))
-                                    .p(px(4.0))
-                                    .occlude()
-                                    .when(p_anim < 0.999, |el| el.opacity(p_anim))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .child(flist),
-                            )
-                            .with_priority(2),
-                        )
+                        Some(anchored_popover_shell(
+                            pal,
+                            app.overlay_blur_snapshot.clone(),
+                            Anchor::TopLeft,
+                            0.0,
+                            p_anim,
+                            div().w(px(96.0)).p(px(4.0)).child(flist),
+                        ))
                     } else {
                         None
                     };
 
                     div().w(px(112.0)).child(
                         div()
-                            .relative()
                             .w(px(90.0))
+                            .flex()
+                            .flex_col()
                             .child(
                                 div()
                                     .id(SharedString::from(format!("b-ft-{idx}")))
@@ -261,6 +318,9 @@ pub(super) fn render_band_table(
                                     .justify_between()
                                     .text_size(px(14.0))
                                     .text_color(pal.text_primary)
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let opening = this.band_type_menu_idx != Some(idx);
                                         this.close_all_popovers(cx);
@@ -275,355 +335,119 @@ pub(super) fn render_band_table(
                                         pal.text_secondary,
                                     )),
                             )
-                            .when_some(ft_popover, |el, pop| el.child(pop)),
+                            .when_some(ft_popover, |el, pop| {
+                                el.child(div().relative().h(px(0.0)).child(pop))
+                            }),
                     )
                 })
-                // Freq recessed numeric box (click-to-type + scroll wheel + +/- buttons)
-                .child({
-                    let editing_f = app.editing_band_cell == Some((idx, BandCellField::Freq));
-                    let entity_fs = cx.entity().downgrade();
-                    div().flex_1().flex().justify_end().child(if editing_f {
-                        div()
-                            .w(px(108.0))
-                            .h(px(36.0))
-                            .rounded(px(10.0))
-                            .border_1()
-                            .border_color(pal.accent)
-                            .overflow_hidden()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(Input::new(&app.band_cell_input))
-                            .into_any_element()
+                // Freq, Gain, Q recessed numeric boxes (click-to-type + +/- buttons)
+                .child(render_numeric_cell(
+                    app.editing_band_cell == Some((idx, BandCellField::Freq)),
+                    format!("b-fbox-{idx}"),
+                    format!("b-fval-{idx}"),
+                    format!("b-fm-{idx}"),
+                    format!("b-fp-{idx}"),
+                    format!("{}", b.freq.round() as u32),
+                    pal.text_primary,
+                    true,
+                    BandCellField::Freq,
+                    Box::new(move |this, _, _, cx| {
+                        if let Some(mut next) = this.active_peq_bands_cloned() {
+                            if let Some(band) = next.get_mut(idx) {
+                                band.freq = (band.freq / 1.06).round().clamp(20.0, 20_000.0);
+                                this.update_peq_bands(next, None, true, cx);
+                            }
+                        }
+                    }),
+                    Box::new(move |this, _, _, cx| {
+                        if let Some(mut next) = this.active_peq_bands_cloned() {
+                            if let Some(band) = next.get_mut(idx) {
+                                band.freq = (band.freq * 1.06).round().clamp(20.0, 20_000.0);
+                                this.update_peq_bands(next, None, true, cx);
+                            }
+                        }
+                    }),
+                    cx,
+                ))
+                .child(render_numeric_cell(
+                    app.editing_band_cell == Some((idx, BandCellField::Gain)),
+                    format!("b-gbox-{idx}"),
+                    format!("b-gval-{idx}"),
+                    format!("b-gm-{idx}"),
+                    format!("b-gp-{idx}"),
+                    if is_pass {
+                        "—".into()
+                    } else if b.gain.abs() < 0.01 {
+                        "0".into()
                     } else {
-                        div()
-                            .id(SharedString::from(format!("b-fbox-{idx}")))
-                            .font_family(FONT_MONO)
-                            .text_size(px(14.5))
-                            .w(px(114.0))
-                            .h(px(36.0))
-                            .px(px(6.0))
-                            .rounded(px(10.0))
-                            .bg(pal.bg_canvas)
-                            .border_1()
-                            .border_color(pal.border_subtle)
-                            .hover({
-                                let b = pal.border_strong;
-                                move |s| s.border_color(b)
-                            })
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .on_scroll(move |ev, _, cx| {
-                                let dy = match ev.delta {
-                                    ScrollDelta::Lines(p) => p.y,
-                                    ScrollDelta::Pixels(p) => f32::from(p.y) / 24.0,
-                                };
-                                if dy.abs() < 0.01 {
-                                    return;
-                                }
-                                cx.stop_propagation();
-                                let factor = if dy > 0.0 { 1.05 } else { 1.0 / 1.05 };
-                                let _ = entity_fs.update(cx, |this, cx| {
-                                    if let Some(mut next) =
-                                        this.active_peq_bands_cloned()
-                                    {
-                                        if let Some(band) = next.get_mut(idx) {
-                                            band.freq =
-                                                (band.freq * factor).round().clamp(20.0, 20_000.0);
-                                            this.update_peq_bands(next, None, false, cx);
-                                        }
-                                    }
-                                });
-                            })
-                            .child(mini_step(format!("b-fm-{idx}"), "−").on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if let Some(mut next) =
-                                        this.active_peq_bands_cloned()
-                                    {
-                                        if let Some(band) = next.get_mut(idx) {
-                                            band.freq =
-                                                (band.freq / 1.06).round().clamp(20.0, 20_000.0);
-                                            this.update_peq_bands(next, None, true, cx);
-                                        }
-                                    }
-                                },
-                            )))
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("b-fval-{idx}")))
-                                    .cursor_text()
-                                    .flex_1()
-                                    .text_center()
-                                    .text_size(px(14.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_primary)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.start_band_cell_edit(
-                                            idx,
-                                            BandCellField::Freq,
-                                            window,
-                                            cx,
-                                        );
-                                    }))
-                                    .child(format!("{}", b.freq.round() as u32)),
-                            )
-                            .child(mini_step(format!("b-fp-{idx}"), "+").on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if let Some(mut next) =
-                                        this.active_peq_bands_cloned()
-                                    {
-                                        if let Some(band) = next.get_mut(idx) {
-                                            band.freq =
-                                                (band.freq * 1.06).round().clamp(20.0, 20_000.0);
-                                            this.update_peq_bands(next, None, true, cx);
-                                        }
-                                    }
-                                },
-                            )))
-                            .into_any_element()
-                    })
-                })
-                // Gain recessed numeric box (click-to-type + scroll wheel + +/- buttons)
-                .child({
-                    let editing_g = app.editing_band_cell == Some((idx, BandCellField::Gain));
-                    let entity_gs = cx.entity().downgrade();
-                    div()
-                        .flex_1()
-                        .flex()
-                        .justify_end()
-                        .child(if editing_g && !is_pass {
-                            div()
-                                .w(px(108.0))
-                                .h(px(36.0))
-                                .rounded(px(10.0))
-                                .border_1()
-                                .border_color(pal.accent)
-                                .overflow_hidden()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(Input::new(&app.band_cell_input))
-                                .into_any_element()
-                        } else {
-                            div()
-                                .id(SharedString::from(format!("b-gbox-{idx}")))
-                                .font_family(FONT_MONO)
-                                .text_size(px(14.5))
-                                .w(px(114.0))
-                                .h(px(36.0))
-                                .px(px(6.0))
-                                .rounded(px(10.0))
-                                .bg(pal.bg_canvas)
-                                .border_1()
-                                .border_color(pal.border_subtle)
-                                .hover({
-                                    let b = pal.border_strong;
-                                    move |s| s.border_color(b)
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .on_scroll(move |ev, _, cx| {
-                                    if is_pass {
-                                        return;
-                                    }
-                                    let dy = match ev.delta {
-                                        ScrollDelta::Lines(p) => p.y,
-                                        ScrollDelta::Pixels(p) => f32::from(p.y) / 24.0,
-                                    };
-                                    if dy.abs() < 0.01 {
-                                        return;
-                                    }
-                                    cx.stop_propagation();
-                                    let step = if dy > 0.0 { 0.5 } else { -0.5 };
-                                    let _ = entity_gs.update(cx, |this, cx| {
-                                        if let Some(mut next) =
-                                            this.active_peq_bands_cloned()
-                                        {
-                                            if let Some(band) = next.get_mut(idx) {
-                                                band.enabled = true;
-                                                band.gain = (((band.gain + step) * 10.0).round()
-                                                    / 10.0)
-                                                    .clamp(gain_min, gain_max);
-                                                this.update_peq_bands(next, None, false, cx);
-                                            }
-                                        }
-                                    });
-                                })
-                                .child(mini_step(format!("b-gm-{idx}"), "−").on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        if is_pass {
-                                            return;
-                                        }
-                                        if let Some(mut next) =
-                                            this.active_peq_bands_cloned()
-                                        {
-                                            if let Some(band) = next.get_mut(idx) {
-                                                band.enabled = true;
-                                                band.gain = (((band.gain - 0.5) * 10.0).round()
-                                                    / 10.0)
-                                                    .clamp(gain_min, gain_max);
-                                                this.update_peq_bands(next, None, true, cx);
-                                            }
-                                        }
-                                    },
-                                )))
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("b-gval-{idx}")))
-                                        .when(!is_pass, |el| el.cursor_text())
-                                        .flex_1()
-                                        .text_center()
-                                        .text_size(px(14.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(if b.gain > 0.05 {
-                                            pal.accent
-                                        } else if b.gain < -0.05 {
-                                            pal.warn
-                                        } else {
-                                            pal.text_primary
-                                        })
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            if !is_pass {
-                                                this.start_band_cell_edit(
-                                                    idx,
-                                                    BandCellField::Gain,
-                                                    window,
-                                                    cx,
-                                                );
-                                            }
-                                        }))
-                                        .child(if is_pass {
-                                            "—".into()
-                                        } else if b.gain.abs() < 0.01 {
-                                            "0".into()
-                                        } else {
-                                            format!("{:+.1}", b.gain)
-                                        }),
-                                )
-                                .child(mini_step(format!("b-gp-{idx}"), "+").on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        if is_pass {
-                                            return;
-                                        }
-                                        if let Some(mut next) =
-                                            this.active_peq_bands_cloned()
-                                        {
-                                            if let Some(band) = next.get_mut(idx) {
-                                                band.enabled = true;
-                                                band.gain = (((band.gain + 0.5) * 10.0).round()
-                                                    / 10.0)
-                                                    .clamp(gain_min, gain_max);
-                                                this.update_peq_bands(next, None, true, cx);
-                                            }
-                                        }
-                                    },
-                                )))
-                                .into_any_element()
-                        })
-                })
-                // Q recessed numeric box (click-to-type + scroll wheel + +/- buttons)
-                .child({
-                    let editing_q = app.editing_band_cell == Some((idx, BandCellField::Q));
-                    let entity_qs = cx.entity().downgrade();
-                    div().flex_1().flex().justify_end().child(if editing_q {
-                        div()
-                            .w(px(108.0))
-                            .h(px(36.0))
-                            .rounded(px(10.0))
-                            .border_1()
-                            .border_color(pal.accent)
-                            .overflow_hidden()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(Input::new(&app.band_cell_input))
-                            .into_any_element()
+                        format!("{:+.1}", b.gain)
+                    },
+                    if b.gain > 0.05 {
+                        pal.accent
+                    } else if b.gain < -0.05 {
+                        pal.warn
                     } else {
-                        div()
-                            .id(SharedString::from(format!("b-qbox-{idx}")))
-                            .font_family(FONT_MONO)
-                            .text_size(px(14.5))
-                            .w(px(114.0))
-                            .h(px(36.0))
-                            .px(px(6.0))
-                            .rounded(px(10.0))
-                            .bg(pal.bg_canvas)
-                            .border_1()
-                            .border_color(pal.border_subtle)
-                            .hover({
-                                let b = pal.border_strong;
-                                move |s| s.border_color(b)
-                            })
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .on_scroll(move |ev, _, cx| {
-                                let dy = match ev.delta {
-                                    ScrollDelta::Lines(p) => p.y,
-                                    ScrollDelta::Pixels(p) => f32::from(p.y) / 24.0,
-                                };
-                                if dy.abs() < 0.01 {
-                                    return;
-                                }
-                                cx.stop_propagation();
-                                let step = if dy > 0.0 { 0.1 } else { -0.1 };
-                                let _ = entity_qs.update(cx, |this, cx| {
-                                    if let Some(mut next) =
-                                        this.active_peq_bands_cloned()
-                                    {
-                                        if let Some(band) = next.get_mut(idx) {
-                                            band.q = (((band.q + step) * 100.0).round() / 100.0)
-                                                .clamp(0.1, q_max);
-                                            this.update_peq_bands(next, None, false, cx);
-                                        }
-                                    }
-                                });
-                            })
-                            .child(mini_step(format!("b-qm-{idx}"), "−").on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if let Some(mut next) =
-                                        this.active_peq_bands_cloned()
-                                    {
-                                        if let Some(band) = next.get_mut(idx) {
-                                            band.q = (((band.q - 0.1) * 100.0).round() / 100.0)
-                                                .clamp(0.1, q_max);
-                                            this.update_peq_bands(next, None, true, cx);
-                                        }
-                                    }
-                                },
-                            )))
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("b-qval-{idx}")))
-                                    .cursor_text()
-                                    .flex_1()
-                                    .text_center()
-                                    .text_size(px(14.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_primary)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.start_band_cell_edit(
-                                            idx,
-                                            BandCellField::Q,
-                                            window,
-                                            cx,
-                                        );
-                                    }))
-                                    .child(format!("{:.2}", b.q)),
-                            )
-                            .child(mini_step(format!("b-qp-{idx}"), "+").on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if let Some(mut next) =
-                                        this.active_peq_bands_cloned()
-                                    {
-                                        if let Some(band) = next.get_mut(idx) {
-                                            band.q = (((band.q + 0.1) * 100.0).round() / 100.0)
-                                                .clamp(0.1, q_max);
-                                            this.update_peq_bands(next, None, true, cx);
-                                        }
-                                    }
-                                },
-                            )))
-                            .into_any_element()
-                    })
-                })
-                // Ghost reset & copy icons (72px center `.peq-band-row-actions`)
+                        pal.text_primary
+                    },
+                    !is_pass,
+                    BandCellField::Gain,
+                    Box::new(move |this, _, _, cx| {
+                        if is_pass {
+                            return;
+                        }
+                        if let Some(mut next) = this.active_peq_bands_cloned() {
+                            if let Some(band) = next.get_mut(idx) {
+                                band.enabled = true;
+                                band.gain = (((band.gain - 0.5) * 10.0).round() / 10.0)
+                                    .clamp(gain_min, gain_max);
+                                this.update_peq_bands(next, None, true, cx);
+                            }
+                        }
+                    }),
+                    Box::new(move |this, _, _, cx| {
+                        if is_pass {
+                            return;
+                        }
+                        if let Some(mut next) = this.active_peq_bands_cloned() {
+                            if let Some(band) = next.get_mut(idx) {
+                                band.enabled = true;
+                                band.gain = (((band.gain + 0.5) * 10.0).round() / 10.0)
+                                    .clamp(gain_min, gain_max);
+                                this.update_peq_bands(next, None, true, cx);
+                            }
+                        }
+                    }),
+                    cx,
+                ))
+                .child(render_numeric_cell(
+                    app.editing_band_cell == Some((idx, BandCellField::Q)),
+                    format!("b-qbox-{idx}"),
+                    format!("b-qval-{idx}"),
+                    format!("b-qm-{idx}"),
+                    format!("b-qp-{idx}"),
+                    format!("{:.2}", b.q),
+                    pal.text_primary,
+                    true,
+                    BandCellField::Q,
+                    Box::new(move |this, _, _, cx| {
+                        if let Some(mut next) = this.active_peq_bands_cloned() {
+                            if let Some(band) = next.get_mut(idx) {
+                                band.q = (((band.q - 0.1) * 100.0).round() / 100.0).clamp(0.1, q_max);
+                                this.update_peq_bands(next, None, true, cx);
+                            }
+                        }
+                    }),
+                    Box::new(move |this, _, _, cx| {
+                        if let Some(mut next) = this.active_peq_bands_cloned() {
+                            if let Some(band) = next.get_mut(idx) {
+                                band.q = (((band.q + 0.1) * 100.0).round() / 100.0).clamp(0.1, q_max);
+                                this.update_peq_bands(next, None, true, cx);
+                            }
+                        }
+                    }),
+                    cx,
+                ))
+                // Ghost solo, reset & copy icons
                 .child(
                     div()
                         .w(px(98.0))
@@ -657,6 +481,7 @@ pub(super) fn render_band_table(
                                 } else {
                                     pal.text_muted
                                 })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.toggle_band_solo(idx, cx);
@@ -678,10 +503,9 @@ pub(super) fn render_band_table(
                                 .items_center()
                                 .justify_center()
                                 .tooltip(text_tooltip(t(lang, "resetBandTitle")))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(mut next) =
-                                        this.active_peq_bands_cloned()
-                                    {
+                                    if let Some(mut next) = this.active_peq_bands_cloned() {
                                         if let Some(band) = next.get_mut(idx) {
                                             band.enabled = true;
                                             band.filter_type = FilterType::PK;
@@ -708,11 +532,12 @@ pub(super) fn render_band_table(
                                 .items_center()
                                 .justify_center()
                                 .tooltip(text_tooltip(t(lang, "copyBandTitle")))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(mut next) =
-                                        this.active_peq_bands_cloned()
-                                    {
-                                        let src = next[idx].clone();
+                                    if let Some(mut next) = this.active_peq_bands_cloned() {
+                                        let Some(src) = next.get(idx).cloned() else {
+                                            return;
+                                        };
                                         if let Some(empty_idx) =
                                             next.iter().enumerate().position(|(i, x)| {
                                                 i != idx

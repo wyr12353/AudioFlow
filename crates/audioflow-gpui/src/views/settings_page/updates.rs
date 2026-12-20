@@ -109,7 +109,7 @@ pub(super) fn render_updates(
                     )
             });
 
-            let check_spin = app.anim.refresh_spin_angle(app.checking_updates);
+            let check_spin = app.anim.refresh_spin_angle("updates", app.checking_updates);
             let check_icon = if let Some(angle) = check_spin {
                 refresh_icon_canvas(angle, 15.0, pal.accent)
             } else {

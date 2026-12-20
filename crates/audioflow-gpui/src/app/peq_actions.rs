@@ -30,7 +30,11 @@ impl AudioFlowApp {
         push_history: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.is_peq_locked() {
+        if self.is_peq_locked()
+            || self.peq_saving
+            || self.switching_slot
+            || self.peq_toggling_enabled
+        {
             return;
         }
         let caps = self.active_device().and_then(|d| d.capabilities.clone());
@@ -149,6 +153,13 @@ impl AudioFlowApp {
     }
 
     pub fn update_global_gain(&mut self, gain_db: f32, cx: &mut Context<Self>) {
+        if self.is_peq_locked()
+            || self.peq_saving
+            || self.switching_slot
+            || self.peq_toggling_enabled
+        {
+            return;
+        }
         let caps = self.active_device().and_then(|d| d.capabilities.clone());
         let clamped = clamp_global_gain_db(gain_db, caps.as_ref());
         if let Some(draft) = self.draft_hw.as_mut() {
@@ -258,7 +269,7 @@ impl AudioFlowApp {
         let state = Arc::clone(&self.state);
         cx.spawn(async move |this, cx| {
             loop {
-                let Some(next) = coord.try_take_next(&ep_id) else {
+                if !coord.has_queued_for(&ep_id) {
                     if !coord.keep_worker_alive(&ep_id) {
                         break;
                     }
@@ -266,8 +277,15 @@ impl AudioFlowApp {
                         .timer(Duration::from_millis(1))
                         .await;
                     continue;
-                };
+                }
+                // Debounce BEFORE taking so newer edits coalesce and invalidations cancel cleanly.
                 cx.background_executor().timer(PEQ_RAM_DEBOUNCE).await;
+                let Some(next) = coord.try_take_next(&ep_id) else {
+                    if !coord.keep_worker_alive(&ep_id) {
+                        break;
+                    }
+                    continue;
+                };
                 let st = Arc::clone(&state);
                 let ep = next.endpoint_id.clone();
                 let gain = next.global_gain_db;
@@ -292,8 +310,13 @@ impl AudioFlowApp {
                         Ok(true)
                             if still_current && next.instant_commit && !next.is_solo_preview =>
                         {
+                            let raw_gain = this
+                                .draft_hw
+                                .as_ref()
+                                .map(|d| d.global_gain_db)
+                                .unwrap_or(next.global_gain_db);
                             if let Some(c) = this.committed_hw.as_mut() {
-                                c.global_gain_db = next.global_gain_db;
+                                c.global_gain_db = raw_gain;
                                 c.bands = next.bands.clone();
                                 c.dual_channel_peq = next.bands_right.is_some();
                                 c.bands_right = next.bands_right.clone().unwrap_or_default();
@@ -461,6 +484,7 @@ impl AudioFlowApp {
                         {
                             this.committed_hw = Some(saved_snapshot);
                         }
+                        this.sync_from_core();
                         this.peq_saved_until =
                             Some(std::time::Instant::now() + Duration::from_secs(3));
                         let toast_key = if is_soft_eq {
@@ -500,7 +524,53 @@ impl AudioFlowApp {
             .and_then(|device| device.hardware.as_ref())
             .map(|hardware| hardware.peq_enabled)
             .unwrap_or(!enabled);
+        let was_dirty = self.is_peq_dirty();
+        let had_solo = self.solo_band_idx.is_some();
+        let restore_hw_ram = !enabled
+            && (was_dirty || had_solo)
+            && self
+                .active_device()
+                .and_then(|d| d.capabilities.as_ref())
+                .is_some_and(|c| c.supports_ram_preview && !c.write_only && !c.is_software_eq);
+
         self.peq_ram.invalidate(&ep_id, Some(&self.state));
+
+        let rollback_session = if !enabled && (was_dirty || had_solo) {
+            Some((
+                self.draft_hw.clone(),
+                self.undo_stack.clone(),
+                self.redo_stack.clone(),
+                self.ab_slot,
+                self.ab_other.clone(),
+                self.peq_channel_edit,
+                self.solo_band_idx,
+            ))
+        } else {
+            None
+        };
+
+        let mut restore_ram_payload: Option<(f32, Vec<PeqBand>, Option<Vec<PeqBand>>)> = None;
+        if !enabled {
+            self.solo_band_idx = None;
+            self.editing_band_cell = None;
+            self.dragging_band_idx = None;
+            if was_dirty || had_solo {
+                if let Some(mut committed) = self.committed_hw.clone() {
+                    committed.peq_enabled = false;
+                    if restore_hw_ram {
+                        let right = (committed.dual_channel_peq
+                            && !committed.bands_right.is_empty())
+                        .then(|| committed.bands_right.clone());
+                        restore_ram_payload = Some((
+                            committed.global_gain_db,
+                            committed.bands.clone(),
+                            right,
+                        ));
+                    }
+                    self.reset_peq_session_for_hw(Some(committed));
+                }
+            }
+        }
         if let Some(d) = self.draft_hw.as_mut() {
             d.peq_enabled = enabled;
         }
@@ -515,28 +585,64 @@ impl AudioFlowApp {
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { state.set_peq_enabled(&ep_id, enabled) })
+                .spawn(async move {
+                    if let Some((gain, bands, bands_right)) = restore_ram_payload {
+                        state.apply_peq_ram_dual(
+                            &ep_id,
+                            gain,
+                            &bands,
+                            bands_right.as_deref(),
+                            None,
+                        )?;
+                    }
+                    state.set_peq_enabled(&ep_id, enabled)?;
+                    state.events.emit(CoreEvent::TrayMenuChanged);
+                    Ok::<(), String>(())
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.peq_toggling_enabled = false;
-                if let Err(e) = res {
-                    this.sync_from_core();
-                    if this.selected_endpoint_id.as_deref()
-                        == Some(target_endpoint_id.as_str())
-                    {
-                        let actual = this
-                            .active_device()
-                            .and_then(|device| device.hardware.as_ref())
-                            .map(|hardware| hardware.peq_enabled)
-                            .unwrap_or(previous_enabled);
-                        if let Some(draft) = this.draft_hw.as_mut() {
-                            draft.peq_enabled = actual;
-                        }
-                        if let Some(committed) = this.committed_hw.as_mut() {
-                            committed.peq_enabled = actual;
-                        }
+                match res {
+                    Ok(()) => {
+                        this.sync_from_core();
                     }
-                    this.notify(e, true, cx);
+                    Err(e) => {
+                        this.sync_from_core();
+                        if this.selected_endpoint_id.as_deref()
+                            == Some(target_endpoint_id.as_str())
+                        {
+                            let actual = this
+                                .active_device()
+                                .and_then(|device| device.hardware.as_ref())
+                                .map(|hardware| hardware.peq_enabled)
+                                .unwrap_or(previous_enabled);
+                            if let Some((
+                                prev_draft,
+                                prev_undo,
+                                prev_redo,
+                                prev_ab_slot,
+                                prev_ab_other,
+                                prev_ch_edit,
+                                prev_solo,
+                            )) = rollback_session
+                            {
+                                this.draft_hw = prev_draft;
+                                this.undo_stack = prev_undo;
+                                this.redo_stack = prev_redo;
+                                this.ab_slot = prev_ab_slot;
+                                this.ab_other = prev_ab_other;
+                                this.peq_channel_edit = prev_ch_edit;
+                                this.solo_band_idx = prev_solo;
+                            }
+                            if let Some(draft) = this.draft_hw.as_mut() {
+                                draft.peq_enabled = actual;
+                            }
+                            if let Some(committed) = this.committed_hw.as_mut() {
+                                committed.peq_enabled = actual;
+                            }
+                        }
+                        this.notify(e, true, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -576,10 +682,8 @@ impl AudioFlowApp {
                         if this.selected_endpoint_id.as_deref()
                             == Some(target_endpoint_id.as_str())
                         {
-                            this.committed_hw = Some(hw.clone());
-                            this.draft_hw = Some(hw);
-                            this.undo_stack.clear();
-                            this.redo_stack.clear();
+                            this.reset_peq_session_for_hw(Some(hw));
+                            this.active_profile_id = None;
                             this.sync_from_core();
                         }
                         this.notify(t(this.lang(), "toastSlotSwitched"), false, cx);
@@ -653,6 +757,36 @@ impl AudioFlowApp {
         cx.notify();
     }
 
+    pub fn apply_builtin_eq_preset(&mut self, preset_id: &str, cx: &mut Context<Self>) {
+        if self.is_peq_locked() {
+            return;
+        }
+        let Some(preset) = audioflow_core::eq_presets::find_builtin_eq_preset(preset_id) else {
+            return;
+        };
+        let caps = self.active_device().and_then(|d| d.capabilities.clone());
+        let band_count = self
+            .draft_hw
+            .as_ref()
+            .map(|h| self.active_peq_bands(h).len())
+            .filter(|&n| n > 0)
+            .or_else(|| caps.as_ref().map(|c| c.peq_bands as usize))
+            .unwrap_or(10);
+        let bands = audioflow_core::eq_presets::build_bands_for_device(
+            preset,
+            band_count,
+            caps.as_ref(),
+        );
+        let name = t(self.lang(), preset.name_key);
+        self.share_curve_label = Some(name.clone());
+        self.update_peq_bands(bands, None, true, cx);
+        self.notify(
+            format!("{}: {name}", t(self.lang(), "toastEqPresetApplied")),
+            false,
+            cx,
+        );
+    }
+
     pub fn peq_flat(&mut self, cx: &mut Context<Self>) {
         let Some(bands) = self.active_peq_bands_cloned() else {
             return;
@@ -670,6 +804,9 @@ impl AudioFlowApp {
     }
 
     pub fn peq_revert(&mut self, cx: &mut Context<Self>) {
+        if self.is_peq_locked() {
+            return;
+        }
         let Some(committed) = self.committed_hw.clone() else {
             return;
         };
@@ -740,6 +877,11 @@ impl AudioFlowApp {
             d.dual_channel_peq = next_snap.dual_channel_peq;
             d.bands_right = next_snap.bands_right;
             d.global_gain_db = next_snap.global_gain_db;
+            if !d.dual_channel_peq {
+                self.peq_channel_edit = PeqChannelEdit::Linked;
+            } else if self.peq_channel_edit == PeqChannelEdit::Linked {
+                self.peq_channel_edit = PeqChannelEdit::Left;
+            }
         }
         self.schedule_live_ram_preview(cx);
         cx.notify();
@@ -786,6 +928,12 @@ impl AudioFlowApp {
         if self.ab_slot == AbSlot::A {
             self.ab_other = Some(flat);
         } else {
+            if let Some(d) = self.draft_hw.as_mut() {
+                if d.dual_channel_peq {
+                    d.bands = flat.bands.clone();
+                    d.bands_right = flat.bands_right;
+                }
+            }
             self.update_peq_bands(flat.bands, Some(0.0), true, cx);
         }
         cx.notify();
@@ -980,12 +1128,13 @@ impl AudioFlowApp {
     }
 
     pub fn apply_online_autoeq(&mut self, entry: AutoEqIndexEntry, cx: &mut Context<Self>) {
-        if self.autoeq_applying_path.is_some() {
+        if self.autoeq_applying_path.is_some() || self.is_peq_locked() {
             return;
         }
         let Some(dev) = self.active_device().cloned() else {
             return;
         };
+        let target_endpoint_id = dev.endpoint_id.clone();
         let band_count = self
             .draft_hw
             .as_ref()
@@ -1022,10 +1171,15 @@ impl AudioFlowApp {
                 this.autoeq_applying_path = None;
                 match res {
                     Ok(parsed) => {
-                        this.share_curve_label = Some(format!("AutoEQ · {name}"));
-                        this.update_peq_bands(parsed.bands, Some(parsed.preamp_db), true, cx);
-                        this.close_modal(cx);
-                        this.notify(format!("AutoEQ: {name}"), false, cx);
+                        if this.selected_endpoint_id.as_deref()
+                            == Some(target_endpoint_id.as_str())
+                            && !this.is_peq_locked()
+                        {
+                            this.share_curve_label = Some(format!("AutoEQ · {name}"));
+                            this.update_peq_bands(parsed.bands, Some(parsed.preamp_db), true, cx);
+                            this.close_modal(cx);
+                            this.notify(format!("AutoEQ: {name}"), false, cx);
+                        }
                     }
                     Err(e) => this.notify(e, true, cx),
                 }
@@ -1041,6 +1195,9 @@ impl AudioFlowApp {
     }
 
     pub fn apply_autoeq_text_str(&mut self, raw: &str, cx: &mut Context<Self>) {
+        if self.is_peq_locked() {
+            return;
+        }
         let caps = self.active_device().and_then(|d| d.capabilities.clone());
         let band_count = self
             .draft_hw
@@ -1062,6 +1219,9 @@ impl AudioFlowApp {
     }
 
     pub fn run_fr_autofit(&mut self, cx: &mut Context<Self>) {
+        if self.fit_running {
+            return;
+        }
         let measured_raw = self.fit_measured_input.read(cx).value().to_string();
         if !measured_raw.trim().is_empty() {
             self.fit_measured_csv = measured_raw;

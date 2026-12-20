@@ -113,6 +113,7 @@ impl AudioFlowApp {
                 && !ev.keystroke.modifiers.control
                 && !ev.keystroke.modifiers.alt
                 && !ev.keystroke.modifiers.shift
+                && !ev.keystroke.modifiers.platform
             {
                 self.recording_hotkey = None;
                 self.set_global_hotkey_binding(target, None, window, cx);

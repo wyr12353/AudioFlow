@@ -71,6 +71,7 @@ const APP_ICON_ICO: &[u8] = include_bytes!("../../../../assets/icons/icon.ico");
 /// and 136 (`FlushMenuThemes`).
 #[cfg(windows)]
 pub fn sync_native_menu_theme(theme: &str) {
+    use std::sync::OnceLock;
     use windows::core::PCSTR;
     use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
 
@@ -81,19 +82,23 @@ pub fn sync_native_menu_theme(theme: &str) {
         _ => 1,
     };
 
-    unsafe {
-        let Ok(uxtheme) = LoadLibraryA(PCSTR::from_raw(c"uxtheme.dll".as_ptr().cast())) else {
-            return;
-        };
-        type SetPreferredAppModeFn = unsafe extern "system" fn(i32) -> i32;
-        type FlushMenuThemesFn = unsafe extern "system" fn();
+    type SetPreferredAppModeFn = unsafe extern "system" fn(i32) -> i32;
+    type FlushMenuThemesFn = unsafe extern "system" fn();
+    static UXTHEME_FNS: OnceLock<Option<(SetPreferredAppModeFn, FlushMenuThemesFn)>> =
+        OnceLock::new();
 
-        if let Some(proc_135) = GetProcAddress(uxtheme, PCSTR::from_raw(135usize as *const u8)) {
-            let set_mode: SetPreferredAppModeFn = std::mem::transmute(proc_135);
+    let fns = *UXTHEME_FNS.get_or_init(|| unsafe {
+        let uxtheme = LoadLibraryA(PCSTR::from_raw(c"uxtheme.dll".as_ptr().cast())).ok()?;
+        let p135 = GetProcAddress(uxtheme, PCSTR::from_raw(135usize as *const u8))?;
+        let p136 = GetProcAddress(uxtheme, PCSTR::from_raw(136usize as *const u8))?;
+        Some((
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, SetPreferredAppModeFn>(p135),
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, FlushMenuThemesFn>(p136),
+        ))
+    });
+    if let Some((set_mode, flush)) = fns {
+        unsafe {
             let _ = set_mode(mode);
-        }
-        if let Some(proc_136) = GetProcAddress(uxtheme, PCSTR::from_raw(136usize as *const u8)) {
-            let flush: FlushMenuThemesFn = std::mem::transmute(proc_136);
             flush();
         }
     }
@@ -475,21 +480,16 @@ fn is_remote_session() -> bool {
 
 #[cfg(windows)]
 fn transparency_effects_enabled() -> bool {
-    use windows::core::PCWSTR;
+    use windows::core::w;
     use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 
-    let subkey: Vec<u16> =
-        "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
-            .encode_utf16()
-            .collect();
-    let value_name: Vec<u16> = "EnableTransparency\0".encode_utf16().collect();
     let mut val: u32 = 1;
     let mut size = std::mem::size_of::<u32>() as u32;
     let status = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            PCWSTR(subkey.as_ptr()),
-            PCWSTR(value_name.as_ptr()),
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("EnableTransparency"),
             RRF_RT_REG_DWORD,
             None,
             Some((&mut val as *mut u32).cast()),

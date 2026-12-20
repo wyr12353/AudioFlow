@@ -210,6 +210,7 @@ pub fn start_device_watcher(state: Arc<AppState>) {
                         settled.iter().map(|d| d.endpoint_id.clone()).collect();
                     let active_pending = tracker.reconcile(settled_eps);
                     apply_connect_actions(state, &settled, &active_pending, &mut tracker);
+                    settled = lock_unpoison(&state.devices).clone();
                 }
 
                 // Auto-fallback to user-designated default output if the active hardware DAC was unplugged
@@ -299,26 +300,21 @@ pub fn start_device_watcher(state: Arc<AppState>) {
                         settled = next;
                         if upgraded {
                             apply_connect_actions(state, &settled, &still_pending, &mut tracker);
+                            settled = lock_unpoison(&state.devices).clone();
+                            last_default_hw_dac = settled
+                                .iter()
+                                .find(|d| d.is_default && d.is_hardware_dac())
+                                .map(|d| d.endpoint_id.clone());
                             state.events.emit(CoreEvent::TrayMenuChanged);
                             state.events.emit(CoreEvent::DevicesChanged);
                         }
                     }
-                    // Uninterrupted follow-up finished: retire plain non-HID endpoints so unrelated
-                    // future PnP events don't keep re-probing monitors or basic USB speakers.
+                    // Uninterrupted follow-up finished: retire all remaining unhandled endpoints
+                    // (both plain non-HID outputs and DACs whose connect/probe persistently failed)
+                    // so unrelated future PnP events don't keep re-probing forever.
                     if !interrupted {
                         let remaining = tracker.pending_ids();
-                        let unsupported: Vec<String> = remaining
-                            .into_iter()
-                            .filter(|ep_id| {
-                                settled
-                                    .iter()
-                                    .find(|device| &device.endpoint_id == ep_id)
-                                    .is_some_and(|device| {
-                                        !device.is_hardware_dac() && !device.is_software_eq()
-                                    })
-                            })
-                            .collect();
-                        tracker.retire_unpaired(&unsupported);
+                        tracker.retire_unpaired(&remaining);
                     }
                 }
             }

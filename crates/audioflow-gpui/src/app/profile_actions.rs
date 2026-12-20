@@ -6,7 +6,7 @@ impl AudioFlowApp {
         f: impl FnOnce(&mut AppSettings),
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let mut next = self.settings.clone();
         f(&mut next);
         match apply_settings_atomic(&self.state, next) {
@@ -70,8 +70,12 @@ impl AudioFlowApp {
                     self.share_card_dark = Self::is_dark_mode(&self.settings.theme);
                 }
                 cx.notify();
+                true
             }
-            Err(e) => self.notify(e, true, cx),
+            Err(e) => {
+                self.notify(e, true, cx);
+                false
+            }
         }
     }
 
@@ -107,7 +111,7 @@ impl AudioFlowApp {
         cx: &mut Context<Self>,
     ) {
         let trimmed = self.device_alias_input.read(cx).value().trim().to_string();
-        self.update_settings_with(
+        if self.update_settings_with(
             |c| {
                 if trimmed.is_empty() {
                     c.device_aliases.remove(&device_key);
@@ -117,10 +121,11 @@ impl AudioFlowApp {
             },
             window,
             cx,
-        );
-        self.close_modal(cx);
-        self.notify(t(self.lang(), "toastDeviceAliasSaved"), false, cx);
-        cx.notify();
+        ) {
+            self.close_modal(cx);
+            self.notify(t(self.lang(), "toastDeviceAliasSaved"), false, cx);
+            cx.notify();
+        }
     }
 
     pub fn toggle_device_hidden(
@@ -163,6 +168,10 @@ impl AudioFlowApp {
         cx.notify();
     }
 
+    pub(crate) fn next_default_profile_name(&self) -> String {
+        next_numbered_preset_name(&t(self.lang(), "defaultPresetPrefix"), &self.profiles)
+    }
+
     pub fn select_profile_overwrite_target(
         &mut self,
         target_id: Option<String>,
@@ -180,6 +189,10 @@ impl AudioFlowApp {
                 self.profile_foreground_only = p.trigger_foreground_only;
                 self.profile_hotkey = p.hotkey;
             }
+        } else {
+            let default_name = self.next_default_profile_name();
+            self.profile_name_input
+                .update(cx, |s, cx| s.set_value(default_name, window, cx));
         }
         cx.notify();
     }
@@ -213,8 +226,9 @@ impl AudioFlowApp {
                 cx,
             );
         } else {
+            let default_name = self.next_default_profile_name();
             self.profile_name_input
-                .update(cx, |s, cx| s.set_value("", window, cx));
+                .update(cx, |s, cx| s.set_value(default_name, window, cx));
             self.profile_include_format = true;
             self.profile_include_hardware = self.draft_hw.is_some();
             self.profile_include_volume = false;
@@ -470,9 +484,18 @@ impl AudioFlowApp {
         if self.busy {
             return;
         }
+        if self.profile_applying {
+            self.pending_profile_id = Some(profile_id);
+            return;
+        }
         let dk = self.active_device().map(|d| d.device_key.clone());
+        if let Some(ep_id) = self.selected_endpoint_id.clone() {
+            self.peq_ram.invalidate(&ep_id, Some(&self.state));
+            self.hw_queue.invalidate(&ep_id);
+            self.volume_queue.invalidate(&ep_id);
+        }
         let state = Arc::clone(&self.state);
-        self.busy = true;
+        self.profile_applying = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let pid = profile_id.clone();
@@ -486,7 +509,8 @@ impl AudioFlowApp {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.busy = false;
+                this.profile_applying = false;
+                let has_pending = this.pending_profile_id.is_some();
                 match res {
                     Ok(r) => {
                         let applied_endpoint = r.device.endpoint_id.clone();
@@ -494,13 +518,20 @@ impl AudioFlowApp {
                         if this.selected_endpoint_id.as_deref() == Some(applied_endpoint.as_str()) {
                             this.active_profile_id = Some(profile_id);
                             if let Some(hw) = r.device.hardware {
-                                this.committed_hw = Some(hw.clone());
-                                this.draft_hw = Some(hw);
+                                this.reset_peq_session_for_hw(Some(hw));
                             }
                         }
-                        this.notify(t(this.lang(), "toastProfileApplied"), false, cx);
+                        if !has_pending {
+                            this.notify(t(this.lang(), "toastProfileApplied"), false, cx);
+                        }
                     }
-                    Err(e) => this.notify(e, true, cx),
+                    Err(e) => {
+                        this.pending_profile_id = None;
+                        this.notify(e, true, cx);
+                    }
+                }
+                if let Some(next_pid) = this.pending_profile_id.take() {
+                    this.apply_profile(next_pid, cx);
                 }
                 cx.notify();
             });
@@ -597,6 +628,9 @@ impl AudioFlowApp {
     }
 
     pub fn save_share_card_png(&mut self, cx: &mut Context<Self>) {
+        if self.share_card_saving || self.share_rendering {
+            return;
+        }
         let Some(dev) = self.active_device().cloned() else {
             return;
         };
@@ -680,7 +714,7 @@ impl AudioFlowApp {
             return;
         }
         self.checking_updates = true;
-        self.anim.trigger_refresh_spin();
+        self.anim.trigger_refresh_spin("updates");
         self.notify(t(self.lang(), "aboutCheckingUpdate"), false, cx);
 
         let state = Arc::clone(&self.state);
@@ -824,5 +858,48 @@ impl AudioFlowApp {
         .detach();
         cx.notify();
     }
+}
 
+pub(crate) fn next_numbered_preset_name(prefix: &str, profiles: &[SceneProfile]) -> String {
+    let mut n = 1usize;
+    loop {
+        let candidate = format!("{prefix}{n}");
+        let taken = profiles
+            .iter()
+            .any(|p| p.name.trim().eq_ignore_ascii_case(candidate.trim()));
+        if !taken {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_numbered_preset_name;
+    use audioflow_core::model::SceneProfile;
+
+    fn mock_profile(name: &str) -> SceneProfile {
+        SceneProfile {
+            id: name.to_string(),
+            name: name.to_string(),
+            device_key: None,
+            audio_format: None,
+            volume: None,
+            hardware: None,
+            auto_apply_on_connect: false,
+            trigger_processes: Vec::new(),
+            trigger_foreground_only: false,
+            hotkey: None,
+        }
+    }
+
+    #[test]
+    fn default_preset_name_increments_and_fills_gaps() {
+        assert_eq!(next_numbered_preset_name("预设", &[]), "预设1");
+        let list = vec![mock_profile("预设1"), mock_profile("预设3")];
+        assert_eq!(next_numbered_preset_name("预设", &list), "预设2");
+        let full = vec![mock_profile("预设1"), mock_profile("预设2")];
+        assert_eq!(next_numbered_preset_name("预设", &full), "预设3");
+    }
 }

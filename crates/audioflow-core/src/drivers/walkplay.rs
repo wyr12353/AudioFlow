@@ -1100,6 +1100,7 @@ impl DacDriver for WalkPlayDriver {
             if self.is_ibasso(path) {
                 return None;
             }
+            self.wait_settle(path);
             let mut ch = crate::drivers::win_hid::HidChannel::open(path).ok()?;
             let is_space = self.is_space(path);
             let mut patch = HardwareControlsPatch::default();

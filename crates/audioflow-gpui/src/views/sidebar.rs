@@ -280,7 +280,7 @@ pub fn render(
             })
     };
 
-    let spin_angle = app.anim.refresh_spin_angle(app.busy);
+    let spin_angle = app.anim.refresh_spin_angle("sidebar", app.busy);
     let refresh_active = app.busy || spin_angle.is_some();
     let refresh_icon_color = if refresh_active {
         pal.accent
@@ -360,12 +360,12 @@ pub fn render(
         .pt(px(12.0))
         .pb(px(12.0))
         .pl(px(8.0))
-        .pr(px(7.0))
+        .pr(px(2.0))
         .flex()
         .flex_col()
         .overflow_hidden()
         .child(
-            div().mb(px(8.0)).flex().items_center().flex_shrink_0().child(
+            div().mb(px(8.0)).pr(px(5.0)).flex().items_center().flex_shrink_0().child(
                 div()
                     .id("sidebar-toggle-btn")
                     .cursor_pointer()
@@ -403,16 +403,18 @@ pub fn render(
                 .flex_1()
                 .min_h(px(100.0))
                 .w_full()
+                .pr(px(5.0))
                 .child(list_with_indicator)
                 .overflow_y_smooth_scrollbar()
                 .id("sidebar-device-scroll")
                 .scrollbar_compact()
                 .scrollbar_inset_y(px(4.0))
-                .scrollbar_right(px(-5.0)),
+                .scrollbar_right(px(0.0)),
         )
         .child(
             div()
                 .mt(px(10.0))
+                .mr(px(5.0))
                 .pt(px(10.0))
                 .border_t_1()
                 .border_color(pal.border_subtle)

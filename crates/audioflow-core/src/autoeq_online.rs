@@ -270,14 +270,8 @@ pub fn search_entries(entries: &[AutoEqIndexEntry], query: &str, limit: usize) -
     let contains_ascii_ci = |haystack: &str, needle_lc: &str| -> bool {
         let nb = needle_lc.as_bytes();
         let hb = haystack.as_bytes();
-        if nb.is_empty() {
-            return true;
-        }
-        if nb.len() > hb.len() {
-            return false;
-        }
-        hb.windows(nb.len())
-            .any(|w| w.iter().zip(nb).all(|(&a, &b)| a.to_ascii_lowercase() == b))
+        nb.is_empty()
+            || (nb.len() <= hb.len() && hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb)))
     };
 
     let mut scored: Vec<(i32, &AutoEqIndexEntry)> = Vec::new();
@@ -294,10 +288,7 @@ pub fn search_entries(entries: &[AutoEqIndexEntry], query: &str, limit: usize) -
         if entry.name.eq_ignore_ascii_case(&joined) {
             score += 500;
         } else if entry.name.len() >= joined.len()
-            && entry.name.as_bytes()[..joined.len()]
-                .iter()
-                .zip(joined.as_bytes())
-                .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+            && entry.name.as_bytes()[..joined.len()].eq_ignore_ascii_case(joined.as_bytes())
         {
             score += 250;
         } else if contains_ascii_ci(&entry.name, &joined) {

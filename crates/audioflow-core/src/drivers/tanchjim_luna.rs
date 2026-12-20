@@ -261,6 +261,9 @@ pub(crate) mod win_libusb0 {
                 return None;
             }
             let byte_len = (buf[0] as usize).min(n);
+            if byte_len < 2 {
+                return None;
+            }
             let units: Vec<u16> = buf[2..byte_len]
                 .as_chunks::<2>()
                 .0

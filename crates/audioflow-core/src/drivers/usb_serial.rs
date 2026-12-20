@@ -775,15 +775,9 @@ pub fn is_fiio_usb_serial(hid: &HidDeviceInfo) -> bool {
 
 pub fn build_fiio_serial_packet(h1: u8, h2: u8, cmd: u8, data: &[u8]) -> Vec<u8> {
     let mut pkt = Vec::with_capacity(8 + data.len());
-    pkt.extend_from_slice(&[h1, h2, 0x00, 0x00, cmd]);
-    if data.is_empty() {
-        pkt.extend_from_slice(&[0x00, 0x00, FIIO_END]);
-    } else {
-        pkt.push(data.len() as u8);
-        pkt.extend_from_slice(data);
-        pkt.push(0x00);
-        pkt.push(FIIO_END);
-    }
+    pkt.extend_from_slice(&[h1, h2, 0x00, 0x00, cmd, data.len() as u8]);
+    pkt.extend_from_slice(data);
+    pkt.extend_from_slice(&[0x00, FIIO_END]);
     pkt
 }
 
@@ -835,17 +829,36 @@ pub fn parse_fiio_serial_band_response(band_idx: u8, resp: &[u8]) -> Option<PeqB
     })
 }
 
-fn fiio_serial_exchange(ch: &SerialChannel, tx: &[u8]) -> Result<Vec<u8>, String> {
-    ch.write_all(tx)?;
-    ch.read_until_pred(1500, |buf| {
-        if buf.len() >= 6 {
-            let len = buf[5] as usize;
-            let expected = 6 + len + 2;
-            buf.len() >= expected && buf[expected - 1] == FIIO_END
-        } else {
-            false
+fn extract_fiio_serial_frame(buf: &[u8], expected_cmd: u8) -> Option<Vec<u8>> {
+    let mut i = 0usize;
+    while i + 8 <= buf.len() {
+        let valid_hdr = (buf[i] == FIIO_GET_H1 && buf[i + 1] == FIIO_GET_H2)
+            || (buf[i] == FIIO_SET_H1 && buf[i + 1] == FIIO_SET_H2);
+        if !valid_hdr {
+            i += 1;
+            continue;
         }
-    })
+        let len = buf[i + 5] as usize;
+        let expected = 6 + len + 2;
+        if i + expected > buf.len() {
+            return None;
+        }
+        if buf[i + expected - 1] == FIIO_END && buf[i + 4] == expected_cmd {
+            return Some(buf[i..i + expected].to_vec());
+        }
+        i += 1;
+    }
+    None
+}
+
+fn fiio_serial_exchange(ch: &SerialChannel, tx: &[u8]) -> Result<Vec<u8>, String> {
+    let expected_cmd = tx.get(4).copied().unwrap_or(0);
+    ch.write_all(tx)?;
+    let raw = ch.read_until_pred(1500, |buf| {
+        extract_fiio_serial_frame(buf, expected_cmd).is_some()
+    })?;
+    extract_fiio_serial_frame(&raw, expected_cmd)
+        .ok_or_else(|| format!("FiiO serial: malformed response for cmd 0x{expected_cmd:02X}"))
 }
 
 pub struct FiioSerialDriver;
@@ -1010,7 +1023,7 @@ impl DacDriver for FiioSerialDriver {
         Ok(())
     }
 
-    fn commit_peq_flash(&self, path: &str, slot: u8, _enabled: bool) -> Result<(), String> {
+    fn commit_peq_flash(&self, path: &str, slot: u8, enabled: bool) -> Result<(), String> {
         let raw_slot = if slot == 0 {
             FIIO_SERIAL_DEFAULT_SLOT
         } else {
@@ -1020,6 +1033,15 @@ impl DacDriver for FiioSerialDriver {
         let _ = fiio_serial_exchange(
             &ch,
             &build_fiio_serial_packet(FIIO_SET_H1, FIIO_SET_H2, CMD_SAVE_TO_DEVICE, &[raw_slot]),
+        )?;
+        let _ = fiio_serial_exchange(
+            &ch,
+            &build_fiio_serial_packet(
+                FIIO_SET_H1,
+                FIIO_SET_H2,
+                CMD_EQ_SWITCH,
+                &[u8::from(enabled)],
+            ),
         )?;
         Ok(())
     }

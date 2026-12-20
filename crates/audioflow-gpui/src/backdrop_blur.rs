@@ -26,8 +26,8 @@ const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/128x128@2x.png
 
 #[derive(Default)]
 struct BackdropCache {
-    atmospheres: HashMap<(bool, bool), ImmersiveBackdropTextures>,
-    custom_photos: HashMap<(PathBuf, bool, bool), Arc<RenderImage>>,
+    atmospheres: HashMap<bool, ImmersiveBackdropTextures>,
+    custom_photos: HashMap<(PathBuf, bool), Arc<RenderImage>>,
     bento_spotlights: HashMap<bool, Arc<RenderImage>>,
     app_icon: Option<Arc<RenderImage>>,
 }
@@ -36,34 +36,41 @@ thread_local! {
     static CACHE: RefCell<BackdropCache> = RefCell::new(BackdropCache::default());
 }
 
+/// Evicts cached blurred textures for `path` (e.g. when overwriting a custom device photo in-place).
+pub fn invalidate_custom_photo(path: &Path) {
+    CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        cache.custom_photos.remove(&(path.to_path_buf(), false));
+        cache.custom_photos.remove(&(path.to_path_buf(), true));
+    });
+}
+
 /// Returns cached silky-smooth Immersive backdrop + its real Gaussian-blurred
 /// frosted-glass counterpart (automatically blurring custom device photos too).
 pub fn immersive_textures(
     dark: bool,
-    translucent: bool,
     custom_photo: Option<&Path>,
     cx: &App,
 ) -> Option<ImmersiveBackdropTextures> {
     let base = CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
-        if let Some(hit) = cache.atmospheres.get(&(dark, translucent)) {
+        if let Some(hit) = cache.atmospheres.get(&dark) {
             return Some(hit.clone());
         }
-        let sharp_rgba =
-            generate_immersive_atmosphere_rgba(BACKDROP_W, BACKDROP_H, dark, translucent);
+        let sharp_rgba = generate_immersive_atmosphere_rgba(BACKDROP_W, BACKDROP_H, dark, false);
         let sharp = rgba_to_padded_render_image(&sharp_rgba, BACKDROP_W, BACKDROP_H, cx)?;
         let pair = ImmersiveBackdropTextures {
             blurred: sharp.clone(),
             sharp,
             is_custom_photo: false,
         };
-        cache.atmospheres.insert((dark, translucent), pair.clone());
+        cache.atmospheres.insert(dark, pair.clone());
         Some(pair)
     })?;
 
     if let Some(photo_path) = custom_photo {
         let blurred_photo = CACHE.with(|cell| {
-            let key = (photo_path.to_path_buf(), dark, translucent);
+            let key = (photo_path.to_path_buf(), dark);
             if let Some(hit) = cell.borrow().custom_photos.get(&key) {
                 return Some(hit.clone());
             }
@@ -269,14 +276,11 @@ fn build_blurred_photo_texture(path: &Path, dark: bool, cx: &App) -> Option<Arc<
 }
 
 fn detect_image_format(path: &Path, bytes: &[u8]) -> Option<ImageFormat> {
-    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
-        return Some(ImageFormat::Png);
-    }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return Some(ImageFormat::Jpeg);
-    }
-    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Some(ImageFormat::Webp);
+    match audioflow_core::device_images::detect_image_mime(bytes).map(|(_, ext)| ext) {
+        Some("png") => return Some(ImageFormat::Png),
+        Some("jpg") => return Some(ImageFormat::Jpeg),
+        Some("webp") => return Some(ImageFormat::Webp),
+        _ => {}
     }
     if bytes.starts_with(b"BM") {
         return Some(ImageFormat::Bmp);

@@ -72,6 +72,12 @@ impl PeqRamCoordinator {
         }
     }
 
+    pub fn has_queued_for(&self, endpoint_id: &str) -> bool {
+        lock_unpoison(&self.buckets)
+            .get(endpoint_id)
+            .is_some_and(|b| !b.in_flight && b.pending.as_ref().is_some_and(|p| p.epoch == b.epoch))
+    }
+
     pub fn try_take_next(&self, endpoint_id: &str) -> Option<PendingRamWrite> {
         let mut map = lock_unpoison(&self.buckets);
         let b = map.get_mut(endpoint_id)?;
@@ -153,6 +159,36 @@ pub struct HwWriteCoordinator {
     buckets: Mutex<HashMap<String, HwBucket>>,
 }
 
+fn merge_hw_patch(dst: &mut HardwareControlsPatch, src: HardwareControlsPatch) {
+    if src.gain_mode.is_some() {
+        dst.gain_mode = src.gain_mode;
+    }
+    if src.dac_work_mode.is_some() {
+        dst.dac_work_mode = src.dac_work_mode;
+    }
+    if src.dac_filter.is_some() {
+        dst.dac_filter = src.dac_filter;
+    }
+    if src.dac_balance.is_some() {
+        dst.dac_balance = src.dac_balance;
+    }
+    if src.mic_gain_db.is_some() {
+        dst.mic_gain_db = src.mic_gain_db;
+    }
+    if src.led_enabled.is_some() {
+        dst.led_enabled = src.led_enabled;
+    }
+    if src.dre_enabled.is_some() {
+        dst.dre_enabled = src.dre_enabled;
+    }
+    if src.depop_enabled.is_some() {
+        dst.depop_enabled = src.depop_enabled;
+    }
+    for (k, v) in src.extra_values {
+        dst.extra_values.insert(k, v);
+    }
+}
+
 impl HwWriteCoordinator {
     pub fn enqueue(
         &self,
@@ -166,22 +202,33 @@ impl HwWriteCoordinator {
         let b = map.entry(endpoint_id.clone()).or_default();
         b.generation += 1;
         let generation = b.generation;
-        let (prev_led, prev_reload) = b
-            .pending
-            .as_ref()
-            .map(|p| (p.led_turned_on, p.reloads_all))
-            .unwrap_or((false, false));
-        b.pending = Some(PendingHwWrite {
-            endpoint_id,
-            patch,
-            led_turned_on: led_turned_on || prev_led,
-            reloads_all: reloads_all || prev_reload,
-            debounce,
-            generation,
-        });
+        if let Some(prev) = b.pending.as_mut() {
+            merge_hw_patch(&mut prev.patch, patch);
+            prev.led_turned_on |= led_turned_on;
+            prev.reloads_all |= reloads_all;
+            // Immediate (non-debounced) toggles flush pending slider edits without waiting.
+            prev.debounce &= debounce;
+            prev.generation = generation;
+        } else {
+            b.pending = Some(PendingHwWrite {
+                endpoint_id,
+                patch,
+                led_turned_on,
+                reloads_all,
+                debounce,
+                generation,
+            });
+        }
         let spawn_worker = !b.worker_active;
         b.worker_active = true;
         (generation, spawn_worker)
+    }
+
+    pub fn peek_debounce(&self, endpoint_id: &str) -> Option<bool> {
+        lock_unpoison(&self.buckets)
+            .get(endpoint_id)
+            .filter(|b| !b.in_flight)
+            .and_then(|b| b.pending.as_ref().map(|p| p.debounce))
     }
 
     pub fn invalidate(&self, endpoint_id: &str) {
@@ -277,6 +324,12 @@ impl VolumeWriteCoordinator {
         let bucket = map.entry(endpoint_id.to_string()).or_default();
         bucket.generation += 1;
         bucket.pending = None;
+    }
+
+    pub fn has_queued_for(&self, endpoint_id: &str) -> bool {
+        lock_unpoison(&self.buckets)
+            .get(endpoint_id)
+            .is_some_and(|b| !b.in_flight && b.pending.is_some())
     }
 
     pub fn try_take_next(&self, endpoint_id: &str) -> Option<PendingVolumeWrite> {
@@ -377,11 +430,14 @@ mod tests {
     }
 
     #[test]
-    fn hw_coordinator_preserves_sticky_flags_and_isolates_endpoints() {
+    fn hw_coordinator_merges_partial_patches_and_preserves_sticky_flags() {
         let coord = HwWriteCoordinator::default();
         let (_, first_spawn) = coord.enqueue(
             "a".into(),
-            HardwareControlsPatch::default(),
+            HardwareControlsPatch {
+                led_enabled: Some(true),
+                ..Default::default()
+            },
             true,
             false,
             true,
@@ -389,7 +445,10 @@ mod tests {
         assert!(first_spawn);
         let (_, second_spawn) = coord.enqueue(
             "a".into(),
-            HardwareControlsPatch::default(),
+            HardwareControlsPatch {
+                dac_balance: Some(12),
+                ..Default::default()
+            },
             false,
             true,
             false,
@@ -404,8 +463,11 @@ mod tests {
         );
 
         let a = coord.try_take_next("a").unwrap();
+        assert_eq!(a.patch.led_enabled, Some(true));
+        assert_eq!(a.patch.dac_balance, Some(12));
         assert!(a.led_turned_on);
         assert!(a.reloads_all);
+        assert!(!a.debounce);
         let b = coord.try_take_next("b").unwrap();
         assert!(!b.led_turned_on);
         let (current, more) = coord.finish("a", a.generation);

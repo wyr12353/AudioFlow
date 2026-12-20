@@ -71,7 +71,7 @@ impl AppState {
             .filter(|device| {
                 device.hardware.is_some()
                     && device.capabilities.as_ref().is_some_and(|caps| {
-                        !caps.write_only && caps.driver_id != "soft_eq"
+                        !caps.write_only && !caps.is_software_eq
                     })
             })
             .map(|device| device.endpoint_id.clone())

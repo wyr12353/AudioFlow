@@ -45,7 +45,6 @@ pub(super) fn render_peq_canvas(
         .abs()
         .max(caps.peq_gain_min.abs())
         .clamp(12.0, 30.0);
-    let q_max = caps.peq_q_max.unwrap_or(10.0);
     let gain_min = caps.peq_gain_min;
     let gain_max = caps.peq_gain_max;
 
@@ -65,8 +64,14 @@ pub(super) fn render_peq_canvas(
 
     let pal_copy = *pal;
     let bounds_cell = Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
-    let drag_idx = Rc::new(std::cell::Cell::new(None::<usize>));
     let bounds_p = Rc::clone(&bounds_cell);
+    let y_ticks = [
+        db_range,
+        db_range * 0.5,
+        0.0_f32,
+        -db_range * 0.5,
+        -db_range,
+    ];
 
     let pad_l = 46.0_f32;
     let pad_r = 20.0_f32;
@@ -105,19 +110,16 @@ pub(super) fn render_peq_canvas(
                 }
             }
 
-            // Horizontal dB grid (+12, +6, 0, -6, -12)
-            let db_step = if db_range > 18.0 { 10.0 } else { 6.0 };
-            let mut db = -db_range;
-            while db <= db_range + 0.01 {
+            // Horizontal dB grid aligned to y_ticks (+db_range, +half, 0, -half, -db_range)
+            for &db in &y_ticks {
                 let gy = fy(db as f64);
-                let is_zero = db.abs() < 0.1;
+                let is_zero = db.abs() < 0.01;
                 let mut pb = PathBuilder::stroke(px(if is_zero { 1.4 } else { 1.0 }));
                 pb.move_to(point(px(x0), px(gy)));
                 pb.line_to(point(px(x0 + w), px(gy)));
                 if let Ok(p) = pb.build() {
                     window.paint_path(p, if is_zero { zero_c } else { grid_c });
                 }
-                db += db_step;
             }
 
             let freqs = sample_freqs();
@@ -276,12 +278,7 @@ pub(super) fn render_peq_canvas(
         }
     }
 
-    // Left dB axis labels
-    let y_ticks: Vec<i32> = if db_range > 18.0 {
-        vec![30, 15, 0, -15, -30]
-    } else {
-        vec![12, 6, 0, -6, -12]
-    };
+    // Left dB axis labels aligned 1:1 with horizontal grid lines
     let mut y_axis = div()
         .absolute()
         .top(px(pad_t - 7.0))
@@ -292,11 +289,13 @@ pub(super) fn render_peq_canvas(
         .flex_col()
         .justify_between()
         .items_end();
-    for db in y_ticks {
-        let label = if db > 0 {
-            format!("+{db}")
+    for &db in &y_ticks {
+        let label = if db.abs() < 0.01 {
+            "0".to_string()
+        } else if (db - db.round()).abs() < 0.05 {
+            format!("{:+.0}", db.round())
         } else {
-            format!("{db}")
+            format!("{:+.1}", db)
         };
         y_axis = y_axis.child(div().text_xs().text_color(pal.text_muted).child(label));
     }
@@ -339,13 +338,8 @@ pub(super) fn render_peq_canvas(
     let entity_move = cx.entity().downgrade();
     let entity_up = cx.entity().downgrade();
     let entity_up_out = cx.entity().downgrade();
-    let entity_scroll = cx.entity().downgrade();
     let b_down = Rc::clone(&bounds_cell);
-    let d_down = Rc::clone(&drag_idx);
     let b_move = Rc::clone(&bounds_cell);
-    let d_move = Rc::clone(&drag_idx);
-    let d_up = Rc::clone(&drag_idx);
-    let d_up_out = Rc::clone(&drag_idx);
     let bands_hit = bands.clone();
 
     let drag_hud = app.dragging_band_idx.and_then(|d_i| {
@@ -390,6 +384,9 @@ pub(super) fn render_peq_canvas(
         .h(px(canvas_h))
         .cursor_crosshair()
         .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
+            if view_mode != PeqViewMode::Response {
+                return;
+            }
             let b = b_down.get();
             let x0 = f32::from(b.origin.x) + pad_l;
             let y0 = f32::from(b.origin.y) + pad_t;
@@ -425,9 +422,7 @@ pub(super) fn render_peq_canvas(
                             }
                         }
                     });
-                    d_down.set(None);
                 } else {
-                    d_down.set(Some(idx));
                     let _ = entity_down.update(cx, |this, cx| {
                         this.selected_band_idx = idx;
                         this.dragging_band_idx = Some(idx);
@@ -438,18 +433,6 @@ pub(super) fn render_peq_canvas(
             }
         })
         .on_mouse_move(move |ev, _, cx| {
-            let Some(idx) = d_move.get() else {
-                return;
-            };
-            if ev.pressed_button != Some(MouseButton::Left) {
-                d_move.set(None);
-                let _ = entity_move.update(cx, |this, cx| {
-                    if this.dragging_band_idx.take().is_some() {
-                        cx.notify();
-                    }
-                });
-                return;
-            }
             let b = b_move.get();
             let x0 = f32::from(b.origin.x) + pad_l;
             let y0 = f32::from(b.origin.y) + pad_t;
@@ -462,8 +445,16 @@ pub(super) fn render_peq_canvas(
                 .clamp(gain_min, gain_max);
 
             let fine = ev.modifiers.shift;
+            let left_held = ev.pressed_button == Some(MouseButton::Left);
             let _ = entity_move.update(cx, |this, cx| {
-                this.dragging_band_idx = Some(idx);
+                let Some(idx) = this.dragging_band_idx else {
+                    return;
+                };
+                if !left_held || this.peq_view_mode != PeqViewMode::Response {
+                    this.dragging_band_idx = None;
+                    cx.notify();
+                    return;
+                }
                 if let Some(mut next) = this.active_peq_bands_cloned() {
                     if let Some(band) = next.get_mut(idx) {
                         band.enabled = true;
@@ -487,7 +478,6 @@ pub(super) fn render_peq_canvas(
             });
         })
         .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-            d_up.set(None);
             let _ = entity_up.update(cx, |this, cx| {
                 if this.dragging_band_idx.take().is_some() {
                     cx.notify();
@@ -495,39 +485,9 @@ pub(super) fn render_peq_canvas(
             });
         })
         .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
-            d_up_out.set(None);
             let _ = entity_up_out.update(cx, |this, cx| {
                 if this.dragging_band_idx.take().is_some() {
                     cx.notify();
-                }
-            });
-        })
-        .on_scroll(move |ev, _, cx| {
-            let dy = match ev.delta {
-                ScrollDelta::Lines(p) => p.y,
-                ScrollDelta::Pixels(p) => f32::from(p.y) / 24.0,
-            };
-            if dy.abs() < 0.01 {
-                return;
-            }
-            cx.stop_propagation();
-            let factor = if dy > 0.0 { 1.12 } else { 1.0 / 1.12 };
-            let _ = entity_scroll.update(cx, |this, cx| {
-                let locked = this
-                    .active_device()
-                    .and_then(|d| d.capabilities.as_ref())
-                    .is_some_and(|c| c.has_peq_toggle)
-                    && this.draft_hw.as_ref().is_some_and(|h| !h.peq_enabled);
-                if locked {
-                    return;
-                }
-                let idx = this.selected_band_idx;
-                if let Some(mut next) = this.active_peq_bands_cloned() {
-                    if let Some(band) = next.get_mut(idx) {
-                        let q = ((band.q * factor) * 100.0).round() / 100.0;
-                        band.q = q.clamp(0.1, q_max);
-                        this.update_peq_bands(next, None, false, cx);
-                    }
                 }
             });
         })

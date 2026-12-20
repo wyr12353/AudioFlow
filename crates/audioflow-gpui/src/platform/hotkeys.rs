@@ -335,16 +335,16 @@ mod win_impl {
                     let target = sel
                         .as_deref()
                         .and_then(|id| devs.iter().find(|d| d.endpoint_id == id))
-                        .filter(|d| d.capabilities.as_ref().is_some_and(|c| c.peq_bands > 0))
+                        .filter(|d| d.capabilities.as_ref().is_some_and(|c| c.has_peq_toggle))
                         .or_else(|| {
                             devs.iter().find(|d| {
                                 d.is_default
-                                    && d.capabilities.as_ref().is_some_and(|c| c.peq_bands > 0)
+                                    && d.capabilities.as_ref().is_some_and(|c| c.has_peq_toggle)
                             })
                         })
                         .or_else(|| {
                             devs.iter()
-                                .find(|d| d.capabilities.as_ref().is_some_and(|c| c.peq_bands > 0))
+                                .find(|d| d.capabilities.as_ref().is_some_and(|c| c.has_peq_toggle))
                         });
                     let Some(dev) = target else {
                         return;
@@ -623,7 +623,7 @@ mod win_impl {
             let _ = hwnd_tx.send(hwnd.0 as isize);
 
             let mut msg = MSG::default();
-            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }

@@ -20,15 +20,14 @@ pub(super) fn settings_dropdown(
 
     let popover = if app.rendered_popover == Some(PopoverSlot::Settings(menu_id)) {
         let p_anim = app.popover_progress.clamp(0.0, 1.0);
-        let slide_y = (1.0 - p_anim) * -6.0;
         let mut list = div()
             .max_h(px(268.0))
-            .pr(px(4.0))
+            .pr(px(8.0))
             .overflow_y_smooth_scrollbar()
             .id(SharedString::from(format!("{menu_id}-scroll")))
             .scrollbar_compact()
             .scrollbar_inset_y(px(3.0))
-            .scrollbar_right(px(-3.0))
+            .scrollbar_right(px(0.0))
             .flex()
             .flex_col()
             .gap(px(4.0));
@@ -85,24 +84,25 @@ pub(super) fn settings_dropdown(
         }
 
         Some(
-            deferred(
-                frosted_popover_box(pal, app.overlay_blur_snapshot.clone())
-                    .absolute()
-                    .top(px(40.0 + slide_y))
-                    .right(px(0.0))
-                    .w(px(width.max(200.0)))
-                    .occlude()
-                    .p(px(5.0))
-                    .when(p_anim < 0.999, |el| el.opacity(p_anim))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_scroll(|_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(list),
-            )
-            .with_priority(2),
+            div()
+                .absolute()
+                .top(px(34.0))
+                .right_0()
+                .w(px(0.0))
+                .h(px(0.0))
+                .child(anchored_popover_shell(
+                    pal,
+                    app.overlay_blur_snapshot.clone(),
+                    Anchor::TopRight,
+                    0.0,
+                    p_anim,
+                    div()
+                        .w(px(width.max(200.0)))
+                        .pl(px(5.0))
+                        .py(px(5.0))
+                        .pr(px(2.0))
+                        .child(list),
+                )),
         )
     } else {
         None

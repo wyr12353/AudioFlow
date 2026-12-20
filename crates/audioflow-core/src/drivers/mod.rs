@@ -491,16 +491,6 @@ pub fn decompensate_shelf_freq_read(freq: f32, gain_db: f32, ftype: FilterType, 
     realised as f32
 }
 
-#[cfg(windows)]
-pub fn enumerate_hid_devices() -> Vec<HidDeviceInfo> {
-    win_hid::enumerate_filtered(None)
-}
-
-#[cfg(not(windows))]
-pub fn enumerate_hid_devices() -> Vec<HidDeviceInfo> {
-    Vec::new()
-}
-
 pub fn enumerate_hid_devices_filtered(
     allowed_containers: Option<&std::collections::HashSet<String>>,
 ) -> Vec<HidDeviceInfo> {
@@ -513,12 +503,6 @@ pub fn enumerate_hid_devices_filtered(
         let _ = allowed_containers;
         Vec::new()
     }
-}
-
-/// Enumerate all hardware control interfaces across USB HID, USB-MIDI, USB Serial,
-/// Bluetooth SPP, Bluetooth LE GATT, and passive libusb0.
-pub fn enumerate_all_control_devices() -> Vec<HidDeviceInfo> {
-    enumerate_all_control_devices_for_containers(None)
 }
 
 /// Parallel control-device enumeration; when `allowed_containers` is provided from

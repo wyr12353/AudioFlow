@@ -172,6 +172,15 @@ fn fosi_default_band(index: u8, total_bands: u8) -> PeqBand {
     }
 }
 
+fn fosi_cmd(cmd: u8, args: &[u8]) -> [u8; 63] {
+    let mut pkt = [0u8; 63];
+    pkt[0] = HEADER;
+    pkt[1] = cmd;
+    let n = args.len().min(61);
+    pkt[2..2 + n].copy_from_slice(&args[..n]);
+    pkt
+}
+
 pub fn validate_fosi_enable_ack(raw: &[u8]) -> Result<(), String> {
     if let Some(body) = normalize_fosi_report(raw) {
         if body.len() >= 5 && body[1] == CMD_SET_EQ_ENABLE && body[2] != 0 {
@@ -351,7 +360,10 @@ impl DacDriver for FosiDriver {
         #[cfg(windows)]
         {
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-            let preset = if is_custom_slot(slot) {
+            let mode_count = lock_unpoison(&self.mode_counts)
+                .get(&path.to_ascii_lowercase())
+                .copied();
+            let preset = if is_fosi_custom_mode(slot, mode_count) {
                 slot
             } else {
                 CUSTOM_SLOT_1
@@ -360,17 +372,10 @@ impl DacDriver for FosiDriver {
                 .map(|rate| rate as f32)
                 .unwrap_or(48_000.0);
 
-            let mut init = [0u8; 63];
-            init[0] = HEADER;
-            init[1] = CMD_INIT_MODE_COUNT;
-            ch.set_feature_payload(REPORT_ID, &init)?;
+            ch.set_feature_payload(REPORT_ID, &fosi_cmd(CMD_INIT_MODE_COUNT, &[]))?;
             thread::sleep(Duration::from_millis(40));
 
-            let mut mode = [0u8; 63];
-            mode[0] = HEADER;
-            mode[1] = CMD_SET_EQ_MODE;
-            mode[2] = preset;
-            ch.set_feature_payload(REPORT_ID, &mode)?;
+            ch.set_feature_payload(REPORT_ID, &fosi_cmd(CMD_SET_EQ_MODE, &[preset]))?;
             thread::sleep(Duration::from_millis(25));
 
             let max_bands = usize::from(self.band_count_for(path)).min(32);
@@ -380,17 +385,14 @@ impl DacDriver for FosiDriver {
                 thread::sleep(Duration::from_millis(18));
 
                 // Per-band commit uses CMD_GET_EQ_PARAMS on output report
-                let mut commit = [0u8; 63];
-                commit[0] = HEADER;
-                commit[1] = CMD_GET_EQ_PARAMS;
-                commit[2] = preset;
-                commit[3] = i as u8;
-                ch.send_output_payload(REPORT_ID, &commit, 600)?;
+                ch.send_output_payload(
+                    REPORT_ID,
+                    &fosi_cmd(CMD_GET_EQ_PARAMS, &[preset, i as u8]),
+                    600,
+                )?;
                 thread::sleep(Duration::from_millis(18));
             }
-            if is_custom_slot(preset) {
-                lock_unpoison(&self.slots).insert(path.to_ascii_lowercase(), preset);
-            }
+            lock_unpoison(&self.slots).insert(path.to_ascii_lowercase(), preset);
             Ok(())
         }
         #[cfg(not(windows))]
@@ -404,16 +406,15 @@ impl DacDriver for FosiDriver {
         #[cfg(windows)]
         {
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-            let preset = if is_custom_slot(slot) {
+            let mode_count = lock_unpoison(&self.mode_counts)
+                .get(&path.to_ascii_lowercase())
+                .copied();
+            let preset = if is_fosi_custom_mode(slot, mode_count) {
                 slot
             } else {
                 CUSTOM_SLOT_1
             };
-            let mut save = [0u8; 63];
-            save[0] = HEADER;
-            save[1] = CMD_SAVE_EQ_MODE;
-            save[2] = preset;
-            ch.set_feature_payload(REPORT_ID, &save)?;
+            ch.set_feature_payload(REPORT_ID, &fosi_cmd(CMD_SAVE_EQ_MODE, &[preset]))?;
             thread::sleep(Duration::from_millis(40));
             drop(ch);
             self.set_peq_enabled(path, preset, enabled)
@@ -429,25 +430,25 @@ impl DacDriver for FosiDriver {
         #[cfg(windows)]
         {
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-            let mut en = [0u8; 63];
-            en[0] = HEADER;
-            en[1] = CMD_SET_EQ_ENABLE;
-            en[2] = if enabled { 1 } else { 0 };
-            ch.send_output_payload(REPORT_ID, &en, 600)?;
+            ch.send_output_payload(
+                REPORT_ID,
+                &fosi_cmd(CMD_SET_EQ_ENABLE, &[u8::from(enabled)]),
+                600,
+            )?;
             thread::sleep(Duration::from_millis(25));
             if let Ok(ack) = ch.get_feature_report(REPORT_ID) {
                 validate_fosi_enable_ack(&ack)?;
             }
             if enabled {
-                let mut mode = [0u8; 63];
-                mode[0] = HEADER;
-                mode[1] = CMD_SET_EQ_MODE;
-                mode[2] = if is_custom_slot(slot) {
+                let mode_count = lock_unpoison(&self.mode_counts)
+                    .get(&path.to_ascii_lowercase())
+                    .copied();
+                let preset = if is_fosi_custom_mode(slot, mode_count) {
                     slot
                 } else {
                     CUSTOM_SLOT_1
                 };
-                let _ = ch.set_feature_payload(REPORT_ID, &mode);
+                let _ = ch.set_feature_payload(REPORT_ID, &fosi_cmd(CMD_SET_EQ_MODE, &[preset]));
             }
             Ok(())
         }
@@ -459,17 +460,16 @@ impl DacDriver for FosiDriver {
     }
 
     fn select_peq_slot(&self, path: &str, slot: u8) -> Result<(), String> {
-        if !is_custom_slot(slot) {
+        let mode_count = lock_unpoison(&self.mode_counts)
+            .get(&path.to_ascii_lowercase())
+            .copied();
+        if !is_fosi_custom_mode(slot, mode_count) {
             return Err(format!("Unsupported Fosi Audio slot {slot}"));
         }
         #[cfg(windows)]
         {
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-            let mut mode = [0u8; 63];
-            mode[0] = HEADER;
-            mode[1] = CMD_SET_EQ_MODE;
-            mode[2] = slot;
-            ch.set_feature_payload(REPORT_ID, &mode)?;
+            ch.set_feature_payload(REPORT_ID, &fosi_cmd(CMD_SET_EQ_MODE, &[slot]))?;
             lock_unpoison(&self.slots).insert(path.to_ascii_lowercase(), slot);
             Ok(())
         }

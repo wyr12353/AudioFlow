@@ -1,7 +1,13 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::f32::consts::PI;
 use std::rc::Rc;
 use std::sync::Arc;
+
+thread_local! {
+    /// Persists active slider drag `(element_id, last_value)` across GPUI re-renders
+    /// so `on_mouse_up` / `on_mouse_up_out` reliably fires `on_commit` after `cx.notify()`.
+    static ACTIVE_SLIDER_DRAG: RefCell<Option<(String, f32)>> = const { RefCell::new(None) };
+}
 
 use audioflow_core::biquad::{compute_combined_curve, freq_to_norm_x, sample_freqs};
 use audioflow_core::model::{
@@ -308,48 +314,90 @@ pub fn immersive_glass_box_blurred(
     }
 }
 
-/// Frosted floating popover container (`RADIUS_POPOVER = 14px`) that clips and
-/// paints a real Gaussian-blurred slice of AudioFlow's own internal content
-/// directly underneath it (`backdrop-filter: blur(22px)` equivalent).
-pub fn frosted_popover_box(
+/// Shared frosted floating surface (popovers & modals) that clips and paints a real
+/// Gaussian-blurred slice of AudioFlow's own viewport snapshot underneath.
+pub fn frosted_surface_box(
     pal: &AppPalette,
     blur_snapshot: Option<Arc<RenderImage>>,
+    radius_px: f32,
+    glaze: Hsla,
+    border: Hsla,
 ) -> Div {
     let fallback_solid: Hsla = if pal.dark {
         rgb(0x1d212b).into()
     } else {
         rgb(0xffffff).into()
     };
-    let glaze = pal.popover_bg;
 
     if let Some(snapshot) = blur_snapshot {
         let bg_layer = canvas(
             |bounds, _, _| bounds,
-            move |pop_bounds, _, window, _| {
-                let radii = Corners::all(px(RADIUS_POPOVER));
+            move |box_bounds, _, window, _| {
+                let radii = Corners::all(px(radius_px));
                 let viewport = Bounds::new(Point::default(), window.viewport_size());
                 let img_bounds = backdrop_blur::padded_image_bounds(viewport, &snapshot);
-                let _ = window.paint_image(pop_bounds, img_bounds, radii, snapshot.clone(), 0, false);
-                window.paint_quad(fill(pop_bounds, glaze).corner_radii(px(RADIUS_POPOVER)));
+                let _ = window.paint_image(box_bounds, img_bounds, radii, snapshot.clone(), 0, false);
+                window.paint_quad(fill(box_bounds, glaze).corner_radii(px(radius_px)));
             },
         )
         .size_full();
 
         div()
             .relative()
-            .rounded(px(RADIUS_POPOVER))
+            .rounded(px(radius_px))
             .border_1()
-            .border_color(pal.border_strong)
+            .border_color(border)
             .shadow_lg()
             .child(div().absolute().inset_0().child(bg_layer))
     } else {
         div()
-            .rounded(px(RADIUS_POPOVER))
+            .rounded(px(radius_px))
             .bg(fallback_solid)
             .border_1()
-            .border_color(pal.border_strong)
+            .border_color(border)
             .shadow_lg()
     }
+}
+
+/// Frosted floating popover container (`RADIUS_POPOVER = 14px`).
+pub fn frosted_popover_box(
+    pal: &AppPalette,
+    blur_snapshot: Option<Arc<RenderImage>>,
+) -> Div {
+    frosted_surface_box(pal, blur_snapshot, RADIUS_POPOVER, pal.popover_bg, pal.border_strong)
+}
+
+/// Deferred, window-edge-snapping frosted popover anchored 6px below its trigger.
+/// Mount inside a zero-height sibling `div().relative().h(px(0.0))` directly after the trigger.
+pub fn anchored_popover_shell(
+    pal: &AppPalette,
+    blur_snapshot: Option<Arc<RenderImage>>,
+    anchor: Anchor,
+    offset_x: f32,
+    p_anim: f32,
+    content: Div,
+) -> Deferred {
+    let p_anim = p_anim.clamp(0.0, 1.0);
+    let slide_y = (1.0 - p_anim) * -6.0;
+    deferred(
+        anchored()
+            .anchor(anchor)
+            .offset(point(px(offset_x), px(6.0 + slide_y)))
+            .snap_to_window_with_margin(Edges::all(px(12.0)))
+            .child(
+                frosted_popover_box(pal, blur_snapshot)
+                    .occlude()
+                    .when(p_anim < 0.999, |el| el.opacity(p_anim))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_scroll(|_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(content),
+            ),
+    )
+    .with_priority(2)
 }
 
 /// Standard 26px pill badge (height 26px, padding 0 11px, font-size 12.5px).
@@ -816,7 +864,6 @@ pub fn interactive_slider_full(
     let on_change = Rc::new(on_change);
     let on_commit = on_commit.map(Rc::new);
     let bounds_cell = Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
-    let dragging = Rc::new(std::cell::Cell::new(false));
     let last_val = Rc::new(std::cell::Cell::new(value));
 
     let track_bg = pal.bg_elevated_hover;
@@ -900,22 +947,18 @@ pub fn interactive_slider_full(
     .h(px(28.0));
 
     let b_down = Rc::clone(&bounds_cell);
-    let d_down = Rc::clone(&dragging);
-    let lv_down = Rc::clone(&last_val);
     let cb_down = Rc::clone(&on_change);
     let element_id: ElementId = id.into();
     let drag_key = element_id.to_string();
+    let key_down = drag_key.clone();
     let bounds_drag = Rc::clone(&bounds_cell);
-    let last_drag = Rc::clone(&last_val);
     let change_drag = Rc::clone(&on_change);
     let drag_identity = drag_key.clone();
     let last_key = Rc::clone(&last_val);
     let change_key = Rc::clone(&on_change);
-    let d_up = Rc::clone(&dragging);
-    let lv_up = Rc::clone(&last_val);
+    let key_up = drag_key.clone();
     let cb_up = on_commit.clone();
-    let d_up_out = Rc::clone(&dragging);
-    let lv_up_out = Rc::clone(&last_val);
+    let key_up_out = drag_key.clone();
     let cb_up_out = on_commit.clone();
     let cb_key = on_commit;
 
@@ -926,9 +969,8 @@ pub fn interactive_slider_full(
         root = root
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
-                d_down.set(true);
                 let v = slider_value_at(ev.position, b_down.get(), min, max, step);
-                lv_down.set(v);
+                ACTIVE_SLIDER_DRAG.with(|slot| *slot.borrow_mut() = Some((key_down.clone(), v)));
                 cb_down(v, window, cx);
             })
             .on_drag(SliderDrag { key: drag_key }, |drag, _, _, cx| {
@@ -940,7 +982,8 @@ pub fn interactive_slider_full(
                     return;
                 }
                 let v = slider_value_at(ev.event.position, bounds_drag.get(), min, max, step);
-                last_drag.set(v);
+                ACTIVE_SLIDER_DRAG
+                    .with(|slot| *slot.borrow_mut() = Some((drag_identity.clone(), v)));
                 change_drag(v, window, cx);
             })
             .tab_index(0)
@@ -974,16 +1017,32 @@ pub fn interactive_slider_full(
                 cx.stop_propagation();
             })
             .on_mouse_up(MouseButton::Left, move |_, window, cx| {
-                if d_up.replace(false) {
+                let committed = ACTIVE_SLIDER_DRAG.with(|slot| {
+                    let mut guard = slot.borrow_mut();
+                    if guard.as_ref().is_some_and(|(k, _)| k == &key_up) {
+                        guard.take().map(|(_, v)| v)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(v) = committed {
                     if let Some(commit) = &cb_up {
-                        commit(lv_up.get(), window, cx);
+                        commit(v, window, cx);
                     }
                 }
             })
             .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
-                if d_up_out.replace(false) {
+                let committed = ACTIVE_SLIDER_DRAG.with(|slot| {
+                    let mut guard = slot.borrow_mut();
+                    if guard.as_ref().is_some_and(|(k, _)| k == &key_up_out) {
+                        guard.take().map(|(_, v)| v)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(v) = committed {
                     if let Some(commit) = &cb_up_out {
-                        commit(lv_up_out.get(), window, cx);
+                        commit(v, window, cx);
                     }
                 }
             });
