@@ -140,7 +140,7 @@ Portable dongles, desktop DAC/amps, and DSP IEMs each come with fragmented tools
 ### Prerequisites
 - Windows 10 / 11 (x64)
 - [Rust](https://www.rust-lang.org/) (stable MSVC toolchain)
-- Optional: [NSIS](https://nsis.sourceforge.io/) (`makensis`) for packaging the installer
+- Optional: [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`ISCC.exe`) for packaging the installer
 
 ```powershell
 # Lint & workspace unit tests
@@ -153,9 +153,9 @@ cargo run -p audioflow-gpui
 # Build native Release binary
 cargo build --release -p audioflow-gpui
 
-# Optional: build NSIS installer
-New-Item -ItemType Directory -Force -Path installer\out
-makensis /DAPP_VERSION="0.6.5" installer\audioflow.nsi
+# Optional: build Inno Setup installer (uses the Fat LTO dist binary)
+cargo build --profile dist -p audioflow-gpui
+iscc /DAPP_VERSION="0.6.5" installer\audioflow.iss
 ```
 
 ### Workspace Layout
@@ -166,7 +166,7 @@ AudioFlow/
 │   ├── audioflow-core/   # Hardware drivers, USB/BLE/MIDI/Serial transports, Windows Core Audio, PEQ DSP, RTA & storage
 │   └── audioflow-gpui/   # Native GPUI UI, theming, global hotkeys, floating HUD, tray & async write coordinators
 ├── device-db/            # 300+ device matching rules & capability specs
-├── installer/            # Windows NSIS installer script
+├── installer/            # Windows Inno Setup installer script & language files
 └── docs/                 # Localized READMEs, protocol notes & screenshots
 ```
 

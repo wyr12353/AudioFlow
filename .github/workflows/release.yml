@@ -27,7 +27,7 @@ env:
 
 jobs:
   build-and-release:
-    name: Build GPUI NSIS Installer & Publish Release
+    name: Build GPUI Inno Setup Installer & Publish Release
     runs-on: windows-latest
     steps:
       - name: Resolve release tag
@@ -95,31 +95,45 @@ jobs:
         if: always()
         run: sccache --show-stats
 
-      - name: Install NSIS
+      - name: Install Inno Setup
         shell: pwsh
         run: |
-          choco install nsis -y --no-progress
-          $nsisDir = @(
-            (Join-Path ${env:ProgramFiles(x86)} "NSIS"),
-            (Join-Path $env:ProgramFiles "NSIS")
-          ) | Where-Object { Test-Path (Join-Path $_ "makensis.exe") } | Select-Object -First 1
-          if (-not $nsisDir) {
-            throw "NSIS installation directory was not found"
+          function Find-Iscc {
+            $roots = @(
+              (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6"),
+              (Join-Path $env:ProgramFiles "Inno Setup 6"),
+              (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 7"),
+              (Join-Path $env:ProgramFiles "Inno Setup 7")
+            )
+            foreach ($root in $roots) {
+              $candidate = Join-Path $root "ISCC.exe"
+              if (Test-Path $candidate) { return $candidate }
+            }
+            return $null
           }
-          $nsisDir | Out-File -FilePath $env:GITHUB_PATH -Append
+          $iscc = Find-Iscc
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) {
+            throw "Inno Setup compiler (ISCC.exe) was not found"
+          }
+          Split-Path $iscc | Out-File -FilePath $env:GITHUB_PATH -Append
+          Write-Host "Using $iscc"
 
-      - name: Build NSIS Installer
+      - name: Build Inno Setup Installer
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path "installer\out" | Out-Null
-          makensis /DAPP_VERSION="${{ steps.meta.outputs.version }}" installer\audioflow.nsi
+          & ISCC.exe "/DAPP_VERSION=${{ steps.meta.outputs.version }}" "installer\audioflow.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
       - name: Generate SHA256SUMS.txt
         id: bundle
         shell: pwsh
         run: |
           $exe = Get-ChildItem -Path "installer\out\*-setup.exe" | Select-Object -First 1
-          if (-not $exe) { throw "NSIS installer not found" }
+          if (-not $exe) { throw "Inno Setup installer not found" }
           $hash = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           $sumsPath = Join-Path $exe.DirectoryName "SHA256SUMS.txt"
           [System.IO.File]::WriteAllText($sumsPath, "$hash  $($exe.Name)`n", (New-Object System.Text.UTF8Encoding($false)))

@@ -64,8 +64,8 @@ Descarga `AudioFlow_x.x.x_x64-setup.exe` desde [Releases](https://github.com/wyr
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release -p audioflow-gpui
-New-Item -ItemType Directory -Force -Path installer\out
-makensis /DAPP_VERSION="0.6.5" installer\audioflow.nsi
+cargo build --profile dist -p audioflow-gpui
+iscc /DAPP_VERSION="0.6.5" installer\audioflow.iss
 ```
 
 ---

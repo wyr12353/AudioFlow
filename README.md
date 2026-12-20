@@ -148,7 +148,7 @@
 ### 环境要求
 - Windows 10 / 11 (x64)
 - [Rust](https://www.rust-lang.org/)（stable MSVC 工具链）
-- 可选：[NSIS](https://nsis.sourceforge.io/)（`makensis`，仅打包安装程序时需要）
+- 可选：[Inno Setup 6](https://jrsoftware.org/isinfo.php)（`ISCC.exe`，仅打包安装程序时需要）
 
 ```powershell
 # 代码检查与全工作区单元测试
@@ -161,9 +161,9 @@ cargo run -p audioflow-gpui
 # 构建 Release 原生可执行文件
 cargo build --release -p audioflow-gpui
 
-# 可选：构建 NSIS 安装包
-New-Item -ItemType Directory -Force -Path installer\out
-makensis /DAPP_VERSION="0.6.5" installer\audioflow.nsi
+# 可选：构建 Inno Setup 安装包（使用 Fat LTO 的 dist 构建产物）
+cargo build --profile dist -p audioflow-gpui
+iscc /DAPP_VERSION="0.6.5" installer\audioflow.iss
 ```
 
 ### 工作区结构
@@ -174,7 +174,7 @@ AudioFlow/
 │   ├── audioflow-core/   # 多品牌驱动协议、USB/BLE/MIDI/串口传输、Windows 音频控制、PEQ DSP、RTA、场景与持久化
 │   └── audioflow-gpui/   # GPUI 原生界面、主题材质、全局热键、悬浮 HUD、系统托盘与后台调度器
 ├── device-db/            # 300+ 设备型号识别规则与能力元数据
-├── installer/            # Windows NSIS 安装脚本
+├── installer/            # Windows Inno Setup 安装脚本与语言文件
 └── docs/                 # 多语言文档、协议说明与界面截图
 ```
 
