@@ -363,18 +363,61 @@ pub fn render_extra_controls_immersive(
     let mut any = false;
 
     for spec in &caps.extra_controls {
-        let Some(&cur_val) = hw.extra_values.get(&spec.key) else {
-            continue;
-        };
-        if !app.settings.dashboard_show_amp && spec.key != "hw_volume" {
+        if !app.settings.dashboard_show_amp
+            && spec.key != "hw_volume"
+            && !matches!(&spec.kind, ExtraControlKind::Action)
+        {
             continue;
         }
-        any = true;
         let label = if zh {
             spec.label_zh.clone()
         } else {
             spec.label_en.clone()
         };
+        if matches!(&spec.kind, ExtraControlKind::Action) {
+            any = true;
+            let entity = cx.entity().downgrade();
+            let endpoint_id = dev.endpoint_id.clone();
+            let device_name = dev.name.clone();
+            rows = rows.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(18.0))
+                    .py(px(14.0))
+                    .border_t_1()
+                    .border_color(pal.border_subtle)
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_secondary)
+                            .child(label.clone()),
+                    )
+                    .child(danger_btn("factory-reset-action", label, pal).on_click(
+                        move |_, _, cx| {
+                            let _ = entity.update(cx, |this, cx| {
+                                if this.hw_saving || this.peq_saving {
+                                    return;
+                                }
+                                this.open_modal(
+                                    ActiveModal::ConfirmFactoryReset {
+                                        endpoint_id: endpoint_id.clone(),
+                                        device_name: device_name.clone(),
+                                    },
+                                    cx,
+                                );
+                            });
+                        },
+                    )),
+            );
+            continue;
+        }
+        let Some(&cur_val) = hw.extra_values.get(&spec.key) else {
+            continue;
+        };
+        any = true;
         let key = spec.key.clone();
         let reloads = spec.reloads_state;
 
@@ -553,6 +596,7 @@ pub fn render_extra_controls_immersive(
                         ),
                 );
             }
+            ExtraControlKind::Action => {}
         }
     }
 

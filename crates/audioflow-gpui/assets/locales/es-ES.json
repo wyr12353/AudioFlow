@@ -513,5 +513,10 @@
   "updateHelperStatus": "Escribiendo los archivos de la aplicación…",
   "updateHelperFinishing": "Instalación completada. Iniciando AudioFlow…",
   "updateHelperFailedTitle": "La instalación no pudo completarse",
-  "updateHelperBack": "Volver a AudioFlow"
+  "updateHelperBack": "Volver a AudioFlow",
+  "factoryResetBtn": "Restablecer configuración de fábrica",
+  "confirmFactoryResetTitle": "¿Restablecer la configuración de fábrica?",
+  "confirmFactoryResetMsg": "Restablecer este dispositivo de fábrica:",
+  "confirmFactoryResetWarning": "Se borrarán todas las curvas PEQ y la configuración del dispositivo.",
+  "toastFactoryResetDone": "Dispositivo restablecido de fábrica"
 }

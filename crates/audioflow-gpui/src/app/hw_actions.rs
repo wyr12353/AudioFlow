@@ -58,6 +58,42 @@ impl AudioFlowApp {
         .detach();
     }
 
+    pub fn restore_factory_settings(
+        &mut self,
+        endpoint_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_modal(cx);
+        self.hw_saving = true;
+        cx.notify();
+        let state = Arc::clone(&self.state);
+        cx.spawn(async move |this, cx| {
+            let ep = endpoint_id;
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    state.restore_factory_settings(&ep)?;
+                    std::thread::sleep(Duration::from_millis(800));
+                    state.refresh_devices_internal(true)?;
+                    state.events.emit(CoreEvent::TrayMenuChanged);
+                    Ok::<(), String>(())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.hw_saving = false;
+                match res {
+                    Ok(()) => {
+                        this.sync_from_core();
+                        this.notify(t(this.lang(), "toastFactoryResetDone"), false, cx);
+                    }
+                    Err(e) => this.notify(e, true, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn ensure_volume_drag_timeout(&mut self, cx: &mut Context<Self>) {
         if self.volume_drag_timer_active {
             return;

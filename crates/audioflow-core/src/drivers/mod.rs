@@ -168,6 +168,9 @@ pub trait DacDriver: Send + Sync {
             "Extra control '{key}' is not supported by this device"
         ))
     }
+    fn restore_factory_settings(&self, _path: &str) -> Result<(), String> {
+        Err("Factory reset is not supported by this device".to_string())
+    }
 }
 
 pub struct DriverRegistry {

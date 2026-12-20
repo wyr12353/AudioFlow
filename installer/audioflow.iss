@@ -1,8 +1,8 @@
 ; AudioFlow Windows Installer (Inno Setup 6)
-; Build: ISCC.exe /DAPP_VERSION=0.6.5 installer\audioflow.iss
+; Build: ISCC.exe /DAPP_VERSION=0.6.6 installer\audioflow.iss
 
 #ifndef APP_VERSION
-  #define APP_VERSION "0.6.5"
+  #define APP_VERSION "0.6.6"
 #endif
 
 #define AppName "AudioFlow"

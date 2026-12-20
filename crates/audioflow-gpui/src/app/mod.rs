@@ -173,6 +173,7 @@ pub enum ActiveModal {
     ConfirmResetSettings,
     ConfirmSwitchDevice { endpoint_id: String },
     ConfirmWriteOnlyCommit,
+    ConfirmFactoryReset { endpoint_id: String, device_name: String },
     ConfirmImportBackup { path: PathBuf },
     EditDeviceAlias { device_key: String, original_name: String },
     UpdateProgress,

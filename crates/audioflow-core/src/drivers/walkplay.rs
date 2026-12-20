@@ -28,6 +28,7 @@ const END: u8 = 0x00;
 const CMD_FLASH_EQ: u8 = 0x01;
 const CMD_MIC_GAIN: u8 = 0x02;
 const CMD_GLOBAL_GAIN: u8 = 0x03;
+const CMD_ERASE_FLASH: u8 = 0x05;
 const CMD_PEQ_VALUES: u8 = 0x09;
 const CMD_TEMP_WRITE: u8 = 0x0A;
 const CMD_VERSION: u8 = 0x0C;
@@ -37,6 +38,7 @@ const CMD_LED_SWITCH: u8 = 0x18;
 const CMD_GAIN_MODE: u8 = 0x19;
 const CMD_MIC_DENOISE: u8 = 0x1B;
 const CMD_DAC_WORK_MODE: u8 = 0x1D;
+const CMD_RESTORE_FACTORY: u8 = 0x17;
 const CMD_DEVICE_VOLUME: u8 = 0x24;
 const CMD_DRE: u8 = 0x32;
 /// Tanchjim SPACE (`Space2Command.READ_DAC_VOLUME` / `volumeAdjustmentCommand`)
@@ -233,8 +235,59 @@ struct EqBypassStashEntry {
     bands: Vec<PeqBand>,
 }
 
+/// Current on-disk stash format. Older builds wrote a bare
+/// `HashMap<String, EqBypassStashEntry>` with no version marker, which is why
+/// legacy flat entries may still carry a stale preamp cut.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EqBypassStashFile {
+    version: u32,
+    entries: HashMap<String, EqBypassStashEntry>,
+}
+
+const EQ_BYPASS_STASH_VERSION: u32 = 2;
+
 fn stash_file_path() -> std::path::PathBuf {
     storage::app_data_dir().join("eq_bypass_stash.json")
+}
+
+/// Heals entries written by older builds that cached a stale preamp cut (e.g.
+/// -12 dB) next to a flat curve. Entries saved in the current format are never
+/// healed, so a deliberate manual preamp on a flat curve is preserved.
+fn heal_legacy_stash(map: &mut HashMap<String, EqBypassStashEntry>) {
+    for entry in map.values_mut() {
+        let gain = sanitize_cached_preamp(entry.global_gain_db, &entry.bands);
+        if (gain - entry.global_gain_db).abs() > 0.001 {
+            entry.global_gain_db = gain;
+        }
+    }
+}
+
+/// Parses the stash and migrates legacy data. Returns `None` for malformed
+/// files so loading does not immediately replace them with an empty map.
+fn parse_and_migrate_stash(
+    raw: &str,
+) -> Option<(HashMap<String, EqBypassStashEntry>, bool)> {
+    if let Ok(file) = serde_json::from_str::<EqBypassStashFile>(raw) {
+        let mut map = file.entries;
+        let needs_save = file.version < EQ_BYPASS_STASH_VERSION;
+        if needs_save {
+            heal_legacy_stash(&mut map);
+        }
+        return Some((map, needs_save));
+    }
+
+    let mut map = serde_json::from_str::<HashMap<String, EqBypassStashEntry>>(raw).ok()?;
+    heal_legacy_stash(&mut map);
+    Some((map, true))
+}
+
+fn serialize_stash_json(map: &HashMap<String, EqBypassStashEntry>) -> Option<String> {
+    serde_json::to_string_pretty(&EqBypassStashFile {
+        version: EQ_BYPASS_STASH_VERSION,
+        entries: map.clone(),
+    })
+    .ok()
 }
 
 fn load_eq_bypass_stash() -> HashMap<String, EqBypassStashEntry> {
@@ -242,17 +295,25 @@ fn load_eq_bypass_stash() -> HashMap<String, EqBypassStashEntry> {
         return HashMap::new();
     }
     let path = stash_file_path();
-    std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<HashMap<String, EqBypassStashEntry>>(&raw).ok())
-        .unwrap_or_default()
+    let Some(raw) = std::fs::read_to_string(&path).ok() else {
+        return HashMap::new();
+    };
+    let Some((map, needs_save)) = parse_and_migrate_stash(&raw) else {
+        return HashMap::new();
+    };
+    if needs_save {
+        // Rewrite once in the current format so future launches never touch
+        // legitimate manual preamp values on flat curves.
+        save_eq_bypass_stash(&map);
+    }
+    map
 }
 
 fn save_eq_bypass_stash(map: &HashMap<String, EqBypassStashEntry>) {
     if cfg!(test) {
         return;
     }
-    if let Ok(json) = serde_json::to_string_pretty(map) {
+    if let Some(json) = serialize_stash_json(map) {
         let _ = storage::write_atomic(&stash_file_path(), &json);
     }
 }
@@ -272,6 +333,7 @@ pub struct WalkPlayDriver {
     tanchjim_ttgk_paths: Mutex<HashSet<String>>,
     /// TANCHJIM DSP M (`3302:129D`): saves via `4B 01 0A 04 00 00 FF FF` (`DSP_M_CMD_SAVE_REG`).
     dsp_m_paths: Mutex<HashSet<String>>,
+    tp35_pro_paths: Mutex<HashSet<String>>,
     /// Maps lowercase HID path -> stable device stash key (`vid:pid[:serial]`) so stashed EQ curves
     /// survive app restarts and USB port changes.
     stash_keys: Mutex<HashMap<String, String>>,
@@ -292,6 +354,7 @@ impl WalkPlayDriver {
             space_pro_paths: Mutex::new(HashSet::new()),
             tanchjim_ttgk_paths: Mutex::new(HashSet::new()),
             dsp_m_paths: Mutex::new(HashSet::new()),
+            tp35_pro_paths: Mutex::new(HashSet::new()),
             stash_keys: Mutex::new(HashMap::new()),
             bypass_stash: Mutex::new(load_eq_bypass_stash()),
         }
@@ -323,6 +386,10 @@ impl WalkPlayDriver {
 
     fn is_dsp_m(&self, path: &str) -> bool {
         lock_unpoison(&self.dsp_m_paths).contains(&path.to_ascii_lowercase())
+    }
+
+    fn is_tp35_pro(&self, path: &str) -> bool {
+        lock_unpoison(&self.tp35_pro_paths).contains(&path.to_ascii_lowercase())
     }
 
     fn scheme_for(&self, path: &str) -> Option<u8> {
@@ -490,11 +557,13 @@ impl WalkPlayDriver {
                 DEFAULT_Q_MAX
             };
             let pk_only = self.is_space_pro(path);
+            let allow_lp_hp = self.is_tp35_pro(path);
             for band in bands {
                 let mut band_for_write = band.clone();
                 band_for_write.filter_type = constrain_model_filter_type(
                     pk_only,
                     scheme,
+                    allow_lp_hp,
                     band_for_write.filter_type,
                 );
                 let pkt = build_peq_write_packet_for_scheme_with_q_limit(
@@ -601,6 +670,7 @@ impl DacDriver for WalkPlayDriver {
                     && prod_upper.contains("SPACE PRO")
                     && !prod_upper.contains("SPACE PRO AT")));
         let is_dsp_m = !is_ibasso_a && hid.vid == 0x3302 && hid.pid == TANCHJIM_DSP_M_PID;
+        let is_tp35_pro = hid.vid == 0x3302 && hid.pid == 0x43E6;
         let is_tanchjim_ttgk = !is_ibasso_a
             && (is_space
                 || (hid.vid == 0x3302 && TANCHJIM_TTGK_PIDS.contains(&hid.pid))
@@ -623,6 +693,11 @@ impl DacDriver for WalkPlayDriver {
         } else {
             lock_unpoison(&self.dsp_m_paths).remove(&path_key);
         }
+        if is_tp35_pro {
+            lock_unpoison(&self.tp35_pro_paths).insert(path_key.clone());
+        } else {
+            lock_unpoison(&self.tp35_pro_paths).remove(&path_key);
+        }
         if is_tanchjim_ttgk {
             lock_unpoison(&self.tanchjim_ttgk_paths).insert(path_key);
         } else {
@@ -632,7 +707,7 @@ impl DacDriver for WalkPlayDriver {
         let filter_types = if is_space_pro {
             vec![FilterType::PK]
         } else {
-            filter_types_for_scheme(scheme)
+            filter_types_for_scheme(scheme, is_tp35_pro)
         };
 
         Some(DriverCapabilities {
@@ -702,14 +777,22 @@ impl DacDriver for WalkPlayDriver {
             } else if is_tanchjim_ttgk {
                 vec![ttgk_adc_gain_control()]
             } else {
-                vec![
+                let mut controls = vec![
                     ExtraControlSpec::hw_volume(0, device_volume_max(is_space), 1, 1.0, ""),
                     ExtraControlSpec::toggle(
                         "walkplay_denoise",
                         "麦克风降噪 (ENC)",
                         "Mic Denoise (ENC)",
                     ),
-                ]
+                ];
+                if is_tp35_pro {
+                    controls.push(ExtraControlSpec::action(
+                        "restore_factory",
+                        "恢复出厂设置",
+                        "Factory Reset",
+                    ));
+                }
+                controls
             },
             is_software_eq: false,
             write_only: false,
@@ -845,7 +928,7 @@ impl DacDriver for WalkPlayDriver {
             });
         }
 
-        let peq_slot = Self::query_with_retry(
+        let peq_slot_read = Self::query_with_retry(
             &mut ch,
             path,
             &[READ, CMD_PEQ_VALUES, END],
@@ -853,12 +936,12 @@ impl DacDriver for WalkPlayDriver {
             450,
         )
         .ok()
-        .map(|rx| rx[36])
-        .unwrap_or(1);
+        .map(|rx| rx[36]);
 
+        let peq_slot = peq_slot_read.unwrap_or(1);
         let peq_enabled = peq_slot != 0;
 
-        let global_gain_db = Self::query_with_retry(
+        let global_gain_read = Self::query_with_retry(
             &mut ch,
             path,
             &[READ, CMD_GLOBAL_GAIN, END],
@@ -866,8 +949,8 @@ impl DacDriver for WalkPlayDriver {
             350,
         )
         .ok()
-        .map(|rx| decode_global_gain(&rx))
-        .unwrap_or(0.0);
+        .map(|rx| decode_global_gain(&rx));
+        let global_gain_db = global_gain_read.unwrap_or(0.0);
 
         let dac_filter = if caps.has_dac_filter {
             Self::query_with_retry(
@@ -981,6 +1064,7 @@ impl DacDriver for WalkPlayDriver {
         };
 
         let mut bands = Vec::with_capacity(caps.peq_bands as usize);
+        let mut bands_read_complete = true;
         let scheme = self.scheme_for(path);
         for i in 0..caps.peq_bands {
             let fallback = DEFAULT_BAND_FREQS[i as usize % DEFAULT_BAND_FREQS.len()];
@@ -992,29 +1076,44 @@ impl DacDriver for WalkPlayDriver {
                 450,
             ) {
                 Ok(rx) => bands.push(parse_peq_band_packet_for_scheme(i, &rx, fallback, scheme)),
-                Err(_) => bands.push(default_peq_band(i, fallback)),
+                Err(_) => {
+                    bands_read_complete = false;
+                    bands.push(default_peq_band(i, fallback));
+                }
             }
         }
         let pk_only = self.is_space_pro(path);
+        let allow_lp_hp = self.is_tp35_pro(path);
         for band in &mut bands {
             band.filter_type =
-                constrain_model_filter_type(pk_only, scheme, band.filter_type);
+                constrain_model_filter_type(pk_only, scheme, allow_lp_hp, band.filter_type);
         }
 
-        let (peq_enabled, global_gain_db, bands) = {
+        let hw_read_complete =
+            peq_slot_read.is_some() && global_gain_read.is_some() && bands_read_complete;
+
+        let mut readback = {
             let skey = self.stash_key_for(path);
             let existing = lock_unpoison(&self.bypass_stash).get(&skey).cloned();
             let was_muted = existing.as_ref().map(|e| e.muted).unwrap_or(false);
             let cached = existing.map(|e| (e.global_gain_db, e.bands));
-            let r = if self.is_tanchjim_ttgk(path) {
-                reconcile_space_readback(was_muted, cached, global_gain_db, bands)
+            let mode = if self.is_tanchjim_ttgk(path) {
+                EqReadbackMode::Tanchjim
             } else {
-                reconcile_walkplay_readback(was_muted, cached, peq_enabled, global_gain_db, bands)
+                EqReadbackMode::WalkPlay
             };
-            {
+            let mut r = reconcile_eq_readback(
+                mode,
+                was_muted,
+                cached,
+                peq_enabled,
+                global_gain_db,
+                bands,
+            );
+            if hw_read_complete {
                 let mut map = lock_unpoison(&self.bypass_stash);
                 let mut changed_disk = false;
-                if let Some((cg, cb)) = r.new_cache {
+                if let Some((cg, cb)) = r.new_cache.take() {
                     let prev_muted = map.get(&skey).map(|e| e.muted);
                     if prev_muted != Some(r.still_muted) {
                         changed_disk = true;
@@ -1037,13 +1136,21 @@ impl DacDriver for WalkPlayDriver {
                     save_eq_bypass_stash(&map);
                 }
             }
-            (r.peq_enabled, r.global_gain_db, r.bands)
+            r
         };
+
+        let peq_enabled = readback.peq_enabled;
+        let global_gain_db = readback.global_gain_db;
+        let bands = std::mem::take(&mut readback.bands);
 
         let mut extra_values = BTreeMap::new();
         let volume_cmd = device_volume_command(is_space);
         let volume_max = device_volume_max(is_space);
-        if caps.extra_controls.iter().any(|control| control.key == "hw_volume") {
+        if caps
+            .extra_controls
+            .iter()
+            .any(|control| control.key == "hw_volume")
+        {
             if let Ok(rx) = Self::query_on_channel(&ch, &[READ, volume_cmd, END], volume_cmd, 200) {
                 if rx.len() >= 5 && i32::from(rx[4]) <= volume_max {
                     extra_values.insert("hw_volume".to_string(), i32::from(rx[4]));
@@ -1106,30 +1213,22 @@ impl DacDriver for WalkPlayDriver {
             let mut patch = HardwareControlsPatch::default();
 
             if caps.has_dac_filter {
-                patch.dac_filter = Self::query_on_channel(
-                    &ch,
-                    &[READ, CMD_DAC_FILTER, END],
-                    CMD_DAC_FILTER,
-                    250,
-                )
-                .ok()
-                .and_then(|rx| decode_dac_filter(rx[4]));
+                patch.dac_filter =
+                    Self::query_on_channel(&ch, &[READ, CMD_DAC_FILTER, END], CMD_DAC_FILTER, 250)
+                        .ok()
+                        .and_then(|rx| decode_dac_filter(rx[4]));
             }
             if caps.has_gain_mode {
-                patch.gain_mode = Self::query_on_channel(
-                    &ch,
-                    &[READ, CMD_GAIN_MODE, END],
-                    CMD_GAIN_MODE,
-                    250,
-                )
-                .ok()
-                .map(|rx| {
-                    if rx[4] == 1 {
-                        GainMode::High
-                    } else {
-                        GainMode::Low
-                    }
-                });
+                patch.gain_mode =
+                    Self::query_on_channel(&ch, &[READ, CMD_GAIN_MODE, END], CMD_GAIN_MODE, 250)
+                        .ok()
+                        .map(|rx| {
+                            if rx[4] == 1 {
+                                GainMode::High
+                            } else {
+                                GainMode::Low
+                            }
+                        });
             }
             if caps.has_dac_work_mode {
                 patch.dac_work_mode = Self::query_on_channel(
@@ -1157,29 +1256,20 @@ impl DacDriver for WalkPlayDriver {
                 )
                 .ok();
                 if let (Some(r0), Some(r1)) = (ch0, ch1) {
-                    patch.dac_balance =
-                        Some((r0[6] as i16 - r1[6] as i16).clamp(-127, 127) as i8);
+                    patch.dac_balance = Some((r0[6] as i16 - r1[6] as i16).clamp(-127, 127) as i8);
                 }
             }
             if caps.has_mic_gain {
-                patch.mic_gain_db = Self::query_on_channel(
-                    &ch,
-                    &[READ, CMD_MIC_GAIN, END],
-                    CMD_MIC_GAIN,
-                    250,
-                )
-                .ok()
-                .map(|rx| decode_mic_gain(&rx));
+                patch.mic_gain_db =
+                    Self::query_on_channel(&ch, &[READ, CMD_MIC_GAIN, END], CMD_MIC_GAIN, 250)
+                        .ok()
+                        .map(|rx| decode_mic_gain(&rx));
             }
             if caps.has_led_switch {
-                patch.led_enabled = Self::query_on_channel(
-                    &ch,
-                    &[READ, CMD_LED_SWITCH, END],
-                    CMD_LED_SWITCH,
-                    250,
-                )
-                .ok()
-                .map(|rx| rx[4] != 0);
+                patch.led_enabled =
+                    Self::query_on_channel(&ch, &[READ, CMD_LED_SWITCH, END], CMD_LED_SWITCH, 250)
+                        .ok()
+                        .map(|rx| rx[4] != 0);
             }
             if caps.has_dre_switch {
                 patch.dre_enabled =
@@ -1206,13 +1296,9 @@ impl DacDriver for WalkPlayDriver {
                 .any(|control| control.key == "hw_volume")
             {
                 let volume_cmd = device_volume_command(is_space);
-                if let Ok(rx) = Self::query_with_retry(
-                    &mut ch,
-                    path,
-                    &[READ, volume_cmd, END],
-                    volume_cmd,
-                    300,
-                ) {
+                if let Ok(rx) =
+                    Self::query_with_retry(&mut ch, path, &[READ, volume_cmd, END], volume_cmd, 300)
+                {
                     if rx.len() >= 5 && i32::from(rx[4]) <= device_volume_max(is_space) {
                         patch
                             .extra_values
@@ -1605,6 +1691,40 @@ impl DacDriver for WalkPlayDriver {
             _ => Err(format!("Unsupported WalkPlay extra control: {key}")),
         }
     }
+
+    fn restore_factory_settings(&self, path: &str) -> Result<(), String> {
+        if !self.is_tp35_pro(path) {
+            return Err("Factory reset is only enabled for EPZ TP35 Pro".to_string());
+        }
+        self.wait_settle(path);
+        let all_disabled: Vec<PeqBand> = (0..10)
+            .map(|i| default_peq_band(i, DEFAULT_BAND_FREQS[i as usize]))
+            .collect();
+        self.apply_peq_ram_inner(path, 1, 0.0, &bypass_peq_bands(&all_disabled), false)?;
+
+        #[cfg(windows)]
+        {
+            thread::sleep(Duration::from_millis(40));
+            let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+            let skey = self.stash_key_for(path);
+            let mut map = lock_unpoison(&self.bypass_stash);
+            if map.remove(&skey).is_some() {
+                save_eq_bypass_stash(&map);
+            }
+            drop(map);
+            for payload in WALKPLAY_CB_FACTORY_RESET_PAYLOADS {
+                Self::write_payload(&ch, payload)?;
+                thread::sleep(Duration::from_millis(50));
+            }
+            self.mark_busy(path);
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = path;
+            Err("WalkPlay HID requires Windows".to_string())
+        }
+    }
 }
 
 /// iBasso Family A (DC04 Ultra / Macchiato) Report 0x4B section packet builders (verified from ibasso_uac.js).
@@ -1727,7 +1847,13 @@ fn decode_dac_work_mode(byte: u8, is_space: bool) -> DacWorkMode {
     }
 }
 
-struct SpaceReadback {
+#[derive(Clone, Copy)]
+enum EqReadbackMode {
+    Tanchjim,
+    WalkPlay,
+}
+
+struct EqReadback {
     peq_enabled: bool,
     global_gain_db: f32,
     bands: Vec<PeqBand>,
@@ -1735,125 +1861,101 @@ struct SpaceReadback {
     new_cache: Option<(f32, Vec<PeqBand>)>,
 }
 
-fn is_curve_flat(gain_db: f32, bands: &[PeqBand]) -> bool {
-    gain_db.abs() < 0.05 && bands.iter().all(|b| !b.enabled || b.gain.abs() < 0.05)
+/// True when the bands alone produce a flat response (all disabled, or only
+/// zero-gain peak/shelf filters). A flat curve needs no preamp attenuation, so
+/// legacy entries/hardware that still carry a negative preamp next to flat
+/// bands are stale and get healed.
+fn curve_is_flat_for_preamp(bands: &[PeqBand]) -> bool {
+    bands.iter().all(|b| {
+        !b.enabled
+            || (matches!(
+                b.filter_type,
+                FilterType::PK | FilterType::LSQ | FilterType::HSQ
+            ) && b.gain.abs() < 0.05)
+    })
 }
 
-/// Reconciles Tanchjim TTGK `read_state()` with AudioFlow's curve-level EQ mute state and
-/// external official Tanchjim software changes (which represent EQ OFF as flat 0 dB PK).
-fn reconcile_space_readback(
-    was_muted: bool,
-    cached: Option<(f32, Vec<PeqBand>)>,
-    read_gain_db: f32,
-    read_bands: Vec<PeqBand>,
-) -> SpaceReadback {
-    let read_flat = is_curve_flat(read_gain_db, &read_bands);
-    if read_flat {
-        if was_muted {
-            let (global_gain_db, bands) = cached.unwrap_or((read_gain_db, read_bands));
-            return SpaceReadback {
-                peq_enabled: false,
-                global_gain_db,
-                bands,
-                still_muted: true,
-                new_cache: None,
-            };
-        }
-        // Stay ON if user explicitly enabled a flat curve in AudioFlow; otherwise (freshly
-        // connected flat device or externally disabled in official software) sync as OFF and
-        // cache the flat bands so toggling ON works immediately.
-        let cached_was_flat = cached
-            .as_ref()
-            .map(|(g, b)| is_curve_flat(*g, b))
-            .unwrap_or(false);
-        if cached_was_flat {
-            return SpaceReadback {
-                peq_enabled: true,
-                global_gain_db: read_gain_db,
-                bands: read_bands,
-                still_muted: false,
-                new_cache: None,
-            };
-        }
-        let new_cache = if read_bands.iter().any(|b| b.enabled) {
-            Some((read_gain_db, read_bands.clone()))
-        } else {
-            None
-        };
-        return SpaceReadback {
-            peq_enabled: false,
-            global_gain_db: read_gain_db,
-            bands: read_bands,
-            still_muted: true,
-            new_cache,
-        };
-    }
-
-    let new_cache = if read_bands.iter().any(|b| b.enabled) {
-        Some((read_gain_db, read_bands.clone()))
+fn sanitize_cached_preamp(gain_db: f32, bands: &[PeqBand]) -> f32 {
+    if curve_is_flat_for_preamp(bands) {
+        0.0
     } else {
-        None
-    };
-    SpaceReadback {
-        peq_enabled: true,
-        global_gain_db: read_gain_db,
-        bands: read_bands,
-        still_muted: false,
-        new_cache,
+        gain_db
     }
 }
 
-/// Reconciles generic WalkPlay `read_state()` (e.g. EPZ TP35 Pro) with AudioFlow's persistent
-/// EQ bypass stash:
-/// - If muted in AudioFlow and hardware reads back flat -> stays OFF and restores the stashed
-///   user curve into the UI so re-enabling immediately re-applies it.
-/// - If muted in AudioFlow but hardware reads back a non-flat curve (external tool wrote a new
-///   curve) -> automatically unmutes and syncs the external curve.
-/// - If not muted and hardware reads back flat -> respects `hw_slot_enabled` while caching bands
-///   so toggling OFF/ON works immediately.
-fn reconcile_walkplay_readback(
+/// Preamp to report when the hardware reads back flat bands. The hardware
+/// preamp alone cannot distinguish a stale legacy cut from a deliberate manual
+/// preamp on a flat curve, so trust the cached flat entry (0 after legacy
+/// healing, or the user's manual value) and fall back to 0 dB.
+fn flat_bands_readback_gain(cached: Option<&(f32, Vec<PeqBand>)>) -> f32 {
+    match cached {
+        Some((cached_gain, cached_bands)) if curve_is_flat_for_preamp(cached_bands) => *cached_gain,
+        _ => 0.0,
+    }
+}
+
+/// Reconciles hardware EQ readback with AudioFlow's curve-level mute state.
+/// This function is pure: a readback must never write DAC gain or Flash state.
+fn reconcile_eq_readback(
+    mode: EqReadbackMode,
     was_muted: bool,
     cached: Option<(f32, Vec<PeqBand>)>,
     hw_slot_enabled: bool,
     read_gain_db: f32,
     read_bands: Vec<PeqBand>,
-) -> SpaceReadback {
-    let read_flat = is_curve_flat(read_gain_db, &read_bands);
-    if read_flat {
-        if was_muted {
-            let (global_gain_db, bands) = cached.unwrap_or((read_gain_db, read_bands));
-            return SpaceReadback {
-                peq_enabled: false,
-                global_gain_db,
-                bands,
-                still_muted: true,
-                new_cache: None,
-            };
-        }
+) -> EqReadback {
+    let read_flat = curve_is_flat_for_preamp(&read_bands);
+    if !read_flat {
         let new_cache = if read_bands.iter().any(|b| b.enabled) {
             Some((read_gain_db, read_bands.clone()))
         } else {
             None
         };
-        return SpaceReadback {
-            peq_enabled: hw_slot_enabled,
+        return EqReadback {
+            peq_enabled: true,
             global_gain_db: read_gain_db,
             bands: read_bands,
-            still_muted: !hw_slot_enabled,
+            still_muted: false,
             new_cache,
         };
     }
 
+    let gain_db = flat_bands_readback_gain(cached.as_ref());
+    if was_muted {
+        let (global_gain_db, bands) = cached.unwrap_or((gain_db, read_bands));
+        return EqReadback {
+            peq_enabled: false,
+            global_gain_db,
+            bands,
+            still_muted: true,
+            new_cache: None,
+        };
+    }
+
+    let cached_was_flat = cached
+        .as_ref()
+        .is_some_and(|(_, bands)| curve_is_flat_for_preamp(bands));
+    if matches!(mode, EqReadbackMode::Tanchjim) && cached_was_flat {
+        return EqReadback {
+            peq_enabled: true,
+            global_gain_db: gain_db,
+            bands: read_bands,
+            still_muted: false,
+            new_cache: None,
+        };
+    }
+
     let new_cache = if read_bands.iter().any(|b| b.enabled) {
-        Some((read_gain_db, read_bands.clone()))
+        Some((gain_db, read_bands.clone()))
     } else {
         None
     };
-    SpaceReadback {
-        peq_enabled: true,
-        global_gain_db: read_gain_db,
+    let enabled = matches!(mode, EqReadbackMode::WalkPlay) && hw_slot_enabled;
+    EqReadback {
+        peq_enabled: enabled,
+        global_gain_db: gain_db,
         bands: read_bands,
-        still_muted: false,
+        still_muted: !enabled,
         new_cache,
     }
 }
@@ -1889,12 +1991,19 @@ pub fn encode_filter_type(t: FilterType) -> u8 {
     }
 }
 
-fn filter_types_for_scheme(scheme: Option<u8>) -> Vec<FilterType> {
+fn filter_types_for_scheme(scheme: Option<u8>, allow_lp_hp: bool) -> Vec<FilterType> {
     match scheme {
         Some(10) | Some(20) | Some(21) => vec![FilterType::PK],
         Some(11) => vec![
             FilterType::PK,
             FilterType::LSQ,
+            FilterType::LP,
+            FilterType::HP,
+        ],
+        Some(16) if allow_lp_hp => vec![
+            FilterType::PK,
+            FilterType::LSQ,
+            FilterType::HSQ,
             FilterType::LP,
             FilterType::HP,
         ],
@@ -1914,19 +2023,15 @@ fn filter_types_for_scheme(scheme: Option<u8>) -> Vec<FilterType> {
 fn constrain_model_filter_type(
     pk_only: bool,
     scheme: Option<u8>,
+    allow_lp_hp: bool,
     t: FilterType,
 ) -> FilterType {
-    let unsupported = pk_only
-        || matches!(scheme, Some(10) | Some(20) | Some(21))
-        || (matches!(
-            scheme,
-            Some(13) | Some(15) | Some(16) | Some(17) | Some(18) | Some(19)
-        ) && matches!(t, FilterType::LP | FilterType::HP))
-        || (scheme == Some(11) && t == FilterType::HSQ);
-    if unsupported {
+    if pk_only {
         FilterType::PK
-    } else {
+    } else if filter_types_for_scheme(scheme, allow_lp_hp).contains(&t) {
         t
+    } else {
+        FilterType::PK
     }
 }
 
@@ -2080,6 +2185,17 @@ fn build_commit_peq_flash_payload(
         &[WRITE, CMD_FLASH_EQ, 0x00, 0x00, END]
     }
 }
+
+/// Official WalkPlay CB `resetDevice` tail after writing a flat 0 dB curve.
+/// Kept in one place so the destructive erase/restore pair cannot be emitted by
+/// ordinary persistence or live-preview paths.
+const WALKPLAY_CB_FACTORY_RESET_PAYLOADS: &[&[u8]] = &[
+    &[WRITE, CMD_ERASE_FLASH, END],
+    &[WRITE, CMD_RESTORE_FACTORY, END],
+    &[WRITE, CMD_TEMP_WRITE, 0x04, 0x00, 0x00, 0xFF, 0xFF, END],
+    &[WRITE, CMD_FLASH_EQ, END],
+    &[WRITE, CMD_MIC_GAIN, 0x02, 0x80, 0x00],
+];
 
 fn scheme11_q_ratio(freq_raw: f64, filter_type: FilterType) -> f64 {
     if !matches!(
@@ -2509,11 +2625,7 @@ mod tests {
             0x4307,
             "TANCHJIM-SPACE PRO AT",
         );
-        let stargate = make_hid(
-            "hid://tanchjim_stargate_ii",
-            0x43D4,
-            "TANCHJIM-STARGATE II",
-        );
+        let stargate = make_hid("hid://tanchjim_stargate_ii", 0x43D4, "TANCHJIM-STARGATE II");
 
         let pro_caps = driver.probe(&pro).expect("SPACE PRO capabilities");
         let pro_at_caps = driver.probe(&pro_at).expect("SPACE PRO AT capabilities");
@@ -2528,11 +2640,11 @@ mod tests {
         );
         assert!(pro_at_caps.filter_types.contains(&FilterType::LSQ));
         assert_eq!(
-            constrain_model_filter_type(true, Some(16), FilterType::LSQ),
+            constrain_model_filter_type(true, Some(16), true, FilterType::LSQ),
             FilterType::PK
         );
         assert_eq!(
-            constrain_model_filter_type(false, Some(16), FilterType::LSQ),
+            constrain_model_filter_type(false, Some(16), false, FilterType::LSQ),
             FilterType::LSQ
         );
         assert!(pro_at_caps.has_dac_filter);
@@ -2740,6 +2852,10 @@ mod tests {
             .set_peq_enabled(&space_hid.path, 1, false)
             .expect_err("SPACE toggle before any curve must error");
         assert!(err.contains("TANCHJIM"));
+        let reset_err = driver
+            .restore_factory_settings(&space_hid.path)
+            .expect_err("Factory reset must remain gated to TP35 Pro");
+        assert!(reset_err.contains("TP35 Pro"));
 
         // Non-SPACE WalkPlay device must NOT be marked as space
         let tp35_hid = HidDeviceInfo {
@@ -2748,9 +2864,24 @@ mod tests {
             product: Some("TP35 Pro".to_string()),
             ..space_hid.clone()
         };
-        assert!(driver.probe(&tp35_hid).is_some());
+        let tp35_caps = driver.probe(&tp35_hid).expect("TP35 Pro capabilities");
+        assert!(driver.is_tp35_pro(&tp35_hid.path));
         assert!(!driver.is_space(&tp35_hid.path));
         assert!(!driver.is_tanchjim_ttgk(&tp35_hid.path));
+        assert_eq!(
+            tp35_caps.filter_types,
+            vec![
+                FilterType::PK,
+                FilterType::LSQ,
+                FilterType::HSQ,
+                FilterType::LP,
+                FilterType::HP
+            ]
+        );
+        assert!(tp35_caps.extra_controls.iter().any(|control| {
+            control.key == "restore_factory"
+                && matches!(control.kind, crate::model::ExtraControlKind::Action)
+        }));
 
         // Pin non-SPACE WalkPlay set_peq_enabled bytes verbatim
         assert_eq!(
@@ -2792,6 +2923,20 @@ mod tests {
             build_commit_peq_flash_payload(true, false, false, true),
             &[0x01, 0x01, 0x04, 0x00, 0x00, 0x02]
         );
+        let reset_commands: Vec<u8> = WALKPLAY_CB_FACTORY_RESET_PAYLOADS
+            .iter()
+            .map(|payload| payload[1])
+            .collect();
+        assert_eq!(
+            reset_commands,
+            vec![
+                CMD_ERASE_FLASH,
+                CMD_RESTORE_FACTORY,
+                CMD_TEMP_WRITE,
+                CMD_FLASH_EQ,
+                CMD_MIC_GAIN
+            ]
+        );
     }
 
     #[test]
@@ -2819,10 +2964,13 @@ mod tests {
     #[test]
     fn walkplay_scheme_filter_types_match_pinned_constraints() {
         for scheme in [10, 20, 21] {
-            assert_eq!(filter_types_for_scheme(Some(scheme)), vec![FilterType::PK]);
+            assert_eq!(
+                filter_types_for_scheme(Some(scheme), false),
+                vec![FilterType::PK]
+            );
         }
         assert_eq!(
-            filter_types_for_scheme(Some(11)),
+            filter_types_for_scheme(Some(11), false),
             vec![
                 FilterType::PK,
                 FilterType::LSQ,
@@ -2832,28 +2980,28 @@ mod tests {
         );
         for scheme in [13, 15, 16, 17, 18, 19] {
             assert_eq!(
-                filter_types_for_scheme(Some(scheme)),
+                filter_types_for_scheme(Some(scheme), false),
                 vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ]
             );
             assert_eq!(
-                constrain_model_filter_type(false, Some(scheme), FilterType::LP),
+                constrain_model_filter_type(false, Some(scheme), false, FilterType::LP),
                 FilterType::PK
             );
             assert_eq!(
-                constrain_model_filter_type(false, Some(scheme), FilterType::HSQ),
+                constrain_model_filter_type(false, Some(scheme), false, FilterType::HSQ),
                 FilterType::HSQ
             );
         }
         assert_eq!(
-            constrain_model_filter_type(false, Some(11), FilterType::HSQ),
+            constrain_model_filter_type(false, Some(11), false, FilterType::HSQ),
             FilterType::PK
         );
         assert_eq!(
-            constrain_model_filter_type(false, Some(11), FilterType::LP),
+            constrain_model_filter_type(false, Some(11), false, FilterType::LP),
             FilterType::LP
         );
         assert_eq!(
-            filter_types_for_scheme(None),
+            filter_types_for_scheme(None, false),
             vec![
                 FilterType::PK,
                 FilterType::LSQ,
@@ -2861,6 +3009,24 @@ mod tests {
                 FilterType::LP,
                 FilterType::HP
             ]
+        );
+        assert_eq!(
+            filter_types_for_scheme(Some(16), true),
+            vec![
+                FilterType::PK,
+                FilterType::LSQ,
+                FilterType::HSQ,
+                FilterType::LP,
+                FilterType::HP
+            ]
+        );
+        assert_eq!(
+            constrain_model_filter_type(false, Some(16), true, FilterType::LP),
+            FilterType::LP
+        );
+        assert_eq!(
+            constrain_model_filter_type(false, Some(16), true, FilterType::HP),
+            FilterType::HP
         );
     }
 
@@ -2892,9 +3058,11 @@ mod tests {
         let flat_bands = bypass_peq_bands(&user_bands);
 
         // Muted in AudioFlow + device reads back flat -> stays OFF and keeps cached curve in UI
-        let r = reconcile_space_readback(
+        let r = reconcile_eq_readback(
+            EqReadbackMode::Tanchjim,
             true,
             Some((-4.0, user_bands.clone())),
+            false,
             0.0,
             flat_bands.clone(),
         );
@@ -2913,9 +3081,11 @@ mod tests {
             gain: -3.0,
             q: 1.5,
         }];
-        let r = reconcile_space_readback(
+        let r = reconcile_eq_readback(
+            EqReadbackMode::Tanchjim,
             true,
             Some((-4.0, user_bands.clone())),
+            false,
             -2.0,
             ext_bands.clone(),
         );
@@ -2927,15 +3097,24 @@ mod tests {
 
         // Freshly connected flat SPACE (official app has EQ OFF) -> syncs as OFF & caches flat
         // bands so toggling ON works immediately
-        let r = reconcile_space_readback(false, None, 0.0, flat_bands.clone());
+        let r = reconcile_eq_readback(
+            EqReadbackMode::Tanchjim,
+            false,
+            None,
+            false,
+            0.0,
+            flat_bands.clone(),
+        );
         assert!(!r.peq_enabled);
         assert!(r.still_muted);
         assert!(r.new_cache.is_some());
 
         // User explicitly toggled ON while still flat -> stays ON across refresh
-        let r = reconcile_space_readback(
+        let r = reconcile_eq_readback(
+            EqReadbackMode::Tanchjim,
             false,
             Some((0.0, flat_bands.clone())),
+            false,
             0.0,
             flat_bands.clone(),
         );
@@ -2943,9 +3122,11 @@ mod tests {
         assert!(!r.still_muted);
 
         // External official app turned EQ OFF (wrote flat) while AudioFlow had a non-flat curve ON -> syncs as OFF
-        let r = reconcile_space_readback(
+        let r = reconcile_eq_readback(
+            EqReadbackMode::Tanchjim,
             false,
             Some((-4.0, user_bands.clone())),
+            false,
             0.0,
             flat_bands.clone(),
         );
@@ -2954,7 +3135,8 @@ mod tests {
 
         // Generic WalkPlay (e.g. EPZ TP35 Pro): muted in AudioFlow + restarted with hardware flat
         // (even if hw_slot_enabled reads true) -> stays OFF and restores stashed user curve in UI!
-        let w = reconcile_walkplay_readback(
+        let w = reconcile_eq_readback(
+            EqReadbackMode::WalkPlay,
             true,
             Some((-4.0, user_bands.clone())),
             true,
@@ -2975,7 +3157,14 @@ mod tests {
             gain: -2.5,
             q: 1.4,
         }];
-        let w2 = reconcile_walkplay_readback(true, Some((-4.0, user_bands)), true, -1.0, ext_wp);
+        let w2 = reconcile_eq_readback(
+            EqReadbackMode::WalkPlay,
+            true,
+            Some((-4.0, user_bands)),
+            true,
+            -1.0,
+            ext_wp,
+        );
         assert!(w2.peq_enabled);
         assert!(!w2.still_muted);
         assert_eq!(w2.global_gain_db, -1.0);
@@ -3058,5 +3247,203 @@ mod tests {
             assert!(decode_global_gain(&rx).is_finite());
             assert!(decode_mic_gain(&rx).is_finite());
         }
+    }
+
+    fn flat_hw_bands() -> Vec<PeqBand> {
+        let all_disabled: Vec<PeqBand> = (0..10)
+            .map(|i| default_peq_band(i, DEFAULT_BAND_FREQS[i as usize]))
+            .collect();
+        bypass_peq_bands(&all_disabled)
+    }
+
+    #[test]
+    fn flat_curves_drop_stale_cached_preamp() {
+        let all_disabled: Vec<PeqBand> = (0..10)
+            .map(|i| default_peq_band(i, DEFAULT_BAND_FREQS[i as usize]))
+            .collect();
+        assert_eq!(sanitize_cached_preamp(-12.0, &all_disabled), 0.0);
+        assert_eq!(sanitize_cached_preamp(-12.0, &[]), 0.0);
+
+        // Hardware-style flat passthrough bands (enabled 0 dB PK) also carry no cut.
+        let flat_pk = bypass_peq_bands(&all_disabled);
+        assert_eq!(sanitize_cached_preamp(-12.0, &flat_pk), 0.0);
+
+        // A real boost/cut keeps its cached preamp.
+        let mut boosted = flat_pk.clone();
+        boosted[2].gain = 3.5;
+        assert_eq!(sanitize_cached_preamp(-4.0, &boosted), -4.0);
+
+        // Zero-gain shelves are flat; a shaped shelf is not.
+        let mut shelf = flat_pk.clone();
+        shelf[0].filter_type = FilterType::LSQ;
+        shelf[0].gain = 0.0;
+        assert_eq!(sanitize_cached_preamp(-2.0, &shelf), 0.0);
+        shelf[0].gain = -2.0;
+        assert_eq!(sanitize_cached_preamp(-2.0, &shelf), -2.0);
+
+        // Low/high-pass filters shape the response even without a gain value.
+        let mut lowpass = flat_pk;
+        lowpass[9].filter_type = FilterType::LP;
+        lowpass[9].gain = 0.0;
+        assert_eq!(sanitize_cached_preamp(-3.0, &lowpass), -3.0);
+    }
+
+    #[test]
+    fn legacy_stash_is_migrated_once_and_manual_flat_preamp_survives() {
+        let flat_hw = flat_hw_bands();
+        let legacy = serde_json::json!({
+            "3302:43e6:serial": {
+                "muted": true,
+                "globalGainDb": -12.0,
+                "bands": flat_hw,
+            }
+        })
+        .to_string();
+        let (mut map, needs_save) = parse_and_migrate_stash(&legacy).expect("valid legacy stash");
+        assert!(needs_save, "legacy stash must be rewritten");
+        assert_eq!(map["3302:43e6:serial"].global_gain_db, 0.0);
+
+        // Current-format data is left alone, so a deliberate manual preamp on a
+        // flat curve survives reloads.
+        map.insert(
+            "manual".to_string(),
+            EqBypassStashEntry {
+                muted: false,
+                global_gain_db: -6.0,
+                bands: flat_hw,
+            },
+        );
+        let saved = serialize_stash_json(&map).unwrap();
+        let (reloaded, needs_save) = parse_and_migrate_stash(&saved).expect("valid current stash");
+        assert!(!needs_save);
+        assert_eq!(reloaded["3302:43e6:serial"].global_gain_db, 0.0);
+        assert_eq!(reloaded["manual"].global_gain_db, -6.0);
+
+        assert!(parse_and_migrate_stash("{broken").is_none());
+        assert!(parse_and_migrate_stash(r#"{"version":2,"entries":[]}"#).is_none());
+    }
+
+    #[test]
+    fn reconcile_clears_stale_preamp_for_flat_stashed_curve() {
+        let flat_hw = flat_hw_bands();
+
+        // Hardware still holds the stale -12 dB preamp while the migrated stash
+        // says 0 dB: readback reports 0 dB and does not re-pollute the cache.
+        let w = reconcile_eq_readback(
+            EqReadbackMode::WalkPlay,
+            false,
+            Some((0.0, flat_hw.clone())),
+            true,
+            -12.0,
+            flat_hw.clone(),
+        );
+        assert!(w.peq_enabled);
+        assert_eq!(w.global_gain_db, 0.0);
+        assert_eq!(w.new_cache.as_ref().map(|(g, _)| *g), Some(0.0));
+
+        let w = reconcile_eq_readback(
+            EqReadbackMode::WalkPlay,
+            true,
+            Some((0.0, flat_hw.clone())),
+            true,
+            -12.0,
+            flat_hw.clone(),
+        );
+        assert!(!w.peq_enabled);
+        assert_eq!(w.global_gain_db, 0.0);
+        assert!(w.still_muted);
+
+        let s = reconcile_eq_readback(
+            EqReadbackMode::Tanchjim,
+            true,
+            Some((0.0, flat_hw.clone())),
+            false,
+            -12.0,
+            flat_hw.clone(),
+        );
+        assert!(!s.peq_enabled);
+        assert_eq!(s.global_gain_db, 0.0);
+        assert!(s.still_muted);
+
+        // Without any trusted cache entry, flat bands with a non-zero hardware
+        // preamp fall back to 0 dB instead of resurrecting the stale cut.
+        let w = reconcile_eq_readback(
+            EqReadbackMode::WalkPlay,
+            false,
+            None,
+            true,
+            -12.0,
+            flat_hw,
+        );
+        assert_eq!(w.global_gain_db, 0.0);
+    }
+
+    #[test]
+    fn manual_preamp_on_flat_curve_is_preserved_by_readback() {
+        let flat_hw = flat_hw_bands();
+
+        let w = reconcile_eq_readback(
+            EqReadbackMode::WalkPlay,
+            false,
+            Some((-6.0, flat_hw.clone())),
+            true,
+            -6.0,
+            flat_hw.clone(),
+        );
+        assert!(w.peq_enabled);
+        assert!(!w.still_muted);
+        assert_eq!(w.global_gain_db, -6.0);
+        assert_eq!(w.new_cache.as_ref().map(|(g, _)| *g), Some(-6.0));
+
+        // PEQ OFF with a manual preamp on a flat curve stays OFF.
+        let w = reconcile_eq_readback(
+            EqReadbackMode::WalkPlay,
+            true,
+            Some((-6.0, flat_hw.clone())),
+            false,
+            0.0,
+            flat_hw.clone(),
+        );
+        assert!(!w.peq_enabled);
+        assert!(w.still_muted);
+        assert_eq!(w.global_gain_db, -6.0);
+
+        let s = reconcile_eq_readback(
+            EqReadbackMode::Tanchjim,
+            false,
+            Some((-6.0, flat_hw.clone())),
+            false,
+            -6.0,
+            flat_hw.clone(),
+        );
+        assert!(s.peq_enabled);
+        assert!(!s.still_muted);
+        assert_eq!(s.global_gain_db, -6.0);
+
+        // A shaped curve keeps the hardware preamp as-is.
+        let mut boosted = flat_hw.clone();
+        boosted[2].gain = 3.5;
+        let w = reconcile_eq_readback(
+            EqReadbackMode::WalkPlay,
+            false,
+            Some((-4.0, boosted.clone())),
+            true,
+            -4.0,
+            boosted.clone(),
+        );
+        assert!(w.peq_enabled);
+        assert_eq!(w.global_gain_db, -4.0);
+
+        // A muted shaped curve is restored into the editor without mutating hardware.
+        let w = reconcile_eq_readback(
+            EqReadbackMode::WalkPlay,
+            true,
+            Some((-4.0, boosted.clone())),
+            false,
+            0.0,
+            flat_hw.clone(),
+        );
+        assert!(!w.peq_enabled);
+        assert_eq!(w.global_gain_db, -4.0);
     }
 }

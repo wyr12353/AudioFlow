@@ -131,6 +131,7 @@ pub enum ExtraControlKind {
         scale: f32,
         unit: String,
     },
+    Action,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -171,6 +172,16 @@ impl ExtraControlSpec {
                     .collect(),
             },
             reloads_state: false,
+        }
+    }
+
+    pub fn action(key: &str, label_zh: &str, label_en: &str) -> Self {
+        Self {
+            key: key.to_string(),
+            label_zh: label_zh.to_string(),
+            label_en: label_en.to_string(),
+            kind: ExtraControlKind::Action,
+            reloads_state: true,
         }
     }
 

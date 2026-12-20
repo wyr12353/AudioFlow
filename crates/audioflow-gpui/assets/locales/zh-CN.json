@@ -513,5 +513,10 @@
   "updateHelperStatus": "正在写入程序文件…",
   "updateHelperFinishing": "安装完成，正在启动 AudioFlow…",
   "updateHelperFailedTitle": "安装未能完成",
-  "updateHelperBack": "返回 AudioFlow"
+  "updateHelperBack": "返回 AudioFlow",
+  "factoryResetBtn": "恢复出厂设置",
+  "confirmFactoryResetTitle": "要恢复出厂设置吗？",
+  "confirmFactoryResetMsg": "将此设备恢复为出厂设置：",
+  "confirmFactoryResetWarning": "所有 PEQ 曲线和设备设置都会被清除。",
+  "toastFactoryResetDone": "设备已恢复出厂设置"
 }

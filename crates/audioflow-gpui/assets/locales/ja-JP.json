@@ -513,5 +513,10 @@
   "updateHelperStatus": "アプリのファイルを書き込み中…",
   "updateHelperFinishing": "インストールが完了しました。AudioFlow を起動中…",
   "updateHelperFailedTitle": "インストールを完了できませんでした",
-  "updateHelperBack": "AudioFlow に戻る"
+  "updateHelperBack": "AudioFlow に戻る",
+  "factoryResetBtn": "工場出荷時に戻す",
+  "confirmFactoryResetTitle": "工場出荷時に戻しますか？",
+  "confirmFactoryResetMsg": "このデバイスを工場出荷時に戻します：",
+  "confirmFactoryResetWarning": "すべての PEQ カーブとデバイス設定が消去されます。",
+  "toastFactoryResetDone": "デバイスを工場出荷時に戻しました"
 }

@@ -513,5 +513,10 @@
   "updateHelperStatus": "正在寫入程式檔案…",
   "updateHelperFinishing": "安裝完成，正在啟動 AudioFlow…",
   "updateHelperFailedTitle": "安裝未能完成",
-  "updateHelperBack": "返回 AudioFlow"
+  "updateHelperBack": "返回 AudioFlow",
+  "factoryResetBtn": "恢復原廠設定",
+  "confirmFactoryResetTitle": "要恢復原廠設定嗎？",
+  "confirmFactoryResetMsg": "將此裝置恢復為原廠設定：",
+  "confirmFactoryResetWarning": "所有 PEQ 曲線與裝置設定都會被清除。",
+  "toastFactoryResetDone": "裝置已恢復原廠設定"
 }

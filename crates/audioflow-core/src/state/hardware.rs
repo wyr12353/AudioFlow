@@ -510,6 +510,17 @@ impl AppState {
         result
     }
 
+    pub fn restore_factory_settings(&self, endpoint_id: &str) -> Result<(), String> {
+        let (_topology, endpoint_lock) = self.device_io.begin_endpoint(endpoint_id);
+        let _endpoint_guard = lock_unpoison(&endpoint_lock);
+        let resolved = self.resolve_driver(endpoint_id)?;
+        let lock = self.registry.device_lock(&resolved.hid_path);
+        let _guard = lock_unpoison(&lock);
+        resolved.driver.restore_factory_settings(&resolved.hid_path)?;
+        self.mark_manual_device_change(endpoint_id);
+        Ok(())
+    }
+
     pub fn apply_peq_ram(
         &self,
         endpoint_id: &str,

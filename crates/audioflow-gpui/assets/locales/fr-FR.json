@@ -513,5 +513,10 @@
   "updateHelperStatus": "Écriture des fichiers de l'application…",
   "updateHelperFinishing": "Installation terminée. Démarrage d'AudioFlow…",
   "updateHelperFailedTitle": "L'installation n'a pas pu se terminer",
-  "updateHelperBack": "Retour à AudioFlow"
+  "updateHelperBack": "Retour à AudioFlow",
+  "factoryResetBtn": "Rétablir les paramètres d’usine",
+  "confirmFactoryResetTitle": "Rétablir les paramètres d’usine ?",
+  "confirmFactoryResetMsg": "Rétablir ce périphérique aux paramètres d’usine :",
+  "confirmFactoryResetWarning": "Toutes les courbes PEQ et les paramètres de l’appareil seront effacés.",
+  "toastFactoryResetDone": "Paramètres d’usine rétablis"
 }

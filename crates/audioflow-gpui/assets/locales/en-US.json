@@ -513,5 +513,10 @@
   "updateHelperStatus": "Writing application files…",
   "updateHelperFinishing": "Installation complete. Starting AudioFlow…",
   "updateHelperFailedTitle": "Installation Could Not Complete",
-  "updateHelperBack": "Back to AudioFlow"
+  "updateHelperBack": "Back to AudioFlow",
+  "factoryResetBtn": "Factory Reset",
+  "confirmFactoryResetTitle": "Restore Factory Settings?",
+  "confirmFactoryResetMsg": "Restore this device to factory settings:",
+  "confirmFactoryResetWarning": "All PEQ curves and device settings will be erased.",
+  "toastFactoryResetDone": "Device restored to factory settings"
 }

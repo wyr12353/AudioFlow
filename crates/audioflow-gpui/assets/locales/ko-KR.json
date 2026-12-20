@@ -513,5 +513,10 @@
   "updateHelperStatus": "앱 파일 쓰는 중…",
   "updateHelperFinishing": "설치가 완료되었습니다. AudioFlow 시작 중…",
   "updateHelperFailedTitle": "설치를 완료하지 못했습니다",
-  "updateHelperBack": "AudioFlow로 돌아가기"
+  "updateHelperBack": "AudioFlow로 돌아가기",
+  "factoryResetBtn": "공장 초기화",
+  "confirmFactoryResetTitle": "공장 초기화하시겠습니까?",
+  "confirmFactoryResetMsg": "이 장치를 공장 설정으로 초기화합니다:",
+  "confirmFactoryResetWarning": "모든 PEQ 곡선과 장치 설정이 삭제됩니다.",
+  "toastFactoryResetDone": "장치를 공장 설정으로 초기화했습니다"
 }

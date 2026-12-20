@@ -660,6 +660,33 @@ pub fn render_active_modal(
             },
             cx,
         )),
+        ActiveModal::ConfirmFactoryReset {
+            endpoint_id,
+            device_name,
+        } => {
+            let endpoint_id = endpoint_id.clone();
+            let device_name = device_name.clone();
+            Some(confirm_modal_shell(
+                t(lang, "confirmFactoryResetTitle"),
+                format!(
+                    "{} {}. {}",
+                    t(lang, "confirmFactoryResetMsg"),
+                    device_name,
+                    t(lang, "confirmFactoryResetWarning")
+                ),
+                IconName::TriangleAlert,
+                true,
+                "fr-cancel",
+                "fr-confirm",
+                t(lang, "factoryResetBtn"),
+                app,
+                pal,
+                move |this, _, _, cx| {
+                    this.restore_factory_settings(endpoint_id.clone(), cx);
+                },
+                cx,
+            ))
+        }
         ActiveModal::ConfirmImportBackup { path } => {
             let path = path.clone();
             Some(confirm_modal_shell(

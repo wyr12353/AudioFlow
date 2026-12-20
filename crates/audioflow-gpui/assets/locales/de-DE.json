@@ -513,5 +513,10 @@
   "updateHelperStatus": "Anwendungsdateien werden geschrieben…",
   "updateHelperFinishing": "Installation abgeschlossen. AudioFlow wird gestartet…",
   "updateHelperFailedTitle": "Installation konnte nicht abgeschlossen werden",
-  "updateHelperBack": "Zurück zu AudioFlow"
+  "updateHelperBack": "Zurück zu AudioFlow",
+  "factoryResetBtn": "Auf Werkseinstellungen zurücksetzen",
+  "confirmFactoryResetTitle": "Auf Werkseinstellungen zurücksetzen?",
+  "confirmFactoryResetMsg": "Dieses Gerät auf Werkseinstellungen zurücksetzen:",
+  "confirmFactoryResetWarning": "Alle PEQ-Kurven und Geräteeinstellungen werden gelöscht.",
+  "toastFactoryResetDone": "Gerät wurde auf Werkseinstellungen zurückgesetzt"
 }

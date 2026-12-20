@@ -2,6 +2,30 @@
 
 All notable changes to AudioFlow are documented here. / 本项目的重要变更记录于此文件。
 
+## [0.6.6] - 2026-12-20
+
+### 🐛 修复与优化
+
+- **修复 WalkPlay / TP35 Pro 遗留前级衰减**：旧版旁路缓存会在平坦 PEQ 曲线旁保留 `-12 dB` 等陈旧 Preamp，导致每次启动都被识别为 PEQ 开启、声音变小且反复污染缓存。新版增加带版本的数据迁移和纯读取状态合并，同时保留用户在新格式中主动设置的平直前级。
+- **加固旁路与硬件回读**：硬件回读不再自动写增益、应用寄存器或提交 Flash，避免打开应用时改变正在播放的音量；读取不完整时也不会修改缓存，损坏的缓存文件不再被空数据覆盖。
+- **补全 TP35 Pro 官方功能**：仅针对 `3302:43E6` 开放官方驱动支持的 `LP/HP` 滤波器，并新增带二次确认的恢复出厂设置流程。
+
+### 📦 安装包与校验
+
+- **Windows x64 安装包**：`AudioFlow_0.6.6_x64-setup.exe`
+- **SHA-256 校验文件**：`SHA256SUMS.txt`
+
+### 🐛 Fixes & Improvements (English)
+
+- **Fixed stale WalkPlay / TP35 Pro preamp attenuation**: legacy bypass caches could retain a stale preamp such as `-12 dB` beside flat PEQ bands, causing startup readback to report EQ enabled, lower playback volume and recontaminate the cache. Added versioned migration and pure readback reconciliation while preserving explicit preamp values stored in the new format.
+- **Hardened bypass and hardware readback**: hardware reads no longer write gain, apply registers or commit Flash, so opening the app cannot alter active playback volume. Incomplete reads no longer modify cache state, and malformed cache files are not replaced with empty data.
+- **Completed TP35 Pro official capabilities**: enabled the officially supported `LP/HP` filters only for `3302:43E6` and added a confirmed factory-reset flow.
+
+### 📦 Installer & Verification (English)
+
+- **Windows x64 Installer**: `AudioFlow_0.6.6_x64-setup.exe`
+- **SHA-256 Checksums**: `SHA256SUMS.txt`
+
 ## [0.6.5] - 2026-12-20
 
 ### ✨ 新功能
