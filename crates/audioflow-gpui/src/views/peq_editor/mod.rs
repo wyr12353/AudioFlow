@@ -4,6 +4,7 @@ mod test_tone_bar;
 
 use std::rc::Rc;
 
+use crate::smooth_scroll::SmoothScrollableElement;
 use audioflow_core::biquad::{
     compute_combined_curve, compute_deviation_curve, compute_single_band_curve, freq_to_norm_x,
     global_gain_range, norm_x_to_freq, sample_freqs,
@@ -12,7 +13,6 @@ use audioflow_core::model::{FilterType, PeqBand};
 use audioflow_core::test_tone::TestToneMode;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
-use crate::smooth_scroll::SmoothScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -28,7 +28,6 @@ use crate::views::widgets::{
     check_box, frosted_popover_box, interactive_slider_opts, lucide_icon, pill, pill_with_icon,
     segmented_container, segmented_option, text_tooltip,
 };
-
 
 fn filter_label(ft: FilterType) -> &'static str {
     match ft {
@@ -154,7 +153,6 @@ fn subtle_tool_btn(
         .when_some(icon, |el, ic| el.child(lucide_icon(ic, 13.0, fg)))
         .child(label)
 }
-
 
 pub fn render(
     app: &AudioFlowApp,
@@ -664,11 +662,24 @@ pub fn render(
                 .text_size(px(14.0))
                 .text_color(pal.text_secondary)
                 .child(lucide_icon(IconName::Info, 14.0, pal.accent))
-                .child(div().flex_1().min_w(px(0.0)).child(t(lang, "writeOnlyEqHint"))),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(t(lang, "writeOnlyEqHint")),
+                ),
         );
     }
     if caps.is_software_eq {
         has_banners = true;
+        let endpoint_bound = dev
+            .soft_eq_status
+            .as_ref()
+            .is_some_and(|status| status.engine_installed && status.endpoint_enabled);
+        let endpoint_active = dev
+            .soft_eq_status
+            .as_ref()
+            .is_some_and(|status| status.runtime_active);
         banners = banners.child(
             div()
                 .px(px(14.0))
@@ -691,20 +702,37 @@ pub fn render(
                         .text_size(px(14.0))
                         .text_color(pal.text_secondary)
                         .child(lucide_icon(IconName::SlidersVertical, 14.0, pal.soft_eq))
-                        .child(div().flex_1().min_w(px(0.0)).child(t(lang, "softEqSharedHint"))),
-                )
                 .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .child(t(lang, "softEqSharedHint")),
+                        ),
+                )
+                .when(endpoint_active, |el| {
+                    el.child(pill(t(lang, "softEqActiveBadge"), pal.ok_soft, pal.ok))
+                })
+                .when(endpoint_bound && !endpoint_active, |el| {
+                    el.child(pill(
+                        t(lang, "softEqBoundBadge"),
+                        pal.warn_soft,
+                        pal.warn,
+                    ))
+                })
+                .when(!endpoint_bound, |el| {
+                    el.child(
                     subtle_tool_btn(
-                        "peq-open-apo-selector",
+                            "peq-install-audioflow-dsp",
                         None,
-                        t(lang, "openDeviceSelector").into(),
+                            t(lang, "softEqInstallBtn").into(),
                         false,
                         pal,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_soft_eq_selector(cx);
+                            this.install_soft_eq(cx);
                     })),
-                ),
+                    )
+                }),
         );
     }
     if dev
@@ -727,7 +755,23 @@ pub fn render(
                 .text_size(px(13.0))
                 .text_color(pal.warn)
                 .child(lucide_icon(IconName::CircleAlert, 14.0, pal.warn))
-                .child(t(lang, "softEqEnhancementsWarn")),
+                .child(div().flex_1().child(t(lang, "softEqEnhancementsWarn")))
+                .child(
+                    subtle_tool_btn(
+                        "peq-open-sound-settings",
+                        None,
+                        t(lang, "openSoundSettings").into(),
+                        false,
+                        pal,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Err(error) =
+                            audioflow_core::native_apo::open_windows_sound_settings()
+                        {
+                            this.notify(error, true, cx);
+                        }
+                    })),
+                ),
         );
     }
 
@@ -1004,9 +1048,11 @@ pub fn render(
                                     !is_dual || app.peq_channel_edit == PeqChannelEdit::Linked,
                                     pal,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                     this.set_peq_channel_edit(PeqChannelEdit::Linked, cx);
-                                })),
+                                    },
+                                )),
                             )
                             .child(
                                 segmented_option(
@@ -1015,9 +1061,11 @@ pub fn render(
                                     is_dual && app.peq_channel_edit == PeqChannelEdit::Left,
                                     pal,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                     this.set_peq_channel_edit(PeqChannelEdit::Left, cx);
-                                })),
+                                    },
+                                )),
                             )
                             .child(
                                 segmented_option(
@@ -1026,9 +1074,11 @@ pub fn render(
                                     is_dual && app.peq_channel_edit == PeqChannelEdit::Right,
                                     pal,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                     this.set_peq_channel_edit(PeqChannelEdit::Right, cx);
-                                })),
+                                    },
+                                )),
                             ),
                     )
                     .when(is_dual, |el2| {
@@ -1037,13 +1087,19 @@ pub fn render(
                             subtle_tool_btn(
                                 "ch-copy-lr",
                                 Some(IconName::Copy),
-                                if copy_l_to_r { "L→R".into() } else { "R→L".into() },
+                                if copy_l_to_r {
+                                    "L→R".into()
+                                } else {
+                                    "R→L".into()
+                                },
                                 false,
                                 pal,
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
                                 this.copy_dual_channel_bands(copy_l_to_r, cx);
-                            })),
+                                },
+                            )),
                         )
                     })
                 }),
@@ -1225,10 +1281,7 @@ pub fn render(
                                     )
                                     .child(
                                         div()
-                                            .id(SharedString::from(format!(
-                                                "tgt-del-{}",
-                                                saved.id
-                                            )))
+                                            .id(SharedString::from(format!("tgt-del-{}", saved.id)))
                                             .cursor_pointer()
                                             .p(px(3.0))
                                             .rounded(px(4.0))
@@ -1246,10 +1299,7 @@ pub fn render(
                             Anchor::TopLeft,
                             0.0,
                             p_anim,
-                            div()
-                                .w(px(214.0))
-                                .p(px(5.0))
-                                .child(
+                            div().w(px(214.0)).p(px(5.0)).child(
                                     list.id("peq-target-pop-list")
                                         .max_h(px((vp_h - 140.0).clamp(160.0, 320.0)))
                                         .overflow_y_smooth_scrollbar(),

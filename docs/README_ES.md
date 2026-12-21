@@ -51,7 +51,7 @@
 
 - **Estudio PEQ interactivo (Doble canal I/D)**: editor logarítmico con arrastre y rueda para Q, modo Solo por banda, espectro en tiempo real WASAPI (RTA), Deshacer/Rehacer, Auto Preamp, vista previa RAM + guardado en Flash, ranuras de hardware, comparación A/B con igualación de sonoridad, generador de tonos de prueba, biblioteca AutoEQ 8.850+, ajuste automático FR y tarjetas PNG.
 - **Control multimarca y controlador `libusb-win32` WHQL integrado**: USB HID, USB-MIDI (RME ADI-2), USB Serie, Bluetooth SPP, WinRT BLE y EP0. Instalación y desinstalación en un clic para Tanchjim (LUNA AT / LUNA / SPACE) y Shanling / ONIX / EarFun A-Gen, sin permisos de administrador en uso normal y con lista blanca estricta `VID:PID`.
-- **Atajos globales, HUD sin robo de foco y automatización**: 7 atajos globales + atajos por perfil, HUD flotante nativo Win32, cambio automático por aplicación/primer plano, límite de volumen seguro exclusivo para DAC e integración en un clic con Equalizer APO.
+- **Atajos globales, HUD sin robo de foco y automatización**: 7 atajos globales + atajos por perfil, HUD flotante nativo Win32, cambio automático por aplicación/primer plano, límite de volumen seguro exclusivo para DAC y EQ del sistema AudioFlow DSP integrado.
 - **Personalización y 8 idiomas**: 6 colores de acento, materiales Windows 11 Mica/Acrylic, alias y ocultación individual de dispositivos, barra lateral contraída recordada, opción para omitir animación de inicio, respaldo JSON y actualizaciones verificadas con SHA-256.
 
 ---

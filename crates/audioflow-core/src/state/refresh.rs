@@ -34,12 +34,14 @@ impl AppState {
                     allowed_containers.as_ref(),
                 )
             });
-            let h_eng = scope.spawn(soft_eq::detect_engine_status);
+            let h_eng = scope.spawn(crate::native_apo::engine_status);
             (
                 h_ep.join()
                     .unwrap_or_else(|_| Err("Audio endpoint scan worker panicked".into())),
                 h_ctrl.join().unwrap_or_default(),
-                h_eng.join().unwrap_or_else(|_| soft_eq::detect_engine_status()),
+                h_eng
+                    .join()
+                    .unwrap_or_else(|_| crate::native_apo::engine_status()),
             )
         });
         let endpoints = endpoints_res?;
@@ -149,7 +151,7 @@ impl AppState {
                     None,
                 )
             } else {
-                let soft_status = soft_eq::detect_endpoint_status(&ep.id, engine.installed);
+                let soft_status = crate::native_apo::endpoint_status(&ep.id, engine.installed);
                 if soft_status.endpoint_enabled {
                     let hw_state = soft_eq::extract_endpoint_guid(&ep.id)
                         .and_then(|g| soft_store.get(&g))
@@ -581,9 +583,15 @@ mod tests {
         for &(vid, pid, expected) in legacy_pairs {
             let got = canonical_hardware_name(vid, pid);
             if got != Some(expected) {
-                diffs.push(format!("{vid:04X}:{pid:04X} got={got:?} expected={expected:?}"));
+                diffs.push(format!(
+                    "{vid:04X}:{pid:04X} got={got:?} expected={expected:?}"
+                ));
             }
         }
-        assert!(diffs.is_empty(), "canonical name mismatches:\n{}", diffs.join("\n"));
+        assert!(
+            diffs.is_empty(),
+            "canonical name mismatches:\n{}",
+            diffs.join("\n")
+        );
     }
 }

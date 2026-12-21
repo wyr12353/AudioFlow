@@ -58,11 +58,7 @@ impl AudioFlowApp {
         .detach();
     }
 
-    pub fn restore_factory_settings(
-        &mut self,
-        endpoint_id: String,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn restore_factory_settings(&mut self, endpoint_id: String, cx: &mut Context<Self>) {
         self.close_modal(cx);
         self.hw_saving = true;
         cx.notify();
@@ -112,17 +108,16 @@ impl AudioFlowApp {
                     this.volume_drag_timer_active = false;
                     return false;
                 }
-                if this.volume_drag_last_change.is_some_and(|last| {
-                    last.elapsed() < Duration::from_millis(350)
-                }) {
+                if this
+                    .volume_drag_last_change
+                    .is_some_and(|last| last.elapsed() < Duration::from_millis(350))
+                {
                     return true;
                 }
                 this.volume_dragging = false;
                 this.volume_drag_last_change = None;
                 this.volume_drag_timer_active = false;
-                if let Some((endpoint_id, volume, muted)) =
-                    this.deferred_external_volume.take()
-                {
+                if let Some((endpoint_id, volume, muted)) = this.deferred_external_volume.take() {
                     if this.selected_endpoint_id.as_deref() == Some(endpoint_id.as_str()) {
                         if let Some(device) = this
                             .devices
@@ -248,9 +243,7 @@ impl AudioFlowApp {
                 let ep = next.endpoint_id.clone();
                 let res = cx
                     .background_executor()
-                    .spawn(async move {
-                        st.set_endpoint_audio_state(&ep, next.volume, next.muted)
-                    })
+                    .spawn(async move { st.set_endpoint_audio_state(&ep, next.volume, next.muted) })
                     .await;
                 let (still_current, _) = queue.finish(&endpoint_id, next.generation);
                 let _ = this.update(cx, |this, cx| {
@@ -356,8 +349,7 @@ impl AudioFlowApp {
 
         let hw_queue = Arc::clone(&self.hw_queue);
         let state = Arc::clone(&self.state);
-        cx.spawn(async move |this, cx| {
-            loop {
+        cx.spawn(async move |this, cx| loop {
                 let Some(should_debounce) = hw_queue.peek_debounce(&ep_id) else {
                     if !hw_queue.keep_worker_alive(&ep_id) {
                         break;
@@ -442,113 +434,45 @@ impl AudioFlowApp {
                 if !hw_queue.keep_worker_alive(&ep_id) {
                     break;
                 }
-            }
         })
         .detach();
     }
 
-
     pub fn install_soft_eq(&mut self, cx: &mut Context<Self>) {
-        if self.state.soft_eq_installing.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        self.state.soft_eq_cancel.store(false, Ordering::SeqCst);
-        let state = Arc::clone(&self.state);
-        std::thread::spawn(move || {
-            let emit = |stage: &str, dl: u64, total: u64, msg: Option<String>| {
-                let pct = dl
-                    .saturating_mul(100)
-                    .checked_div(total)
-                    .map(|p| p.min(100) as u8);
-                state
-                    .events
-                    .emit(CoreEvent::SoftEqProgress(SoftEqInstallProgress {
-                        stage: stage.into(),
-                        downloaded_bytes: dl,
-                        total_bytes: total,
-                        percent: pct,
-                        message: msg,
-                    }));
-            };
-            let res = (|| -> Result<(), String> {
-                let dest = soft_eq::temp_installer_path();
-                emit("downloading", 0, 0, None);
-                let mut last_emit = std::time::Instant::now()
-                    .checked_sub(Duration::from_secs(1))
-                    .unwrap_or_else(std::time::Instant::now);
-                soft_eq::download_installer(&dest, &state.soft_eq_cancel, |dl, tot| {
-                    if dl == 0
-                        || (tot > 0 && dl >= tot)
-                        || last_emit.elapsed() >= Duration::from_millis(120)
-                    {
-                        last_emit = std::time::Instant::now();
-                        emit("downloading", dl, tot, None);
-                    }
-                })?;
-                if state.soft_eq_cancel.load(Ordering::SeqCst) {
-                    soft_eq::cleanup_temp_installer(&dest);
-                    return Err(soft_eq::DOWNLOAD_CANCELED_ERR.to_string());
-                }
-                state.complete_soft_eq_install(Some(&dest), true)
-            })();
-            state.soft_eq_installing.store(false, Ordering::SeqCst);
-            state.soft_eq_cancel.store(false, Ordering::SeqCst);
-            match res {
-                Ok(()) => {
-                    emit("done", 0, 0, None);
-                }
-                Err(e) => {
-                    if e == soft_eq::DOWNLOAD_CANCELED_ERR {
-                        emit("canceled", 0, 0, None);
-                    } else {
-                        emit("error", 0, 0, Some(e));
-                    }
-                }
+        self.run_native_apo_action("Install", cx);
             }
-        });
-        cx.notify();
+
+    pub fn remove_soft_eq_device(&mut self, cx: &mut Context<Self>) {
+        self.run_native_apo_action("Restore", cx);
     }
 
-    pub fn install_soft_eq_from_file(&mut self, installer_path: PathBuf, cx: &mut Context<Self>) {
+    pub fn disable_original_apo(&mut self, cx: &mut Context<Self>) {
+        self.run_native_apo_action("DisableOriginal", cx);
+    }
+
+    fn run_native_apo_action(&mut self, action: &str, cx: &mut Context<Self>) {
         if self.state.soft_eq_installing.swap(true, Ordering::SeqCst) {
-            let text = "Equalizer APO setup is already in progress";
-            self.notify(text, true, cx);
+            self.notify(t(self.lang(), "softEqBusy"), true, cx);
             return;
         }
-        self.state.soft_eq_cancel.store(false, Ordering::SeqCst);
+        let Some(endpoint_id) = self.selected_endpoint_id.clone() else {
+            self.state.soft_eq_installing.store(false, Ordering::SeqCst);
+            self.notify(t(self.lang(), "softEqSelectDevice"), true, cx);
+            return;
+        };
         let state = Arc::clone(&self.state);
-        std::thread::spawn(move || {
-            let emit = |stage: &str, message: Option<String>| {
                 state
                     .events
                     .emit(CoreEvent::SoftEqProgress(SoftEqInstallProgress {
-                        stage: stage.into(),
+                stage: "installing".into(),
                         downloaded_bytes: 0,
                         total_bytes: 0,
                         percent: None,
-                        message,
+                message: None,
                     }));
-            };
-            let res = soft_eq::validate_pe_installer(&installer_path)
-                .and_then(|()| state.complete_soft_eq_install(Some(&installer_path), false));
-            state.soft_eq_installing.store(false, Ordering::SeqCst);
-            match res {
-                Ok(()) => emit("done", None),
-                Err(error) => emit("error", Some(error)),
-            }
-        });
-        cx.notify();
-    }
-
-    pub fn open_soft_eq_selector(&mut self, cx: &mut Context<Self>) {
-        if self.state.soft_eq_installing.swap(true, Ordering::SeqCst) {
-            let text = "Equalizer APO setup is already in progress";
-            self.notify(text, true, cx);
-            return;
-        }
-        let state = Arc::clone(&self.state);
+        let action = action.to_string();
         std::thread::spawn(move || {
-            let res = state.launch_soft_eq_selector();
+            let res = audioflow_core::native_apo::manage_endpoint(&endpoint_id, &action);
             state.soft_eq_installing.store(false, Ordering::SeqCst);
             match res {
                 Ok(()) => state
@@ -640,5 +564,4 @@ impl AudioFlowApp {
         })
         .detach();
     }
-
 }

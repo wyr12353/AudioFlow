@@ -1,0 +1,1388 @@
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+
+#include <atlbase.h>
+#include <atlcom.h>
+#include <windows.h>
+
+#include <initguid.h>
+#include <audioenginebaseapo.h>
+#include <audioengineextensionapo.h>
+#include <baseaudioprocessingobject.h>
+
+#include <atomic>
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <cstdio>
+#include <cstring>
+#include <cwctype>
+#include <cwchar>
+#include <mutex>
+#include <new>
+#include <thread>
+
+#include "AudioFlowDsp.h"
+
+#ifndef AUDIOFLOW_APO_PROBE_GAIN_DB
+#define AUDIOFLOW_APO_PROBE_GAIN_DB 0.0
+#endif
+
+namespace {
+
+constexpr GUID kAudioFlowApoClsid{
+    0x92d74466,
+    0x9ce1,
+    0x4a7d,
+    {0xa0, 0x5a, 0x40, 0x73, 0x2c, 0xb1, 0x89, 0x8f}};
+
+constexpr uint32_t kProtocolMagic = 0x51454641;
+constexpr uint32_t kProtocolVersion = 2;
+constexpr size_t kMaxBands = 10;
+constexpr uintptr_t kBypassTokenValue = 1;
+
+struct SharedBand {
+    uint32_t filterType;
+    uint32_t enabled;
+    double frequencyHz;
+    double gainDb;
+    double q;
+};
+
+struct SharedEqData {
+    uint32_t enabled;
+    uint32_t dualChannel;
+    uint32_t reserved[2];
+    double globalGainDb;
+    SharedBand left[kMaxBands];
+    SharedBand right[kMaxBands];
+};
+
+struct SharedEqSnapshot {
+    uint32_t magic;
+    uint32_t version;
+    uint64_t generation;
+    SharedEqData data;
+};
+
+static_assert(sizeof(SharedBand) == 32);
+static_assert(sizeof(SharedEqData) == 664);
+static_assert(sizeof(SharedEqSnapshot) == 680);
+static_assert(sizeof(APOInitSystemEffects3) <= 128);
+
+std::atomic<LONG> g_activeObjects{0};
+std::atomic<LONG> g_serverLocks{0};
+HMODULE g_module{nullptr};
+
+class AudioFlowModule : public ATL::CAtlDllModuleT<AudioFlowModule> {};
+AudioFlowModule g_atlModule;
+
+void AppendProbeLog(const wchar_t *event, long value) {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            L"SOFTWARE\\AudioFlow\\ApoProbe\\Runtime",
+            0,
+            KEY_SET_VALUE,
+            &key) != ERROR_SUCCESS) {
+        return;
+    }
+    const DWORD state = static_cast<DWORD>(value);
+    RegSetValueExW(
+        key,
+        event,
+        0,
+        REG_DWORD,
+        reinterpret_cast<const BYTE *>(&state),
+        sizeof(state));
+    RegCloseKey(key);
+}
+
+void CompactEndpointGuid(
+    const wchar_t *endpointGuid,
+    wchar_t compact[33]) {
+    compact[0] = L'\0';
+    if (endpointGuid == nullptr) {
+        return;
+    }
+    size_t length = 0;
+    for (size_t index = 0;
+         endpointGuid[index] != L'\0' && length < 32;
+         ++index) {
+        wchar_t character = endpointGuid[index];
+        if (character >= L'A' && character <= L'F') {
+            character = static_cast<wchar_t>(character + (L'a' - L'A'));
+        }
+        if ((character >= L'0' && character <= L'9') ||
+            (character >= L'a' && character <= L'f')) {
+            compact[length++] = character;
+        }
+    }
+    compact[length] = L'\0';
+}
+
+void SetEndpointRuntimeValue(
+    const wchar_t *endpointGuid,
+    const wchar_t *field,
+    DWORD type,
+    const void *value,
+    DWORD valueSize) {
+    wchar_t compact[33]{};
+    CompactEndpointGuid(endpointGuid, compact);
+    if (wcslen(compact) != 32) {
+        return;
+    }
+    wchar_t valueName[96];
+    if (swprintf_s(
+            valueName,
+            L"Endpoint.%ls.%ls",
+            compact,
+            field) < 0) {
+        return;
+    }
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            L"SOFTWARE\\AudioFlow\\ApoProbe\\Runtime",
+            0,
+            KEY_SET_VALUE,
+            &key) != ERROR_SUCCESS) {
+        return;
+    }
+    RegSetValueExW(key, valueName, 0, type, static_cast<const BYTE *>(value), valueSize);
+    RegCloseKey(key);
+}
+
+void WriteEndpointHeartbeat(const wchar_t *endpointGuid) {
+    FILETIME fileTime{};
+    GetSystemTimeAsFileTime(&fileTime);
+    ULARGE_INTEGER ticks{};
+    ticks.LowPart = fileTime.dwLowDateTime;
+    ticks.HighPart = fileTime.dwHighDateTime;
+    constexpr uint64_t windowsToUnixSeconds = 11'644'473'600ULL;
+    const uint64_t unixSeconds =
+        ticks.QuadPart / 10'000'000ULL - windowsToUnixSeconds;
+    SetEndpointRuntimeValue(
+        endpointGuid,
+        L"Heartbeat",
+        REG_QWORD,
+        &unixSeconds,
+        sizeof(unixSeconds));
+}
+
+void WriteEndpointChildState(const wchar_t *endpointGuid, bool ok) {
+    const DWORD state = ok ? 1U : 0U;
+    SetEndpointRuntimeValue(
+        endpointGuid,
+        L"ChildOk",
+        REG_DWORD,
+        &state,
+        sizeof(state));
+}
+
+bool ReadEndpointGuid(
+    IPropertyStore *endpointProperties,
+    wchar_t *endpointGuid,
+    size_t endpointGuidLength) {
+    if (endpointProperties == nullptr || endpointGuid == nullptr ||
+        endpointGuidLength == 0) {
+        return false;
+    }
+
+    PROPVARIANT value;
+    PropVariantInit(&value);
+    const HRESULT result =
+        endpointProperties->GetValue(PKEY_AudioEndpoint_GUID, &value);
+    const bool success =
+        SUCCEEDED(result) && value.vt == VT_LPWSTR && value.pwszVal != nullptr &&
+        SUCCEEDED(StringCchCopyW(endpointGuid, endpointGuidLength, value.pwszVal));
+    PropVariantClear(&value);
+    return success;
+}
+
+bool ReadOriginalApoClsid(const wchar_t *endpointGuid, CLSID *originalClsid) {
+    if (endpointGuid == nullptr || originalClsid == nullptr) {
+        return false;
+    }
+
+    wchar_t keyPath[256];
+    if (swprintf_s(
+            keyPath,
+            L"SOFTWARE\\AudioFlow\\ApoProbe\\Endpoints\\%ls",
+            endpointGuid) < 0) {
+        return false;
+    }
+
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, keyPath, 0, KEY_QUERY_VALUE, &key) !=
+        ERROR_SUCCESS) {
+        return false;
+    }
+
+    DWORD enableChild = 1;
+    DWORD enableChildSize = sizeof(enableChild);
+    const LSTATUS enableResult = RegGetValueW(
+        key,
+        nullptr,
+        L"EnableOriginalChild",
+        RRF_RT_REG_DWORD,
+        nullptr,
+        &enableChild,
+        &enableChildSize);
+    if (enableResult == ERROR_SUCCESS && enableChild == 0) {
+        RegCloseKey(key);
+        return false;
+    }
+
+    wchar_t clsidText[64];
+    DWORD clsidSize = sizeof(clsidText);
+    LSTATUS readResult = RegGetValueW(
+        key,
+        nullptr,
+        L"OriginalClsid",
+        RRF_RT_REG_SZ,
+        nullptr,
+        clsidText,
+        &clsidSize);
+    if (readResult != ERROR_SUCCESS) {
+        clsidSize = sizeof(clsidText);
+        readResult = RegGetValueW(
+            key,
+            nullptr,
+            L"OriginalMfxClsid",
+            RRF_RT_REG_SZ,
+            nullptr,
+            clsidText,
+            &clsidSize);
+    }
+    RegCloseKey(key);
+
+    return readResult == ERROR_SUCCESS &&
+           SUCCEEDED(CLSIDFromString(clsidText, originalClsid)) &&
+           *originalClsid != kAudioFlowApoClsid;
+}
+
+bool TryReadSharedConfig(
+    const wchar_t *endpointGuid,
+    SharedEqData *data,
+    uint64_t *generation,
+    DWORD *errorOut = nullptr) {
+    if (endpointGuid == nullptr || data == nullptr || generation == nullptr) {
+        return false;
+    }
+    wchar_t compact[33]{};
+    CompactEndpointGuid(endpointGuid, compact);
+    if (wcslen(compact) != 32) {
+        if (errorOut != nullptr) {
+            *errorOut = ERROR_INVALID_PARAMETER;
+        }
+        return false;
+    }
+    wchar_t path[320];
+    if (swprintf_s(
+            path,
+            L"C:\\Users\\Public\\Documents\\AudioFlow\\Apo\\snapshots\\%ls.bin",
+            compact) < 0) {
+        return false;
+    }
+    HANDLE file = CreateFileW(
+        path,
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        if (errorOut != nullptr) {
+            *errorOut = GetLastError();
+        }
+        return false;
+    }
+    SharedEqSnapshot snapshot{};
+    DWORD bytesRead = 0;
+    const BOOL readResult = ReadFile(
+        file,
+        &snapshot,
+        sizeof(snapshot),
+        &bytesRead,
+        nullptr);
+    const DWORD readError = readResult ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(file);
+    if (!readResult || bytesRead != sizeof(snapshot)) {
+        if (errorOut != nullptr) {
+            *errorOut = readError != ERROR_SUCCESS
+                            ? readError
+                            : ERROR_INVALID_DATA;
+        }
+        return false;
+    }
+    if (snapshot.magic != kProtocolMagic ||
+        snapshot.version != kProtocolVersion) {
+        if (errorOut != nullptr) {
+            *errorOut = ERROR_REVISION_MISMATCH;
+        }
+        return false;
+    }
+    *data = snapshot.data;
+    *generation = snapshot.generation;
+    return true;
+}
+
+class AudioFlowApo
+    : public ATL::CComObjectRootEx<ATL::CComMultiThreadModel>,
+      public ATL::CComCoClass<AudioFlowApo, &kAudioFlowApoClsid>,
+      public CBaseAudioProcessingObject,
+      public IAudioSystemEffects {
+public:
+    AudioFlowApo()
+        : CBaseAudioProcessingObject(kRegistrationProperties),
+          processor_(nullptr),
+          pendingProcessor_(nullptr),
+          controlRunning_(false),
+          sampleRate_(0),
+          channels_(0),
+          inputChannels_(0),
+          outputChannels_(0),
+          bytesPerSample_(0),
+          maxFrameCount_(0),
+          scratchA_(nullptr),
+          scratchB_(nullptr),
+          transitionOld_(nullptr),
+          transitionNew_(nullptr),
+          transitionTotalFrames_(0),
+          transitionRemainingFrames_(0),
+          appliedGeneration_(0),
+          deferredRetired_(nullptr),
+          dspFormatSupported_(false),
+          childApo_(nullptr),
+          childRealTime_(nullptr),
+          childConfiguration_(nullptr),
+          sharedConfigWatch_(nullptr),
+          sharedConfigOpenError_(0) {
+        g_activeObjects.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    ~AudioFlowApo() override {
+        DestroyProcessor();
+        ReleaseChild();
+        CloseSharedConfig();
+        g_activeObjects.fetch_sub(1, std::memory_order_relaxed);
+    }
+
+    DECLARE_PROTECT_FINAL_CONSTRUCT()
+
+    BEGIN_COM_MAP(AudioFlowApo)
+    COM_INTERFACE_ENTRY(IAudioSystemEffects)
+    COM_INTERFACE_ENTRY(IAudioProcessingObjectRT)
+    COM_INTERFACE_ENTRY(IAudioProcessingObjectConfiguration)
+    COM_INTERFACE_ENTRY(IAudioProcessingObject)
+    END_COM_MAP()
+
+    STDMETHODIMP Initialize(UINT32 dataSize, BYTE *data) override {
+        AppendProbeLog(L"Initialize", static_cast<long>(dataSize));
+        if (data == nullptr || dataSize == 0) {
+            return E_INVALIDARG;
+        }
+        if (dataSize != sizeof(APOInitSystemEffects) &&
+            dataSize != sizeof(APOInitSystemEffects2) &&
+            dataSize != sizeof(APOInitSystemEffects3)) {
+            return E_INVALIDARG;
+        }
+
+        DestroyProcessor();
+        ReleaseChild();
+        m_bIsInitialized = true;
+
+        const auto *initialization =
+            reinterpret_cast<const APOInitSystemEffects *>(data);
+        wchar_t endpointGuid[64];
+        CLSID originalClsid;
+        const bool endpointGuidRead = ReadEndpointGuid(
+                initialization->pAPOEndpointProperties,
+                endpointGuid,
+                sizeof(endpointGuid) / sizeof(endpointGuid[0]));
+        AppendProbeLog(L"EndpointGuidRead", endpointGuidRead ? 1 : 0);
+        CloseSharedConfig();
+        bool sharedConfigAvailable = false;
+        if (endpointGuidRead) {
+            StringCchCopyW(
+                endpointGuid_,
+                sizeof(endpointGuid_) / sizeof(endpointGuid_[0]),
+                endpointGuid);
+            WriteEndpointHeartbeat(endpointGuid_);
+            OpenSharedConfig(endpointGuid);
+            SharedEqData snapshotData{};
+            uint64_t snapshotGeneration = 0;
+            sharedConfigAvailable = TryReadSharedConfig(
+                endpointGuid_,
+                &snapshotData,
+                &snapshotGeneration,
+                &sharedConfigOpenError_);
+        }
+        AppendProbeLog(
+            L"SharedConfigOpened",
+            sharedConfigAvailable ? 1 : 0);
+        AppendProbeLog(
+            L"SharedConfigOpenError",
+            static_cast<long>(sharedConfigOpenError_));
+        const bool originalFound = endpointGuidRead &&
+            ReadOriginalApoClsid(endpointGuid, &originalClsid);
+        AppendProbeLog(L"OriginalApoFound", originalFound ? 1 : 0);
+        if (originalFound) {
+            const HRESULT createResult = CoCreateInstance(
+                    originalClsid,
+                    nullptr,
+                    CLSCTX_INPROC_SERVER,
+                    __uuidof(IAudioProcessingObject),
+                    reinterpret_cast<void **>(&childApo_));
+            AppendProbeLog(
+                L"ChildCoCreate",
+                static_cast<long>(createResult));
+            if (SUCCEEDED(createResult)) {
+                const HRESULT realTimeResult = childApo_->QueryInterface(
+                    __uuidof(IAudioProcessingObjectRT),
+                    reinterpret_cast<void **>(&childRealTime_));
+                AppendProbeLog(
+                    L"ChildRealTime",
+                    static_cast<long>(realTimeResult));
+                const HRESULT configurationResult = SUCCEEDED(realTimeResult)
+                                                        ? childApo_->QueryInterface(
+                                                              __uuidof(
+                                                                  IAudioProcessingObjectConfiguration),
+                                                              reinterpret_cast<void **>(
+                                                                  &childConfiguration_))
+                                                        : realTimeResult;
+                AppendProbeLog(
+                    L"ChildConfiguration",
+                    static_cast<long>(configurationResult));
+                HRESULT childInitializeResult = configurationResult;
+                if (SUCCEEDED(configurationResult)) {
+                    constexpr size_t childInitializationCapacity = 128;
+                    if (dataSize <= childInitializationCapacity) {
+                        BYTE childInitialization[childInitializationCapacity]{};
+                        std::memcpy(childInitialization, data, dataSize);
+                        reinterpret_cast<APOInitBaseStruct *>(childInitialization)
+                            ->clsid = originalClsid;
+                        childInitializeResult =
+                            childApo_->Initialize(dataSize, childInitialization);
+                    } else {
+                        childInitializeResult = E_INVALIDARG;
+                    }
+                }
+                AppendProbeLog(
+                    L"ChildInitialize",
+                    static_cast<long>(childInitializeResult));
+                if (SUCCEEDED(childInitializeResult)) {
+                    WriteEndpointChildState(endpointGuid_, true);
+                    return S_OK;
+                }
+            }
+            ReleaseChild();
+            WriteEndpointChildState(endpointGuid_, false);
+        } else {
+            WriteEndpointChildState(endpointGuid_, true);
+        }
+
+        return S_OK;
+    }
+
+    STDMETHODIMP IsInputFormatSupported(
+        IAudioMediaType *outputFormat,
+        IAudioMediaType *requestedInputFormat,
+        IAudioMediaType **supportedInputFormat) override {
+        if (requestedInputFormat == nullptr || supportedInputFormat == nullptr) {
+            return E_POINTER;
+        }
+        HRESULT result = E_FAIL;
+        if (childApo_ != nullptr) {
+            result = childApo_->IsInputFormatSupported(
+                outputFormat,
+                requestedInputFormat,
+                supportedInputFormat);
+            if (SUCCEEDED(result)) {
+                return result;
+            }
+        }
+
+        result = CBaseAudioProcessingObject::IsInputFormatSupported(
+            outputFormat,
+            requestedInputFormat,
+            supportedInputFormat);
+        if (result != S_OK) {
+            return result;
+        }
+
+        UNCOMPRESSEDAUDIOFORMAT inputFormat{};
+        UNCOMPRESSEDAUDIOFORMAT outputAudioFormat{};
+        if (FAILED(requestedInputFormat->GetUncompressedAudioFormat(&inputFormat)) ||
+            FAILED(outputFormat->GetUncompressedAudioFormat(&outputAudioFormat))) {
+            return result;
+        }
+        if (inputFormat.dwSamplesPerFrame != outputAudioFormat.dwSamplesPerFrame) {
+            outputFormat->AddRef();
+            *supportedInputFormat = outputFormat;
+            return S_FALSE;
+        }
+        return S_OK;
+    }
+
+    STDMETHODIMP LockForProcess(
+        UINT32 inputCount,
+        APO_CONNECTION_DESCRIPTOR **inputConnections,
+        UINT32 outputCount,
+        APO_CONNECTION_DESCRIPTOR **outputConnections) override {
+        AppendProbeLog(L"LockForProcessInput", static_cast<long>(inputCount));
+        HRESULT childResult = S_OK;
+        if (childConfiguration_ != nullptr) {
+            childResult = childConfiguration_->LockForProcess(
+                inputCount, inputConnections, outputCount, outputConnections);
+            AppendProbeLog(
+                L"ChildLock",
+                static_cast<long>(childResult));
+            if (FAILED(childResult)) {
+                return childResult;
+            }
+        }
+
+        const HRESULT baseResult = CBaseAudioProcessingObject::LockForProcess(
+            inputCount, inputConnections, outputCount, outputConnections);
+        if (FAILED(baseResult)) {
+            if (childConfiguration_ != nullptr) {
+                childConfiguration_->UnlockForProcess();
+            }
+            AppendProbeLog(L"BaseLock", static_cast<long>(baseResult));
+            return baseResult;
+        }
+
+        DestroyProcessor();
+        dspFormatSupported_ = false;
+
+        if (inputCount != 1 || inputConnections == nullptr ||
+            inputConnections[0] == nullptr ||
+            inputConnections[0]->pFormat == nullptr) {
+            return S_OK;
+        }
+
+        UNCOMPRESSEDAUDIOFORMAT inputFormat{};
+        if (FAILED(inputConnections[0]->pFormat->GetUncompressedAudioFormat(&inputFormat))) {
+            UnlockForProcess();
+            return E_FAIL;
+        }
+        UNCOMPRESSEDAUDIOFORMAT outputFormat{};
+        if (outputCount != 1 || outputConnections == nullptr ||
+            outputConnections[0] == nullptr ||
+            outputConnections[0]->pFormat == nullptr ||
+            FAILED(outputConnections[0]->pFormat->GetUncompressedAudioFormat(&outputFormat))) {
+            UnlockForProcess();
+            return E_FAIL;
+        }
+        inputChannels_ = inputFormat.dwSamplesPerFrame;
+        outputChannels_ = outputFormat.dwSamplesPerFrame;
+        if (inputChannels_ == 0 || outputChannels_ == 0 ||
+            (childRealTime_ == nullptr && inputChannels_ != outputChannels_)) {
+            UnlockForProcess();
+            return APOERR_FORMAT_NOT_SUPPORTED;
+        }
+        bytesPerSample_ = inputFormat.dwBytesPerSampleContainer;
+        if (bytesPerSample_ == 0) {
+            UnlockForProcess();
+            return E_FAIL;
+        }
+        const UNCOMPRESSEDAUDIOFORMAT &dspFormat =
+            childRealTime_ != nullptr ? outputFormat : inputFormat;
+        if (
+            dspFormat.guidFormatType != KSDATAFORMAT_SUBTYPE_IEEE_FLOAT ||
+            dspFormat.dwBytesPerSampleContainer != sizeof(float) ||
+            dspFormat.dwSamplesPerFrame == 0) {
+            AppendProbeLog(L"FormatRejected", 1);
+            return S_OK;
+        }
+        dspFormatSupported_ = true;
+        channels_ = dspFormat.dwSamplesPerFrame;
+
+        SharedEqData sharedData{};
+        uint64_t sharedGeneration = 0;
+        if (sharedConfigWatch_ == nullptr && endpointGuid_[0] != L'\0') {
+            OpenSharedConfig(endpointGuid_);
+        }
+        const bool hasSharedConfig = TryReadSharedConfig(
+            endpointGuid_,
+            &sharedData,
+            &sharedGeneration,
+            &sharedConfigOpenError_);
+        AppendProbeLog(
+            L"SharedConfigGeneration",
+            static_cast<long>(sharedGeneration));
+
+        sampleRate_ = dspFormat.fFramesPerSecond;
+        maxFrameCount_ = inputConnections[0]->u32MaxFrameCount;
+        if (outputConnections[0]->u32MaxFrameCount > maxFrameCount_) {
+            maxFrameCount_ = outputConnections[0]->u32MaxFrameCount;
+        }
+        const size_t scratchSamples =
+            static_cast<size_t>(maxFrameCount_) *
+            static_cast<size_t>(channels_);
+        if (scratchSamples > 0) {
+            scratchA_ = new (std::nothrow) float[scratchSamples];
+            scratchB_ = new (std::nothrow) float[scratchSamples];
+            if (scratchA_ == nullptr || scratchB_ == nullptr) {
+                delete[] scratchA_;
+                delete[] scratchB_;
+                scratchA_ = nullptr;
+                scratchB_ = nullptr;
+            }
+        }
+
+        void *nextProcessor = nullptr;
+        if (hasSharedConfig) {
+            nextProcessor = CreateProcessor(sharedData);
+        } else {
+            AudioFlowDspBand band{};
+            band.filter_type = 0;
+            band.enabled = AUDIOFLOW_APO_PROBE_GAIN_DB == 0.0 ? 0U : 1U;
+            band.frequency_hz = 1000.0;
+            band.gain_db = AUDIOFLOW_APO_PROBE_GAIN_DB;
+            band.q = 1.41;
+
+            const uint32_t bandCount = band.enabled != 0 ? 1U : 0U;
+            nextProcessor = audioflow_dsp_create(
+                dspFormat.fFramesPerSecond,
+                dspFormat.dwSamplesPerFrame,
+                0.0,
+                bandCount == 0 ? nullptr : &band,
+                bandCount,
+                nullptr,
+                0);
+        }
+        processor_.store(nextProcessor, std::memory_order_release);
+        appliedGeneration_ = hasSharedConfig ? sharedGeneration : 0;
+        controlRunning_.store(true, std::memory_order_release);
+        try {
+            controlThread_ =
+                std::thread(&AudioFlowApo::ControlLoop, this);
+        } catch (...) {
+            controlRunning_.store(false, std::memory_order_release);
+        }
+        AppendProbeLog(
+            L"ProcessorCreated",
+            nextProcessor == nullptr
+                ? 0
+                : static_cast<long>(dspFormat.dwSamplesPerFrame));
+        AppendProbeLog(
+            L"SampleRate",
+            static_cast<long>(dspFormat.fFramesPerSecond));
+
+        return S_OK;
+    }
+
+    STDMETHODIMP UnlockForProcess() override {
+        DestroyProcessor();
+        const HRESULT childResult = childConfiguration_ != nullptr
+                                        ? childConfiguration_->UnlockForProcess()
+                                        : S_OK;
+        const HRESULT baseResult = CBaseAudioProcessingObject::UnlockForProcess();
+        return FAILED(baseResult) ? baseResult : childResult;
+    }
+
+    STDMETHODIMP Reset() override {
+        if (childApo_ != nullptr) {
+            childApo_->Reset();
+        }
+        ResetDspState();
+        return CBaseAudioProcessingObject::Reset();
+    }
+
+    STDMETHODIMP GetLatency(HNSTIME *latency) override {
+        if (latency == nullptr) {
+            return E_POINTER;
+        }
+        if (!m_bIsLocked) {
+            return APOERR_ALREADY_UNLOCKED;
+        }
+        if (childApo_ != nullptr) {
+            return childApo_->GetLatency(latency);
+        }
+        *latency = 0;
+        return S_OK;
+    }
+
+#pragma AVRT_CODE_BEGIN
+    STDMETHODIMP_(void) APOProcess(
+        UINT32 inputCount,
+        APO_CONNECTION_PROPERTY **inputConnections,
+        UINT32 outputCount,
+        APO_CONNECTION_PROPERTY **outputConnections) override {
+        if (inputCount != 1 || outputCount != 1 || inputConnections == nullptr ||
+            outputConnections == nullptr || inputConnections[0] == nullptr ||
+            outputConnections[0] == nullptr) {
+            return;
+        }
+
+        APO_CONNECTION_PROPERTY *input = inputConnections[0];
+        APO_CONNECTION_PROPERTY *output = outputConnections[0];
+
+        if (childRealTime_ != nullptr) {
+            if (input->u32BufferFlags == BUFFER_VALID ||
+                input->u32BufferFlags == BUFFER_SILENT) {
+                childRealTime_->APOProcess(
+                    inputCount,
+                    inputConnections,
+                    outputCount,
+                    outputConnections);
+
+                if (output->u32BufferFlags != BUFFER_VALID) {
+                    AdvanceSilentState(input->u32ValidFrameCount);
+                    return;
+                }
+
+                if (output->pBuffer != 0 &&
+                    output->u32ValidFrameCount != 0 &&
+                    dspFormatSupported_) {
+                    auto *destination =
+                        reinterpret_cast<float *>(output->pBuffer);
+                    ProcessBuffer(destination, output->u32ValidFrameCount);
+                }
+                return;
+            }
+        }
+
+        switch (input->u32BufferFlags) {
+        case BUFFER_VALID: {
+            const auto *source = reinterpret_cast<const float *>(input->pBuffer);
+            auto *destination = reinterpret_cast<float *>(output->pBuffer);
+            if (source == nullptr || destination == nullptr) {
+                output->u32ValidFrameCount = 0;
+                output->u32BufferFlags = BUFFER_INVALID;
+                return;
+            }
+
+            if (source != destination) {
+                const size_t frameBytes =
+                    static_cast<size_t>(m_u32SamplesPerFrame) *
+                    static_cast<size_t>(bytesPerSample_);
+                std::memmove(
+                    destination,
+                    source,
+                    static_cast<size_t>(input->u32ValidFrameCount) *
+                        frameBytes);
+            }
+            if (dspFormatSupported_) {
+                ProcessBuffer(destination, input->u32ValidFrameCount);
+            }
+
+            output->u32ValidFrameCount = input->u32ValidFrameCount;
+            output->u32BufferFlags = BUFFER_VALID;
+            break;
+        }
+        case BUFFER_SILENT:
+            AdvanceSilentState(input->u32ValidFrameCount);
+            output->u32ValidFrameCount = input->u32ValidFrameCount;
+            output->u32BufferFlags = BUFFER_SILENT;
+            break;
+        case BUFFER_INVALID:
+        default:
+            ResetDspState();
+            output->u32ValidFrameCount = 0;
+            output->u32BufferFlags = BUFFER_INVALID;
+            break;
+        }
+    }
+#pragma AVRT_CODE_END
+
+private:
+    void AdvanceSilentState(uint32_t frameCount) noexcept {
+        if (!dspFormatSupported_ || frameCount == 0 ||
+            frameCount > maxFrameCount_ || scratchA_ == nullptr) {
+            ResetDspState();
+            return;
+        }
+        const size_t sampleCount =
+            static_cast<size_t>(frameCount) *
+            static_cast<size_t>(channels_);
+        std::memset(scratchA_, 0, sampleCount * sizeof(float));
+        ProcessBuffer(scratchA_, frameCount);
+    }
+
+    void ResetDspState() noexcept {
+        void *active = processor_.load(std::memory_order_acquire);
+        if (active != nullptr &&
+            active != reinterpret_cast<void *>(kBypassTokenValue)) {
+            audioflow_dsp_reset(active);
+        }
+        if (transitionOld_ != nullptr &&
+            transitionOld_ != reinterpret_cast<void *>(kBypassTokenValue)) {
+            audioflow_dsp_reset(transitionOld_);
+        }
+        if (transitionNew_ != nullptr &&
+            transitionNew_ != reinterpret_cast<void *>(kBypassTokenValue)) {
+            audioflow_dsp_reset(transitionNew_);
+        }
+    }
+
+    void CloseSharedConfig() noexcept {
+        if (sharedConfigWatch_ != nullptr) {
+            FindCloseChangeNotification(sharedConfigWatch_);
+            sharedConfigWatch_ = nullptr;
+        }
+    }
+
+    void OpenSharedConfig(const wchar_t *) noexcept {
+        if (sharedConfigWatch_ != nullptr) {
+            return;
+        }
+        sharedConfigWatch_ = FindFirstChangeNotificationW(
+            L"C:\\Users\\Public\\Documents\\AudioFlow\\Apo\\snapshots",
+            FALSE,
+            FILE_NOTIFY_CHANGE_FILE_NAME |
+                FILE_NOTIFY_CHANGE_LAST_WRITE |
+                FILE_NOTIFY_CHANGE_SIZE);
+        if (sharedConfigWatch_ == INVALID_HANDLE_VALUE) {
+            sharedConfigWatch_ = nullptr;
+            sharedConfigOpenError_ = GetLastError();
+        }
+    }
+
+    void* CreateProcessor(const SharedEqData &sharedData) {
+        if (sharedData.enabled == 0 || sampleRate_ == 0.0f ||
+            channels_ == 0) {
+            return nullptr;
+        }
+
+        AudioFlowDspBand left[kMaxBands]{};
+        AudioFlowDspBand right[kMaxBands]{};
+        for (size_t index = 0; index < kMaxBands; ++index) {
+            left[index] = {
+                sharedData.left[index].filterType,
+                sharedData.left[index].enabled,
+                sharedData.left[index].frequencyHz,
+                sharedData.left[index].gainDb,
+                sharedData.left[index].q};
+            right[index] = {
+                sharedData.right[index].filterType,
+                sharedData.right[index].enabled,
+                sharedData.right[index].frequencyHz,
+                sharedData.right[index].gainDb,
+                sharedData.right[index].q};
+        }
+        return audioflow_dsp_create(
+            sampleRate_,
+            channels_,
+            sharedData.globalGainDb,
+            left,
+            static_cast<uint32_t>(kMaxBands),
+            sharedData.dualChannel != 0 ? right : nullptr,
+            sharedData.dualChannel != 0
+                ? static_cast<uint32_t>(kMaxBands)
+                : 0U);
+    }
+
+    void DrainRetired() noexcept {
+        for (auto &slot : retiredProcessors_) {
+            void *retired = slot.exchange(nullptr, std::memory_order_acquire);
+            if (retired != nullptr) {
+                audioflow_dsp_destroy(retired);
+            }
+        }
+    }
+
+    void ControlLoop() {
+        auto lastHeartbeat = std::chrono::steady_clock::time_point{};
+        while (controlRunning_.load(std::memory_order_acquire)) {
+            if (sharedConfigWatch_ != nullptr) {
+                if (WaitForSingleObject(sharedConfigWatch_, 250) ==
+                    WAIT_OBJECT_0) {
+                    FindNextChangeNotification(sharedConfigWatch_);
+                }
+            } else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            }
+            if (!controlRunning_.load(std::memory_order_acquire)) {
+                break;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (now - lastHeartbeat >= std::chrono::seconds(1)) {
+                WriteEndpointHeartbeat(endpointGuid_);
+                lastHeartbeat = now;
+            }
+            if (sharedConfigWatch_ == nullptr && endpointGuid_[0] != L'\0') {
+                OpenSharedConfig(endpointGuid_);
+                AppendProbeLog(
+                    L"SharedConfigReopened",
+                    sharedConfigWatch_ == nullptr ? 0 : 1);
+                AppendProbeLog(
+                    L"SharedConfigOpenError",
+                    static_cast<long>(sharedConfigOpenError_));
+            }
+
+            SharedEqData data{};
+            uint64_t generation = 0;
+            if (!TryReadSharedConfig(
+                    endpointGuid_,
+                    &data,
+                    &generation,
+                    &sharedConfigOpenError_) ||
+                generation == appliedGeneration_) {
+                DrainRetired();
+                continue;
+            }
+
+            void *prepared = CreateProcessor(data);
+            void *pending = prepared != nullptr
+                                ? prepared
+                                : reinterpret_cast<void *>(
+                                      kBypassTokenValue);
+            appliedGeneration_ = generation;
+            SetEndpointRuntimeValue(
+                endpointGuid_,
+                L"Generation",
+                REG_QWORD,
+                &generation,
+                sizeof(generation));
+            void *previous = pendingProcessor_.exchange(
+                pending,
+                std::memory_order_release);
+            if (previous != nullptr &&
+                previous != reinterpret_cast<void *>(kBypassTokenValue)) {
+                audioflow_dsp_destroy(previous);
+            }
+            DrainRetired();
+        }
+        DrainRetired();
+    }
+
+    void RetireProcessor(void *processor) noexcept {
+        if (processor == nullptr ||
+            processor == reinterpret_cast<void *>(kBypassTokenValue)) {
+            return;
+        }
+        for (auto &slot : retiredProcessors_) {
+            void *empty = nullptr;
+            if (slot.compare_exchange_strong(
+                    empty,
+                    processor,
+                    std::memory_order_release,
+                    std::memory_order_relaxed)) {
+                return;
+            }
+        }
+        if (deferredRetired_ == nullptr) {
+            deferredRetired_ = processor;
+        }
+    }
+
+    void TryRetireDeferred() noexcept {
+        if (deferredRetired_ == nullptr) {
+            return;
+        }
+        void *processor = deferredRetired_;
+        deferredRetired_ = nullptr;
+        RetireProcessor(processor);
+    }
+
+#pragma AVRT_CODE_BEGIN
+    void ProcessBuffer(float *buffer, uint32_t frameCount) noexcept {
+        if (buffer == nullptr || frameCount == 0) {
+            return;
+        }
+        TryRetireDeferred();
+
+        void *active = processor_.load(std::memory_order_acquire);
+        if (transitionRemainingFrames_ == 0) {
+            void *pending =
+                pendingProcessor_.exchange(nullptr, std::memory_order_acquire);
+            if (pending != nullptr) {
+                void *next =
+                    pending == reinterpret_cast<void *>(kBypassTokenValue)
+                        ? nullptr
+                        : pending;
+                if (scratchA_ != nullptr && scratchB_ != nullptr &&
+                    frameCount <= maxFrameCount_) {
+                    transitionOld_ = active;
+                    transitionNew_ = next;
+                    transitionTotalFrames_ =
+                        sampleRate_ > 0.0f
+                            ? std::max(
+                                  1U,
+                                  static_cast<uint32_t>(sampleRate_ * 0.015f))
+                            : 1U;
+                    transitionRemainingFrames_ = transitionTotalFrames_;
+                    processor_.store(next, std::memory_order_release);
+                    active = next;
+                } else {
+                    RetireProcessor(active);
+                    processor_.store(next, std::memory_order_release);
+                    active = next;
+                }
+            }
+        }
+
+        const size_t sampleCount =
+            static_cast<size_t>(frameCount) *
+            static_cast<size_t>(channels_);
+        if (transitionRemainingFrames_ > 0 && scratchA_ != nullptr &&
+            scratchB_ != nullptr && frameCount <= maxFrameCount_) {
+            std::memcpy(scratchA_, buffer, sampleCount * sizeof(float));
+            std::memcpy(scratchB_, buffer, sampleCount * sizeof(float));
+            if (transitionOld_ != nullptr) {
+                audioflow_dsp_process(
+                    transitionOld_,
+                    scratchA_,
+                    scratchA_,
+                    frameCount);
+            }
+            if (transitionNew_ != nullptr) {
+                audioflow_dsp_process(
+                    transitionNew_,
+                    scratchB_,
+                    scratchB_,
+                    frameCount);
+            }
+
+            const uint32_t elapsedBefore =
+                transitionTotalFrames_ - transitionRemainingFrames_;
+            for (uint32_t frame = 0; frame < frameCount; ++frame) {
+                const uint32_t elapsed = std::min(
+                    transitionTotalFrames_,
+                    elapsedBefore + frame);
+                const float mix =
+                    static_cast<float>(elapsed) /
+                    static_cast<float>(transitionTotalFrames_);
+                const float direct = 1.0f - mix;
+                const size_t offset =
+                    static_cast<size_t>(frame) *
+                    static_cast<size_t>(channels_);
+                for (uint32_t channel = 0; channel < channels_; ++channel) {
+                    buffer[offset + channel] =
+                        scratchA_[offset + channel] * direct +
+                        scratchB_[offset + channel] * mix;
+                }
+            }
+
+            transitionRemainingFrames_ =
+                transitionRemainingFrames_ > frameCount
+                    ? transitionRemainingFrames_ - frameCount
+                    : 0U;
+            if (transitionRemainingFrames_ == 0) {
+                RetireProcessor(transitionOld_);
+                transitionOld_ = nullptr;
+                transitionNew_ = nullptr;
+            }
+            return;
+        }
+
+        if (active != nullptr &&
+            active != reinterpret_cast<void *>(kBypassTokenValue)) {
+            audioflow_dsp_process(active, buffer, buffer, frameCount);
+        }
+    }
+#pragma AVRT_CODE_END
+
+    void DestroyProcessor() noexcept {
+        controlRunning_.store(false, std::memory_order_release);
+        if (controlThread_.joinable()) {
+            controlThread_.join();
+        }
+        bytesPerSample_ = 0;
+        inputChannels_ = 0;
+        outputChannels_ = 0;
+
+        void *active =
+            processor_.exchange(nullptr, std::memory_order_acq_rel);
+        void *pending =
+            pendingProcessor_.exchange(nullptr, std::memory_order_acq_rel);
+        RetireProcessor(active);
+        RetireProcessor(transitionOld_);
+        RetireProcessor(pending);
+        transitionOld_ = nullptr;
+        transitionNew_ = nullptr;
+        transitionRemainingFrames_ = 0;
+        transitionTotalFrames_ = 0;
+        if (deferredRetired_ != nullptr) {
+            RetireProcessor(deferredRetired_);
+            deferredRetired_ = nullptr;
+        }
+        DrainRetired();
+        delete[] scratchA_;
+        delete[] scratchB_;
+        scratchA_ = nullptr;
+        scratchB_ = nullptr;
+    }
+
+    void ReleaseChild() noexcept {
+        if (childConfiguration_ != nullptr) {
+            childConfiguration_->Release();
+            childConfiguration_ = nullptr;
+        }
+        if (childRealTime_ != nullptr) {
+            childRealTime_->Release();
+            childRealTime_ = nullptr;
+        }
+        if (childApo_ != nullptr) {
+            childApo_->Release();
+            childApo_ = nullptr;
+        }
+    }
+
+    std::atomic<void *> processor_;
+    std::atomic<void *> pendingProcessor_;
+    std::atomic<bool> controlRunning_;
+    std::thread controlThread_;
+    float sampleRate_;
+    uint32_t channels_;
+    uint32_t inputChannels_;
+    uint32_t outputChannels_;
+    uint32_t bytesPerSample_;
+    uint32_t maxFrameCount_;
+    float *scratchA_;
+    float *scratchB_;
+    void *transitionOld_;
+    void *transitionNew_;
+    uint32_t transitionTotalFrames_;
+    uint32_t transitionRemainingFrames_;
+    uint64_t appliedGeneration_;
+    void *deferredRetired_;
+    std::atomic<void *> retiredProcessors_[32]{};
+    bool dspFormatSupported_;
+    IAudioProcessingObject *childApo_;
+    IAudioProcessingObjectRT *childRealTime_;
+    IAudioProcessingObjectConfiguration *childConfiguration_;
+    HANDLE sharedConfigWatch_;
+    DWORD sharedConfigOpenError_;
+    wchar_t endpointGuid_[64]{};
+
+public:
+    static const CRegAPOProperties<1> kRegistrationProperties;
+};
+
+const CRegAPOProperties<1> AudioFlowApo::kRegistrationProperties(
+    kAudioFlowApoClsid,
+    L"AudioFlow Experimental APO",
+    L"AudioFlow",
+    0,
+    1,
+    __uuidof(IAudioProcessingObject),
+    static_cast<APO_FLAG>(
+        APO_FLAG_FRAMESPERSECOND_MUST_MATCH |
+        APO_FLAG_BITSPERSAMPLE_MUST_MATCH |
+        APO_FLAG_INPLACE));
+
+class AudioFlowClassFactory final : public IClassFactory {
+public:
+    AudioFlowClassFactory() : refCount_(1) {}
+
+    STDMETHODIMP QueryInterface(REFIID interfaceId, void **interfaceOut) override {
+        if (interfaceOut == nullptr) {
+            return E_POINTER;
+        }
+        *interfaceOut = nullptr;
+        if (interfaceId == __uuidof(IUnknown) ||
+            interfaceId == __uuidof(IClassFactory)) {
+            *interfaceOut = static_cast<IClassFactory *>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+
+    STDMETHODIMP_(ULONG) AddRef() override {
+        return static_cast<ULONG>(
+            refCount_.fetch_add(1, std::memory_order_relaxed) + 1);
+    }
+
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG remaining =
+            static_cast<ULONG>(refCount_.fetch_sub(1, std::memory_order_acq_rel) - 1);
+        if (remaining == 0) {
+            delete this;
+        }
+        return remaining;
+    }
+
+    STDMETHODIMP CreateInstance(
+        IUnknown *outerUnknown,
+        REFIID interfaceId,
+        void **interfaceOut) override {
+        return AudioFlowApo::_CreatorClass::CreateInstance(
+            outerUnknown,
+            interfaceId,
+            interfaceOut);
+    }
+
+    STDMETHODIMP LockServer(BOOL lock) override {
+        if (lock != FALSE) {
+            g_serverLocks.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            g_serverLocks.fetch_sub(1, std::memory_order_relaxed);
+        }
+        return S_OK;
+    }
+
+private:
+    std::atomic<ULONG> refCount_;
+};
+
+LSTATUS SetRegistryString(
+    HKEY key,
+    const wchar_t *valueName,
+    const wchar_t *value) {
+    const DWORD byteCount =
+        static_cast<DWORD>((wcslen(value) + 1) * sizeof(wchar_t));
+    return RegSetValueExW(
+        key,
+        valueName,
+        0,
+        REG_SZ,
+        reinterpret_cast<const BYTE *>(value),
+        byteCount);
+}
+
+HRESULT RegisterComServer() {
+    wchar_t modulePath[32768];
+    const DWORD modulePathLength =
+        GetModuleFileNameW(g_module, modulePath, static_cast<DWORD>(
+                                                   sizeof(modulePath) /
+                                                   sizeof(modulePath[0])));
+    if (modulePathLength == 0 ||
+        modulePathLength >= sizeof(modulePath) / sizeof(modulePath[0])) {
+        return HRESULT_FROM_WIN32(GetLastError());
+    }
+
+    wchar_t clsidText[64];
+    if (StringFromGUID2(kAudioFlowApoClsid, clsidText, 64) == 0) {
+        return E_FAIL;
+    }
+
+    wchar_t clsidPath[256];
+    if (swprintf_s(
+            clsidPath,
+            L"SOFTWARE\\Classes\\CLSID\\%ls",
+            clsidText) < 0) {
+        return E_FAIL;
+    }
+
+    HKEY clsidKey = nullptr;
+    LSTATUS status =
+        RegCreateKeyExW(
+            HKEY_LOCAL_MACHINE,
+            clsidPath,
+            0,
+            nullptr,
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            nullptr,
+            &clsidKey,
+            nullptr);
+    if (status != ERROR_SUCCESS) {
+        return HRESULT_FROM_WIN32(status);
+    }
+    status = SetRegistryString(
+        clsidKey,
+        nullptr,
+        L"AudioFlow Experimental APO");
+    RegCloseKey(clsidKey);
+    if (status != ERROR_SUCCESS) {
+        return HRESULT_FROM_WIN32(status);
+    }
+
+    wchar_t inprocPath[320];
+    if (swprintf_s(
+            inprocPath,
+            L"SOFTWARE\\Classes\\CLSID\\%ls\\InprocServer32",
+            clsidText) < 0) {
+        return E_FAIL;
+    }
+    HKEY inprocKey = nullptr;
+    status = RegCreateKeyExW(
+        HKEY_LOCAL_MACHINE,
+        inprocPath,
+        0,
+        nullptr,
+        REG_OPTION_NON_VOLATILE,
+        KEY_WRITE,
+        nullptr,
+        &inprocKey,
+        nullptr);
+    if (status != ERROR_SUCCESS) {
+        return HRESULT_FROM_WIN32(status);
+    }
+    status = SetRegistryString(inprocKey, nullptr, modulePath);
+    if (status == ERROR_SUCCESS) {
+        status = SetRegistryString(inprocKey, L"ThreadingModel", L"Both");
+    }
+    RegCloseKey(inprocKey);
+    return status == ERROR_SUCCESS ? S_OK : HRESULT_FROM_WIN32(status);
+}
+
+void UnregisterComServer() {
+    wchar_t clsidText[64];
+    if (StringFromGUID2(kAudioFlowApoClsid, clsidText, 64) == 0) {
+        return;
+    }
+
+    wchar_t clsidPath[256];
+    if (swprintf_s(
+            clsidPath,
+            L"SOFTWARE\\Classes\\CLSID\\%ls",
+            clsidText) >= 0) {
+        RegDeleteTreeW(HKEY_LOCAL_MACHINE, clsidPath);
+    }
+}
+
+} // namespace
+
+STDAPI DllGetClassObject(
+    REFCLSID classId,
+    REFIID interfaceId,
+    void **interfaceOut) {
+    if (interfaceOut == nullptr) {
+        return E_POINTER;
+    }
+    *interfaceOut = nullptr;
+    if (classId != kAudioFlowApoClsid) {
+        return CLASS_E_CLASSNOTAVAILABLE;
+    }
+
+    auto *factory = new (std::nothrow) AudioFlowClassFactory();
+    if (factory == nullptr) {
+        return E_OUTOFMEMORY;
+    }
+    const HRESULT result = factory->QueryInterface(interfaceId, interfaceOut);
+    factory->Release();
+    return result;
+}
+
+STDAPI DllCanUnloadNow(void) {
+    return SUCCEEDED(g_atlModule.DllCanUnloadNow()) &&
+                   g_activeObjects.load(std::memory_order_acquire) == 0 &&
+                   g_serverLocks.load(std::memory_order_acquire) == 0
+               ? S_OK
+               : S_FALSE;
+}
+
+STDAPI DllRegisterServer(void) {
+    const HRESULT registrationResult =
+        RegisterAPO(&AudioFlowApo::kRegistrationProperties.m_Properties);
+    if (FAILED(registrationResult)) {
+        return registrationResult;
+    }
+    const HRESULT comResult = RegisterComServer();
+    if (FAILED(comResult)) {
+        UnregisterAPO(kAudioFlowApoClsid);
+    }
+    return comResult;
+}
+
+STDAPI DllUnregisterServer(void) {
+    const HRESULT registrationResult = UnregisterAPO(kAudioFlowApoClsid);
+    UnregisterComServer();
+    return registrationResult;
+}
+
+BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        g_module = module;
+        DisableThreadLibraryCalls(module);
+    }
+    return g_atlModule.DllMain(reason, reserved);
+}

@@ -15,6 +15,7 @@ pub mod hud_render;
 pub mod libusb0_driver;
 pub mod logger;
 pub mod model;
+pub mod native_apo;
 pub mod process_watcher;
 pub mod share_card;
 pub mod soft_eq;

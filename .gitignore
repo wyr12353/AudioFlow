@@ -1,4 +1,5 @@
 /target/
+/native/audioflow-apo-probe/build/
 installer/out/
 *.log
 .DS_Store

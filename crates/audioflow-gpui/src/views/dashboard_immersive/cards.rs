@@ -64,7 +64,10 @@ pub fn render_luna_guide_card(
                                             .child(t(lang, "libusb0GuideTitle")),
                                     )
                                     .child(pill(
-                                        format!("{} ({:04X}:{:04X})", candidate.display_name, vid, pid),
+                                        format!(
+                                            "{} ({:04X}:{:04X})",
+                                            candidate.display_name, vid, pid
+                                        ),
                                         pal.accent_soft,
                                         pal.accent,
                                     )),
@@ -190,35 +193,14 @@ pub fn render_soft_eq_card(
 
     if let Some(prog) = &app.soft_eq_progress {
         let stage_label = match prog.stage.as_str() {
-            "downloading" => t(lang, "softEqStageDownloading"),
             "installing" => t(lang, "softEqStageInstalling"),
-            "selecting" => t(lang, "softEqStageSelecting"),
             "error" => prog
                 .message
                 .clone()
                 .unwrap_or_else(|| t(lang, "softEqStageError")),
-            _ => prog
-                .message
-                .clone()
-                .unwrap_or_else(|| prog.stage.clone()),
+            _ => prog.message.clone().unwrap_or_else(|| prog.stage.clone()),
         };
-        let is_downloading = prog.stage == "downloading";
-        let pct_f = prog
-            .percent
-            .map(|p| (p.min(100) as f32) / 100.0)
-            .unwrap_or(if is_downloading { 0.0 } else { 1.0 });
-        let size_text = if is_downloading && prog.total_bytes > 0 {
-            let dl_mb = prog.downloaded_bytes as f64 / (1024.0 * 1024.0);
-            let tot_mb = prog.total_bytes as f64 / (1024.0 * 1024.0);
-            format!(
-                "{dl_mb:.1} / {tot_mb:.1} MB ({}%)",
-                prog.percent.unwrap_or(0)
-            )
-        } else if is_downloading {
-            format!("{}%", prog.percent.unwrap_or(0))
-        } else {
-            String::new()
-        };
+        let pct_f = 0.38_f32;
 
         card = card.child(
             div()
@@ -248,25 +230,7 @@ pub fn render_soft_eq_card(
                                 .text_size(px(14.0))
                                 .text_color(pal.text_primary)
                                 .child(stage_label),
-                        )
-                        .when(!size_text.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(FONT_CAPTION))
-                                    .text_color(pal.text_secondary)
-                                    .child(size_text),
-                            )
-                        })
-                        .when(is_downloading, |el| {
-                            el.child(
-                                danger_btn("cancel-soft-eq", t(lang, "softEqCancelBtn"), pal)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.soft_eq_cancel.store(true, Ordering::SeqCst);
-                                        cx.notify();
-                                    })),
-                            )
-                        }),
+                        ),
                 )
                 .child(
                     div()
@@ -287,41 +251,25 @@ pub fn render_soft_eq_card(
     } else {
         let mut actions = div().flex().flex_wrap().items_center().gap(px(10.0));
         if !status.engine_installed {
+            actions = actions.child(
+                action_btn("install-soft-eq", t(lang, "softEqInstallBtn"), true, pal).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.install_soft_eq(cx);
+                    }),
+                ),
+            );
+        } else {
             actions = actions
                 .child(
-                    action_btn("install-soft-eq", t(lang, "softEqInstallBtn"), true, pal)
+                    action_btn("repair-soft-eq", t(lang, "softEqRepairDevice"), true, pal)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.install_soft_eq(cx);
                         })),
                 )
                 .child(
-                    action_btn("install-soft-eq-local", t(lang, "softEqLocalBtn"), false, pal)
-                        .on_click(cx.listener(|_this, _, _, cx| {
-                            let dialog = rfd::FileDialog::new()
-                                .add_filter("Installer", &["exe"]);
-                            file_dialog::pick_file(cx, dialog, |this, path, cx| {
-                                this.install_soft_eq_from_file(path, cx);
-                            });
-                        })),
-                )
-                .child(
-                    action_btn("download-soft-eq", t(lang, "softEqBrowserBtn"), false, pal)
+                    action_btn("remove-soft-eq", t(lang, "softEqRemoveDevice"), false, pal)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Err(error) = audioflow_core::soft_eq::open_download_page() {
-                                this.notify(error, true, cx);
-                            }
-                        })),
-                );
-        } else {
-            actions = actions.child(
-                action_btn(
-                    "open-apo-selector",
-                    t(lang, "softEqOpenSelectorBtn"),
-                    true,
-                    pal,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.open_soft_eq_selector(cx);
+                            this.remove_soft_eq_device(cx);
                 })),
             );
         }
@@ -384,10 +332,8 @@ pub fn render_extra_controls_immersive(
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(18.0))
-                    .py(px(14.0))
-                    .border_t_1()
-                    .border_color(pal.border_subtle)
+                    .gap(px(12.0))
+                    .py(px(4.0))
                     .child(
                         div()
                             .text_size(px(14.0))
@@ -577,9 +523,7 @@ pub fn render_extra_controls_immersive(
                                     move |v, _, cx| {
                                         let _ = entity.update(cx, |this, cx| {
                                             let mut patch = HardwareControlsPatch::default();
-                                            patch
-                                                .extra_values
-                                                .insert(k.clone(), v.round() as i32);
+                                            patch.extra_values.insert(k.clone(), v.round() as i32);
                                             this.apply_hw_patch(patch, false, reloads, true, cx);
                                         });
                                     },

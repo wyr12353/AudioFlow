@@ -313,6 +313,7 @@ fn confirm_modal_shell(
     modal_frame(388.0, None, app, pal, card_inner, true, cx)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn unsaved_peq_action_modal_shell(
     title: impl Into<SharedString>,
     message: impl Into<SharedString>,

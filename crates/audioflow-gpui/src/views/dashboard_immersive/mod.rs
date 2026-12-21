@@ -4,7 +4,6 @@ mod popovers;
 use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::atomic::Ordering;
 
 use audioflow_core::model::{
     DacFilter, DacWorkMode, ExtraControlKind, FilterType, GainMode, HardwareControlsPatch,
@@ -18,7 +17,6 @@ use gpui_kit::*;
 use crate::app::{ActiveModal, ActivePage, AudioFlowApp, PopoverSlot};
 use crate::backdrop_blur;
 use crate::i18n::{is_chinese_lang, t};
-use crate::platform::file_dialog;
 use crate::theme::{
     AppPalette, FONT_CAPTION, FONT_CARD_TITLE, FONT_HERO, FONT_MICRO, FONT_MONO, FONT_SECTION,
     FONT_SUB,
@@ -231,7 +229,7 @@ pub fn render(
     } else if is_soft {
         badges = badges.child(frosted_pill_with_icon(
             IconName::SlidersVertical,
-            format!("{} · Equalizer APO", t(lang, "softEqBadge")),
+            format!("{} · AudioFlow DSP", t(lang, "softEqBadge")),
             pal.soft_eq_soft,
             pal.soft_eq,
             pill_backdrop.clone(),

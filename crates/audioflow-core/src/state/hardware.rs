@@ -1,16 +1,32 @@
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::MutexGuard;
 
-use crate::audio_win;
 use crate::model::{
     AudioFormat, GainMode, HardwareControlsPatch, HardwareState, PeqBand, UnifiedDevice,
 };
 use crate::soft_eq;
+use crate::{audio_win, logger, native_apo};
 
-use super::{commit_with_rollback, lock_unpoison, validate_peq_parameters, AppState, ResolvedDriver};
+use super::{lock_unpoison, validate_peq_parameters, AppState, ResolvedDriver};
 
 impl AppState {
+    pub fn refresh_native_apo_status(&self) -> bool {
+        let installed = native_apo::engine_status().installed;
+        let mut devices = lock_unpoison(&self.devices);
+        let mut changed = false;
+        for device in &mut *devices {
+            if device.soft_eq_status.is_none() {
+                continue;
+            }
+            let next = native_apo::endpoint_status(&device.endpoint_id, installed);
+            if device.soft_eq_status != Some(next) {
+                device.soft_eq_status = Some(next);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub fn is_soft_eq_endpoint(&self, endpoint_id: &str) -> bool {
         lock_unpoison(&self.devices)
             .iter()
@@ -36,12 +52,17 @@ impl AppState {
         store: &mut MutexGuard<'_, HashMap<String, soft_eq::SoftEqEntry>>,
         next_store: HashMap<String, soft_eq::SoftEqEntry>,
     ) -> Result<(), String> {
-        let previous_store = store.clone();
-        commit_with_rollback(
-            || soft_eq::write_apo_files(&next_store, false),
-            || soft_eq::save_store(&next_store),
-            || soft_eq::write_apo_files(&previous_store, false),
-        )?;
+        soft_eq::save_store(&next_store)?;
+        if let Err(error) = native_apo::publish_store(&next_store) {
+            let rollback_error = soft_eq::save_store(store).err();
+            let detail = rollback_error
+                .map(|rollback| format!("; rollback also failed: {rollback}"))
+                .unwrap_or_default();
+            logger::record("ERROR", "native_apo", &error);
+            return Err(format!(
+                "AudioFlow DSP configuration was not published: {error}{detail}"
+            ));
+        }
         **store = next_store;
         Ok(())
     }
@@ -73,7 +94,7 @@ impl AppState {
             guid.clone(),
             soft_eq::SoftEqEntry {
                 device_name,
-                endpoint_guid: guid,
+                endpoint_guid: guid.clone(),
                 enabled: cur_enabled,
                 global_gain_db: if global_gain_db.is_finite() {
                     global_gain_db.clamp(-12.0, 12.0)
@@ -87,7 +108,10 @@ impl AppState {
                     .unwrap_or_default(),
             },
         );
-        soft_eq::write_apo_files(&preview_store, false)?;
+        if let Some(entry) = preview_store.get(&guid) {
+            native_apo::publish_preview(entry)
+                .map_err(|error| format!("AudioFlow DSP live update failed: {error}"))?;
+        }
         self.peq_epochs.mark_live_preview(endpoint_id);
         Ok(true)
     }
@@ -159,14 +183,7 @@ impl AppState {
                     h.bands_right.clone(),
                 )
             })
-            .unwrap_or_else(|| {
-                (
-                    0.0,
-                    soft_eq::default_soft_eq_bands(),
-                    false,
-                    Vec::new(),
-                )
-            });
+            .unwrap_or_else(|| (0.0, soft_eq::default_soft_eq_bands(), false, Vec::new()));
         {
             let mut store = lock_unpoison(&self.soft_eq_store);
             let mut next_store = store.clone();
@@ -249,81 +266,6 @@ impl AppState {
             device.is_default = device.endpoint_id == endpoint_id;
         }
         Ok(())
-    }
-
-    pub fn complete_soft_eq_install(
-        &self,
-        installer_path: Option<&Path>,
-        cleanup_after: bool,
-    ) -> Result<(), String> {
-        let was_installed = soft_eq::detect_engine_status().installed;
-        if let Some(path) = installer_path {
-            self.events.emit(crate::CoreEvent::SoftEqProgress(
-                crate::model::SoftEqInstallProgress {
-                    stage: "installing".to_string(),
-                    downloaded_bytes: 0,
-                    total_bytes: 0,
-                    percent: None,
-                    message: None,
-                },
-            ));
-            let install_result = soft_eq::run_silent_installer(path);
-            if cleanup_after {
-                soft_eq::cleanup_temp_installer(path);
-            }
-            install_result?;
-        }
-
-        let status = soft_eq::detect_engine_status();
-        if !status.installed {
-            return Err(
-                "Equalizer APO installation completed, but engine files were not detected"
-                    .to_string(),
-            );
-        }
-        {
-            let _topology_change = self.device_io.begin_topology_change();
-            let store = lock_unpoison(&self.soft_eq_store).clone();
-            soft_eq::write_apo_files(&store, !was_installed)?;
-        }
-
-        if status.selector_exe.is_some() {
-            if let Err(error) = self.launch_soft_eq_selector_internal() {
-                crate::logger::record(
-                    "WARN",
-                    "soft_eq",
-                    &format!(
-                        "Equalizer APO installed, but Device Selector did not complete: {error}"
-                    ),
-                );
-            }
-        }
-        let _ = self.refresh_devices_internal(false);
-        self.events.emit(crate::CoreEvent::TrayMenuChanged);
-        self.events.emit(crate::CoreEvent::DevicesChanged);
-        Ok(())
-    }
-
-    pub fn launch_soft_eq_selector(&self) -> Result<(), String> {
-        self.launch_soft_eq_selector_internal()?;
-        let _topology_change = self.device_io.begin_topology_change();
-        let _ = self.refresh_devices_internal_locked(false);
-        self.events.emit(crate::CoreEvent::TrayMenuChanged);
-        self.events.emit(crate::CoreEvent::DevicesChanged);
-        Ok(())
-    }
-
-    fn launch_soft_eq_selector_internal(&self) -> Result<(), String> {
-        self.events.emit(crate::CoreEvent::SoftEqProgress(
-            crate::model::SoftEqInstallProgress {
-                stage: "selecting".to_string(),
-                downloaded_bytes: 0,
-                total_bytes: 0,
-                percent: None,
-                message: None,
-            },
-        ));
-        soft_eq::launch_device_selector_and_wait()
     }
 
     /// Writes only registers that actually differ from the cached hardware state,
@@ -516,7 +458,9 @@ impl AppState {
         let resolved = self.resolve_driver(endpoint_id)?;
         let lock = self.registry.device_lock(&resolved.hid_path);
         let _guard = lock_unpoison(&lock);
-        resolved.driver.restore_factory_settings(&resolved.hid_path)?;
+        resolved
+            .driver
+            .restore_factory_settings(&resolved.hid_path)?;
         self.mark_manual_device_change(endpoint_id);
         Ok(())
     }
@@ -623,13 +567,8 @@ impl AppState {
         let _endpoint_guard = lock_unpoison(&endpoint_lock);
         self.peq_epochs.invalidate_endpoint(endpoint_id);
         if self.is_soft_eq_endpoint(endpoint_id) {
-            let result = self.commit_soft_eq(
-                endpoint_id,
-                enabled,
-                global_gain_db,
-                bands,
-                bands_right,
-            );
+            let result =
+                self.commit_soft_eq(endpoint_id, enabled, global_gain_db, bands, bands_right);
             if result.is_ok() {
                 self.mark_manual_device_change(endpoint_id);
             }
@@ -704,7 +643,8 @@ impl AppState {
         let lock = self.registry.device_lock(&resolved.hid_path);
         let _g = lock_unpoison(&lock);
         self.peq_epochs.invalidate_endpoint(endpoint_id);
-        if let Err(error) = resolved
+        if let Err(error) =
+            resolved
             .driver
             .set_peq_enabled(&resolved.hid_path, resolved.peq_slot, enabled)
         {

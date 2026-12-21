@@ -1,0 +1,10 @@
+[package]
+name = "audioflow-dsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Allocation-free real-time PEQ core for AudioFlow"
+
+[lib]
+crate-type = ["rlib", "staticlib"]

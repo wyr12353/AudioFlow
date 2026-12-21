@@ -12,8 +12,8 @@ use crate::audio_win;
 use crate::drivers::{DacDriver, DriverRegistry};
 use crate::events::EventHub;
 use crate::model::{
-    effective_system_volume, AppSettings, DriverCapabilities, HardwareState, PeqBand,
-    SceneProfile, UnifiedDevice, UpdateCheckResult,
+    effective_system_volume, AppSettings, DriverCapabilities, HardwareState, PeqBand, SceneProfile,
+    UnifiedDevice, UpdateCheckResult,
 };
 use crate::soft_eq;
 use crate::storage;
@@ -32,6 +32,7 @@ pub(super) fn write_unpoison<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(|error| error.into_inner())
 }
 
+#[cfg(test)]
 pub(super) fn commit_with_rollback<A, P, R>(
     apply_runtime: A,
     persist: P,
@@ -126,10 +127,7 @@ pub fn peq_states_match_for_sync(current: &HardwareState, actual: &HardwareState
         && peq_bands_match_for_sync(&current.bands_right, &actual.bands_right)
 }
 
-pub fn hardware_states_match_for_sync(
-    current: &HardwareState,
-    actual: &HardwareState,
-) -> bool {
+pub fn hardware_states_match_for_sync(current: &HardwareState, actual: &HardwareState) -> bool {
     let mic_matches = match (current.mic_gain_db, actual.mic_gain_db) {
         (Some(a), Some(b)) => (a - b).abs() < 0.05,
         (None, None) => true,
@@ -262,12 +260,18 @@ impl AppState {
         let profiles_load = storage::load_profiles_with_recovery();
         let settings = settings_load.settings;
         let profiles = profiles_load.profiles;
-        let startup_notices = settings_load
+        let mut startup_notices = settings_load
             .warning
             .into_iter()
             .chain(profiles_load.warning)
             .collect::<Vec<_>>();
-        let soft_eq_store = soft_eq::load_store();
+        let (soft_eq_store, soft_eq_warning) = soft_eq::load_store_with_recovery();
+        startup_notices.extend(soft_eq_warning);
+        if let Err(error) = crate::native_apo::publish_store(&soft_eq_store) {
+            startup_notices.push(format!(
+                "Native APO configuration bridge is unavailable: {error}"
+            ));
+        }
         let start_minimized = cli_minimized || settings.start_to_tray;
         Self {
             registry: DriverRegistry::new(),

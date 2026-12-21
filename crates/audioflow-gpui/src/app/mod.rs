@@ -28,7 +28,6 @@ use audioflow_core::model::{
     UnifiedDevice, UpdateCheckResult,
 };
 use audioflow_core::share_card::{self, ShareCardOptions, ShareCardViewMode};
-use audioflow_core::soft_eq;
 use audioflow_core::test_tone::{TestToneEngine, TestToneMode};
 use audioflow_core::{lock_unpoison, process_watcher, storage, updater, AppState};
 use gpui_kit::base::{
@@ -452,7 +451,7 @@ impl AudioFlowApp {
         let settings = lock_unpoison(&state.settings).clone();
         let devices = lock_unpoison(&state.devices).clone();
         let profiles = lock_unpoison(&state.profiles).clone();
-        let soft_eq_status = soft_eq::detect_engine_status();
+        let soft_eq_status = audioflow_core::native_apo::engine_status();
         let latest_update = lock_unpoison(&state.latest_update).clone();
         let selected_endpoint_id = devices
             .iter()

@@ -287,7 +287,7 @@ pub struct DriverCapabilities {
 impl DriverCapabilities {
     /// Returns true for backends that expose independent Left & Right PEQ filter banks.
     pub fn supports_dual_channel_peq(&self) -> bool {
-        matches!(self.driver_id.as_str(), "equalizer_apo" | "rme" | "minidsp")
+        matches!(self.driver_id.as_str(), "audioflow_apo" | "rme" | "minidsp")
     }
 }
 
@@ -355,6 +355,10 @@ pub struct SoftEqDeviceStatus {
     pub engine_installed: bool,
     pub endpoint_enabled: bool,
     pub enhancements_disabled: bool,
+    #[serde(default)]
+    pub runtime_active: bool,
+    #[serde(default)]
+    pub child_apo_ok: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

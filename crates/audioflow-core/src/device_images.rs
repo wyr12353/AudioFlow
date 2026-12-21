@@ -376,7 +376,7 @@ fn reconcile_custom_device_images_with_history_in_dirs(
         .filter_map(|item| resolve_theme_image_path_in_dir(theme_dir, item))
         .filter_map(|path| content_signature(&path))
         .collect::<HashSet<_>>();
-    let sources = fs::read_dir(&device_dir)
+    let sources = fs::read_dir(device_dir)
         .ok()
         .into_iter()
         .flatten()

@@ -1,0 +1,485 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use audioflow_apo_protocol::{LiveConfig, SharedBand, SharedEqData, MAX_BANDS};
+
+use crate::model::FilterType;
+use crate::model::{SoftEqDeviceStatus, SoftEqEngineStatus};
+use crate::soft_eq::{self, SoftEqEntry};
+
+const APO_CLSID: &str = "{92d74466-9ce1-4a7d-a05a-40732cb1898f}";
+const MFX_VALUE: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},6";
+const GFX_VALUE: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},2";
+const LFX_VALUE: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},1";
+const SFX_VALUE: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5";
+const EFX_VALUE: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},7";
+const ENHANCEMENTS_VALUE: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
+
+fn shared_state_dir() -> PathBuf {
+    std::env::var_os("PUBLIC")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Users\Public"))
+        .join("Documents")
+        .join("AudioFlow")
+        .join("Apo")
+}
+
+fn profiles_path() -> PathBuf {
+    shared_state_dir().join("profiles.json")
+}
+
+fn live_path() -> PathBuf {
+    shared_state_dir().join("live.json")
+}
+
+fn filter_type_code(filter_type: FilterType) -> u32 {
+    match filter_type {
+        FilterType::PK => 0,
+        FilterType::LSQ => 1,
+        FilterType::HSQ => 2,
+        FilterType::LP => 3,
+        FilterType::HP => 4,
+    }
+}
+
+fn shared_data(entry: &SoftEqEntry) -> SharedEqData {
+    let mut data = SharedEqData {
+        enabled: u32::from(entry.enabled),
+        dual_channel: u32::from(entry.dual_channel_peq),
+        global_gain_db: entry.global_gain_db as f64,
+        ..SharedEqData::default()
+    };
+    let left = soft_eq::normalize_bands(&entry.bands);
+    let right = if entry.dual_channel_peq {
+        soft_eq::normalize_bands(&entry.bands_right)
+    } else {
+        soft_eq::normalize_bands(&entry.bands)
+    };
+
+    for (index, band) in left.iter().enumerate().take(MAX_BANDS) {
+        data.left[index] = SharedBand {
+            filter_type: filter_type_code(band.filter_type),
+            enabled: u32::from(band.enabled),
+            frequency_hz: band.freq as f64,
+            gain_db: band.gain as f64,
+            q: band.q as f64,
+        };
+    }
+    for (index, band) in right.iter().enumerate().take(MAX_BANDS) {
+        data.right[index] = SharedBand {
+            filter_type: filter_type_code(band.filter_type),
+            enabled: u32::from(band.enabled),
+            frequency_hz: band.freq as f64,
+            gain_db: band.gain as f64,
+            q: band.q as f64,
+        };
+    }
+    data
+}
+
+fn publish_live_file(endpoint_guid: &str, data: SharedEqData) -> Result<(), String> {
+    static LIVE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+    let sequence = LIVE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let wire = LiveConfig {
+        endpoint_guid: endpoint_guid.to_string(),
+        sequence,
+        data,
+    };
+    let json = serde_json::to_string(&wire).map_err(|error| error.to_string())?;
+    crate::storage::write_atomic_volatile(&live_path(), &json)
+}
+
+pub fn publish_preview(entry: &SoftEqEntry) -> Result<(), String> {
+    let data = shared_data(entry);
+    publish_live_file(&entry.endpoint_guid, data)
+}
+
+pub fn publish_store(store: &HashMap<String, SoftEqEntry>) -> Result<(), String> {
+    let mut first_error = None;
+    let mut committed = HashMap::with_capacity(store.len());
+    for entry in store.values() {
+        let data = shared_data(entry);
+        committed.insert(entry.endpoint_guid.clone(), data);
+    }
+    let json = serde_json::to_string(&committed).map_err(|error| error.to_string())?;
+    if let Err(error) = crate::storage::write_atomic(&profiles_path(), &json) {
+        if first_error.is_none() {
+            first_error = Some(error);
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+#[cfg(windows)]
+fn registry_string(subkey: &str, value: Option<&str>) -> Option<String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+
+    let subkey = subkey.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+    let value = value.map(|value| value.encode_utf16().chain(Some(0)).collect::<Vec<_>>());
+    let mut size = 0_u32;
+    unsafe {
+        let _ = RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(subkey.as_ptr()),
+            value
+                .as_ref()
+                .map_or(PCWSTR::null(), |value| PCWSTR(value.as_ptr())),
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            Some(&mut size),
+        );
+    }
+    if size < 2 {
+        return None;
+    }
+    let mut buffer = vec![0_u16; (size as usize).div_ceil(2)];
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(subkey.as_ptr()),
+            value
+                .as_ref()
+                .map_or(PCWSTR::null(), |value| PCWSTR(value.as_ptr())),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    (result == ERROR_SUCCESS).then(|| {
+        String::from_utf16_lossy(&buffer)
+            .trim_end_matches('\0')
+            .to_string()
+    })
+}
+
+#[cfg(windows)]
+fn registry_u64(subkey: &str, value: &str) -> Option<u64> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_QWORD};
+
+    let subkey = subkey.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+    let value = value.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+    let mut result = 0_u64;
+    let mut size = std::mem::size_of::<u64>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR(value.as_ptr()),
+            RRF_RT_QWORD,
+            None,
+            Some((&mut result as *mut u64).cast()),
+            Some(&mut size),
+        )
+    };
+    (status == ERROR_SUCCESS && size == std::mem::size_of::<u64>() as u32).then_some(result)
+}
+
+#[cfg(windows)]
+fn registry_dword(subkey: &str, value: &str) -> Option<u32> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
+
+    let subkey = subkey.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+    let value = value.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+    let mut result = 0_u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR(value.as_ptr()),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut result as *mut u32).cast()),
+            Some(&mut size),
+        )
+    };
+    (status == ERROR_SUCCESS).then_some(result)
+}
+
+pub fn registered_dll_path() -> Option<String> {
+    #[cfg(windows)]
+    {
+        let subkey = format!("SOFTWARE\\Classes\\CLSID\\{APO_CLSID}\\InprocServer32");
+        registry_string(&subkey, None).filter(|path| std::path::Path::new(path).is_file())
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+pub fn engine_status() -> SoftEqEngineStatus {
+    let dll_path = registered_dll_path();
+    SoftEqEngineStatus {
+        installed: dll_path.is_some(),
+        install_path: dll_path.as_deref().and_then(|path| {
+            std::path::Path::new(path)
+                .parent()
+                .map(|parent| parent.display().to_string())
+        }),
+        config_path: Some(shared_state_dir().display().to_string()),
+        selector_exe: None,
+        include_active: false,
+        installer_version: env!("CARGO_PKG_VERSION").to_string(),
+        download_url: String::new(),
+    }
+}
+
+pub fn endpoint_status(endpoint_id: &str, engine_installed: bool) -> SoftEqDeviceStatus {
+    let Some(guid) = soft_eq::extract_endpoint_guid(endpoint_id) else {
+        return SoftEqDeviceStatus {
+            engine_installed,
+            endpoint_enabled: false,
+            enhancements_disabled: false,
+            runtime_active: false,
+            child_apo_ok: None,
+        };
+    };
+    #[cfg(windows)]
+    let endpoint_enabled = {
+        let subkey = format!(
+            "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\Render\\{guid}\\FxProperties"
+        );
+        [
+            MFX_VALUE, GFX_VALUE, LFX_VALUE, SFX_VALUE, EFX_VALUE,
+        ]
+        .iter()
+        .any(|value_name| {
+            registry_string(&subkey, Some(value_name))
+                .is_some_and(|value| value.eq_ignore_ascii_case(APO_CLSID))
+        })
+    };
+    #[cfg(not(windows))]
+    let endpoint_enabled = false;
+    #[cfg(windows)]
+    let enhancements_disabled = {
+        let subkey = format!(
+            "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\Render\\{guid}\\FxProperties"
+        );
+        registry_dword(&subkey, ENHANCEMENTS_VALUE).is_some_and(|value| value != 0)
+    };
+    #[cfg(not(windows))]
+    let enhancements_disabled = false;
+    #[cfg(windows)]
+    let (runtime_active, child_apo_ok) = {
+        let compact = guid
+            .chars()
+            .filter(|character| character.is_ascii_hexdigit())
+            .flat_map(char::to_lowercase)
+            .collect::<String>();
+        let runtime_key = "SOFTWARE\\AudioFlow\\ApoProbe\\Runtime";
+        let heartbeat = registry_u64(
+            runtime_key,
+            &format!("Endpoint.{compact}.Heartbeat"),
+        );
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        let runtime_active = heartbeat.is_some_and(|heartbeat| now.saturating_sub(heartbeat) <= 5);
+        let child_apo_ok = registry_dword(
+            runtime_key,
+            &format!("Endpoint.{compact}.ChildOk"),
+        )
+        .map(|value| value != 0);
+        (runtime_active, child_apo_ok)
+    };
+    #[cfg(not(windows))]
+    let (runtime_active, child_apo_ok) = (false, None);
+
+    SoftEqDeviceStatus {
+        engine_installed,
+        endpoint_enabled,
+        enhancements_disabled,
+        runtime_active,
+        child_apo_ok,
+    }
+}
+
+pub fn open_windows_sound_settings() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        Command::new("explorer.exe")
+            .arg("ms-settings:sound")
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("Failed to open Windows sound settings: {error}"))
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Windows sound settings are unavailable on this platform".to_string())
+    }
+}
+
+fn resource_path(packaged: &str, source: &str) -> Option<PathBuf> {
+    let beside_exe = std::env::current_exe().ok()?.parent()?.join(packaged);
+    if beside_exe.is_file() {
+        return Some(beside_exe);
+    }
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    let candidate = workspace.join(source);
+    candidate.is_file().then_some(candidate)
+}
+
+fn powershell_quote(value: &Path) -> String {
+    format!("'{}'", value.display().to_string().replace('\'', "''"))
+}
+
+fn run_elevated_script(script: &Path, arguments: &[String]) -> Result<(), String> {
+    let mut argument_items = vec![powershell_quote(script)];
+    argument_items.extend(
+        arguments
+            .iter()
+            .map(|argument| format!("'{}'", argument.replace('\'', "''"))),
+    );
+    let argument_list = argument_items.join(",");
+    let command = format!(
+        "$p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',{argument_list}); exit $p.ExitCode"
+    );
+    let output = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &command,
+        ])
+        .output()
+        .map_err(|error| format!("Failed to start elevated endpoint manager: {error}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "AudioFlow APO endpoint manager failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
+    }
+}
+
+fn ensure_background_host() {
+    if let Some(host) = resource_path(
+        "audioflow-apo-host.exe",
+        r"target\dist\audioflow-apo-host.exe",
+    ) {
+        let _ = Command::new(host).arg("--install-startup").status();
+    }
+}
+
+pub fn manage_endpoint(endpoint_id: &str, action: &str) -> Result<(), String> {
+    if action == "Install"
+        && endpoint_status(endpoint_id, engine_status().installed).endpoint_enabled
+    {
+        let expected = resource_path("AudioFlowApo.dll", r"target\dist\AudioFlowApo.dll");
+        let registered = registered_dll_path();
+        let healthy =
+            expected
+                .as_ref()
+                .zip(registered.as_ref())
+                .is_some_and(|(expected, registered)| {
+                    std::fs::canonicalize(expected)
+                        .ok()
+                        .zip(std::fs::canonicalize(registered).ok())
+                        .is_some_and(|(expected, registered)| expected == registered)
+                });
+        let status = endpoint_status(endpoint_id, true);
+        if healthy && status.runtime_active && status.child_apo_ok != Some(false) {
+            ensure_background_host();
+            return Ok(());
+        }
+    }
+    let guid = soft_eq::extract_endpoint_guid(endpoint_id)
+        .ok_or_else(|| "Unable to extract endpoint GUID".to_string())?;
+    let script = resource_path(
+        r"native\endpoint-manager.ps1",
+        r"native\audioflow-apo-probe\endpoint-manager.ps1",
+    )
+    .ok_or_else(|| "AudioFlow APO endpoint manager is not installed".to_string())?;
+    let script_action = match action {
+        "Install" | "DisableOriginal" => "InstallBest",
+        "Restore" => "Restore",
+        _ => action,
+    };
+    let mut arguments = vec![
+        "-Action".to_string(),
+        script_action.to_string(),
+        "-EndpointGuid".to_string(),
+        guid,
+    ];
+    if !matches!(action, "Restore") {
+        let dll = resource_path("AudioFlowApo.dll", r"target\dist\AudioFlowApo.dll")
+            .ok_or_else(|| "AudioFlowApo.dll is not installed".to_string())?;
+        let host = resource_path(
+            "audioflow-apo-host.exe",
+            r"target\dist\audioflow-apo-host.exe",
+        )
+        .ok_or_else(|| "AudioFlow APO probe helper is not installed".to_string())?;
+        arguments.extend([
+            "-DllPath".to_string(),
+            dll.display().to_string(),
+            "-ProbePath".to_string(),
+            host.display().to_string(),
+            "-AllowOriginalWrap".to_string(),
+        ]);
+        arguments.extend([
+            "-SetOriginalChild".to_string(),
+            if action == "DisableOriginal" {
+                "Disable".to_string()
+            } else {
+                "Enable".to_string()
+            },
+        ]);
+        arguments.push("-RestartAudio".to_string());
+    } else if action == "Restore" {
+        arguments.push("-RestartAudio".to_string());
+    }
+    run_elevated_script(&script, &arguments)?;
+    if !matches!(action, "Restore") {
+        ensure_background_host();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::DEFAULT_BAND_FREQS;
+
+    #[test]
+    fn entry_conversion_preserves_dual_channel_values() {
+        let mut left = soft_eq::default_soft_eq_bands();
+        let mut right = soft_eq::default_soft_eq_bands();
+        left[0].gain = 3.5;
+        left[0].q = 2.0;
+        right[1].filter_type = FilterType::HSQ;
+        right[1].gain = -4.0;
+        let entry = SoftEqEntry {
+            device_name: "test".to_string(),
+            endpoint_guid: "{11111111-1111-1111-1111-111111111111}".to_string(),
+            enabled: true,
+            global_gain_db: -1.5,
+            bands: left,
+            dual_channel_peq: true,
+            bands_right: right,
+        };
+
+        let data = shared_data(&entry);
+        assert_eq!(data.enabled, 1);
+        assert_eq!(data.dual_channel, 1);
+        assert_eq!(data.global_gain_db, -1.5);
+        assert_eq!(data.left[0].gain_db, 3.5);
+        assert_eq!(data.left[0].q, 2.0);
+        assert_eq!(data.right[1].filter_type, 2);
+        assert_eq!(data.right[1].gain_db, -4.0);
+        assert_eq!(data.left[9].frequency_hz, DEFAULT_BAND_FREQS[9] as f64);
+    }
+}

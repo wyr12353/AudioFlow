@@ -12,65 +12,108 @@ pub(super) fn collect_audio_groups(
     let mut groups = Vec::new();
     let entity_cap = cx.entity().downgrade();
             let apo_status = &app.soft_eq_status;
+            let endpoint_bound = app
+        .active_device()
+        .and_then(|device| device.soft_eq_status.as_ref())
+                .is_some_and(|status| status.engine_installed && status.endpoint_enabled);
+            let endpoint_active = app
+                .active_device()
+                .and_then(|device| device.soft_eq_status.as_ref())
+                .is_some_and(|status| status.runtime_active);
+            let child_apo_failed = app
+                .active_device()
+                .and_then(|device| device.soft_eq_status.as_ref())
+                .is_some_and(|status| status.child_apo_ok == Some(false));
             let mut apo_controls = div().flex().flex_wrap().items_center().gap(px(8.0));
             if let Some(prog) = &app.soft_eq_progress {
                 let stage_text = match prog.stage.as_str() {
-                    "downloading" => t(lang, "softEqStageDownloading"),
                     "installing" => t(lang, "softEqStageInstalling"),
-                    "selecting" => t(lang, "softEqStageSelecting"),
                     "error" => prog
                         .message
                         .clone()
                         .unwrap_or_else(|| t(lang, "softEqStageError")),
                     _ => prog.stage.clone(),
                 };
-                let is_dl = prog.stage == "downloading";
-                let label = if is_dl && prog.total_bytes > 0 {
-                    let dl_mb = prog.downloaded_bytes as f64 / (1024.0 * 1024.0);
-                    let tot_mb = prog.total_bytes as f64 / (1024.0 * 1024.0);
-                    format!("{stage_text} ({dl_mb:.1}/{tot_mb:.1} MB)")
-                } else if is_dl {
-                    format!("{stage_text} ({}%)", prog.percent.unwrap_or(0))
-                } else {
-                    stage_text
-                };
-                apo_controls = apo_controls.child(pill(label, pal.soft_eq_soft, pal.soft_eq));
-                if is_dl {
-                    apo_controls = apo_controls.child(
-                        danger_btn("settings-apo-cancel", t(lang, "softEqCancelBtn"), pal)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state
-                                    .soft_eq_cancel
-                                    .store(true, std::sync::atomic::Ordering::SeqCst);
-                                cx.notify();
-                            })),
-                    );
-                }
-            } else if apo_status.installed {
+        apo_controls = apo_controls.child(pill(stage_text, pal.soft_eq_soft, pal.soft_eq));
+    } else if endpoint_active {
                 apo_controls = apo_controls
-                    .child(pill(t(lang, "softEqInstalledBadge"), pal.ok_soft, pal.ok))
+            .child(pill(t(lang, "softEqActiveBadge"), pal.ok_soft, pal.ok))
                     .child(
                         action_btn(
-                            "settings-apo-selector",
-                            t(lang, "openDeviceSelector"),
-                            true,
+                    "settings-apo-install",
+                    t(lang, "softEqRepairDevice"),
+                    false,
                             pal,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_soft_eq_selector(cx);
+                    this.install_soft_eq(cx);
                         })),
                     )
                     .child(
                         action_btn(
-                            "settings-apo-config",
-                            t(lang, "softEqOpenConfigDirBtn"),
+                    "settings-apo-remove",
+                    t(lang, "softEqRemoveDevice"),
                             false,
                             pal,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Err(error) = audioflow_core::soft_eq::open_config_dir() {
-                                this.notify(error, true, cx);
-                            }
+                    this.remove_soft_eq_device(cx);
+                })),
+            );
+            } else if endpoint_bound {
+                apo_controls = apo_controls
+                    .child(pill(
+                        t(lang, "softEqBoundBadge"),
+                        pal.warn_soft,
+                        pal.warn,
+                    ))
+                    .child(
+                        action_btn(
+                            "settings-apo-install",
+                            t(lang, "softEqRepairDevice"),
+                            false,
+                            pal,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.install_soft_eq(cx);
+                        })),
+                    )
+                    .child(
+                        action_btn(
+                            "settings-apo-remove",
+                            t(lang, "softEqRemoveDevice"),
+                            false,
+                            pal,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.remove_soft_eq_device(cx);
+                        })),
+                    )
+                    .when(child_apo_failed, |el| {
+                        el.child(
+                            action_btn(
+                                "settings-apo-disable-original",
+                                t(lang, "softEqDisableOriginal"),
+                                true,
+                                pal,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.disable_original_apo(cx);
+                            })),
+                        )
+                    });
+    } else if apo_status.installed {
+        apo_controls = apo_controls
+            .child(pill(t(lang, "softEqInstalledBadge"), pal.ok_soft, pal.ok))
+            .child(
+                action_btn(
+                    "settings-apo-install",
+                    t(lang, "softEqRepairDevice"),
+                    true,
+                    pal,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.install_soft_eq(cx);
                         })),
                     );
             } else {
@@ -89,34 +132,6 @@ pub(super) fn collect_audio_groups(
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.install_soft_eq(cx);
-                        })),
-                    )
-                    .child(
-                        action_btn(
-                            "settings-apo-local",
-                            t(lang, "softEqLocalBtn"),
-                            false,
-                            pal,
-                        )
-                        .on_click(cx.listener(|_this, _, _, cx| {
-                            let dialog = rfd::FileDialog::new()
-                                .add_filter("Installer", &["exe"]);
-                            file_dialog::pick_file(cx, dialog, |this, path, cx| {
-                                this.install_soft_eq_from_file(path, cx);
-                            });
-                        })),
-                    )
-                    .child(
-                        action_btn(
-                            "settings-apo-browser",
-                            t(lang, "softEqBrowserBtn"),
-                            false,
-                            pal,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Err(error) = audioflow_core::soft_eq::open_download_page() {
-                                this.notify(error, true, cx);
-                            }
                         })),
                     );
             }
@@ -166,11 +181,7 @@ pub(super) fn collect_audio_groups(
                     &app.anim,
                     pal,
                     |this, v, w, cx| {
-                        this.update_settings_with(
-                            |c| c.auto_switch_default_on_dac_connect = v,
-                            w,
-                            cx,
-                        );
+                this.update_settings_with(|c| c.auto_switch_default_on_dac_connect = v, w, cx);
                     },
                     cx,
                 ),
@@ -187,8 +198,7 @@ pub(super) fn collect_audio_groups(
                     &app.anim,
                     pal,
                     |this, v, w, cx| {
-                        if v
-                            && this
+                if v && this
                                 .settings
                                 .fallback_output_device_key
                                 .as_deref()
@@ -200,11 +210,7 @@ pub(super) fn collect_audio_groups(
                                 .find(|device| !device.is_hardware_dac())
                                 .cloned()
                             else {
-                                this.notify(
-                                    t(this.lang(), "fallbackDeviceRequired"),
-                                    true,
-                                    cx,
-                                );
+                        this.notify(t(this.lang(), "fallbackDeviceRequired"), true, cx);
                                 return;
                             };
                             let key = candidate.device_key;
@@ -243,16 +249,13 @@ pub(super) fn collect_audio_groups(
                     })
                     .or_else(|| s.fallback_output_device_name.clone())
                     .unwrap_or_else(|| t(lang, "fallbackDeviceUnset"));
-                let fallback_available = s
-                    .fallback_output_device_key
-                    .as_deref()
-                    .is_some_and(|key| {
+        let fallback_available = s.fallback_output_device_key.as_deref().is_some_and(|key| {
                         app.devices
                             .iter()
                             .any(|device| device.device_key == key || device.endpoint_id == key)
                     });
-                let popover =
-                    if app.rendered_popover == Some(PopoverSlot::Settings("set-dd-fallback-dev")) {
+        let popover = if app.rendered_popover == Some(PopoverSlot::Settings("set-dd-fallback-dev"))
+        {
                         let p_anim = app.popover_progress.clamp(0.0, 1.0);
                         let mut list = div()
                         .max_h(px(240.0))
@@ -269,11 +272,13 @@ pub(super) fn collect_audio_groups(
                         let dk = dev.device_key.clone();
                         let dname = dev.name.clone();
                         let active = s.fallback_output_device_key.as_deref() == Some(dk.as_str())
-                            || s.fallback_output_device_key.as_deref()
-                                == Some(dev.endpoint_id.as_str());
+                    || s.fallback_output_device_key.as_deref() == Some(dev.endpoint_id.as_str());
                         list = list.child(
                             div()
-                                .id(SharedString::from(format!("set-fb-opt-{}", dev.endpoint_id)))
+                        .id(SharedString::from(format!(
+                            "set-fb-opt-{}",
+                            dev.endpoint_id
+                        )))
                                 .cursor_pointer()
                                 .h(px(34.0))
                                 .px(px(10.0))
@@ -296,11 +301,7 @@ pub(super) fn collect_audio_groups(
                                     move |st| st.bg(h)
                                 })
                                 .text_size(px(13.0))
-                                .text_color(if active {
-                                    pal.accent
-                                } else {
-                                    pal.text_primary
-                                })
+                        .text_color(if active { pal.accent } else { pal.text_primary })
                                 .on_click(cx.listener(move |this, _, w, cx| {
                                     this.settings_menu_open = None;
                                     let k = dk.clone();
@@ -374,34 +375,22 @@ pub(super) fn collect_audio_groups(
                             .text_size(px(FONT_SUB))
                             .text_color(pal.text_primary)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                let opening =
-                                    this.settings_menu_open != Some("set-dd-fallback-dev");
+                        let opening = this.settings_menu_open != Some("set-dd-fallback-dev");
                                 this.close_all_popovers(cx);
                                 if opening {
                                     this.settings_menu_open = Some("set-dd-fallback-dev");
                                 }
                                 cx.notify();
                             }))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .truncate()
-                                    .child(cur_label),
-                            )
-                            .child(lucide_icon(
-                                IconName::ChevronDown,
-                                13.0,
-                                pal.text_secondary,
-                            )),
+                    .child(div().flex_1().min_w(px(0.0)).truncate().child(cur_label))
+                    .child(lucide_icon(IconName::ChevronDown, 13.0, pal.text_secondary)),
                     )
                     .when_some(popover, |e, p| e.child(p))
                     .into_any_element();
                 g_plug.push_hint(
                     query,
                     t(lang, "fallbackDeviceLabel"),
-                    (!fallback_available)
-                        .then(|| t(lang, "fallbackDeviceOfflineWarning")),
+            (!fallback_available).then(|| t(lang, "fallbackDeviceOfflineWarning")),
                     "fallback output target device unplug warning 回退 目标 输出 设备",
                     trigger,
                     pal,
@@ -478,14 +467,16 @@ pub(super) fn collect_audio_groups(
                             false,
                             pal,
                         )
-                        .when(!app.data_operation_busy, |button| button.on_click(cx.listener(move |this, _, window, cx| {
+                .when(!app.data_operation_busy, |button| {
+                    button.on_click(cx.listener(move |this, _, window, cx| {
                             this.open_device_alias_modal(
                                 dk_rename.clone(),
                                 orig_name.clone(),
                                 window,
                                 cx,
                             );
-                        })))
+                    }))
+                })
                         .when(app.data_operation_busy, |button| button.opacity(0.35)),
                     )
                     .child(
@@ -499,9 +490,11 @@ pub(super) fn collect_audio_groups(
                             is_hidden,
                             pal,
                         )
-                        .when(!app.data_operation_busy, |button| button.on_click(cx.listener(move |this, _, window, cx| {
+                .when(!app.data_operation_busy, |button| {
+                    button.on_click(cx.listener(move |this, _, window, cx| {
                             this.toggle_device_hidden(dk_hide.clone(), window, cx);
-                        })))
+                    }))
+                })
                         .when(app.data_operation_busy, |button| button.opacity(0.35)),
                     );
                 let kw = format!(
@@ -536,9 +529,11 @@ pub(super) fn collect_audio_groups(
                             true,
                             pal,
                         )
-                        .when(!app.data_operation_busy, |button| button.on_click(cx.listener(move |this, _, window, cx| {
+                .when(!app.data_operation_busy, |button| {
+                    button.on_click(cx.listener(move |this, _, window, cx| {
                             this.toggle_device_hidden(dk_unhide.clone(), window, cx);
-                        })))
+                    }))
+                })
                         .when(app.data_operation_busy, |button| button.opacity(0.35)),
                     );
                 let kw = format!(
@@ -592,8 +587,8 @@ pub(super) fn collect_audio_groups(
                 .map(|(_, l)| l.clone())
                 .unwrap_or_else(|| SharedString::from(t(lang, "targetNone")));
             let is_target_open = app.settings_menu_open == Some("set-dd-peq-target");
-            let target_popover =
-                if app.rendered_popover == Some(PopoverSlot::Settings("set-dd-peq-target")) {
+    let target_popover = if app.rendered_popover == Some(PopoverSlot::Settings("set-dd-peq-target"))
+    {
                     let p_anim = app.popover_progress.clamp(0.0, 1.0);
                     let mut list = div()
                     .max_h(px(268.0))
@@ -635,19 +630,11 @@ pub(super) fn collect_audio_groups(
                                 move |st| st.bg(h)
                             })
                             .text_size(px(FONT_SUB))
-                            .text_color(if active {
-                                pal.accent
-                            } else {
-                                pal.text_primary
-                            })
+                    .text_color(if active { pal.accent } else { pal.text_primary })
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.settings_menu_open = None;
                                 let v = val.clone();
-                                this.update_settings_with(
-                                    |c| c.peq_default_target_preset = v,
-                                    w,
-                                    cx,
-                                );
+                        this.update_settings_with(|c| c.peq_default_target_preset = v, w, cx);
                             }))
                             .child(
                                 div()
@@ -723,12 +710,14 @@ pub(super) fn collect_audio_groups(
                             }
                             cx.notify();
                         }))
-                        .child(div().flex_1().min_w(px(0.0)).truncate().child(cur_target_label))
-                        .child(lucide_icon(
-                            IconName::ChevronDown,
-                            13.0,
-                            pal.text_secondary,
-                        )),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .child(cur_target_label),
+                )
+                .child(lucide_icon(IconName::ChevronDown, 13.0, pal.text_secondary)),
                 )
                 .when_some(target_popover, |e, p| e.child(p))
                 .into_any_element();
@@ -908,7 +897,7 @@ pub(super) fn collect_audio_groups(
                 query,
                 t(lang, "softEqEngineLabel"),
                 Some(t(lang, "softEqEngineDesc")),
-                "equalizer apo soft eq software engine 软 均衡器 引擎",
+        "audioflow dsp soft eq software engine 软 均衡器 自研",
                 apo_controls.into_any_element(),
                 pal,
             );

@@ -3,7 +3,7 @@
 //!
 //! Zero bundled `.sys` / zero UAC: reuses the passive `libusb0` Win32 `DeviceIoControl` layer in
 //! `tanchjim_luna::win_libusb0`. Only activates when a user already has `libusb0` filtering the
-//! device; otherwise the device seamlessly uses Windows Generic Audio + Equalizer APO soft EQ.
+//! device; otherwise the device seamlessly uses Windows Generic Audio + AudioFlow DSP soft EQ.
 //!
 //! Protocol verified from `EddictPlayer.apk` v2.3.8:
 //! - Legacy `C7 A5` 7B + checksum: `UA1` (`20B1:302F`), `UA1 Pro` (`20B1:302E`), `UA2` (`20B1:303F`)

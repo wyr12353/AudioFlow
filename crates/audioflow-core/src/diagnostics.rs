@@ -159,11 +159,11 @@ pub fn build_diagnostics(state: &AppState) -> AppDiagnostics {
             protocol: "Windows WinRT BLE GATT · Zero 3rd-Party Driver".into(),
         },
         DriverBrandInfo {
-            id: "equalizer_apo".into(),
-            name: "Equalizer APO (Soft EQ)".into(),
-            brands_zh: "所有无硬件 EQ 的 Windows 播放设备（纯解码、NK1 Max、蓝牙、板载声卡与音箱）".into(),
-            brands_en: "All Windows playback endpoints without hardware EQ (pure DACs, dongles, Bluetooth, speakers)".into(),
-            protocol: "Windows APO Bridge · 10B PEQ (Shared Mode)".into(),
+            id: "audioflow_apo".into(),
+            name: "AudioFlow DSP (Soft EQ)".into(),
+            brands_zh: "所有无硬件 EQ 的 Windows 播放设备（自研 AudioFlow APO、10 段 PEQ、实时平滑切换）".into(),
+            brands_en: "Windows playback endpoints without hardware EQ (native AudioFlow APO, 10-band PEQ, smoothed live updates)".into(),
+            protocol: "AudioFlow APO · 10B PEQ (Shared Mode)".into(),
         },
     ];
 

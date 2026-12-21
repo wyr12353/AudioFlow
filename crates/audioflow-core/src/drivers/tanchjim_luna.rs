@@ -8,7 +8,7 @@
 //!
 //! Zero bundled `.sys` / zero UAC: only talks to devices already exposed by an installed
 //! `libusb0.sys` UpperFilter (e.g. from official TanchjimSoftware) via Win32 `DeviceIoControl`.
-//! Devices without the filter cleanly fall back to Windows Generic Audio + Equalizer APO soft EQ.
+//! Devices without the filter cleanly fall back to Windows Generic Audio + AudioFlow DSP soft EQ.
 
 use crate::drivers::{DacDriver, HidDeviceInfo, TransportKind};
 use crate::model::{

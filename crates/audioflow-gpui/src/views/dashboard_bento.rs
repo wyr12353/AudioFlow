@@ -74,7 +74,7 @@ pub fn render(
     } else if is_soft {
         badges = badges.child(pill_with_icon(
             IconName::SlidersVertical,
-            format!("{} · Equalizer APO", t(lang, "softEqBadge")),
+            format!("{} · AudioFlow DSP", t(lang, "softEqBadge")),
             pal.soft_eq_soft,
             pal.soft_eq,
         ));
@@ -145,8 +145,8 @@ pub fn render(
     let mut left_media = div()
         .id("bento-hero-media-hover")
         .relative()
-        .flex_1()
-        .min_w(px(280.0))
+        .w(relative(0.5))
+        .flex_none()
         .min_h(px(248.0))
         .rounded_l(px(17.0))
         .border_r_1()
@@ -242,8 +242,8 @@ pub fn render(
     }
 
     let mut right_info = div()
-        .flex_1()
-        .min_w(px(260.0))
+        .w(relative(0.5))
+        .flex_none()
         .overflow_hidden()
         .px(px(20.0))
         .py(px(18.0))
@@ -426,7 +426,6 @@ pub fn render(
     let hero_card = card_box(pal)
         .p(px(0.0))
         .flex()
-        .flex_wrap()
         .child(left_media)
         .child(right_info);
 
@@ -1448,7 +1447,7 @@ pub fn render(
     }
 
     if let Some(ex) = render_extra_controls_immersive(app, &dev, pal, cx) {
-        root_col = root_col.child(card_box(pal).child(ex));
+        root_col = root_col.child(card_box(pal).py(px(6.0)).child(ex));
     }
 
     if app.settings.dashboard_show_peq {

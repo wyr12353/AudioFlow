@@ -20,6 +20,10 @@ pub fn app_data_dir() -> PathBuf {
 }
 
 pub(crate) fn write_staged_file(path: &Path, content: &[u8]) -> Result<PathBuf, String> {
+    write_staged_file_with_sync(path, content, true)
+}
+
+fn write_staged_file_with_sync(path: &Path, content: &[u8], sync: bool) -> Result<PathBuf, String> {
     use std::io::Write;
 
     static NEXT_STAGE_ID: AtomicU64 = AtomicU64::new(1);
@@ -37,7 +41,9 @@ pub(crate) fn write_staged_file(path: &Path, content: &[u8]) -> Result<PathBuf, 
         let mut f = fs::File::create(&stage).map_err(|e| format!("create temp failed: {e}"))?;
         f.write_all(content)
             .map_err(|e| format!("write temp failed: {e}"))?;
+        if sync {
         f.sync_all().map_err(|e| format!("sync temp failed: {e}"))?;
+    }
     }
     Ok(stage)
 }
@@ -68,6 +74,19 @@ pub fn write_bytes_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
         return Err(format!("rename failed: {e}"));
     }
     Ok(())
+}
+
+pub(crate) fn write_bytes_atomic_volatile(path: &Path, content: &[u8]) -> Result<(), String> {
+    let stage = write_staged_file_with_sync(path, content, false)?;
+    if let Err(e) = fs::rename(&stage, path) {
+        let _ = fs::remove_file(&stage);
+        return Err(format!("rename failed: {e}"));
+    }
+    Ok(())
+}
+
+pub(crate) fn write_atomic_volatile(path: &Path, content: &str) -> Result<(), String> {
+    write_bytes_atomic_volatile(path, content.as_bytes())
 }
 
 pub(crate) fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
@@ -182,7 +201,7 @@ fn preserve_corrupt_file(path: &Path, stem: &str) -> Option<PathBuf> {
     Some(backup)
 }
 
-fn recover_json_file<T>(path: &Path, stem: &str) -> (Option<T>, Option<String>)
+pub(crate) fn recover_json_file<T>(path: &Path, stem: &str) -> (Option<T>, Option<String>)
 where
     T: serde::de::DeserializeOwned,
 {
@@ -270,7 +289,11 @@ pub fn sanitize_profile(profile: &mut SceneProfile) {
             .map(|gain| gain.clamp(-24.0, 24.0));
         hardware.bands.truncate(64);
         hardware.bands_right.truncate(64);
-        for band in hardware.bands.iter_mut().chain(hardware.bands_right.iter_mut()) {
+        for band in hardware
+            .bands
+            .iter_mut()
+            .chain(hardware.bands_right.iter_mut())
+        {
             if !band.freq.is_finite() || !band.gain.is_finite() || !band.q.is_finite() {
                 band.enabled = false;
                 band.freq = 1_000.0;
@@ -462,8 +485,7 @@ pub fn restore_backup_images(backup: &mut ConfigBackup) -> Result<(), String> {
 }
 
 fn base64_encode(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let first = chunk[0];
@@ -498,12 +520,13 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
     }
 
     let bytes = input.as_bytes();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err("invalid Base64 length".to_string());
     }
+    let chunks = bytes.as_chunks::<4>().0;
     let mut output = Vec::with_capacity(bytes.len() / 4 * 3);
-    for (chunk_index, chunk) in bytes.chunks_exact(4).enumerate() {
-        let last = chunk_index + 1 == bytes.len() / 4;
+    for (chunk_index, chunk) in chunks.iter().enumerate() {
+        let last = chunk_index + 1 == chunks.len();
         let a = value(chunk[0]).ok_or_else(|| "invalid Base64 data".to_string())?;
         let b = value(chunk[1]).ok_or_else(|| "invalid Base64 data".to_string())?;
         let c = if chunk[2] == b'=' {
@@ -579,7 +602,9 @@ pub fn load_custom_targets() -> Vec<crate::model::SavedTargetCurve> {
         .and_then(|s| serde_json::from_str::<Vec<crate::model::SavedTargetCurve>>(&s).ok())
         .unwrap_or_default()
         .into_iter()
-        .filter(|t| !t.id.trim().is_empty() && !t.name.trim().is_empty() && !t.csv.trim().is_empty())
+        .filter(|t| {
+            !t.id.trim().is_empty() && !t.name.trim().is_empty() && !t.csv.trim().is_empty()
+        })
         .take(32)
         .collect()
 }
@@ -599,7 +624,7 @@ pub fn save_profiles(profiles: &[SceneProfile]) -> Result<(), String> {
     write_atomic(&path, &json)
 }
 
-/// Parses standard AutoEQ / Equalizer APO / squig.link `.txt` parametric EQ files.
+/// Parses standard AutoEQ / squig.link `.txt` parametric EQ files.
 pub fn parse_autoeq_txt(
     text: &str,
     max_bands: usize,
@@ -707,7 +732,7 @@ pub fn parse_autoeq_txt(
     }
 
     if parsed_bands.is_empty() {
-        return Err("No valid AutoEQ / Equalizer APO filter lines found".to_string());
+        return Err("No valid AutoEQ filter lines found".to_string());
     }
 
     // Pad remaining hardware slots with flat disabled bands using unique frequencies
@@ -932,7 +957,10 @@ mod tests {
         assert!(loaded.is_none());
         assert!(warning.is_some());
         assert_eq!(fs::read(&path).unwrap(), b"{ definitely not json");
-        assert!(fs::read_dir(&dir).unwrap().filter_map(Result::ok).any(|entry| {
+        assert!(fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| {
             entry
                 .file_name()
                 .to_string_lossy()
@@ -1273,19 +1301,15 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
             peq_default_target_preset: "   ".into(),
             ..AppSettings::default()
         };
-        s.device_aliases.insert("dev-1".into(), "  Desk DAC  ".into());
-        s.device_aliases.insert("dev-empty".into(), "   ".into());
         s.device_aliases
-            .insert("dev-long".into(), "A".repeat(100));
-        s.hidden_device_keys = vec![
-            "".into(),
-            "dev-b".into(),
-            "dev-a".into(),
-            "dev-b".into(),
-        ];
+            .insert("dev-1".into(), "  Desk DAC  ".into());
+        s.device_aliases.insert("dev-empty".into(), "   ".into());
+        s.device_aliases.insert("dev-long".into(), "A".repeat(100));
+        s.hidden_device_keys = vec!["".into(), "dev-b".into(), "dev-a".into(), "dev-b".into()];
         s.device_image_ids.insert(" dev-1 ".into(), " ti-1 ".into());
         s.device_image_ids.insert("dev-empty".into(), "   ".into());
-        s.device_image_ids.insert("dev-long".into(), "i".repeat(100));
+        s.device_image_ids
+            .insert("dev-long".into(), "i".repeat(100));
 
         sanitize_settings(&mut s);
         assert_eq!(s.accent_color, "blue");
@@ -1297,7 +1321,10 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
             Some("Desk DAC")
         );
         assert!(!s.device_aliases.contains_key("dev-empty"));
-        assert_eq!(s.device_aliases.get("dev-long").unwrap().chars().count(), 64);
+        assert_eq!(
+            s.device_aliases.get("dev-long").unwrap().chars().count(),
+            64
+        );
         assert_eq!(s.hidden_device_keys, vec!["dev-a", "dev-b"]);
         assert_eq!(
             s.device_image_ids.get("dev-1").map(String::as_str),

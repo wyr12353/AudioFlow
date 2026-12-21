@@ -83,19 +83,19 @@ Portable dongles, desktop DAC/amps, and DSP IEMs each come with fragmented tools
 
 ### 🎛️ Interactive Hardware PEQ Studio
 - **Direct-Manipulation Frequency Graph**: Drag nodes for frequency and gain, scroll wheel for Q, double-click to reset, per-band **Solo audition**, inline table editing, and `PK / LSQ / HSQ / LP / HP` filters.
-- **Independent Dual-Channel (L/R) PEQ**: Switch between Linked, Left, and Right channels with one-click L↔R copy on supported devices (such as RME ADI-2 and Equalizer APO).
+- **Independent Dual-Channel (L/R) PEQ**: Switch between Linked, Left, and Right channels with one-click L↔R copy on supported devices (such as RME ADI-2 and AudioFlow DSP).
 - **Live Spectrum (RTA) & Peak Meter**: Real-time WASAPI loopback FFT spectrum overlay and peak meter, with an option to enable RTA by default when entering PEQ Studio.
 - **Studio Workflow**: **Undo / Redo (`Ctrl+Z` / `Ctrl+Y`)**, frequency sorting, Auto Preamp anti-clipping, **Live RAM Preview + Flash Commit**, and hardware multi-slot switching (FiiO `USER 1–3`, Topping `Profile 1–3`, Airoha `Custom 1–4`, iBasso Family A).
 - **Loudness-Matched A/B Compare**: Perceptually level-match curve A vs. B (or flat bypass) so louder curves never bias your listening test, with configurable default loudness matching.
 - **Built-In Acoustic Test Tone Generator**: **Sine Sweep (20 Hz–20 kHz)** with a live graph frequency cursor and one-click `-3 dB` notch creation, **Pink Noise**, **Left/Right isolation**, and **Out-of-Phase Polarity Check** — starting safely at `-24 dBFS` with smooth gain ramping.
-- **8,850+ Online AutoEQ Library & Measured FR Auto-Fit**: Instant offline search once cached; full `squig.link` / `Equalizer APO` `.txt` import/export; auto-fit REW / `squig.link` CSV measurements (`6 / 8 / 10 / 16 kHz` ceiling) to Harman IE/OE, IEF Neutral, JM-1, B&K 5128 DF, IEF 2025, or custom saved target curves (with configurable default PEQ target overlay).
+- **8,850+ Online AutoEQ Library & Measured FR Auto-Fit**: Instant offline search once cached; full AutoEQ `.txt` import/export; auto-fit REW / `squig.link` CSV measurements (`6 / 8 / 10 / 16 kHz` ceiling) to Harman IE/OE, IEF Neutral, JM-1, B&K 5128 DF, IEF 2025, or custom saved target curves (with configurable default PEQ target overlay).
 - **One-Click PNG Share Cards**: Copy directly to clipboard or export clean curve & parameter summary PNGs.
 
 ### 🔌 Multi-Brand Hardware Control & Built-In WHQL EP0 Driver
 - **Dynamic Hardware Controls**: 2/3-step gain, DAC digital filters, amp/work modes (Class AB / Class H / Tube / Solid-State / Boost / Single-Dual DAC), channel balance, mic gain & ENC, LED switch, DRE, DEPOP, RME Crossfeed & Loudness, HPF, S/PDIF output, display brightness, and auto-standby.
 - **Built-In WHQL-Signed `libusb-win32` Filter Driver**: One-click install & uninstall directly inside AudioFlow for Tanchjim (LUNA AT / LUNA / SPACE) and Shanling / ONIX / EarFun A-Gen dongles. The main app stays non-elevated; only the single-shot driver helper requests UAC and strictly enforces an allowlist of verified DAC `VID:PID`s.
 - **Adaptive Live Hardware Sync**: Automatically reflects physical DAC button/knob changes while pausing when hidden, backing off when idle, and boosting briefly after external changes (can also be toggled off in Settings).
-- **One-Click Equalizer APO Integration**: Unlocks the exact same 10-band dual-channel PEQ studio for pure DACs (e.g., Topping E70 VELVET), Apple dongles, onboard audio, and standard Bluetooth headphones.
+- **Native AudioFlow DSP System EQ**: Unlocks 10-band dual-channel PEQ, live parameter changes and a 15 ms smoothed transition for pure DACs, dongles, onboard audio and Bluetooth headphones.
 
 ### ⚡ Global Hotkeys, Floating HUD & Automation
 - **Global Hotkeys (7 System Actions + Per-Profile Hotkeys)**: Bind Cycle Output, Toggle PEQ, Cycle Gain, Toggle Mute, Volume Up / Down (custom `1% / 2% / 5%` step), Show / Hide Main Window, and any scene profile — with live system conflict detection.
@@ -131,7 +131,7 @@ Portable dongles, desktop DAC/amps, and DSP IEMs each come with fragmented tools
 1. Download the latest Windows x64 installer (`AudioFlow_x.x.x_x64-setup.exe`, with SHA-256 verified auto-updates) from [GitHub Releases](https://github.com/wyr12353/AudioFlow/releases/latest).
 2. Plug in your USB DAC / dongle or connect your Bluetooth headphones — AudioFlow automatically detects the device and reads its current hardware state.
 3. For Tanchjim LUNA AT / LUNA / SPACE or Shanling A-Gen devices, click **Install Built-in Driver** on the device card to unlock hardware control in one click.
-4. For devices without built-in hardware EQ, enable **Equalizer APO** from the device card to unlock the same 10-band dual-channel PEQ studio.
+4. For devices without built-in hardware EQ, install **AudioFlow DSP** on the current output from the device card to unlock the 10-band dual-channel PEQ studio.
 
 ---
 

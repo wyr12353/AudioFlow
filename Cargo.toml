@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/audioflow-apo-protocol",
+    "crates/audioflow-apo-host",
+    "crates/audioflow-dsp",
     "crates/audioflow-core",
     "crates/audioflow-gpui",
 ]

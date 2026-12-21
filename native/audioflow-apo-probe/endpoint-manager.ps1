@@ -1,0 +1,777 @@
+param(
+    [ValidateSet("List", "Status", "Install", "InstallBest", "Restore", "RestoreAll")]
+    [string]$Action = "List",
+    [string]$EndpointGuid,
+    [string]$DllPath = "",
+    [ValidateSet("Auto", "LFX", "GFX", "SFX", "MFX", "EFX")]
+    [string]$InstallMode = "Auto",
+    [ValidateSet("Keep", "Enable", "Disable")]
+    [string]$SetOriginalChild = "Keep",
+    [string]$ProbePath = "",
+    [switch]$AllowOriginalWrap,
+    [switch]$RestartAudio,
+    [switch]$Force
+)
+
+$ErrorActionPreference = "Stop"
+
+$OurClsid = "{92d74466-9ce1-4a7d-a05a-40732cb1898f}"
+$DefaultProcessingMode = "{c18e2f7e-933d-4965-b7d1-1eef228d2af3}"
+$RenderRoot = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render"
+$BackupRoot = "HKLM:\SOFTWARE\AudioFlow\ApoProbe\Endpoints"
+$RuntimeDiagnosticsKey = "HKLM:\SOFTWARE\AudioFlow\ApoProbe\Runtime"
+$SlotDefinitions = [ordered]@{
+    LFX = @{
+        Value = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},1"
+        Modes = ""
+    }
+    GFX = @{
+        Value = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},2"
+        Modes = ""
+    }
+    SFX = @{
+        Value = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5"
+        Modes = "{d3993a3f-99c2-4402-b5ec-a92a0367664b},5"
+    }
+    MFX = @{
+        Value = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},6"
+        Modes = "{d3993a3f-99c2-4402-b5ec-a92a0367664b},6"
+    }
+    EFX = @{
+        Value = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},7"
+        Modes = "{d3993a3f-99c2-4402-b5ec-a92a0367664b},7"
+    }
+}
+
+function Test-Administrator {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    return $principal.IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Restart-AudioGraph {
+    try {
+        Restart-Service -Name AudioSrv -Force -ErrorAction Stop
+    } catch {
+        Write-Warning "Windows Audio restart failed: $($_.Exception.Message)"
+    }
+    try {
+        Restart-Service -Name AudioEndpointBuilder -Force -ErrorAction Stop
+    } catch {
+        Write-Warning "Audio endpoint refresh failed; reboot may be required: $($_.Exception.Message)"
+    }
+}
+
+function Get-RegistryValueState {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+        [Parameter(Mandatory)]
+        [string]$Name
+    )
+
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return [pscustomobject]@{ Exists = $false; Value = $null }
+    }
+    $key = Get-Item -LiteralPath $Path
+    if ($key.GetValueNames() -notcontains $Name) {
+        return [pscustomobject]@{ Exists = $false; Value = $null }
+    }
+    return [pscustomobject]@{
+        Exists = $true
+        Value = Get-ItemPropertyValue -LiteralPath $Path -Name $Name
+    }
+}
+
+function Open-RegistryKey {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+        [Parameter(Mandatory)]
+        [Security.AccessControl.RegistryRights]$Rights
+    )
+
+    $subKeyPath = $Path -replace '^HKLM:\\', ''
+    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
+        $subKeyPath,
+        [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
+        $Rights)
+    if ($null -eq $key) {
+        throw "Registry key not found: $Path"
+    }
+    return $key
+}
+
+function Set-RegistryValueExact {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+        [Parameter(Mandatory)]
+        [string]$Name,
+        [AllowNull()]
+        $Value,
+        [Microsoft.Win32.RegistryValueKind]$Kind
+    )
+
+    $key = Open-RegistryKey -Path $Path `
+        -Rights ([Security.AccessControl.RegistryRights]::SetValue)
+    try {
+        $key.SetValue($Name, $Value, $Kind)
+    } finally {
+        $key.Close()
+    }
+}
+
+function Remove-RegistryValueExact {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+        [Parameter(Mandatory)]
+        [string]$Name
+    )
+
+    $key = Open-RegistryKey -Path $Path `
+        -Rights ([Security.AccessControl.RegistryRights]::SetValue)
+    try {
+        $key.DeleteValue($Name, $false)
+    } finally {
+        $key.Close()
+    }
+}
+
+function Invoke-RegServer {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path,
+        [switch]$Unregister
+    )
+
+    $regsvr32 = Join-Path $env:SystemRoot "System32\regsvr32.exe"
+    $arguments = if ($Unregister) {
+        @("/s", "/u", $Path)
+    } else {
+        @("/s", $Path)
+    }
+    $process = Start-Process -FilePath $regsvr32 -ArgumentList $arguments `
+        -Wait -PassThru -WindowStyle Hidden
+    if ($process.ExitCode -ne 0) {
+        throw "regsvr32 failed with exit code $($process.ExitCode)"
+    }
+}
+
+function Initialize-Diagnostics {
+    if (Test-Path -LiteralPath $RuntimeDiagnosticsKey) {
+        Remove-Item -LiteralPath $RuntimeDiagnosticsKey -Recurse -Force
+    }
+    $stateRoot = "HKLM:\SOFTWARE\AudioFlow\ApoProbe"
+    if (-not (Test-Path -LiteralPath $stateRoot)) {
+        New-Item -Path $stateRoot | Out-Null
+    }
+    if (-not (Test-Path -LiteralPath $RuntimeDiagnosticsKey)) {
+        New-Item -Path $RuntimeDiagnosticsKey | Out-Null
+    }
+    $localService = [Security.Principal.SecurityIdentifier]::new("S-1-5-19")
+    $diagnosticsKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
+        "SOFTWARE\AudioFlow\ApoProbe\Runtime",
+        [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
+        [Security.AccessControl.RegistryRights]::ReadPermissions)
+    try {
+        $diagnosticsAcl = $diagnosticsKey.GetAccessControl()
+        $diagnosticsRule = [Security.AccessControl.RegistryAccessRule]::new(
+            $localService,
+            [Security.AccessControl.RegistryRights]::SetValue,
+            [Security.AccessControl.InheritanceFlags]::None,
+            [Security.AccessControl.PropagationFlags]::None,
+            [Security.AccessControl.AccessControlType]::Allow)
+        $diagnosticsAcl.SetAccessRule($diagnosticsRule)
+        $diagnosticsKey.SetAccessControl($diagnosticsAcl)
+    } finally {
+        $diagnosticsKey.Close()
+    }
+}
+
+function Grant-BackupReadAccess {
+    param([string]$BackupPath)
+
+    $subKeyPath = $BackupPath -replace '^HKLM:\\', ''
+    $backupKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
+        $subKeyPath,
+        [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
+        [Security.AccessControl.RegistryRights]::ReadPermissions)
+    try {
+        $backupAcl = $backupKey.GetAccessControl()
+        $readRule = [Security.AccessControl.RegistryAccessRule]::new(
+            [Security.Principal.SecurityIdentifier]::new("S-1-5-19"),
+            [Security.AccessControl.RegistryRights]::ReadKey,
+            [Security.AccessControl.InheritanceFlags]::None,
+            [Security.AccessControl.PropagationFlags]::None,
+            [Security.AccessControl.AccessControlType]::Allow)
+        $backupAcl.SetAccessRule($readRule)
+        $backupKey.SetAccessControl($backupAcl)
+    } finally {
+        $backupKey.Close()
+    }
+}
+
+function Clear-EndpointRuntime {
+    if (-not (Test-Path -LiteralPath $RuntimeDiagnosticsKey)) {
+        return
+    }
+    $compact = $normalizedGuid -replace '[{}:-]', ''
+    $key = Get-Item -LiteralPath $RuntimeDiagnosticsKey
+    $names = $key.GetValueNames()
+    foreach ($field in @("Heartbeat", "ChildOk", "Generation")) {
+        $name = "Endpoint.$compact.$field"
+        if ($names -contains $name) {
+            Remove-ItemProperty -LiteralPath $RuntimeDiagnosticsKey `
+                -Name $name
+        }
+    }
+}
+
+function Get-SlotDefinitions {
+    return $SlotDefinitions
+}
+
+function Get-TargetSlotName {
+    param([string]$RequestedMode)
+
+    if ($RequestedMode -ne "Auto") {
+        if (-not $SlotDefinitions.Contains($RequestedMode)) {
+            throw "Unknown APO install mode: $RequestedMode"
+        }
+        return $RequestedMode
+    }
+
+    $combined = Get-RegistryValueState -Path (Join-Path $endpointKey "Properties") `
+        -Name "{b3f8fa53-0004-438e-9003-51a46e139bfc},41"
+    if ($combined.Exists) {
+        if ($sfxState.Exists -or -not $mfxState.Exists) {
+            return "SFX"
+        }
+        return "MFX"
+    }
+    if ($mfxState.Exists) { return "MFX" }
+    if ($efxState.Exists) { return "EFX" }
+    if ($sfxState.Exists) { return "SFX" }
+    if ($gfxState.Exists) { return "GFX" }
+    if ($lfxState.Exists) { return "LFX" }
+    return "MFX"
+}
+
+function Remove-BackingEndpoint {
+    param([string]$BackupPath, [string]$FxPath)
+
+    $modeState = Get-RegistryValueState -Path $BackupPath -Name "InstallMode"
+    $mode = if ($modeState.Exists) { [string]$modeState.Value } else { "MFX" }
+    if (-not $SlotDefinitions.Contains($mode)) {
+        throw "Backup contains an unknown install mode: $mode"
+    }
+    $slot = $SlotDefinitions[$mode]
+
+    $presentState = Get-RegistryValueState `
+        -Path $BackupPath -Name "OriginalPresent"
+    if (-not $presentState.Exists) {
+        $presentState = Get-RegistryValueState `
+            -Path $BackupPath -Name "OriginalMfxPresent"
+    }
+    $originalState = Get-RegistryValueState `
+        -Path $BackupPath -Name "OriginalClsid"
+    if (-not $originalState.Exists) {
+        $originalState = Get-RegistryValueState `
+            -Path $BackupPath -Name "OriginalMfxClsid"
+    }
+    $originalPresent = $presentState.Exists -and [int]$presentState.Value -eq 1
+    if ($originalPresent) {
+        if (-not $originalState.Exists -or
+            [string]::IsNullOrWhiteSpace([string]$originalState.Value)) {
+            throw "Backup is incomplete: OriginalClsid is missing"
+        }
+        Set-RegistryValueExact -Path $FxPath -Name $slot.Value `
+            -Value ([string]$originalState.Value) -Kind String
+    } else {
+        $current = Get-RegistryValueState -Path $FxPath -Name $slot.Value
+        if ($current.Exists -and
+            [string]::Equals(
+                [string]$current.Value,
+                $OurClsid,
+                [StringComparison]::OrdinalIgnoreCase)) {
+            Remove-RegistryValueExact -Path $FxPath -Name $slot.Value
+        }
+    }
+
+    $addedModes = Get-RegistryValueState `
+        -Path $BackupPath -Name "AddedProcessingModes"
+    if ($addedModes.Exists -and [int]$addedModes.Value -eq 1 -and
+        -not [string]::IsNullOrWhiteSpace($slot.Modes)) {
+        $currentModes = Get-RegistryValueState -Path $FxPath -Name $slot.Modes
+        if ($currentModes.Exists) {
+            $modes = @($currentModes.Value)
+            if ($modes.Count -eq 1 -and [string]::Equals(
+                    [string]$modes[0],
+                    $DefaultProcessingMode,
+                    [StringComparison]::OrdinalIgnoreCase)) {
+                Remove-RegistryValueExact -Path $FxPath -Name $slot.Modes
+            } else {
+                Write-Warning "Processing modes changed outside AudioFlow and were preserved."
+            }
+        }
+    }
+    if (Test-Path -LiteralPath $BackupPath) {
+        Remove-Item -LiteralPath $BackupPath -Recurse -Force
+    }
+}
+
+function Set-OriginalChildMode {
+    param([string]$BackupPath, [string]$Preference)
+
+    if ($Preference -eq "Keep") {
+        return
+    }
+    $value = if ($Preference -eq "Enable") { 1 } else { 0 }
+    New-ItemProperty -LiteralPath $BackupPath -Name "EnableOriginalChild" `
+        -PropertyType DWord -Value $value -Force | Out-Null
+}
+
+function Bind-Endpoint {
+    param(
+        [string]$Mode,
+        [string]$ResolvedDll,
+        [bool]$UseOriginalChild,
+        [string]$FxPath,
+        [string]$BackupPath
+    )
+
+    if ($backupExists) {
+        throw "An AudioFlow backup already exists for $normalizedGuid"
+    }
+    $states = @{
+        LFX = $lfxState
+        GFX = $gfxState
+        SFX = $sfxState
+        MFX = $mfxState
+        EFX = $efxState
+    }
+    $slot = $SlotDefinitions[$Mode]
+    $original = $states[$Mode]
+    if ($original.Exists -and [string]::Equals(
+            [string]$original.Value,
+            $OurClsid,
+            [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Endpoint already points to AudioFlow in $Mode without a backup"
+    }
+    if ($original.Exists -and -not $AllowOriginalWrap) {
+        throw "Endpoint has an original $Mode APO and wrapping was not approved"
+    }
+
+    $modesState = if ([string]::IsNullOrWhiteSpace($slot.Modes)) {
+        [pscustomobject]@{ Exists = $true; Value = $null }
+    } else {
+        Get-RegistryValueState -Path $FxPath -Name $slot.Modes
+    }
+    $comRegistration = "HKLM:\SOFTWARE\Classes\CLSID\$OurClsid"
+    $engineRegistration =
+        "HKLM:\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\$OurClsid"
+    $registrationExisted = (Test-Path -LiteralPath $comRegistration) -or
+        (Test-Path -LiteralPath $engineRegistration)
+    $otherBackups = if (Test-Path -LiteralPath $BackupRoot) {
+        @(Get-ChildItem -LiteralPath $BackupRoot | Where-Object {
+            $_.PSChildName -ne $normalizedGuid
+        }).Count
+    } else {
+        0
+    }
+
+    New-Item -Path $BackupRoot -Force | Out-Null
+    New-Item -Path $BackupPath -Force | Out-Null
+    New-ItemProperty -LiteralPath $BackupPath -Name "ManagedVersion" `
+        -PropertyType DWord -Value 2 -Force | Out-Null
+    New-ItemProperty -LiteralPath $BackupPath -Name "InstallMode" `
+        -PropertyType String -Value $Mode -Force | Out-Null
+    New-ItemProperty -LiteralPath $BackupPath -Name "OriginalPresent" `
+        -PropertyType DWord -Value $(if ($original.Exists) { 1 } else { 0 }) `
+        -Force | Out-Null
+    New-ItemProperty -LiteralPath $BackupPath -Name "EnableOriginalChild" `
+        -PropertyType DWord -Value $(if ($UseOriginalChild) { 1 } else { 0 }) `
+        -Force | Out-Null
+    if ($original.Exists) {
+        New-ItemProperty -LiteralPath $BackupPath -Name "OriginalClsid" `
+            -PropertyType String -Value ([string]$original.Value) -Force | Out-Null
+    }
+    New-ItemProperty -LiteralPath $BackupPath -Name "AddedProcessingModes" `
+        -PropertyType DWord -Value 0 -Force | Out-Null
+    New-ItemProperty -LiteralPath $BackupPath -Name "DllPath" `
+        -PropertyType String -Value $ResolvedDll -Force | Out-Null
+
+    try {
+        Grant-BackupReadAccess -BackupPath $BackupPath
+        Initialize-Diagnostics
+        Invoke-RegServer -Path $ResolvedDll
+        if (-not [string]::IsNullOrWhiteSpace($slot.Modes) -and
+            -not $modesState.Exists) {
+            Set-RegistryValueExact -Path $FxPath -Name $slot.Modes `
+                -Value @($DefaultProcessingMode) -Kind MultiString
+            New-ItemProperty -LiteralPath $BackupPath `
+                -Name "AddedProcessingModes" -PropertyType DWord -Value 1 `
+                -Force | Out-Null
+        }
+        Set-RegistryValueExact -Path $FxPath -Name $slot.Value `
+            -Value $OurClsid -Kind String
+    } catch {
+        try {
+            Remove-BackingEndpoint -BackupPath $BackupPath -FxPath $FxPath
+        } catch {
+            Write-Warning "Automatic rollback failed: $($_.Exception.Message)"
+        }
+        if (-not $registrationExisted -and $otherBackups -eq 0 -and
+            ((Test-Path -LiteralPath $comRegistration) -or
+             (Test-Path -LiteralPath $engineRegistration))) {
+            try {
+                Invoke-RegServer -Path $ResolvedDll -Unregister
+            } catch {
+                Write-Warning "DLL unregister failed: $($_.Exception.Message)"
+            }
+        }
+        throw
+    }
+}
+
+function Resolve-ProbePath {
+    if (-not [string]::IsNullOrWhiteSpace($ProbePath)) {
+        return (Resolve-Path -LiteralPath $ProbePath).Path
+    }
+    $packaged = Join-Path $PSScriptRoot "..\audioflow-apo-host.exe"
+    if (Test-Path -LiteralPath $packaged -PathType Leaf) {
+        return (Resolve-Path -LiteralPath $packaged).Path
+    }
+    $source = Join-Path $PSScriptRoot "..\..\target\dist\audioflow-apo-host.exe"
+    if (Test-Path -LiteralPath $source -PathType Leaf) {
+        return (Resolve-Path -LiteralPath $source).Path
+    }
+    return ""
+}
+
+function Test-EndpointActivation {
+    param([string]$ResolvedProbe)
+
+    if ([string]::IsNullOrWhiteSpace($ResolvedProbe)) {
+        return $true
+    }
+    $endpointId = "{0.0.0.00000000}.$normalizedGuid"
+    $process = Start-Process -FilePath $ResolvedProbe `
+        -ArgumentList @("--probe-endpoint", $endpointId) `
+        -Wait -PassThru -WindowStyle Hidden
+    return $process.ExitCode -eq 0
+}
+
+if ($Action -eq "List") {
+    if (-not (Test-Path -LiteralPath $RenderRoot)) {
+        throw "Windows render endpoint registry was not found"
+    }
+    Get-ChildItem -LiteralPath $RenderRoot | ForEach-Object {
+        $properties = Join-Path $_.PSPath "Properties"
+        $state = Get-RegistryValueState -Path $_.PSPath -Name "DeviceState"
+        $deviceName = Get-RegistryValueState `
+            -Path $properties -Name "{b3f8fa53-0004-438e-9003-51a46e139bfc},6"
+        $connectionName = Get-RegistryValueState `
+            -Path $properties -Name "{a45c254e-df1c-4efd-8020-67d146a850e0},2"
+        [pscustomobject]@{
+            EndpointGuid = $_.PSChildName
+            Name = if ($connectionName.Exists) {
+                $connectionName.Value
+            } elseif ($deviceName.Exists) {
+                $deviceName.Value
+            } else {
+                "(unnamed)"
+            }
+            State = if ($state.Exists) { $state.Value } else { 0 }
+        }
+    } | Format-Table -AutoSize
+    return
+}
+
+if ($Action -eq "RestoreAll") {
+    if (-not [Environment]::Is64BitProcess) {
+        throw "Run this script from 64-bit PowerShell"
+    }
+    if (-not (Test-Administrator)) {
+        throw "RestoreAll requires an elevated 64-bit PowerShell process"
+    }
+    if (Test-Path -LiteralPath $BackupRoot) {
+        foreach ($entry in @(Get-ChildItem -LiteralPath $BackupRoot)) {
+            & $PSCommandPath -Action Restore -EndpointGuid $entry.PSChildName -Force
+        }
+    }
+    if ($RestartAudio) {
+        Restart-AudioGraph
+    }
+    return
+}
+
+if ([string]::IsNullOrWhiteSpace($EndpointGuid)) {
+    throw "-EndpointGuid is required for $Action"
+}
+if (-not [Environment]::Is64BitProcess) {
+    throw "Run this script from 64-bit PowerShell"
+}
+
+$normalizedGuid = [Guid]::Parse($EndpointGuid).ToString("B").ToLowerInvariant()
+$endpointKey = Join-Path $RenderRoot $normalizedGuid
+$fxPath = Join-Path $endpointKey "FxProperties"
+$backupPath = Join-Path $BackupRoot $normalizedGuid
+if (-not (Test-Path -LiteralPath $endpointKey)) {
+    throw "Render endpoint not found: $normalizedGuid"
+}
+$backupExists = Test-Path -LiteralPath $backupPath
+$lxState = Get-RegistryValueState -Path $fxPath `
+    -Name $SlotDefinitions.LFX.Value
+$lfxState = $lxState
+$gfxState = Get-RegistryValueState -Path $fxPath `
+    -Name $SlotDefinitions.GFX.Value
+$sfxState = Get-RegistryValueState -Path $fxPath `
+    -Name $SlotDefinitions.SFX.Value
+$mfxState = Get-RegistryValueState -Path $fxPath `
+    -Name $SlotDefinitions.MFX.Value
+$efxState = Get-RegistryValueState -Path $fxPath `
+    -Name $SlotDefinitions.EFX.Value
+
+if ($Action -eq "Status") {
+    $isAudioFlowStatus = $false
+    foreach ($name in $SlotDefinitions.Keys) {
+        $slotState = Get-RegistryValueState -Path $fxPath `
+            -Name $SlotDefinitions[$name].Value
+        if ($slotState.Exists -and [string]::Equals(
+                [string]$slotState.Value,
+                $OurClsid,
+                [StringComparison]::OrdinalIgnoreCase)) {
+            $isAudioFlowStatus = $true
+        }
+    }
+    $managedVersion = if ($backupExists) {
+        Get-RegistryValueState -Path $backupPath -Name "ManagedVersion"
+    } else {
+        [pscustomobject]@{ Exists = $false; Value = $null }
+    }
+    if ($managedVersion.Exists -and [int]$managedVersion.Value -gt 2) {
+        throw "This endpoint was configured by a newer AudioFlow version"
+    }
+    [pscustomobject]@{
+        EndpointGuid = $normalizedGuid
+        Managed = $backupExists
+        IsAudioFlow = $isAudioFlowStatus
+        ManagedVersion = if ($managedVersion.Exists) {
+            $managedVersion.Value
+        } else {
+            "(none)"
+        }
+        BackupPath = if ($backupExists) { $backupPath } else { "(none)" }
+    } | Format-List
+    return
+}
+
+if (-not (Test-Administrator)) {
+    throw "Install and Restore require an elevated 64-bit PowerShell process"
+}
+
+if ($Action -eq "Install" -or $Action -eq "InstallBest") {
+    if ([string]::IsNullOrWhiteSpace($DllPath)) {
+        $DllPath = Join-Path $PSScriptRoot `
+            "build\AudioFlowApoProbe-pass-through.dll"
+    }
+    $resolvedDll = (Resolve-Path -LiteralPath $DllPath).Path
+    if (-not (Test-Path -LiteralPath $resolvedDll -PathType Leaf)) {
+        throw "APO DLL not found: $resolvedDll"
+    }
+    $resolvedProbe = Resolve-ProbePath
+    if ($backupExists) {
+        $managedVersion = Get-RegistryValueState `
+            -Path $backupPath -Name "ManagedVersion"
+        if ($managedVersion.Exists -and [int]$managedVersion.Value -gt 2) {
+            throw "This endpoint was configured by a newer AudioFlow version"
+        }
+        $currentMode = Get-RegistryValueState `
+            -Path $backupPath -Name "InstallMode"
+        $mode = if ($currentMode.Exists) {
+            [string]$currentMode.Value
+        } else {
+            "MFX"
+        }
+        if (-not $SlotDefinitions.Contains($mode)) {
+            throw "Backup contains an unknown install mode: $mode"
+        }
+        $current = Get-RegistryValueState -Path $fxPath `
+            -Name $SlotDefinitions[$mode].Value
+        if (-not $current.Exists -or -not [string]::Equals(
+                [string]$current.Value,
+                $OurClsid,
+                [StringComparison]::OrdinalIgnoreCase)) {
+            throw "This endpoint has an AudioFlow backup but is no longer bound"
+        }
+        Invoke-RegServer -Path $resolvedDll
+        New-ItemProperty -LiteralPath $backupPath -Name "DllPath" `
+            -PropertyType String -Value $resolvedDll -Force | Out-Null
+        Set-OriginalChildMode -BackupPath $backupPath `
+            -Preference $SetOriginalChild
+        Clear-EndpointRuntime
+        if ($RestartAudio) {
+            Restart-AudioGraph
+        }
+        if (Test-EndpointActivation -ResolvedProbe $resolvedProbe) {
+            Write-Host "AudioFlow DSP is active on $normalizedGuid"
+            return
+        }
+        if ($Action -ne "InstallBest") {
+            throw "The existing AudioFlow binding did not initialize"
+        }
+        Remove-BackingEndpoint -BackupPath $backupPath -FxPath $fxPath
+        $backupExists = $false
+        $lfxState = Get-RegistryValueState -Path $fxPath `
+            -Name $SlotDefinitions.LFX.Value
+        $gfxState = Get-RegistryValueState -Path $fxPath `
+            -Name $SlotDefinitions.GFX.Value
+        $sfxState = Get-RegistryValueState -Path $fxPath `
+            -Name $SlotDefinitions.SFX.Value
+        $mfxState = Get-RegistryValueState -Path $fxPath `
+            -Name $SlotDefinitions.MFX.Value
+        $efxState = Get-RegistryValueState -Path $fxPath `
+            -Name $SlotDefinitions.EFX.Value
+    }
+
+    if ($Action -eq "Install") {
+        $mode = Get-TargetSlotName -RequestedMode $InstallMode
+        $useOriginal = $SetOriginalChild -ne "Disable"
+        Bind-Endpoint -Mode $mode -ResolvedDll $resolvedDll `
+            -UseOriginalChild $useOriginal -FxPath $fxPath `
+            -BackupPath $backupPath
+        $backupExists = $true
+        if ($RestartAudio) {
+            Restart-AudioGraph
+        }
+        if (-not (Test-EndpointActivation -ResolvedProbe $resolvedProbe)) {
+            Remove-BackingEndpoint -BackupPath $backupPath -FxPath $fxPath
+            throw "AudioFlow DSP was rolled back because $mode did not initialize"
+        }
+        Write-Host "Bound and verified AudioFlow DSP in $mode on $normalizedGuid"
+        return
+    }
+
+    $combined = Get-RegistryValueState `
+        -Path (Join-Path $endpointKey "Properties") `
+        -Name "{b3f8fa53-0004-438e-9003-51a46e139bfc},41"
+    if ($combined.Exists) {
+        $modes = @("SFX", "MFX", "GFX", "LFX", "EFX")
+    } else {
+        $modes = @()
+        $states = @{
+            LFX = $lfxState
+            GFX = $gfxState
+            SFX = $sfxState
+            MFX = $mfxState
+            EFX = $efxState
+        }
+        foreach ($name in @("MFX", "SFX", "GFX", "LFX", "EFX")) {
+            if ($states[$name].Exists) {
+                $modes += $name
+            }
+        }
+        foreach ($name in @("MFX", "SFX", "GFX", "LFX", "EFX")) {
+            if ($modes -notcontains $name) {
+                $modes += $name
+            }
+        }
+    }
+    $verified = $false
+    foreach ($candidate in $modes) {
+        Bind-Endpoint -Mode $candidate -ResolvedDll $resolvedDll `
+            -UseOriginalChild $true -FxPath $fxPath `
+            -BackupPath $backupPath
+        $backupExists = $true
+        Restart-AudioGraph
+        if (Test-EndpointActivation -ResolvedProbe $resolvedProbe) {
+            $verified = $true
+            Write-Host "Verified AudioFlow DSP in $candidate on $normalizedGuid"
+            break
+        }
+        Remove-BackingEndpoint -BackupPath $backupPath -FxPath $fxPath
+        $backupExists = $false
+    }
+    if (-not $verified -and $resolvedProbe -ne "") {
+        Bind-Endpoint -Mode "MFX" -ResolvedDll $resolvedDll `
+            -UseOriginalChild $false -FxPath $fxPath `
+            -BackupPath $backupPath
+        $backupExists = $true
+        Restart-AudioGraph
+        if (Test-EndpointActivation -ResolvedProbe $resolvedProbe) {
+            $verified = $true
+            Write-Warning "AudioFlow DSP is active with the original APO disabled"
+        } else {
+            Remove-BackingEndpoint -BackupPath $backupPath -FxPath $fxPath
+        }
+    }
+    if (-not $verified) {
+        throw "No verified APO installation mode worked; the endpoint was restored"
+    }
+    return
+}
+
+if ($Action -eq "Restore") {
+    if (-not $backupExists) {
+        throw "No AudioFlow backup exists for endpoint $normalizedGuid"
+    }
+    $managedVersion = Get-RegistryValueState `
+        -Path $backupPath -Name "ManagedVersion"
+    if ($managedVersion.Exists -and [int]$managedVersion.Value -gt 2 -and -not $Force) {
+        throw "This endpoint was configured by a newer AudioFlow version"
+    }
+    $currentMode = Get-RegistryValueState `
+        -Path $backupPath -Name "InstallMode"
+    $mode = if ($currentMode.Exists) { [string]$currentMode.Value } else { "MFX" }
+    if (-not $SlotDefinitions.Contains($mode)) {
+        throw "Backup contains an unknown install mode: $mode"
+    }
+    $currentState = Get-RegistryValueState -Path $fxPath `
+        -Name $SlotDefinitions[$mode].Value
+    $isAudioFlow = $currentState.Exists -and [string]::Equals(
+        [string]$currentState.Value,
+        $OurClsid,
+        [StringComparison]::OrdinalIgnoreCase)
+    if (-not $isAudioFlow -and -not $Force) {
+        throw "The endpoint was changed by another tool; inspect it before forcing restore"
+    }
+
+    $dllState = Get-RegistryValueState -Path $backupPath -Name "DllPath"
+    Remove-BackingEndpoint -BackupPath $backupPath -FxPath $fxPath
+    $remaining = @(Get-ChildItem -LiteralPath $BackupRoot `
+        -ErrorAction SilentlyContinue)
+    $comRegistration = "HKLM:\SOFTWARE\Classes\CLSID\$OurClsid"
+    $engineRegistration =
+        "HKLM:\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\$OurClsid"
+    $isRegistered = (Test-Path -LiteralPath $comRegistration) -or
+        (Test-Path -LiteralPath $engineRegistration)
+    if ($remaining.Count -eq 0 -and $dllState.Exists -and
+        (Test-Path -LiteralPath $dllState.Value -PathType Leaf) -and
+        $isRegistered) {
+        Invoke-RegServer -Path $dllState.Value -Unregister
+    }
+    if ($remaining.Count -eq 0) {
+        if (Test-Path -LiteralPath $RuntimeDiagnosticsKey) {
+            Remove-Item -LiteralPath $RuntimeDiagnosticsKey -Recurse -Force
+        }
+        foreach ($root in @(
+                $BackupRoot,
+                "HKLM:\SOFTWARE\AudioFlow\ApoProbe",
+                "HKLM:\SOFTWARE\AudioFlow")) {
+            if ((Test-Path -LiteralPath $root) -and
+                @(Get-ChildItem -LiteralPath $root `
+                    -ErrorAction SilentlyContinue).Count -eq 0) {
+                Remove-Item -LiteralPath $root -Force
+            }
+        }
+    }
+    Write-Host "Restored endpoint $normalizedGuid"
+    if ($RestartAudio) {
+        Restart-AudioGraph
+    }
+    return
+}

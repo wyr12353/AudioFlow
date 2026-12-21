@@ -6,12 +6,33 @@ use std::sync::atomic::AtomicBool;
 use serde::Deserialize;
 
 use crate::model::UpdateCheckResult;
-use crate::soft_eq;
 
 pub const GITHUB_REPO_URL: &str = "https://github.com/wyr12353/AudioFlow";
 const REPO_SLUG: &str = "wyr12353/AudioFlow";
 pub const UPDATE_INSTALL_CANCELED: &str = "AUDIOFLOW_UPDATE_CANCELED";
+pub const DOWNLOAD_CANCELED_ERR: &str = "__AUDIOFLOW_CANCELED__";
 
+fn validate_pe_executable(path: &Path) -> Result<(), String> {
+    use std::io::Read;
+
+    let metadata =
+        fs::metadata(path).map_err(|error| format!("Executable file unreadable: {error}"))?;
+    if metadata.len() < 1_000_000 {
+        return Err(format!(
+            "Downloaded file is too small ({} bytes)",
+            metadata.len()
+        ));
+    }
+    let mut header = [0_u8; 2];
+    let mut file =
+        fs::File::open(path).map_err(|error| format!("Failed to open executable: {error}"))?;
+    file.read_exact(&mut header)
+        .map_err(|error| format!("Failed to inspect executable: {error}"))?;
+    if &header != b"MZ" {
+        return Err("Downloaded file is not a Windows executable".to_string());
+    }
+    Ok(())
+}
 /// Per-request timeouts so an unavailable GitHub endpoint reports an error
 /// quickly instead of hanging on WinHTTP's 60-second defaults.
 #[derive(Debug, Clone, Copy)]
@@ -253,7 +274,7 @@ pub fn check_for_updates(
     )
     .and_then(|body| parse_api_releases(current_version, include_pre, &body));
     match direct_api {
-        Ok(res) => return Ok(res),
+        Ok(res) => Ok(res),
         Err(api_error) => {
             if include_pre || !api_error.contains("rate limit") {
                 return Err(format!("GitHub update check failed: API: {api_error}"));
@@ -261,12 +282,7 @@ pub fn check_for_updates(
             // GitHub API may reject rate-limited clients quickly. The official
             // release page exposes the same stable-release metadata as JSON.
             let web_path = format!("/{REPO_SLUG}/releases/latest");
-            http_get_host_json(
-                "github.com",
-                &web_path,
-                "application/json",
-                current_version,
-            )
+            http_get_host_json("github.com", &web_path, "application/json", current_version)
             .and_then(|body| parse_web_latest_json(current_version, &body))
             .map_err(|web_error| {
                 format!("GitHub update check failed: API: {api_error}; web: {web_error}")
@@ -455,19 +471,6 @@ where
     .map_err(|error| format!("Failed to download update from GitHub: {error}"))
 }
 
-pub(crate) fn download_https_pe_installer<F>(
-    url: &str,
-    dest: &Path,
-    version: &str,
-    cancel: Option<&AtomicBool>,
-    on_progress: F,
-) -> Result<(), String>
-where
-    F: FnMut(u64, u64),
-{
-    download_https_pe_installer_with_timeouts(url, dest, version, cancel, None, on_progress)
-}
-
 pub(crate) fn download_https_pe_installer_with_timeouts<F>(
     url: &str,
     dest: &Path,
@@ -516,7 +519,7 @@ pub fn update_helper_exe_path() -> PathBuf {
 /// (`pid`) to exit, and runs the downloaded installer silently instead of
 /// letting Inno Setup draw its own wizard.
 pub fn launch_update_helper(installer_path: &Path, new_version: &str) -> Result<(), String> {
-    soft_eq::validate_pe_installer(installer_path)?;
+    validate_pe_executable(installer_path)?;
     let expected_sha256 = sha256_file_hex(installer_path)?;
     let current_exe = std::env::current_exe()
         .map_err(|e| format!("Failed to locate the running executable: {e}"))?;
@@ -584,7 +587,7 @@ pub fn run_update_installer_silent(
     cancel: &AtomicBool,
     timeout: std::time::Duration,
 ) -> Result<(), String> {
-    soft_eq::validate_pe_installer(installer_path)?;
+    validate_pe_executable(installer_path)?;
     let actual_sha256 = sha256_file_hex(installer_path)?;
     if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
         return Err(format!(
@@ -689,8 +692,6 @@ pub fn wait_for_process_exit(pid: u32, timeout: std::time::Duration) -> bool {
 pub fn open_allowed_url(url: &str) -> Result<(), String> {
     let allowed = url == GITHUB_REPO_URL
         || url.starts_with(&format!("{GITHUB_REPO_URL}/"))
-        || url == "https://sourceforge.net/projects/equalizerapo"
-        || url.starts_with("https://sourceforge.net/projects/equalizerapo/")
         || url.starts_with("https://tanchjim.com/");
     if !allowed {
         return Err("Blocked opening untrusted URL".to_string());
@@ -1169,7 +1170,7 @@ mod win_net {
                 .unwrap_or(false)
         };
         if is_canceled() {
-            return Err(soft_eq::DOWNLOAD_CANCELED_ERR.to_string());
+            return Err(DOWNLOAD_CANCELED_ERR.to_string());
         }
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("create download dir failed: {e}"))?;
@@ -1279,7 +1280,7 @@ mod win_net {
                 on_progress(0, total_bytes);
                 loop {
                     if is_canceled() {
-                        return Err(soft_eq::DOWNLOAD_CANCELED_ERR.to_string());
+                        return Err(DOWNLOAD_CANCELED_ERR.to_string());
                     }
                     let mut avail: u32 = 0;
                     WinHttpQueryDataAvailable(h_request, &mut avail)
@@ -1288,7 +1289,7 @@ mod win_net {
                         break;
                     }
                     if is_canceled() {
-                        return Err(soft_eq::DOWNLOAD_CANCELED_ERR.to_string());
+                        return Err(DOWNLOAD_CANCELED_ERR.to_string());
                     }
                     let to_read = (avail as usize).min(buf.len()) as u32;
                     let mut read: u32 = 0;
@@ -1319,7 +1320,7 @@ mod win_net {
                 return Err(e);
             }
 
-            if let Err(e) = soft_eq::validate_pe_installer(&tmp) {
+            if let Err(e) = validate_pe_executable(&tmp) {
                 let _ = fs::remove_file(&tmp);
                 return Err(e);
             }
@@ -1413,10 +1414,8 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn installer_is_reverified_before_execution() {
-        let path = std::env::temp_dir().join(format!(
-            "audioflow_hash_guard_{}.exe",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("audioflow_hash_guard_{}.exe", std::process::id()));
         let mut bytes = vec![0u8; 1_000_002];
         bytes[..2].copy_from_slice(b"MZ");
         fs::write(&path, bytes).unwrap();

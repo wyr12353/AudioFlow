@@ -4,8 +4,9 @@ impl AudioFlowApp {
     pub(super) fn subscribe_core_events(&self, cx: &mut Context<Self>) {
         let rx = self.state.events.subscribe();
         let poll_state = Arc::clone(&self.state);
-        cx.spawn(async move |this, cx| loop {
+        cx.spawn(async move |this, cx| {
             let mut last_photo_generation = backdrop_blur::photo_preload_generation();
+            let mut next_apo_status_poll = Instant::now() + Duration::from_secs(2);
             let mut batch = Vec::new();
             loop {
                 while let Ok(ev) = rx.try_recv() {
@@ -22,6 +23,12 @@ impl AudioFlowApp {
                         cx.notify();
                     });
                     last_photo_generation = photo_generation;
+                }
+                if Instant::now() >= next_apo_status_poll {
+                    next_apo_status_poll = Instant::now() + Duration::from_secs(2);
+                    if poll_state.refresh_native_apo_status() {
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    }
                 }
                 let empty_boot = lock_unpoison(&poll_state.devices).is_empty();
                 cx.background_executor()
@@ -123,7 +130,9 @@ impl AudioFlowApp {
                 let lang = self.lang();
                 let msg = if evt.restored {
                     let detail = match evt.profile_name.as_deref().filter(|s| !s.is_empty()) {
-                        Some(pname) => format!("{} {pname}", t(lang, "toastProcessRestoredProfile")),
+                        Some(pname) => {
+                            format!("{} {pname}", t(lang, "toastProcessRestoredProfile"))
+                        }
                         None => t(lang, "toastProcessRestored"),
                     };
                     format!("{} · {detail}", evt.process_name)
@@ -151,18 +160,19 @@ impl AudioFlowApp {
                 let message = prog.message.clone();
                 self.soft_eq_progress = if finished { None } else { Some(prog) };
                 if finished {
-                    self.soft_eq_status = soft_eq::detect_engine_status();
+                    self.soft_eq_status = audioflow_core::native_apo::engine_status();
                     match stage.as_str() {
                         "done" => {
                             let text = t(self.lang(), "toastSoftEqReady");
                             self.notify(text, false, cx);
+                            self.refresh_devices(cx);
                         }
                         "canceled" => {
                             let text = t(self.lang(), "toastSoftEqCanceled");
                             self.notify(text, false, cx);
                         }
                         "error" => self.notify(
-                            message.unwrap_or_else(|| "Equalizer APO setup failed".to_string()),
+                            message.unwrap_or_else(|| t(self.lang(), "softEqStageError")),
                             true,
                             cx,
                         ),
@@ -248,7 +258,7 @@ impl AudioFlowApp {
             }
         }
         self.refresh_all_device_images_silent();
-        self.soft_eq_status = soft_eq::detect_engine_status();
+        self.soft_eq_status = audioflow_core::native_apo::engine_status();
     }
 
     pub fn reset_peq_session_for_hw(&mut self, hw: Option<HardwareState>) {
@@ -464,7 +474,8 @@ impl AudioFlowApp {
                 next.device_image_ids.insert(device_key.clone(), id);
             }
             None => {
-                next.device_image_ids.insert(device_key.clone(), String::new());
+                next.device_image_ids
+                    .insert(device_key.clone(), String::new());
             }
         }
         let (saved, revision) = stage_settings_update(&self.state, next);
@@ -669,11 +680,7 @@ impl AudioFlowApp {
         self.upload_custom_device_image_for(device_images::stable_device_image_key(&dev), cx);
     }
 
-    pub fn upload_custom_device_image_for(
-        &mut self,
-        key: String,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn upload_custom_device_image_for(&mut self, key: String, cx: &mut Context<Self>) {
         let dialog = rfd::FileDialog::new()
             .add_filter("Image", &["png", "jpg", "jpeg", "webp"])
             .set_title(t(self.lang(), "devicePhotoUpload"));
@@ -717,11 +724,7 @@ impl AudioFlowApp {
         self.clear_custom_device_image_for(device_images::stable_device_image_key(&dev), cx);
     }
 
-    pub fn clear_custom_device_image_for(
-        &mut self,
-        key: String,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn clear_custom_device_image_for(&mut self, key: String, cx: &mut Context<Self>) {
         if let Some(old_path) = self
             .device_image_paths
             .get(&key)
@@ -859,5 +862,4 @@ impl AudioFlowApp {
         })
         .detach();
     }
-
 }
