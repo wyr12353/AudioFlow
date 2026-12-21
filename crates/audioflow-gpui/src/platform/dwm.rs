@@ -530,6 +530,42 @@ pub fn set_always_on_top(hwnd_raw: isize, on_top: bool) {
 pub fn set_always_on_top(_hwnd_raw: isize, _on_top: bool) {}
 
 #[cfg(windows)]
+#[allow(dead_code)]
+pub fn attach_owned_popup(popup_hwnd: isize, owner_hwnd: isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWLP_HWNDPARENT,
+        HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST,
+    };
+
+    if popup_hwnd == 0 || owner_hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let popup = HWND(popup_hwnd as *mut core::ffi::c_void);
+        let extended_style = GetWindowLongPtrW(popup, GWL_EXSTYLE);
+        let extended_style = (extended_style & !(WS_EX_TOPMOST.0 as isize))
+            | WS_EX_NOACTIVATE.0 as isize
+            | WS_EX_TOOLWINDOW.0 as isize;
+        SetWindowLongPtrW(popup, GWL_EXSTYLE, extended_style);
+        SetWindowLongPtrW(popup, GWLP_HWNDPARENT, owner_hwnd);
+        let _ = SetWindowPos(
+            popup,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn attach_owned_popup(_popup_hwnd: isize, _owner_hwnd: isize) {}
+
+#[cfg(windows)]
 pub fn is_window_visible(hwnd_raw: isize) -> bool {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};

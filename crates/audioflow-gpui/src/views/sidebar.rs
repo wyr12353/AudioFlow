@@ -62,6 +62,7 @@ pub fn render(
     } else {
         for dev in &visible {
             let ep_id = dev.endpoint_id.clone();
+            let ep_menu = ep_id.clone();
             let display_name = app.device_display_name(dev);
             let active = app.selected_endpoint_id.as_deref() == Some(dev.endpoint_id.as_str())
                 && app.active_page != ActivePage::Settings;
@@ -124,6 +125,20 @@ pub fn render(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.select_device(ep_id.clone(), cx);
                 }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        this.open_device_context_menu(
+                            ep_menu.clone(),
+                            f32::from(ev.position.x),
+                            f32::from(ev.position.y),
+                            window,
+                            cx,
+                        );
+                    }),
+                )
                 .flex()
                 .items_center()
                 .overflow_hidden()

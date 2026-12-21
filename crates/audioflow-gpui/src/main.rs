@@ -362,9 +362,10 @@ fn main() {
                         })
                     })
                 });
-                let Ok((win_handle, _view)) = open_task.await else {
+                let Ok((win_handle, view)) = open_task.await else {
                     return;
                 };
+                view.update(cx, |app, _| app.bind_main_window(win_handle));
 
                 loop {
                     while let Ok(cmd) = shell_rx.try_recv() {

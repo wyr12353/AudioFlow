@@ -331,16 +331,10 @@ pub fn render_extra_controls_immersive(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .py(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(14.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(pal.text_secondary)
-                            .child(label.clone()),
-                    )
+                    .justify_end()
+                    .min_h(px(56.0))
+                    .pt(px(18.0))
+                    .pb(px(10.0))
                     .child(danger_btn("factory-reset-action", label, pal).on_click(
                         move |_, _, cx| {
                             let _ = entity.update(cx, |this, cx| {
