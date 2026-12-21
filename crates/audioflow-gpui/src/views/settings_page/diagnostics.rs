@@ -190,7 +190,7 @@ pub(super) fn render_diagnostics(
 
                 wrap =
                     wrap.child(
-                        card_box(pal)
+                        card_box_plain(pal)
                             .flex()
                             .flex_col()
                             .gap(px(12.0))
@@ -321,7 +321,7 @@ pub(super) fn render_diagnostics(
                     );
                 }
                 wrap = wrap.child(
-                    card_box(pal)
+                    card_box_plain(pal)
                         .flex()
                         .flex_col()
                         .gap(px(12.0))

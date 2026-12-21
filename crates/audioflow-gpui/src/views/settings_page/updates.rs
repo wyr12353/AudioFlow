@@ -311,7 +311,7 @@ pub(super) fn render_updates(
                                 .child(t(lang, "aboutGroupUpdate")),
                         )
                         .child(
-                            card_box(pal)
+                            card_box_plain(pal)
                                 .p(px(0.0))
                                 .flex()
                                 .flex_col()
@@ -358,7 +358,7 @@ pub(super) fn render_updates(
                                 .child(t(lang, "aboutGroupMore")),
                         )
                         .child(
-                            card_box(pal)
+                            card_box_plain(pal)
                                 .p(px(0.0))
                                 .flex()
                                 .flex_col()

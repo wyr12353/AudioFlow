@@ -25,7 +25,7 @@ use crate::theme::{
     SPACE_6, SPACE_8,
 };
 use crate::views::widgets::{
-    action_btn, anchored_popover_shell, animated_toggle_switch, card_box, danger_btn,
+    action_btn, anchored_popover_shell, animated_toggle_switch, card_box_plain, danger_btn,
     format_audio_format, format_profile_summary, interactive_slider, lucide_icon, pill,
     refresh_icon_canvas,
 };
@@ -306,7 +306,7 @@ pub fn render(
     // Right section content cards — unified per-item search results when query is non-empty
     let section_body: AnyElement = if is_searching {
         if search_results.is_empty() {
-            card_box(pal)
+            card_box_plain(pal)
                 .text_size(px(14.0))
                 .text_color(pal.text_muted)
                 .child(t(lang, "settingsSearchEmpty"))

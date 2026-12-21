@@ -255,11 +255,15 @@ pub fn format_profile_summary(p: &SceneProfile, lang: &str) -> String {
 /// Standard 18px Soft Carbon / Layered Frosted Card.
 pub fn card_box(pal: &AppPalette) -> Div {
     let border_hover = pal.border_strong;
+    card_box_plain(pal).hover(move |s| s.border_color(border_hover))
+}
+
+/// Card surface without hover or click-driven border feedback.
+pub fn card_box_plain(pal: &AppPalette) -> Div {
     div()
         .bg(pal.bg_surface)
         .border_1()
         .border_color(pal.border_subtle)
-        .hover(move |s| s.border_color(border_hover))
         .rounded(px(RADIUS_CARD))
         .px(px(SPACE_5))
         .py(px(SPACE_4))

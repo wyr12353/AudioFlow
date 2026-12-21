@@ -190,7 +190,7 @@ pub(super) fn setting_group_box(
                 .text_color(pal.text_muted)
                 .child(title.into()),
         )
-        .child(card_box(pal).py(px(0.0)).px(px(SPACE_5)).child(rows))
+        .child(card_box_plain(pal).py(px(0.0)).px(px(SPACE_5)).child(rows))
 }
 
 #[allow(clippy::too_many_arguments)]
