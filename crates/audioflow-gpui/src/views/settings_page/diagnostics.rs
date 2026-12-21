@@ -12,9 +12,6 @@ pub(super) fn render_diagnostics(
             let mut wrap = div().flex().flex_col().gap(px(16.0));
 
             if let Some(d) = diag {
-                let report_json =
-                    audioflow_core::diagnostics::diagnostics_report_json(d);
-
                 // Card 1: Connected Devices Table (exact `.diag-table`)
                 let mut dev_table = div()
                     .rounded(px(10.0))
@@ -35,7 +32,7 @@ pub(super) fn render_diagnostics(
                             .flex()
                             .items_center()
                             .gap(px(10.0))
-                            .text_size(px(12.5))
+                            .text_size(px(FONT_CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_muted)
                             .child(
@@ -253,17 +250,17 @@ pub(super) fn render_diagnostics(
                                                     true,
                                                     pal,
                                                 )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    let Some(diag) =
+                                                        this.diagnostics_cache.as_ref()
+                                                    else {
+                                                        return;
+                                                    };
+                                                    let report = audioflow_core::diagnostics::diagnostics_report_json(diag);
                                                     cx.write_to_clipboard(
-                                                        ClipboardItem::new_string(
-                                                            report_json.clone(),
-                                                        ),
+                                                        ClipboardItem::new_string(report),
                                                     );
-                                                    this.notify(
-                                                        t(this.lang(), "toastDiagCopied"),
-                                                        false,
-                                                        cx,
-                                                    );
+                                                    this.notify(t(this.lang(), "toastDiagCopied"), false, cx);
                                                 })),
                                             ),
                                     ),

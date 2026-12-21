@@ -83,8 +83,8 @@ impl SpringTrack {
     }
 }
 
-/// Evaluates CSS `cubic-bezier(0.22, 1, 0.36, 1)` (`--ease-out`) using 6 Newton-Raphson iterations.
-pub fn ease_out(t: f32) -> f32 {
+/// Evaluates a CSS cubic-bezier curve using 6 Newton-Raphson iterations.
+fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     if t <= 0.0 {
         return 0.0;
@@ -92,7 +92,6 @@ pub fn ease_out(t: f32) -> f32 {
     if t >= 1.0 {
         return 1.0;
     }
-    let (x1, y1, x2, y2) = (0.22_f32, 1.0_f32, 0.36_f32, 1.0_f32);
     let mut u = t;
     for _ in 0..6 {
         let mu = 1.0 - u;
@@ -105,6 +104,16 @@ pub fn ease_out(t: f32) -> f32 {
     }
     let mu = 1.0 - u;
     3.0 * mu * mu * u * y1 + 3.0 * mu * u * u * y2 + u * u * u
+}
+
+/// Evaluates CSS `cubic-bezier(0.22, 1, 0.36, 1)` (`--ease-out`).
+pub fn ease_out(t: f32) -> f32 {
+    cubic_bezier(0.22, 1.0, 0.36, 1.0, t)
+}
+
+/// Evaluates the standard CSS `ease` curve (`cubic-bezier(0.25, 0.1, 0.25, 1)`).
+pub fn css_ease(t: f32) -> f32 {
+    cubic_bezier(0.25, 0.1, 0.25, 1.0, t)
 }
 
 fn timed_progress(started: Instant, duration: Duration, now: Instant) -> f32 {

@@ -19,7 +19,11 @@ use crate::app::{ActiveModal, ActivePage, AudioFlowApp, PopoverSlot, SettingsSec
 use crate::backdrop_blur;
 use crate::i18n::{is_chinese_lang, t, LANGUAGE_OPTIONS};
 use crate::platform::file_dialog;
-use crate::theme::{AppPalette, FONT_BODY, FONT_CAPTION, FONT_MONO, FONT_PAGE};
+use crate::theme::{
+    AppPalette, CONTROL_HEIGHT, FONT_BODY, FONT_CAPTION, FONT_MICRO, FONT_MONO, FONT_PAGE,
+    FONT_SUB, LINE_BODY, LINE_CAPTION, LINE_PAGE, RADIUS_CONTROL, SPACE_3, SPACE_4, SPACE_5,
+    SPACE_6, SPACE_8,
+};
 use crate::views::widgets::{
     action_btn, anchored_popover_shell, animated_toggle_switch, card_box, danger_btn,
     format_audio_format, format_profile_summary, interactive_slider, lucide_icon, pill,
@@ -46,7 +50,12 @@ pub fn render(
         (
             SettingsSection::Tray,
             IconName::SlidersHorizontal,
-            t(lang, "secGeneral"),
+            t(lang, "secStartupTray"),
+        ),
+        (
+            SettingsSection::Controls,
+            IconName::Zap,
+            t(lang, "secControls"),
         ),
         (
             SettingsSection::Audio,
@@ -71,9 +80,59 @@ pub fn render(
     ];
 
     let query = app.settings_query.trim().to_lowercase();
+    let is_searching = !query.is_empty();
+    let mut search_results = Vec::new();
+    let mut sections_with_results = Vec::new();
+    if is_searching {
+        let groups = appearance::collect_appearance_groups(app, s, lang, &query, pal, cx);
+        if !groups.is_empty() {
+            sections_with_results.push(SettingsSection::Appearance);
+            search_results.extend(groups);
+        }
+        let groups =
+            tray::collect_tray_groups(app, s, lang, &query, pal, SettingsSection::Tray, cx);
+        if !groups.is_empty() {
+            sections_with_results.push(SettingsSection::Tray);
+            search_results.extend(groups);
+        }
+        let groups = tray::collect_tray_groups(
+            app,
+            s,
+            lang,
+            &query,
+            pal,
+            SettingsSection::Controls,
+            cx,
+        );
+        if !groups.is_empty() {
+            sections_with_results.push(SettingsSection::Controls);
+            search_results.extend(groups);
+        }
+        let groups = audio::collect_audio_groups(app, s, lang, &query, pal, cx);
+        if !groups.is_empty() {
+            sections_with_results.push(SettingsSection::Audio);
+            search_results.extend(groups);
+        }
+        let groups = backup::collect_backup_groups(app, lang, &query, pal, cx);
+        if !groups.is_empty() {
+            sections_with_results.push(SettingsSection::Backup);
+            search_results.extend(groups);
+        }
+        if SettingsSection::Diagnostics.matches_query(&query, lang) {
+            sections_with_results.push(SettingsSection::Diagnostics);
+            search_results.push(diagnostics::render_diagnostics(app, s, lang, pal, cx));
+        }
+        let groups = updates::collect_update_groups(app, s, lang, &query, pal, cx);
+        if !groups.is_empty() {
+            sections_with_results.push(SettingsSection::Updates);
+            search_results.extend(groups);
+        }
+    }
     let visible_nav: Vec<_> = nav_items
         .iter()
-        .filter(|(section, _, _)| section.matches_query(&query, lang))
+        .filter(|(section, _, _)| {
+            !is_searching || sections_with_results.contains(section)
+        })
         .cloned()
         .collect();
 
@@ -136,8 +195,11 @@ pub fn render(
                 ))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(0.0))
                         .text_size(px(FONT_BODY))
                         .font_weight(FontWeight::MEDIUM)
+                        .truncate()
                         .text_color(if is_cur {
                             pal.accent
                         } else {
@@ -241,29 +303,17 @@ pub fn render(
                 .child(nav_col),
         );
 
-    let is_searching = !query.is_empty();
     // Right section content cards — unified per-item search results when query is non-empty
     let section_body: AnyElement = if is_searching {
-        let mut results = Vec::new();
-        results.extend(appearance::collect_appearance_groups(
-            app, s, lang, &query, pal, cx,
-        ));
-        results.extend(tray::collect_tray_groups(app, s, lang, &query, pal, cx));
-        results.extend(audio::collect_audio_groups(app, s, lang, &query, pal, cx));
-        results.extend(backup::collect_backup_groups(app, lang, &query, pal, cx));
-        if SettingsSection::Diagnostics.matches_query(&query, lang) {
-            results.push(diagnostics::render_diagnostics(app, s, lang, pal, cx));
-        }
-        results.extend(updates::collect_update_groups(app, s, lang, &query, pal, cx));
-        if results.is_empty() {
+        if search_results.is_empty() {
             card_box(pal)
                 .text_size(px(14.0))
                 .text_color(pal.text_muted)
                 .child(t(lang, "settingsSearchEmpty"))
                 .into_any_element()
         } else {
-            let mut col = div().flex().flex_col().gap(px(18.0));
-            for g in results {
+            let mut col = div().flex().flex_col().gap(px(SPACE_4));
+            for g in search_results {
                 col = col.child(g);
             }
             col.into_any_element()
@@ -272,6 +322,7 @@ pub fn render(
         match app.settings_section {
             SettingsSection::Appearance => appearance::render_appearance(app, s, lang, pal, cx),
             SettingsSection::Tray => tray::render_tray(app, s, lang, pal, cx),
+            SettingsSection::Controls => tray::render_controls(app, s, lang, pal, cx),
             SettingsSection::Audio => audio::render_audio(app, s, lang, pal, cx),
             SettingsSection::Backup => backup::render_backup(app, s, lang, pal, cx),
             SettingsSection::Updates => updates::render_updates(app, s, lang, pal, cx),
@@ -295,17 +346,17 @@ pub fn render(
                 .w_full()
                 .max_w(px(820.0))
                 .min_w(px(0.0))
-                .px(px(28.0))
-                .pt(px(24.0))
-                .pb(px(36.0))
+                .px(px(SPACE_6))
+                .pt(px(SPACE_6))
+                .pb(px(SPACE_8))
                 .flex()
                 .flex_col()
-                .gap(px(16.0))
+                .gap(px(SPACE_4))
                 .child(
                     div()
                         .min_w(px(0.0))
                         .text_size(px(FONT_PAGE))
-                        .line_height(px(32.0))
+                        .line_height(px(LINE_PAGE))
                         .font_weight(FontWeight::BOLD)
                         .text_color(pal.text_primary)
                         .truncate()

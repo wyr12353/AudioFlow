@@ -113,7 +113,7 @@ pub(super) fn render_band_table(
                     div()
                         .id(SharedString::from(box_id))
                         .font_family(FONT_MONO)
-                        .text_size(px(14.5))
+                        .text_size(px(FONT_SUB))
                         .w(px(114.0))
                         .h(px(36.0))
                         .px(px(6.0))
@@ -255,7 +255,7 @@ pub(super) fn render_band_table(
                                         };
                                         move |s| s.bg(h)
                                     })
-                                    .text_size(px(13.5))
+                                    .text_size(px(FONT_SUB))
                                     .font_weight(if active {
                                         FontWeight::SEMIBOLD
                                     } else {

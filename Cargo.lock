@@ -590,6 +590,7 @@ version = "0.6.6"
 dependencies = [
  "audioflow-core",
  "gpui-kit",
+ "image",
  "png",
  "raw-window-handle",
  "rfd",

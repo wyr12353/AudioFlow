@@ -514,9 +514,10 @@ fn handle_menu_action(state: Arc<AppState>, id: String, shell_tx: mpsc::Sender<S
                     .or_else(|| devices.first())
                     .map(|d| d.device_key.clone()),
             };
-            if let Ok(res) = state.apply_profile_internal(pid, target_key.as_deref()) {
-                state.notify_manual_profile_apply(&res.device.device_key);
-            }
+            state.events.emit(CoreEvent::ProfileApplyRequested {
+                profile_id: pid.to_string(),
+                device_key: target_key,
+            });
         } else if let Some(rest) = id.strip_prefix("set_gain:") {
             if let Some((ep, mode)) = rest.rsplit_once(':') {
                 let gm = match mode {

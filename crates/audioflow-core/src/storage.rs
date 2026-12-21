@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::model::{
-    default_band_freq, default_peq_band, AppSettings, AutoEqImportResult, ConfigBackup, FilterType,
-    PeqBand, SceneProfile,
+    default_band_freq, default_peq_band, AppSettings, AutoEqImportResult, BackupThemeImage,
+    ConfigBackup, FilterType, PeqBand, SceneProfile,
 };
 use crate::process_watcher::sanitize_trigger_processes;
 
@@ -118,6 +118,14 @@ pub fn sanitize_settings(settings: &mut AppSettings) {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.chars().take(64).collect());
+    settings.device_image_ids = std::mem::take(&mut settings.device_image_ids)
+        .into_iter()
+        .filter_map(|(device_key, image_id)| {
+            let device_key = device_key.trim().chars().take(64).collect::<String>();
+            let image_id = image_id.trim().chars().take(64).collect::<String>();
+            (!device_key.is_empty() && !image_id.is_empty()).then_some((device_key, image_id))
+        })
+        .collect();
     settings.volume_step_percent = match settings.volume_step_percent {
         1 | 2 | 5 => settings.volume_step_percent,
         v if v <= 1 => 1,
@@ -161,6 +169,63 @@ pub fn sanitize_settings(settings: &mut AppSettings) {
     sanitize_hotkey(&mut settings.hotkeys.volume_up);
     sanitize_hotkey(&mut settings.hotkeys.volume_down);
     sanitize_hotkey(&mut settings.hotkeys.toggle_window);
+}
+
+fn preserve_corrupt_file(path: &Path, stem: &str) -> Option<PathBuf> {
+    let bytes = fs::read(path).ok()?;
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let backup = path.with_file_name(format!("{stem}.corrupt-{millis}.json"));
+    write_bytes_atomic(&backup, &bytes).ok()?;
+    Some(backup)
+}
+
+fn recover_json_file<T>(path: &Path, stem: &str) -> (Option<T>, Option<String>)
+where
+    T: serde::de::DeserializeOwned,
+{
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (None, None),
+        Err(error) => {
+            crate::logger::record(
+                "WARN",
+                "storage",
+                &format!("failed to read {}: {error}", path.display()),
+            );
+            return (
+                None,
+                Some(format!(
+                    "Could not read {}. Defaults were loaded; the existing file was left untouched.",
+                    path.display()
+                )),
+            );
+        }
+    };
+    match serde_json::from_str::<T>(&raw) {
+        Ok(value) => (Some(value), None),
+        Err(error) => {
+            let backup = preserve_corrupt_file(path, stem);
+            let detail = match backup {
+                Some(path) => format!("A copy was preserved at {}", path.display()),
+                None => "The original file was left in place".to_string(),
+            };
+            crate::logger::record(
+                "WARN",
+                "storage",
+                &format!("invalid {}: {error}; {detail}", path.display()),
+            );
+            (
+                None,
+                Some(format!(
+                    "{} could not be read. Defaults were loaded. {detail}.",
+                    path.display()
+                )),
+            )
+        }
+    }
 }
 
 fn sanitize_hotkey(slot: &mut Option<crate::model::HotkeyBinding>) {
@@ -222,15 +287,22 @@ pub fn sanitize_profile(profile: &mut SceneProfile) {
     sanitize_hotkey(&mut profile.hotkey);
 }
 
-pub fn load_settings() -> AppSettings {
+pub struct SettingsLoadOutcome {
+    pub settings: AppSettings,
+    pub warning: Option<String>,
+}
+
+pub fn load_settings_with_recovery() -> SettingsLoadOutcome {
     let path = app_data_dir().join("settings.json");
-    let mut settings = fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
-        .unwrap_or_default();
+    let (loaded, warning) = recover_json_file::<AppSettings>(&path, "settings");
+    let mut settings = loaded.unwrap_or_default();
     sanitize_settings(&mut settings);
     settings.autostart = is_autostart_enabled();
-    settings
+    SettingsLoadOutcome { settings, warning }
+}
+
+pub fn load_settings() -> AppSettings {
+    load_settings_with_recovery().settings
 }
 
 pub(crate) fn save_settings_in_dir<F>(
@@ -330,12 +402,29 @@ pub fn export_backup_json(
     settings: &AppSettings,
     profiles: &[SceneProfile],
 ) -> Result<String, String> {
+    let theme_images = crate::device_images::export_theme_image_files()?
+        .into_iter()
+        .map(|(item, bytes)| BackupThemeImage {
+            id: item.id,
+            name: item.name,
+            data_base64: base64_encode(&bytes),
+        })
+        .collect();
+    export_backup_json_with_images(settings, profiles, theme_images)
+}
+
+fn export_backup_json_with_images(
+    settings: &AppSettings,
+    profiles: &[SceneProfile],
+    theme_images: Vec<BackupThemeImage>,
+) -> Result<String, String> {
     let mut clean_settings = settings.clone();
     clean_settings.window_bounds = None;
     let backup = ConfigBackup {
-        version: 1,
+        version: 2,
         settings: clean_settings,
         profiles: profiles.to_vec(),
+        theme_images,
     };
     serde_json::to_string_pretty(&backup).map_err(|e| e.to_string())
 }
@@ -348,6 +437,103 @@ pub fn parse_backup_json(text: &str) -> Result<ConfigBackup, String> {
         sanitize_profile(profile);
     }
     Ok(backup)
+}
+
+pub fn restore_backup_images(backup: &mut ConfigBackup) -> Result<(), String> {
+    for image in &backup.theme_images {
+        let bytes = base64_decode(&image.data_base64)
+            .map_err(|error| format!("Invalid backup image '{}': {error}", image.name))?;
+        let (saved, remapped_from) =
+            crate::device_images::restore_theme_image(&image.id, &image.name, &bytes)?;
+        if let Some(old_id) = remapped_from {
+            if old_id != saved.id {
+                for id in backup.settings.device_image_ids.values_mut() {
+                    if id == &old_id {
+                        *id = saved.id.clone();
+                    }
+                }
+                if backup.settings.active_theme_image_id.as_deref() == Some(old_id.as_str()) {
+                    backup.settings.active_theme_image_id = Some(saved.id);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let first = chunk[0];
+        let second = chunk.get(1).copied().unwrap_or(0);
+        let third = chunk.get(2).copied().unwrap_or(0);
+        output.push(TABLE[(first >> 2) as usize] as char);
+        output.push(TABLE[(((first & 0x03) << 4) | (second >> 4)) as usize] as char);
+        output.push(if chunk.len() > 1 {
+            TABLE[(((second & 0x0f) << 2) | (third >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        output.push(if chunk.len() > 2 {
+            TABLE[(third & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    output
+}
+
+fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
+    fn value(byte: u8) -> Option<u8> {
+        match byte {
+            b'A'..=b'Z' => Some(byte - b'A'),
+            b'a'..=b'z' => Some(byte - b'a' + 26),
+            b'0'..=b'9' => Some(byte - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+
+    let bytes = input.as_bytes();
+    if bytes.len() % 4 != 0 {
+        return Err("invalid Base64 length".to_string());
+    }
+    let mut output = Vec::with_capacity(bytes.len() / 4 * 3);
+    for (chunk_index, chunk) in bytes.chunks_exact(4).enumerate() {
+        let last = chunk_index + 1 == bytes.len() / 4;
+        let a = value(chunk[0]).ok_or_else(|| "invalid Base64 data".to_string())?;
+        let b = value(chunk[1]).ok_or_else(|| "invalid Base64 data".to_string())?;
+        let c = if chunk[2] == b'=' {
+            if !last || chunk[3] != b'=' {
+                return Err("invalid Base64 padding".to_string());
+            }
+            None
+        } else {
+            Some(value(chunk[2]).ok_or_else(|| "invalid Base64 data".to_string())?)
+        };
+        let d = if chunk[3] == b'=' {
+            if !last {
+                return Err("invalid Base64 padding".to_string());
+            }
+            None
+        } else {
+            Some(value(chunk[3]).ok_or_else(|| "invalid Base64 data".to_string())?)
+        };
+        if c.is_none() && d.is_some() {
+            return Err("invalid Base64 padding".to_string());
+        }
+        output.push((a << 2) | (b >> 4));
+        if let Some(c) = c {
+            output.push((b << 4) | (c >> 2));
+            if let Some(d) = d {
+                output.push((c << 6) | d);
+            }
+        }
+    }
+    Ok(output)
 }
 
 pub fn open_data_dir_in_explorer() -> Result<(), String> {
@@ -367,16 +553,23 @@ pub fn open_data_dir_in_explorer() -> Result<(), String> {
     }
 }
 
-pub fn load_profiles() -> Vec<SceneProfile> {
+pub struct ProfilesLoadOutcome {
+    pub profiles: Vec<SceneProfile>,
+    pub warning: Option<String>,
+}
+
+pub fn load_profiles_with_recovery() -> ProfilesLoadOutcome {
     let path = app_data_dir().join("profiles.json");
-    let mut profiles = fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<SceneProfile>>(&s).ok())
-        .unwrap_or_default();
+    let (loaded, warning) = recover_json_file::<Vec<SceneProfile>>(&path, "profiles");
+    let mut profiles = loaded.unwrap_or_default();
     for profile in &mut profiles {
         sanitize_profile(profile);
     }
-    profiles
+    ProfilesLoadOutcome { profiles, warning }
+}
+
+pub fn load_profiles() -> Vec<SceneProfile> {
+    load_profiles_with_recovery().profiles
 }
 
 pub fn load_custom_targets() -> Vec<crate::model::SavedTargetCurve> {
@@ -722,6 +915,41 @@ mod tests {
     }
 
     #[test]
+    fn corrupt_json_is_preserved_before_defaults_are_used() {
+        let dir = std::env::temp_dir().join(format!(
+            "audioflow_corrupt_recovery_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        fs::write(&path, b"{ definitely not json").unwrap();
+
+        let (loaded, warning) = recover_json_file::<AppSettings>(&path, "settings");
+        assert!(loaded.is_none());
+        assert!(warning.is_some());
+        assert_eq!(fs::read(&path).unwrap(), b"{ definitely not json");
+        assert!(fs::read_dir(&dir).unwrap().filter_map(Result::ok).any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("settings.corrupt-")
+        }));
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn backup_base64_roundtrips_binary_image_data() {
+        let original = b"AudioFlow\x00\xffPNG\r\n\x1a\n";
+        let encoded = base64_encode(original);
+        assert_eq!(base64_decode(&encoded).unwrap(), original);
+    }
+
+    #[test]
     fn autoeq_parse_and_export_roundtrip() {
         let sample = "\
 # Harman IE 2019 target
@@ -779,9 +1007,9 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
             trigger_processes: vec!["cs2.exe".into()],
             ..parsed_profile
         };
-        let json = export_backup_json(&upgraded, &[with_vol]).unwrap();
+        let json = export_backup_json_with_images(&upgraded, &[with_vol], Vec::new()).unwrap();
         let restored = parse_backup_json(&json).unwrap();
-        assert_eq!(restored.version, 1);
+        assert_eq!(restored.version, 2);
         assert_eq!(restored.settings.theme, "dark");
         assert!(restored.settings.window_bounds.is_none());
         assert_eq!(restored.profiles.len(), 1);
@@ -933,6 +1161,7 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
             version: 1,
             settings: AppSettings::default(),
             profiles: vec![profile],
+            theme_images: Vec::new(),
         };
         let parsed = parse_backup_json(&serde_json::to_string(&backup).unwrap()).unwrap();
         assert_eq!(parsed.profiles[0].volume, Some(1.0));
@@ -1054,6 +1283,9 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
             "dev-a".into(),
             "dev-b".into(),
         ];
+        s.device_image_ids.insert(" dev-1 ".into(), " ti-1 ".into());
+        s.device_image_ids.insert("dev-empty".into(), "   ".into());
+        s.device_image_ids.insert("dev-long".into(), "i".repeat(100));
 
         sanitize_settings(&mut s);
         assert_eq!(s.accent_color, "blue");
@@ -1067,6 +1299,12 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
         assert!(!s.device_aliases.contains_key("dev-empty"));
         assert_eq!(s.device_aliases.get("dev-long").unwrap().chars().count(), 64);
         assert_eq!(s.hidden_device_keys, vec!["dev-a", "dev-b"]);
+        assert_eq!(
+            s.device_image_ids.get("dev-1").map(String::as_str),
+            Some("ti-1")
+        );
+        assert!(!s.device_image_ids.contains_key("dev-empty"));
+        assert_eq!(s.device_image_ids.get("dev-long").unwrap().len(), 64);
 
         let mut valid = AppSettings {
             accent_color: "emerald".into(),

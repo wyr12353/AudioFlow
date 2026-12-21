@@ -10,14 +10,28 @@ pub const RADIUS_MINI: f32 = 8.0;
 pub const RADIUS_CHECK: f32 = 6.0;
 pub const RADIUS_PILL: f32 = 999.0;
 
-// Unified Typography Scale (7 clear visual hierarchy tiers)
+// Unified layout rhythm
+pub const SPACE_3: f32 = 12.0;
+pub const SPACE_4: f32 = 16.0;
+pub const SPACE_5: f32 = 20.0;
+pub const SPACE_6: f32 = 24.0;
+pub const SPACE_8: f32 = 32.0;
+pub const CONTROL_HEIGHT: f32 = 36.0;
+
+// Unified Typography Scale (semantic hierarchy; all Windows DPI-aware logical px)
 pub const FONT_HERO: f32 = 34.0;
 pub const FONT_PAGE: f32 = 26.0;
 pub const FONT_SECTION: f32 = 18.0;
+pub const FONT_CARD_TITLE: f32 = 16.0;
 pub const FONT_BODY: f32 = 15.0;
 pub const FONT_SUB: f32 = 14.0;
 pub const FONT_CAPTION: f32 = 13.0;
 pub const FONT_MICRO: f32 = 12.0;
+pub const FONT_NANO: f32 = 11.0;
+pub const LINE_PAGE: f32 = 32.0;
+pub const LINE_SECTION: f32 = 24.0;
+pub const LINE_BODY: f32 = 20.0;
+pub const LINE_CAPTION: f32 = 18.0;
 pub const FONT_MONO: &str = "Consolas";
 
 #[derive(Debug, Clone, Copy)]

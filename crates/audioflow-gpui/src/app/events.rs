@@ -5,22 +5,29 @@ impl AudioFlowApp {
         let rx = self.state.events.subscribe();
         let poll_state = Arc::clone(&self.state);
         cx.spawn(async move |this, cx| loop {
+            let mut last_photo_generation = backdrop_blur::photo_preload_generation();
             let mut batch = Vec::new();
-            while let Ok(ev) = rx.try_recv() {
-                batch.push(ev);
+            loop {
+                while let Ok(ev) = rx.try_recv() {
+                    batch.push(ev);
+                }
+                let photo_generation = backdrop_blur::photo_preload_generation();
+                let photo_changed = photo_generation != last_photo_generation;
+                if !batch.is_empty() || photo_changed {
+                    let events = std::mem::take(&mut batch);
+                    let _ = this.update(cx, |this, cx| {
+                        for ev in events {
+                            this.handle_core_event(ev, cx);
+                        }
+                        cx.notify();
+                    });
+                    last_photo_generation = photo_generation;
+                }
+                let empty_boot = lock_unpoison(&poll_state.devices).is_empty();
+                cx.background_executor()
+                    .timer(Duration::from_millis(if empty_boot { 15 } else { 40 }))
+                    .await;
             }
-            if !batch.is_empty() {
-                let _ = this.update(cx, |this, cx| {
-                    for ev in batch {
-                        this.handle_core_event(ev, cx);
-                    }
-                    cx.notify();
-                });
-            }
-            let empty_boot = lock_unpoison(&poll_state.devices).is_empty();
-            cx.background_executor()
-                .timer(Duration::from_millis(if empty_boot { 15 } else { 40 }))
-                .await;
         })
         .detach();
     }
@@ -168,6 +175,11 @@ impl AudioFlowApp {
             CoreEvent::HotkeyConflictsChanged => {
                 self.hotkey_conflicts = lock_unpoison(&self.state.hotkey_conflicts).clone();
             }
+            CoreEvent::ProfileApplyRequested {
+                profile_id,
+                device_key,
+            } => self.request_apply_profile(profile_id, device_key, cx),
+            CoreEvent::QuitRequested => self.request_quit(cx),
             CoreEvent::HudNotice { .. } => {}
         }
     }
@@ -235,7 +247,7 @@ impl AudioFlowApp {
                 sync_hw_non_peq_fields(draft, &hw);
             }
         }
-        self.load_device_image_for_active_silent();
+        self.refresh_all_device_images_silent();
         self.soft_eq_status = soft_eq::detect_engine_status();
     }
 
@@ -255,6 +267,7 @@ impl AudioFlowApp {
         } else {
             PeqChannelEdit::Linked
         };
+        self.state.peq_edit_dirty.store(false, Ordering::Release);
     }
 
     pub fn reset_peq_draft_from_active(&mut self) {
@@ -343,20 +356,50 @@ impl AudioFlowApp {
     }
 
     fn load_device_image_for_active_silent(&mut self) {
-        let Some(dev) = self.active_device() else {
-            return;
-        };
-        let key = device_images::device_image_key(dev.vid, dev.pid, &dev.name);
-        if self.device_image_paths.contains_key(&key) {
-            return;
+        self.refresh_all_device_images_silent();
+    }
+
+    pub fn refresh_all_device_images_silent(&mut self) {
+        self.device_image_paths = self
+            .devices
+            .iter()
+            .map(|dev| {
+                let key = device_images::stable_device_image_key(dev);
+                let path = self
+                    .effective_image_id_for_device(dev)
+                    .and_then(|id| self.theme_image_paths.get(id))
+                    .map(|path| path.display().to_string());
+                (key, path)
+            })
+            .collect();
+    }
+
+    fn effective_image_id_for_device(&self, dev: &UnifiedDevice) -> Option<&str> {
+        let image_key = device_images::stable_device_image_key(dev);
+        let stable = self.settings.device_image_ids.get(&image_key);
+        if let Some(id) = stable {
+            return (!id.is_empty()).then_some(id.as_str());
         }
-        let res = device_images::resolve_device_image_with_fallback(
-            dev.vid,
-            dev.pid,
-            &dev.name,
-            dev.legacy_image_name.as_deref(),
-        );
-        self.device_image_paths.insert(key, res.path);
+        if let Some(id) = self.settings.device_image_ids.get(&dev.device_key) {
+            return (!id.is_empty()).then_some(id.as_str());
+        }
+        let legacy_key = device_images::device_image_key(dev.vid, dev.pid, &dev.name);
+        if let Some(id) = self.settings.device_image_ids.get(&legacy_key) {
+            return (!id.is_empty()).then_some(id.as_str());
+        }
+        self.settings.active_theme_image_id.as_deref()
+    }
+
+    pub fn effective_image_id_for_device_key(&self, key: &str) -> Option<&str> {
+        if let Some(dev) = self
+            .devices
+            .iter()
+            .find(|dev| device_images::stable_device_image_key(dev) == key)
+        {
+            self.effective_image_id_for_device(dev)
+        } else {
+            self.settings.active_theme_image_id.as_deref()
+        }
     }
 
     pub fn load_device_image_for_active(&mut self, cx: &mut Context<Self>) {
@@ -376,65 +419,231 @@ impl AudioFlowApp {
         self.theme_image_paths = paths;
     }
 
-    pub fn active_theme_image_path(&self) -> Option<PathBuf> {
-        let id = self.settings.active_theme_image_id.as_deref()?;
-        self.theme_image_paths.get(id).cloned()
-    }
-
     pub fn active_device_image_path(&self) -> Option<PathBuf> {
-        if let Some(theme_path) = self.active_theme_image_path() {
-            return Some(theme_path);
-        }
         let dev = self.active_device()?;
-        let key = device_images::device_image_key(dev.vid, dev.pid, &dev.name);
-        self.device_image_paths
-            .get(&key)
-            .and_then(|opt| opt.as_ref())
-            .map(PathBuf::from)
+        let image_id = self.effective_image_id_for_device(dev)?;
+        self.theme_image_paths.get(image_id).cloned()
     }
 
-    pub fn set_active_theme_image_id(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        if self.settings.active_theme_image_id == id {
-            return;
-        }
-        let mut next = self.settings.clone();
-        next.active_theme_image_id = id;
-        match apply_settings_atomic(&self.state, next) {
-            Ok(saved) => {
-                self.settings = saved;
-                cx.notify();
+    pub fn image_library_target_key(&self) -> Option<String> {
+        self.image_manager_target
+            .as_ref()
+            .filter(|selected| {
+                self.devices
+                    .iter()
+                    .any(|dev| device_images::stable_device_image_key(dev) == **selected)
+            })
+            .cloned()
+            .or_else(|| {
+                let dev = self.active_device()?;
+                Some(device_images::stable_device_image_key(dev))
+            })
+    }
+
+    pub fn set_image_manager_target(&mut self, key: String, cx: &mut Context<Self>) {
+        self.image_manager_target = Some(key);
+        cx.notify();
+    }
+
+    fn assign_library_image_to_device(
+        &mut self,
+        device_key: String,
+        image_id: Option<String>,
+        notify_error: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(id) = image_id.as_deref() {
+            if !self.theme_image_paths.contains_key(id) {
+                return false;
             }
-            Err(e) => self.notify(e, true, cx),
         }
+        let previous = self.settings.clone();
+        let mut next = previous.clone();
+        match image_id {
+            Some(id) => {
+                next.device_image_ids.insert(device_key.clone(), id);
+            }
+            None => {
+                next.device_image_ids.insert(device_key.clone(), String::new());
+            }
+        }
+        let (saved, revision) = stage_settings_update(&self.state, next);
+        self.settings = saved;
+        self.refresh_all_device_images_silent();
+        cx.notify();
+
+        let persist_state = Arc::clone(&self.state);
+        let rollback_state = Arc::clone(&self.state);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { persist_latest_settings(&persist_state) })
+                .await;
+            if let Err(error) = result {
+                let _ = this.update(cx, |this, cx| {
+                    if rollback_staged_settings(&rollback_state, revision, previous) {
+                        this.settings = lock_unpoison(&rollback_state.settings).clone();
+                        this.refresh_all_device_images_silent();
+                        if notify_error {
+                            this.notify(error, true, cx);
+                        }
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+        true
+    }
+
+    pub fn set_device_library_image(
+        &mut self,
+        device_key: String,
+        image_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let _ = self.assign_library_image_to_device(device_key, image_id, true, cx);
+    }
+
+    pub(super) fn migrate_unified_image_storage(&mut self) {
+        let mut next = self.settings.clone();
+        let mut changed = false;
+        for dev in &self.devices {
+            let image_key = device_images::stable_device_image_key(dev);
+            if next.device_image_ids.contains_key(&image_key)
+                || next.device_image_ids.contains_key(&dev.device_key)
+            {
+                continue;
+            }
+            let legacy_key = device_images::device_image_key(dev.vid, dev.pid, &dev.name);
+            if let Some(id) = next.device_image_ids.get(&legacy_key).cloned() {
+                next.device_image_ids.insert(image_key, id);
+                changed = true;
+            }
+        }
+        let mut removable_legacy_files = Vec::new();
+        for (device_key, path) in device_images::legacy_custom_device_images() {
+            if next
+                .device_image_ids
+                .get(&device_key)
+                .is_some_and(|id| self.theme_image_paths.contains_key(id))
+            {
+                removable_legacy_files.push(path);
+                continue;
+            }
+            if let Ok(saved) = device_images::add_theme_image(&path) {
+                next.device_image_ids.insert(device_key, saved.id);
+                changed = true;
+                removable_legacy_files.push(path);
+            }
+        }
+        let migration_committed = if changed {
+            match apply_settings_atomic(&self.state, next) {
+                Ok(saved) => {
+                    self.settings = saved;
+                    true
+                }
+                Err(error) => {
+                    audioflow_core::logger::record(
+                        "WARN",
+                        "images",
+                        &format!(
+                            "image migration was not finalized; source files were kept: {error}"
+                        ),
+                    );
+                    lock_unpoison(&self.state.startup_notices).push(format!(
+                        "Image migration could not be saved. The original files were kept: {error}"
+                    ));
+                    false
+                }
+            }
+        } else {
+            true
+        };
+        if migration_committed {
+            for path in removable_legacy_files {
+                if let Err(error) = std::fs::remove_file(&path) {
+                    audioflow_core::logger::record(
+                        "WARN",
+                        "images",
+                        &format!(
+                            "migrated image was kept because cleanup failed for {}: {error}",
+                            path.display()
+                        ),
+                    );
+                }
+            }
+        }
+        self.reload_theme_images_cache();
     }
 
     pub fn add_custom_theme_image(&mut self, cx: &mut Context<Self>) {
+        let target = self.image_library_target_key();
         let dialog = rfd::FileDialog::new()
             .add_filter("Image", &["png", "jpg", "jpeg", "webp"])
             .set_title(t(self.lang(), "themeImageAddBtn"));
-        file_dialog::pick_file(cx, dialog, |this, src, cx| {
-            match device_images::add_theme_image(&src) {
-                Ok(saved) => {
-                    let saved_id = saved.id.clone();
-                    if let Some(p) = device_images::resolve_theme_image_path(&saved) {
-                        this.theme_image_paths.insert(saved_id.clone(), p);
+        file_dialog::pick_file(cx, dialog, move |_this, src, cx| {
+            cx.spawn(async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { device_images::add_theme_image(&src) })
+                    .await;
+                let _ = this.update(cx, |this, cx| match res {
+                    Ok(saved) => {
+                        let saved_id = saved.id.clone();
+                        if let Some(p) = device_images::resolve_theme_image_path(&saved) {
+                            this.theme_image_paths.insert(saved_id.clone(), p);
+                        }
+                        if !this.theme_images.iter().any(|item| item.id == saved_id) {
+                            this.theme_images.push(saved);
+                        }
+                        let mut assigned = true;
+                        if let Some(target) = target {
+                            assigned = this.assign_library_image_to_device(
+                                target,
+                                Some(saved_id),
+                                true,
+                                cx,
+                            );
+                        }
+                        if assigned {
+                            let message = t(this.lang(), "toastThemeImageAdded");
+                            this.notify(message, false, cx);
+                        }
                     }
-                    this.theme_images.push(saved);
-                    this.set_active_theme_image_id(Some(saved_id), cx);
-                    let message = t(this.lang(), "toastThemeImageAdded");
-                    this.notify(message, false, cx);
-                }
-                Err(e) => this.notify(e, true, cx),
-            }
+                    Err(e) => this.notify(e, true, cx),
+                });
+            })
+            .detach();
         });
     }
 
     pub fn delete_custom_theme_image(&mut self, id: String, cx: &mut Context<Self>) {
+        let mut next = self.settings.clone();
+        next.device_image_ids.retain(|_, image_id| image_id != &id);
+        if next.active_theme_image_id.as_deref() == Some(id.as_str()) {
+            next.active_theme_image_id = None;
+        }
+        let saved = match apply_settings_atomic(&self.state, next) {
+            Ok(saved) => saved,
+            Err(error) => {
+                self.notify(error, true, cx);
+                return;
+            }
+        };
+        self.settings = saved;
         match device_images::delete_theme_image(&id) {
             Ok(remaining) => {
+                backdrop_blur::invalidate_all_custom_photos();
                 self.theme_images_after_delete(remaining, &id, cx);
+                self.refresh_all_device_images_silent();
+                self.close_modal(cx);
             }
-            Err(e) => self.notify(e, true, cx),
+            Err(e) => {
+                self.reload_theme_images_cache();
+                self.refresh_all_device_images_silent();
+                self.notify(e, true, cx);
+            }
         }
     }
 
@@ -448,11 +657,7 @@ impl AudioFlowApp {
         if let Some(removed_path) = self.theme_image_paths.remove(deleted_id) {
             backdrop_blur::invalidate_custom_photo(&removed_path);
         }
-        if self.settings.active_theme_image_id.as_deref() == Some(deleted_id) {
-            self.set_active_theme_image_id(None, cx);
-        } else {
-            cx.notify();
-        }
+        cx.notify();
         let message = t(self.lang(), "toastThemeImageDeleted");
         self.notify(message, false, cx);
     }
@@ -461,43 +666,73 @@ impl AudioFlowApp {
         let Some(dev) = self.active_device().cloned() else {
             return;
         };
+        self.upload_custom_device_image_for(device_images::stable_device_image_key(&dev), cx);
+    }
+
+    pub fn upload_custom_device_image_for(
+        &mut self,
+        key: String,
+        cx: &mut Context<Self>,
+    ) {
         let dialog = rfd::FileDialog::new()
             .add_filter("Image", &["png", "jpg", "jpeg", "webp"])
             .set_title(t(self.lang(), "devicePhotoUpload"));
-        file_dialog::pick_file(cx, dialog, move |this, src, cx| {
-            match device_images::save_custom_device_image(dev.vid, dev.pid, &dev.name, &src) {
-                Ok(res) => {
-                    if let Some(path_str) = res.path.as_deref() {
-                        backdrop_blur::invalidate_custom_photo(std::path::Path::new(path_str));
+        file_dialog::pick_file(cx, dialog, move |_this, src, cx| {
+            cx.spawn(async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { device_images::add_theme_image(&src) })
+                    .await;
+                let _ = this.update(cx, |this, cx| match res {
+                    Ok(saved) => {
+                        let saved_id = saved.id.clone();
+                        if let Some(path) = device_images::resolve_theme_image_path(&saved) {
+                            this.theme_image_paths.insert(saved_id.clone(), path);
+                        }
+                        if !this.theme_images.iter().any(|item| item.id == saved_id) {
+                            this.theme_images.push(saved);
+                        }
+                        let assigned = this.assign_library_image_to_device(
+                            key.clone(),
+                            Some(saved_id),
+                            true,
+                            cx,
+                        );
+                        if assigned {
+                            let message = t(this.lang(), "toastDevicePhotoUpdated");
+                            this.notify(message, false, cx);
+                        }
                     }
-                    let key = device_images::device_image_key(dev.vid, dev.pid, &dev.name);
-                    this.device_image_paths.insert(key, res.path);
-                    if this.settings.active_theme_image_id.is_some() {
-                        this.set_active_theme_image_id(None, cx);
-                    }
-                    let message = t(this.lang(), "toastDevicePhotoUpdated");
-                    this.notify(message, false, cx);
-                }
-                Err(e) => this.notify(e, true, cx),
-            }
+                    Err(e) => this.notify(e, true, cx),
+                });
+            })
+            .detach();
         });
     }
 
     pub fn reset_custom_device_image(&mut self, cx: &mut Context<Self>) {
-        if self.settings.active_theme_image_id.is_some() {
-            self.set_active_theme_image_id(None, cx);
-            let message = t(self.lang(), "toastThemeImageReset");
-            self.notify(message, false, cx);
-            return;
-        }
         let Some(dev) = self.active_device().cloned() else {
             return;
         };
-        let res = device_images::clear_custom_device_image(dev.vid, dev.pid, &dev.name);
-        let key = device_images::device_image_key(dev.vid, dev.pid, &dev.name);
-        self.device_image_paths.insert(key, res.path);
-        let message = t(self.lang(), "toastDevicePhotoReset");
-        self.notify(message, false, cx);
+        self.clear_custom_device_image_for(device_images::stable_device_image_key(&dev), cx);
+    }
+
+    pub fn clear_custom_device_image_for(
+        &mut self,
+        key: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(old_path) = self
+            .device_image_paths
+            .get(&key)
+            .and_then(|path| path.as_deref())
+        {
+            backdrop_blur::invalidate_custom_photo(std::path::Path::new(old_path));
+        }
+        if self.assign_library_image_to_device(key, None, true, cx) {
+            let message = t(self.lang(), "toastDevicePhotoReset");
+            self.notify(message, false, cx);
+        }
     }
 
     fn hardware_sync_is_blocked(&self) -> bool {
@@ -620,6 +855,7 @@ impl AudioFlowApp {
                 }
                 cx.notify();
             });
+            let _ = this.update(cx, |this, cx| this.flush_pending_profile_apply(cx));
         })
         .detach();
     }

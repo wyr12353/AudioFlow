@@ -22,7 +22,7 @@ pub(super) fn collect_update_groups(
         pal,
         |this, idx, window, cx| {
             let val = if idx == 1 { "prerelease" } else { "stable" };
-            this.update_settings_with(|c| c.update_channel = val.into(), window, cx);
+            this.set_update_channel(val, window, cx);
         },
         cx,
     );
@@ -78,7 +78,7 @@ pub(super) fn render_updates(
                 pal,
                 |this, idx, window, cx| {
                     let val = if idx == 1 { "prerelease" } else { "stable" };
-                    this.update_settings_with(|c| c.update_channel = val.into(), window, cx);
+                    this.set_update_channel(val, window, cx);
                 },
                 cx,
             );
@@ -305,7 +305,7 @@ pub(super) fn render_updates(
                         .child(
                             div()
                                 .pl(px(4.0))
-                                .text_size(px(13.5))
+                                .text_size(px(FONT_SUB))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_muted)
                                 .child(t(lang, "aboutGroupUpdate")),
@@ -352,7 +352,7 @@ pub(super) fn render_updates(
                         .child(
                             div()
                                 .pl(px(4.0))
-                                .text_size(px(13.5))
+                                .text_size(px(FONT_SUB))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_muted)
                                 .child(t(lang, "aboutGroupMore")),

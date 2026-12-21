@@ -191,6 +191,7 @@ impl AudioFlowApp {
     }
 
     pub fn schedule_live_ram_preview(&mut self, cx: &mut Context<Self>) {
+        let _ = self.is_peq_dirty();
         if !self.settings.peq_live_ram_preview {
             return;
         }
@@ -370,7 +371,7 @@ impl AudioFlowApp {
     }
 
     pub fn commit_band_cell_edit(&mut self, cx: &mut Context<Self>) {
-        let Some((idx, field)) = self.editing_band_cell.take() else {
+        let Some((idx, field)) = self.editing_band_cell else {
             return;
         };
         let raw = self
@@ -380,11 +381,11 @@ impl AudioFlowApp {
             .trim()
             .replace(',', ".");
         let Ok(parsed) = raw.parse::<f32>() else {
-            cx.notify();
+            self.notify(t(self.lang(), "peqInvalidNumber"), true, cx);
             return;
         };
         if !parsed.is_finite() {
-            cx.notify();
+            self.notify(t(self.lang(), "peqInvalidNumber"), true, cx);
             return;
         }
         let Some(caps) = self.active_device().and_then(|d| d.capabilities.clone()) else {
@@ -400,6 +401,28 @@ impl AudioFlowApp {
             return;
         };
         let q_max = caps.peq_q_max.unwrap_or(16.0);
+        let editable_gain = !matches!(band.filter_type, FilterType::LP | FilterType::HP);
+        let (minimum, maximum) = match field {
+            BandCellField::Freq => (20.0, 20_000.0),
+            BandCellField::Gain if editable_gain => (caps.peq_gain_min, caps.peq_gain_max),
+            BandCellField::Gain => (parsed, parsed),
+            BandCellField::Q => (0.1, q_max),
+        };
+        if parsed < minimum || parsed > maximum {
+            self.notify(
+                t_fmt(
+                    self.lang(),
+                    "peqValueRange",
+                    &[
+                        ("{min}", &format!("{minimum:.2}")),
+                        ("{max}", &format!("{maximum:.2}")),
+                    ],
+                ),
+                true,
+                cx,
+            );
+            return;
+        }
         match field {
             BandCellField::Freq => {
                 band.freq = parsed.round().clamp(20.0, 20_000.0);
@@ -415,6 +438,7 @@ impl AudioFlowApp {
                 band.q = ((parsed * 100.0).round() / 100.0).clamp(0.1, q_max);
             }
         }
+        self.editing_band_cell = None;
         self.update_peq_bands(next, None, true, cx);
     }
 
@@ -477,6 +501,14 @@ impl AudioFlowApp {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.peq_saving = false;
+                let mut restore_after_failed_save = false;
+                if res.is_err() {
+                    this.quit_after_peq_save = false;
+                    this.apply_profile_after_peq_save = None;
+                    restore_after_failed_save = std::mem::take(&mut this.restore_ram_after_save);
+                } else {
+                    this.restore_ram_after_save = false;
+                }
                 match res {
                     Ok(()) => {
                         if this.selected_endpoint_id.as_deref()
@@ -493,8 +525,22 @@ impl AudioFlowApp {
                             "toastSavedFlash"
                         };
                         this.notify(t(this.lang(), toast_key), false, cx);
+                        if std::mem::take(&mut this.quit_after_peq_save) {
+                            this.finalize_quit(cx);
+                        } else if let Some((profile_id, device_key)) =
+                            this.apply_profile_after_peq_save.take()
+                        {
+                            this.apply_profile_now(profile_id, device_key, cx);
+                        } else if let Some((profile_id, device_key)) =
+                            this.profile_after_ram_restore.take()
+                        {
+                            this.apply_profile_now(profile_id, device_key, cx);
+                        }
                     }
                     Err(e) => this.notify(e, true, cx),
+                }
+                if restore_after_failed_save {
+                    this.restore_committed_ram(false, cx);
                 }
                 cx.notify();
             });
@@ -507,6 +553,175 @@ impl AudioFlowApp {
                     this.peq_saved_until = None;
                     cx.notify();
                 }
+            });
+        })
+        .detach();
+    }
+
+    pub fn request_quit(&mut self, cx: &mut Context<Self>) {
+        if self.is_peq_dirty()
+            || self.solo_band_idx.is_some()
+            || self.quit_after_peq_save
+        {
+            self.open_modal(ActiveModal::ConfirmQuitUnsavedPeq, cx);
+            return;
+        }
+        self.finalize_quit(cx);
+    }
+
+    pub fn finalize_quit(&mut self, cx: &mut Context<Self>) {
+        if self.state.settings_saved_revision.load(Ordering::Acquire)
+            >= self.state.settings_revision.load(Ordering::Acquire)
+        {
+            self.allow_quit.store(true, Ordering::Release);
+            cx.quit();
+            return;
+        }
+        if self.quit_flushing_settings {
+            return;
+        }
+        self.quit_flushing_settings = true;
+        let state = Arc::clone(&self.state);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { persist_latest_settings(&state) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.quit_flushing_settings = false;
+                match result {
+                    Ok(_) => this.finalize_quit(cx),
+                    Err(error) => this.notify(error, true, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn save_peq_and_quit(&mut self, cx: &mut Context<Self>) {
+        self.quit_after_peq_save = true;
+        if self.peq_saving {
+            return;
+        }
+        self.commit_peq_flash_confirmed(cx);
+    }
+
+    pub fn discard_peq_and_quit(&mut self, cx: &mut Context<Self>) {
+        self.restore_committed_ram(true, cx);
+    }
+
+    pub fn save_peq_and_apply_profile(
+        &mut self,
+        profile_id: String,
+        device_key: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_profile_after_peq_save = Some((profile_id, device_key));
+        if self.peq_saving {
+            return;
+        }
+        self.commit_peq_flash_confirmed(cx);
+    }
+
+    pub fn discard_peq_and_apply_profile(
+        &mut self,
+        profile_id: String,
+        device_key: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.profile_after_ram_restore = Some((profile_id, device_key));
+        self.restore_committed_ram(false, cx);
+    }
+
+    pub fn set_peq_live_preview(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_settings_with(
+            |settings| settings.peq_live_ram_preview = enabled,
+            window,
+            cx,
+        );
+        if !enabled && (self.is_peq_dirty() || self.solo_band_idx.is_some()) {
+            self.solo_band_idx = None;
+            self.restore_committed_ram(false, cx);
+        }
+    }
+
+    fn restore_committed_ram(&mut self, quit_after: bool, cx: &mut Context<Self>) {
+        if self.peq_saving {
+            if quit_after {
+                self.quit_after_peq_save = true;
+            } else {
+                self.restore_ram_after_save = true;
+            }
+            return;
+        }
+        let Some(device) = self.active_device().cloned() else {
+            if quit_after {
+                self.finalize_quit(cx);
+            } else if let Some((profile_id, device_key)) =
+                self.profile_after_ram_restore.take()
+            {
+                self.apply_profile_now(profile_id, device_key, cx);
+            }
+            return;
+        };
+        let Some(committed) = self.committed_hw.clone() else {
+            if quit_after {
+                self.finalize_quit(cx);
+            } else if let Some((profile_id, device_key)) =
+                self.profile_after_ram_restore.take()
+            {
+                self.apply_profile_now(profile_id, device_key, cx);
+            }
+            return;
+        };
+        self.peq_ram
+            .invalidate(&device.endpoint_id, Some(&self.state));
+        self.peq_saving = true;
+        cx.notify();
+
+        let state = Arc::clone(&self.state);
+        cx.spawn(async move |this, cx| {
+            let endpoint_id = device.endpoint_id;
+            let gain = committed.global_gain_db;
+            let bands = committed.bands.clone();
+            let bands_right = (committed.dual_channel_peq && !committed.bands_right.is_empty())
+                .then(|| committed.bands_right.clone());
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    state.apply_peq_ram_dual(
+                        &endpoint_id,
+                        gain,
+                        &bands,
+                        bands_right.as_deref(),
+                        None,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.peq_saving = false;
+                match res {
+                    Ok(_) => {
+                        if quit_after {
+                            this.finalize_quit(cx);
+                        } else if let Some((profile_id, device_key)) =
+                            this.profile_after_ram_restore.take()
+                        {
+                            this.apply_profile_now(profile_id, device_key, cx);
+                        }
+                    }
+                    Err(error) => {
+                        this.quit_after_peq_save = false;
+                        this.profile_after_ram_restore = None;
+                        this.notify(error, true, cx);
+                    }
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -1071,24 +1286,26 @@ impl AudioFlowApp {
         self.autoeq_syncing = true;
         cx.notify();
         let state = Arc::clone(&self.state);
-        let q = self.autoeq_search_input.read(cx).value().to_string();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
                     let (sync_res, entries) =
                         autoeq_online::sync_index(audioflow_core::APP_VERSION, force)?;
-                    let hits = autoeq_online::search_entries(&entries, &q, 40);
                     *lock_unpoison(&state.autoeq_index) = entries;
-                    Ok::<(Vec<AutoEqIndexEntry>, AutoEqSyncResult), String>((hits, sync_res))
+                    Ok::<AutoEqSyncResult, String>(sync_res)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.autoeq_syncing = false;
                 match res {
-                    Ok((hits, info)) => {
+                    Ok(info) => {
                         let updated = info.updated;
-                        this.autoeq_results = hits;
+                        let query = this.autoeq_search_input.read(cx).value().to_string();
+                        this.autoeq_results = {
+                            let index = lock_unpoison(&this.state.autoeq_index);
+                            autoeq_online::search_entries(&index, &query, 40)
+                        };
                         this.autoeq_sync_info = Some(info);
                         if force {
                             let key = if updated {

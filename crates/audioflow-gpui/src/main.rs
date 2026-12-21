@@ -76,6 +76,7 @@ fn persist_window_bounds(state: &AppState, window: &Window, cx: &App) {
     let Some(bounds) = capture_window_bounds(window, cx) else {
         return;
     };
+    let _write_guard = lock_unpoison(&state.settings_write_lock);
     let mut cfg = lock_unpoison(&state.settings);
     if !cfg.remember_window_bounds || cfg.window_bounds.as_ref() == Some(&bounds) {
         return;
@@ -87,6 +88,14 @@ fn persist_window_bounds(state: &AppState, window: &Window, cx: &App) {
             "window",
             &format!("failed to save window bounds: {error}"),
         );
+    } else {
+        let revision = state
+            .settings_revision
+            .fetch_add(1, Ordering::AcqRel)
+            + 1;
+        state
+            .settings_saved_revision
+            .store(revision, Ordering::Release);
     }
 }
 
@@ -186,8 +195,18 @@ fn main() {
     }));
 
     let cli_args_os: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    if let Some(helper_args) = update_helper::parse_args(&cli_args_os) {
-        update_helper::run(helper_args);
+    if cli_args_os
+        .get(1)
+        .and_then(|arg| arg.to_str())
+        == Some("--update-helper")
+    {
+        match update_helper::parse_args(&cli_args_os) {
+            Some(helper_args) => update_helper::run(helper_args),
+            None => {
+                logger::record("ERROR", "update-helper", "invalid helper arguments");
+                std::process::exit(2);
+            }
+        }
         return;
     }
     let cli_args: Vec<String> = cli_args_os
@@ -246,8 +265,15 @@ fn main() {
         let upd_state = Arc::clone(&state);
         let channel = init_settings.update_channel.clone();
         std::thread::spawn(move || {
+            let revision = upd_state.update_channel_revision.load(Ordering::Acquire);
             std::thread::sleep(Duration::from_secs(4));
+            if upd_state.update_channel_revision.load(Ordering::Acquire) != revision {
+                return;
+            }
             if let Ok(res) = updater::check_for_updates(audioflow_core::APP_VERSION, &channel) {
+                if upd_state.update_channel_revision.load(Ordering::Acquire) != revision {
+                    return;
+                }
                 let has_update = res.has_update;
                 *lock_unpoison(&upd_state.latest_update) = Some(res.clone());
                 if has_update {
@@ -268,6 +294,11 @@ fn main() {
 
             let settings = lock_unpoison(&state_for_app.settings).clone();
             let (bounds, display_id) = resolve_initial_window(&settings, cx);
+            let initial_material = if settings.skip_splash {
+                settings.chrome_material.as_str()
+            } else {
+                "acrylic"
+            };
 
             let options = WindowOptions {
                 window_bounds: Some(bounds),
@@ -281,7 +312,7 @@ fn main() {
                 focus: !state_for_app.start_minimized,
                 is_resizable: true,
                 is_minimizable: true,
-                window_background: dwm::initial_background_for_material(&settings.chrome_material),
+                window_background: dwm::initial_background_for_material(initial_material),
                 window_min_size: Some(size(px(980.0), px(680.0))),
                 app_id: Some("com.audioflow.desktop".into()),
                 ..Default::default()
@@ -317,7 +348,8 @@ fn main() {
                                 dwm::hide_window(cur_hwnd);
                                 return false;
                             }
-                            true
+                            close_state.events.emit(CoreEvent::QuitRequested);
+                            false
                         });
 
                         cx.new(|cx| {
@@ -360,12 +392,15 @@ fn main() {
                                 });
                             }
                             ShellCommand::QuitApp => {
-                                allow_quit_for_app.store(true, Ordering::Release);
+                                let quit_state = Arc::clone(&state_shell);
                                 let _ = cx.update_window(win_handle, |_, window, cx| {
-                                    persist_window_bounds(&state_shell, window, cx);
+                                    if let Some(hwnd) = dwm::window_hwnd_raw(window) {
+                                        dwm::show_and_focus_window(hwnd);
+                                    }
+                                    cx.activate(true);
+                                    window.activate_window();
+                                    quit_state.events.emit(CoreEvent::QuitRequested);
                                 });
-                                cx.update(|cx| cx.quit());
-                                return;
                             }
                         }
                     }

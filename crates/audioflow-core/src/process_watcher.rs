@@ -420,6 +420,15 @@ pub fn start_process_watcher(state: Arc<AppState>) {
                 .or_else(|| devices.first())
                 .map(|d| d.device_key.clone());
 
+            // Reconciling consumes the pending action, so leave the state machine
+            // untouched until the current PEQ edit has been saved or discarded.
+            if state
+                .peq_edit_dirty
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                continue;
+            }
+
             let actions = lock_unpoison(&state.process_switch).reconcile_with_foreground(
                 &running,
                 fg_proc.as_deref(),

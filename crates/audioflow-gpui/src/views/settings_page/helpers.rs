@@ -1,9 +1,9 @@
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn settings_dropdown(
+pub(super) fn settings_dropdown<T: Into<SharedString>>(
     menu_id: &'static str,
-    options: Vec<(&'static str, SharedString)>,
+    options: Vec<(T, SharedString)>,
     active_idx: usize,
     width: f32,
     app: &AudioFlowApp,
@@ -33,6 +33,7 @@ pub(super) fn settings_dropdown(
             .gap(px(4.0));
 
         for (idx, (opt_id, label)) in options.into_iter().enumerate() {
+            let opt_id = opt_id.into();
             let active = idx == active_idx;
             let cb = std::rc::Rc::clone(&on_select);
             list = list.child(
@@ -40,7 +41,7 @@ pub(super) fn settings_dropdown(
                     .id(SharedString::from(format!("{menu_id}-{opt_id}")))
                     .cursor_pointer()
                     .flex_shrink_0()
-                    .h(px(36.0))
+                    .h(px(CONTROL_HEIGHT))
                     .min_h(px(36.0))
                     .px(px(11.0))
                     .rounded(px(8.0))
@@ -61,7 +62,8 @@ pub(super) fn settings_dropdown(
                         };
                         move |s| s.bg(h)
                     })
-                    .text_size(px(15.0))
+                    .text_size(px(FONT_BODY))
+                    .line_height(px(LINE_BODY))
                     .font_weight(if active {
                         FontWeight::SEMIBOLD
                     } else {
@@ -76,9 +78,19 @@ pub(super) fn settings_dropdown(
                         this.settings_menu_open = None;
                         cb(this, idx, window, cx);
                     }))
-                    .child(label)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .truncate()
+                            .child(label),
+                    )
                     .when(active, |el| {
-                        el.child(lucide_icon(IconName::Check, 13.5, pal.accent))
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .child(lucide_icon(IconName::Check, 13.5, pal.accent)),
+                        )
                     }),
             );
         }
@@ -119,9 +131,9 @@ pub(super) fn settings_dropdown(
                 .cursor_pointer()
                 .w(px(trigger_w))
                 .max_w_full()
-                .h(px(34.0))
-                .px(px(12.0))
-                .rounded(px(9.0))
+                .h(px(CONTROL_HEIGHT))
+                .px(px(SPACE_3))
+                .rounded(px(RADIUS_CONTROL))
                 .bg(pal.bg_elevated)
                 .hover({
                     let h = pal.bg_elevated_hover;
@@ -138,7 +150,7 @@ pub(super) fn settings_dropdown(
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
-                .text_size(px(14.5))
+                .text_size(px(FONT_SUB))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(pal.text_primary)
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -149,7 +161,13 @@ pub(super) fn settings_dropdown(
                     }
                     cx.notify();
                 }))
-                .child(div().truncate().child(active_label))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .child(active_label),
+                )
                 .child(lucide_icon(IconName::ChevronDown, 13.0, pal.text_secondary)),
         )
         .when_some(popover, |el, p| el.child(p))
@@ -167,22 +185,12 @@ pub(super) fn setting_group_box(
         .child(
             div()
                 .pl(px(4.0))
-                .text_size(px(13.5))
+                .text_size(px(FONT_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(pal.text_muted)
                 .child(title.into()),
         )
-        .child(card_box(pal).py(px(0.0)).px(px(20.0)).child(rows))
-}
-
-pub(super) fn setting_row(
-    title: impl Into<SharedString>,
-    desc: Option<SharedString>,
-    control: AnyElement,
-    first: bool,
-    pal: &AppPalette,
-) -> Div {
-    setting_row_inner(title, desc, control, first, pal, false)
+        .child(card_box(pal).py(px(0.0)).px(px(SPACE_5)).child(rows))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -216,7 +224,7 @@ fn setting_row_inner(
         .child(
             div()
                 .text_size(px(FONT_BODY))
-                .line_height(px(20.0))
+                .line_height(px(LINE_BODY))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(pal.text_primary)
                 .child(title.into()),
@@ -226,7 +234,7 @@ fn setting_row_inner(
             text_col = text_col.child(
                 div()
                     .text_size(px(FONT_CAPTION))
-                    .line_height(px(17.5))
+                    .line_height(px(LINE_CAPTION))
                     .text_color(pal.text_secondary)
                     .child(d),
             );
@@ -348,5 +356,52 @@ pub(super) fn switch_ctrl(
         .on_click(cx.listener(move |this, _, window, cx| {
             on_toggle(this, !checked, window, cx);
         }))
+        .into_any_element()
+}
+
+pub(super) fn switch_ctrl_disabled(
+    id: &'static str,
+    checked: bool,
+    anim: &AnimState,
+    pal: &AppPalette,
+) -> AnyElement {
+    animated_toggle_switch(id, checked, anim, pal)
+        .opacity(0.42)
+        .into_any_element()
+}
+
+pub(super) fn disabled_choice_display(
+    label: impl Into<SharedString>,
+    width: f32,
+    pal: &AppPalette,
+) -> AnyElement {
+    let label = label.into();
+    div()
+        .w(px(width))
+        .h(px(CONTROL_HEIGHT))
+        .px(px(12.0))
+        .rounded(px(RADIUS_CONTROL))
+        .bg(pal.bg_elevated)
+        .border_1()
+        .border_color(pal.border_subtle)
+        .opacity(0.42)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .text_size(px(FONT_SUB))
+        .text_color(pal.text_primary)
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .truncate()
+                .child(label),
+        )
+        .child(lucide_icon(
+            IconName::ChevronDown,
+            13.0,
+            pal.text_secondary,
+        ))
         .into_any_element()
 }

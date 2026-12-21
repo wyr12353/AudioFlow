@@ -7,9 +7,11 @@ pub(super) fn collect_tray_groups(
     lang: &str,
     query: &str,
     pal: &AppPalette,
+    section: SettingsSection,
     cx: &mut Context<AudioFlowApp>,
 ) -> Vec<AnyElement> {
     let mut groups = Vec::new();
+    if section == SettingsSection::Tray {
     let close_ctrl = settings_dropdown(
         "set-dd-close",
         vec![
@@ -145,7 +147,9 @@ pub(super) fn collect_tray_groups(
     if let Some(el) = g_tray.finish(t(lang, "groupTrayMenu"), pal) {
         groups.push(el);
     }
+    }
 
+    if section == SettingsSection::Controls {
     let mut g_hk = FilteredGroup::new();
     let hotkey_specs = [
         (
@@ -293,35 +297,51 @@ pub(super) fn collect_tray_groups(
         groups.push(el);
     }
 
-    let pos_ctrl = settings_dropdown(
-        "set-dd-hud-pos",
-        vec![
-            ("top", SharedString::from(t(lang, "hudPosTop"))),
-            ("bottom", SharedString::from(t(lang, "hudPosBottom"))),
-        ],
-        if s.hud_position == "bottom" { 1 } else { 0 },
-        180.0,
-        app,
-        pal,
-        |this, idx, w, cx| {
-            let val = if idx == 1 { "bottom" } else { "top" };
-            this.update_settings_with(|c| c.hud_position = val.into(), w, cx);
-        },
-        cx,
-    );
-    let test_btn = action_btn("set-hud-test", t(lang, "hudTestBtn"), false, pal).on_click(
-        cx.listener(|this, _, _, _| {
-            let lang = this.lang();
-            this.state
-                .events
-                .emit(audioflow_core::events::CoreEvent::HudNotice {
-                    title: "AudioFlow HUD".to_string(),
-                    subtitle: t(lang, "hudTestSample"),
-                    badge: Some("PEQ ON".to_string()),
-                    is_auto: false,
-                });
-        }),
-    );
+    let pos_label = if s.hud_position == "bottom" {
+        t(lang, "hudPosBottom")
+    } else {
+        t(lang, "hudPosTop")
+    };
+    let (pos_ctrl, test_btn): (AnyElement, AnyElement) = if s.hud_enabled {
+        (
+            settings_dropdown(
+                "set-dd-hud-pos",
+                vec![
+                    ("top", SharedString::from(t(lang, "hudPosTop"))),
+                    ("bottom", SharedString::from(t(lang, "hudPosBottom"))),
+                ],
+                if s.hud_position == "bottom" { 1 } else { 0 },
+                180.0,
+                app,
+                pal,
+                |this, idx, w, cx| {
+                    let val = if idx == 1 { "bottom" } else { "top" };
+                    this.update_settings_with(|c| c.hud_position = val.into(), w, cx);
+                },
+                cx,
+            ),
+            action_btn("set-hud-test", t(lang, "hudTestBtn"), false, pal).on_click(
+                cx.listener(|this, _, _, _| {
+                    let lang = this.lang();
+                    this.state
+                        .events
+                        .emit(audioflow_core::events::CoreEvent::HudNotice {
+                            title: "AudioFlow HUD".to_string(),
+                            subtitle: t(lang, "hudTestSample"),
+                            badge: Some("PEQ ON".to_string()),
+                            is_auto: false,
+                        });
+                }),
+            ).into_any_element(),
+        )
+    } else {
+        (
+            disabled_choice_display(pos_label, 180.0, pal),
+            action_btn("set-hud-test", t(lang, "hudTestBtn"), false, pal)
+                .opacity(0.42)
+                .into_any_element(),
+        )
+    };
 
     let mut g_hud = FilteredGroup::new();
     g_hud.push_row(
@@ -346,16 +366,25 @@ pub(super) fn collect_tray_groups(
         t(lang, "hudAutoSwitchLabel"),
         Some(t(lang, "hudAutoSwitchDesc")),
         "hud auto switch process 悬浮 自动切换",
-        switch_ctrl(
-            "set-hud-auto",
-            s.hud_on_auto_switch,
-            &app.anim,
-            pal,
-            |this, v, w, cx| {
-                this.update_settings_with(|c| c.hud_on_auto_switch = v, w, cx);
-            },
-            cx,
-        ),
+        if s.hud_enabled {
+            switch_ctrl(
+                "set-hud-auto",
+                s.hud_on_auto_switch,
+                &app.anim,
+                pal,
+                |this, v, w, cx| {
+                    this.update_settings_with(|c| c.hud_on_auto_switch = v, w, cx);
+                },
+                cx,
+            )
+        } else {
+            switch_ctrl_disabled(
+                "set-hud-auto",
+                s.hud_on_auto_switch,
+                &app.anim,
+                pal,
+            )
+        },
         pal,
     );
     g_hud.push_row(
@@ -378,29 +407,38 @@ pub(super) fn collect_tray_groups(
         1801..=2500 => 2,
         _ => 3,
     };
-    let hud_dur_ctrl = settings_dropdown(
-        "set-dd-hud-dur",
-        vec![
-            ("1200", SharedString::from("1.2s")),
-            ("1600", SharedString::from("1.6s")),
-            ("2000", SharedString::from("2.0s")),
-            ("3000", SharedString::from("3.0s")),
-        ],
-        hud_dur_idx,
-        140.0,
-        app,
-        pal,
-        |this, idx, w, cx| {
-            let val = match idx {
-                0 => 1200,
-                1 => 1600,
-                2 => 2000,
-                _ => 3000,
-            };
-            this.update_settings_with(|c| c.hud_duration_ms = val, w, cx);
-        },
-        cx,
-    );
+    let hud_durations = ["1.2s", "1.6s", "2.0s", "3.0s"];
+    let hud_dur_ctrl = if s.hud_enabled {
+        settings_dropdown(
+            "set-dd-hud-dur",
+            vec![
+                ("1200", SharedString::from("1.2s")),
+                ("1600", SharedString::from("1.6s")),
+                ("2000", SharedString::from("2.0s")),
+                ("3000", SharedString::from("3.0s")),
+            ],
+            hud_dur_idx,
+            140.0,
+            app,
+            pal,
+            |this, idx, w, cx| {
+                let val = match idx {
+                    0 => 1200,
+                    1 => 1600,
+                    2 => 2000,
+                    _ => 3000,
+                };
+                this.update_settings_with(|c| c.hud_duration_ms = val, w, cx);
+            },
+            cx,
+        )
+    } else {
+        disabled_choice_display(
+            hud_durations[hud_dur_idx.min(hud_durations.len() - 1)],
+            140.0,
+            pal,
+        )
+    };
     g_hud.push_row(
         query,
         t(lang, "hudDurationLabel"),
@@ -411,6 +449,7 @@ pub(super) fn collect_tray_groups(
     );
     if let Some(el) = g_hud.finish(t(lang, "groupFloatingHud"), pal) {
         groups.push(el);
+    }
     }
 
     groups
@@ -424,7 +463,21 @@ pub(super) fn render_tray(
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
     let mut col = div().flex().flex_col().gap(px(18.0));
-    for g in collect_tray_groups(app, s, lang, "", pal, cx) {
+    for g in collect_tray_groups(app, s, lang, "", pal, SettingsSection::Tray, cx) {
+        col = col.child(g);
+    }
+    col.into_any_element()
+}
+
+pub(super) fn render_controls(
+    app: &AudioFlowApp,
+    s: &audioflow_core::model::AppSettings,
+    lang: &str,
+    pal: &AppPalette,
+    cx: &mut Context<AudioFlowApp>,
+) -> AnyElement {
+    let mut col = div().flex().flex_col().gap(px(18.0));
+    for g in collect_tray_groups(app, s, lang, "", pal, SettingsSection::Controls, cx) {
         col = col.child(g);
     }
     col.into_any_element()

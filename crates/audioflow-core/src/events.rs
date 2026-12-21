@@ -25,6 +25,11 @@ pub enum CoreEvent {
     TrayMenuChanged,
     HotkeysConfigChanged,
     HotkeyConflictsChanged,
+    ProfileApplyRequested {
+        profile_id: String,
+        device_key: Option<String>,
+    },
+    QuitRequested,
     HudNotice {
         title: String,
         subtitle: String,

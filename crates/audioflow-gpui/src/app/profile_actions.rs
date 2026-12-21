@@ -7,76 +7,133 @@ impl AudioFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let mut next = self.settings.clone();
+        let previous = self.settings.clone();
+        let mut next = previous.clone();
         f(&mut next);
-        match apply_settings_atomic(&self.state, next) {
-            Ok(saved) => {
-                let theme_changed = saved.theme != self.settings.theme
-                    || saved.chrome_material != self.settings.chrome_material
-                    || saved.accent_color != self.settings.accent_color;
-                let hotkeys_changed = saved.hotkeys != self.settings.hotkeys;
-                let lang_changed = saved.language != self.settings.language;
-                let auto_preamp_changed =
-                    saved.auto_preamp_default != self.settings.auto_preamp_default;
-                let loudness_def_changed =
-                    saved.peq_loudness_match_default != self.settings.peq_loudness_match_default;
-                let rta_def_changed = saved.peq_rta_default != self.settings.peq_rta_default;
-                let target_def_changed =
-                    saved.peq_default_target_preset != self.settings.peq_default_target_preset;
-                let sidebar_def_changed =
-                    saved.sidebar_collapsed_default != self.settings.sidebar_collapsed_default;
-                let devices_view_changed = saved.device_aliases != self.settings.device_aliases
-                    || saved.hidden_device_keys != self.settings.hidden_device_keys;
-                self.settings = saved;
-                if auto_preamp_changed {
-                    self.auto_preamp = self.settings.auto_preamp_default;
-                }
-                if loudness_def_changed {
-                    self.loudness_match = self.settings.peq_loudness_match_default;
-                }
-                if rta_def_changed {
-                    self.rta_enabled = self.settings.peq_rta_default;
-                    self.audio_meter.set_rta_enabled(self.rta_enabled);
-                }
-                if target_def_changed {
-                    self.apply_default_target_preset();
-                }
-                if sidebar_def_changed {
-                    self.sidebar_collapsed = self.settings.sidebar_collapsed_default;
-                }
-                if lang_changed {
-                    self.sync_input_placeholders(window, cx);
-                    self.state.events.emit(CoreEvent::TrayMenuChanged);
-                } else if devices_view_changed {
-                    self.state.events.emit(CoreEvent::TrayMenuChanged);
-                }
-                if hotkeys_changed {
-                    self.state.events.emit(CoreEvent::HotkeysConfigChanged);
-                }
-                self.enforce_safe_volume_limit(cx);
-                if theme_changed {
-                    Self::sync_gpui_theme(
-                        &self.settings.theme,
-                        &self.settings.accent_color,
-                        window,
-                        cx,
-                    );
-                    self.backdrop_active = dwm::apply_window_material(
-                        window,
-                        &self.settings.theme,
-                        &self.settings.chrome_material,
-                        cx,
-                    );
-                    self.share_card_dark = Self::is_dark_mode(&self.settings.theme);
-                }
-                cx.notify();
-                true
-            }
-            Err(e) => {
-                self.notify(e, true, cx);
-                false
-            }
+        let (saved, revision) = stage_settings_update(&self.state, next);
+        let theme_changed = saved.theme != self.settings.theme
+            || saved.chrome_material != self.settings.chrome_material
+            || saved.accent_color != self.settings.accent_color;
+        let hotkeys_changed = saved.hotkeys != self.settings.hotkeys;
+        let lang_changed = saved.language != self.settings.language;
+        let auto_preamp_changed = saved.auto_preamp_default != self.settings.auto_preamp_default;
+        let loudness_def_changed =
+            saved.peq_loudness_match_default != self.settings.peq_loudness_match_default;
+        let rta_def_changed = saved.peq_rta_default != self.settings.peq_rta_default;
+        let target_def_changed =
+            saved.peq_default_target_preset != self.settings.peq_default_target_preset;
+        let sidebar_def_changed =
+            saved.sidebar_collapsed_default != self.settings.sidebar_collapsed_default;
+        let devices_view_changed = saved.device_aliases != self.settings.device_aliases
+            || saved.hidden_device_keys != self.settings.hidden_device_keys;
+        self.settings = saved;
+        if auto_preamp_changed {
+            self.auto_preamp = self.settings.auto_preamp_default;
         }
+        if loudness_def_changed {
+            self.loudness_match = self.settings.peq_loudness_match_default;
+        }
+        if rta_def_changed {
+            self.rta_enabled = self.settings.peq_rta_default;
+            self.audio_meter.set_rta_enabled(self.rta_enabled);
+        }
+        if target_def_changed {
+            self.apply_default_target_preset();
+        }
+        if sidebar_def_changed {
+            self.sidebar_collapsed = self.settings.sidebar_collapsed_default;
+        }
+        if lang_changed {
+            self.sync_input_placeholders(window, cx);
+            self.state.events.emit(CoreEvent::TrayMenuChanged);
+        } else if devices_view_changed {
+            self.state.events.emit(CoreEvent::TrayMenuChanged);
+        }
+        if hotkeys_changed {
+            self.state.events.emit(CoreEvent::HotkeysConfigChanged);
+        }
+        self.enforce_safe_volume_limit(cx);
+        if theme_changed {
+            Self::sync_gpui_theme(
+                &self.settings.theme,
+                &self.settings.accent_color,
+                window,
+                cx,
+            );
+            self.backdrop_active = dwm::apply_window_material(
+                window,
+                &self.settings.theme,
+                &self.settings.chrome_material,
+                cx,
+            );
+            self.share_card_dark = Self::is_dark_mode(&self.settings.theme);
+        }
+        cx.notify();
+
+        let persist_state = Arc::clone(&self.state);
+        let rollback_state = Arc::clone(&self.state);
+        let rollback_settings = previous.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { persist_latest_settings(&persist_state) })
+                .await;
+            if let Err(error) = result {
+                audioflow_core::logger::record(
+                    "WARN",
+                    "settings",
+                    &format!("failed to persist settings: {error}"),
+                );
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if !rollback_staged_settings(
+                        &rollback_state,
+                        revision,
+                        rollback_settings.clone(),
+                    ) {
+                        return;
+                    }
+                    let channel_rolled_back =
+                        this.settings.update_channel != rollback_settings.update_channel;
+                    this.settings = rollback_settings;
+                    this.auto_preamp = this.settings.auto_preamp_default;
+                    this.loudness_match = this.settings.peq_loudness_match_default;
+                    this.rta_enabled = this.settings.peq_rta_default;
+                    this.audio_meter.set_rta_enabled(this.rta_enabled);
+                    this.sidebar_collapsed = this.settings.sidebar_collapsed_default;
+                    if this.settings.peq_live_ram_preview && this.is_peq_dirty() {
+                        this.schedule_live_ram_preview(cx);
+                    }
+                    this.sync_input_placeholders(window, cx);
+                    Self::sync_gpui_theme(
+                        &this.settings.theme,
+                        &this.settings.accent_color,
+                        window,
+                        cx,
+                    );
+                    this.backdrop_active = dwm::apply_window_material(
+                        window,
+                        &this.settings.theme,
+                        &this.settings.chrome_material,
+                        cx,
+                    );
+                    this.state.events.emit(CoreEvent::HotkeysConfigChanged);
+                    this.state.events.emit(CoreEvent::TrayMenuChanged);
+                    if channel_rolled_back {
+                        this.state
+                            .update_channel_revision
+                            .fetch_add(1, Ordering::AcqRel);
+                        this.latest_update = None;
+                        *lock_unpoison(&this.state.latest_update) = None;
+                        this.checking_updates = false;
+                        this.check_updates_now(cx);
+                    }
+                    this.notify(error, true, cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        true
     }
 
 
@@ -337,42 +394,69 @@ impl AudioFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let res = storage::read_text_file_bounded(&path.display().to_string(), 2 * 1024 * 1024)
-            .and_then(|txt| storage::parse_backup_json(&txt))
-            .and_then(|backup| self.state.import_backup(backup));
-        match res {
-            Ok(backup) => {
-                self.settings = backup.settings;
-                self.profiles = backup.profiles;
-                self.active_profile_id = None;
-                self.auto_preamp = self.settings.auto_preamp_default;
-                self.loudness_match = self.settings.peq_loudness_match_default;
-                self.rta_enabled = self.settings.peq_rta_default;
-                self.audio_meter.set_rta_enabled(self.rta_enabled);
-                self.sidebar_collapsed = self.settings.sidebar_collapsed_default;
-                self.apply_default_target_preset();
-                self.sync_input_placeholders(window, cx);
-                Self::sync_gpui_theme(
-                    &self.settings.theme,
-                    &self.settings.accent_color,
-                    window,
-                    cx,
-                );
-                self.backdrop_active = dwm::apply_window_material(
-                    window,
-                    &self.settings.theme,
-                    &self.settings.chrome_material,
-                    cx,
-                );
-                self.share_card_dark = Self::is_dark_mode(&self.settings.theme);
-                self.enforce_safe_volume_limit(cx);
-                self.state.events.emit(CoreEvent::HotkeysConfigChanged);
-                self.state.events.emit(CoreEvent::TrayMenuChanged);
-                self.notify(t(self.lang(), "toastBackupImported"), false, cx);
-            }
-            Err(e) => self.notify(e, true, cx),
+        if self.data_operation_busy {
+            self.notify(t(self.lang(), "toastDataOperationBusy"), true, cx);
+            return;
         }
-        cx.notify();
+        self.data_operation_busy = true;
+        let state = Arc::clone(&self.state);
+        self.notify(t(self.lang(), "toastBackupImporting"), false, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    storage::read_text_file_bounded(
+                        &path.display().to_string(),
+                        512 * 1024 * 1024,
+                    )
+                    .and_then(|txt| storage::parse_backup_json(&txt))
+                    .and_then(|mut backup| {
+                        storage::restore_backup_images(&mut backup)?;
+                        state.import_backup(backup)
+                    })
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.data_operation_busy = false;
+                match res {
+                    Ok(backup) => {
+                        this.settings = backup.settings;
+                        this.profiles = backup.profiles;
+                        this.active_profile_id = None;
+                        this.auto_preamp = this.settings.auto_preamp_default;
+                        this.loudness_match = this.settings.peq_loudness_match_default;
+                        this.rta_enabled = this.settings.peq_rta_default;
+                        this.audio_meter.set_rta_enabled(this.rta_enabled);
+                        this.sidebar_collapsed = this.settings.sidebar_collapsed_default;
+                        this.apply_default_target_preset();
+                        this.sync_input_placeholders(window, cx);
+                        Self::sync_gpui_theme(
+                            &this.settings.theme,
+                            &this.settings.accent_color,
+                            window,
+                            cx,
+                        );
+                        this.backdrop_active = dwm::apply_window_material(
+                            window,
+                            &this.settings.theme,
+                            &this.settings.chrome_material,
+                            cx,
+                        );
+                        this.share_card_dark =
+                            Self::is_dark_mode(&this.settings.theme);
+                        this.reload_theme_images_cache();
+                        this.refresh_all_device_images_silent();
+                        this.enforce_safe_volume_limit(cx);
+                        this.state.events.emit(CoreEvent::HotkeysConfigChanged);
+                        this.state.events.emit(CoreEvent::TrayMenuChanged);
+                        this.notify(t(this.lang(), "toastBackupImported"), false, cx);
+                    }
+                    Err(error) => this.notify(error, true, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn save_current_profile(&mut self, editing_id: Option<String>, cx: &mut Context<Self>) {
@@ -481,14 +565,58 @@ impl AudioFlowApp {
     }
 
     pub fn apply_profile(&mut self, profile_id: String, cx: &mut Context<Self>) {
+        self.request_apply_profile(profile_id, None, cx);
+    }
+
+    pub fn request_apply_profile(
+        &mut self,
+        profile_id: String,
+        device_key: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_peq_dirty() || self.solo_band_idx.is_some() {
+            self.pending_profile_apply = Some((profile_id.clone(), device_key.clone()));
+            self.open_modal(
+                ActiveModal::ConfirmApplyProfileWithUnsavedPeq {
+                    profile_id,
+                    device_key,
+                },
+                cx,
+            );
+            return;
+        }
+        self.apply_profile_now(profile_id, device_key, cx);
+    }
+
+    pub fn flush_pending_profile_apply(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.profile_applying {
+            return;
+        }
+        if let Some((profile_id, device_key)) = self.pending_profile_apply.take() {
+            self.request_apply_profile(profile_id, device_key, cx);
+        }
+    }
+
+    pub fn apply_profile_now(
+        &mut self,
+        profile_id: String,
+        device_key: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy {
+            self.pending_profile_apply = Some((profile_id, device_key));
+            self.notify(
+                t(self.lang(), "toastProfileQueuedBusy"),
+                false,
+                cx,
+            );
             return;
         }
         if self.profile_applying {
-            self.pending_profile_id = Some(profile_id);
+            self.pending_profile_apply = Some((profile_id, device_key));
             return;
         }
-        let dk = self.active_device().map(|d| d.device_key.clone());
+        let dk = device_key.or_else(|| self.active_device().map(|d| d.device_key.clone()));
         if let Some(ep_id) = self.selected_endpoint_id.clone() {
             self.peq_ram.invalidate(&ep_id, Some(&self.state));
             self.hw_queue.invalidate(&ep_id);
@@ -510,7 +638,7 @@ impl AudioFlowApp {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.profile_applying = false;
-                let has_pending = this.pending_profile_id.is_some();
+                let has_pending = this.pending_profile_apply.is_some();
                 match res {
                     Ok(r) => {
                         let applied_endpoint = r.device.endpoint_id.clone();
@@ -526,12 +654,11 @@ impl AudioFlowApp {
                         }
                     }
                     Err(e) => {
-                        this.pending_profile_id = None;
                         this.notify(e, true, cx);
                     }
                 }
-                if let Some(next_pid) = this.pending_profile_id.take() {
-                    this.apply_profile(next_pid, cx);
+                if let Some((next_pid, next_key)) = this.pending_profile_apply.take() {
+                    this.request_apply_profile(next_pid, next_key, cx);
                 }
                 cx.notify();
             });
@@ -709,6 +836,29 @@ impl AudioFlowApp {
     }
 
 
+    pub fn set_update_channel(
+        &mut self,
+        channel: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.update_channel == channel {
+            return;
+        }
+        self.update_settings_with(
+            |settings| settings.update_channel = channel.to_string(),
+            window,
+            cx,
+        );
+        self.state
+            .update_channel_revision
+            .fetch_add(1, Ordering::AcqRel);
+        self.latest_update = None;
+        *lock_unpoison(&self.state.latest_update) = None;
+        self.checking_updates = false;
+        self.check_updates_now(cx);
+    }
+
     pub fn check_updates_now(&mut self, cx: &mut Context<Self>) {
         if self.checking_updates {
             return;
@@ -719,16 +869,39 @@ impl AudioFlowApp {
 
         let state = Arc::clone(&self.state);
         let channel = self.settings.update_channel.clone();
+        let channel_revision = state
+            .update_channel_revision
+            .fetch_add(1, Ordering::AcqRel)
+            + 1;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = updater::check_for_updates(audioflow_core::APP_VERSION, &channel);
+            let _ = tx.send(result);
+        });
         cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move {
-                    let r = updater::check_for_updates(audioflow_core::APP_VERSION, &channel)?;
-                    *lock_unpoison(&state.latest_update) = Some(r.clone());
-                    Ok::<UpdateCheckResult, String>(r)
-                })
-                .await;
+            let deadline = std::time::Instant::now() + Duration::from_secs(18);
+            let res = loop {
+                match rx.try_recv() {
+                    Ok(result) => break result,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        break Err("Update check worker terminated unexpectedly".to_string());
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty)
+                        if std::time::Instant::now() >= deadline =>
+                    {
+                        break Err(String::new());
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(50))
+                            .await;
+                    }
+                }
+            };
             let _ = this.update(cx, |this, cx| {
+                if this.state.update_channel_revision.load(Ordering::Acquire) != channel_revision {
+                    return;
+                }
                 this.checking_updates = false;
                 match res {
                     Ok(r) => {
@@ -745,12 +918,18 @@ impl AudioFlowApp {
                                 audioflow_core::APP_VERSION
                             )
                         };
+                        *lock_unpoison(&this.state.latest_update) = Some(r.clone());
                         this.latest_update = Some(r);
                         this.notify(msg, false, cx);
                     }
                     Err(e) => {
+                        let detail = if e.is_empty() {
+                            t(this.lang(), "aboutUpdateTimedOut").to_string()
+                        } else {
+                            e
+                        };
                         this.notify(
-                            format!("{}: {e}", t(this.lang(), "aboutUpdateFailed")),
+                            format!("{}: {detail}", t(this.lang(), "aboutUpdateFailed")),
                             true,
                             cx,
                         );
@@ -769,6 +948,10 @@ impl AudioFlowApp {
         let Some(url) = upd.asset_url else {
             return;
         };
+        if self.is_peq_dirty() {
+            self.notify(t(self.lang(), "toastSavePeqBeforeUpdate"), true, cx);
+            return;
+        }
         if self.state.app_updating.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -807,7 +990,7 @@ impl AudioFlowApp {
                                 message: msg,
                             }));
                     };
-                    let res = (|| -> Result<(), String> {
+                    let res = (|| -> Result<PathBuf, String> {
                         let dest = updater::update_temp_path(&asset);
                         emit("downloading", 0, 0, None);
                         let mut last_emit = std::time::Instant::now()
@@ -839,8 +1022,7 @@ impl AudioFlowApp {
                             audioflow_core::APP_VERSION,
                         )?;
                         emit("launching", last_dl, last_total, None);
-                        updater::launch_update_helper(&dest, &latest_version)?;
-                        Ok(())
+                        Ok(dest)
                     })();
                     if let Err(ref error) = res {
                         emit("error", 0, 0, Some(error.clone()));
@@ -848,37 +1030,74 @@ impl AudioFlowApp {
                     res
                 })
                 .await;
-            let succeeded = res.is_ok();
-            let _ = this.update(cx, |this, cx| {
-                if let Err(error) = res {
+            let installer_path = match res {
+                Ok(path) => path,
+                Err(error) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.state.app_updating.store(false, Ordering::SeqCst);
+                        this.update_progress = Some(AppUpdateProgress {
+                            stage: "error".into(),
+                            downloaded_bytes: 0,
+                            total_bytes: 0,
+                            percent: None,
+                            message: Some(error.clone()),
+                        });
+                        if !matches!(this.active_modal, ActiveModal::UpdateProgress) {
+                            this.notify(error, true, cx);
+                        }
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+
+            let save_state = Arc::clone(&state);
+            let save_result = cx
+                .background_executor()
+                .spawn(async move { persist_latest_settings(&save_state) })
+                .await;
+            if let Err(error) = save_result {
+                let _ = this.update(cx, |this, cx| {
                     this.state.app_updating.store(false, Ordering::SeqCst);
                     this.update_progress = Some(AppUpdateProgress {
                         stage: "error".into(),
                         downloaded_bytes: 0,
                         total_bytes: 0,
                         percent: None,
-                        message: Some(error),
+                        message: Some(error.clone()),
                     });
-                    if !matches!(this.active_modal, ActiveModal::UpdateProgress) {
-                        this.notify(
-                            this
-                                .update_progress
-                                .as_ref()
-                                .and_then(|p| p.message.clone())
-                                .unwrap_or_default(),
-                            true,
-                            cx,
-                        );
-                    }
+                    this.notify(error, true, cx);
+                    cx.notify();
+                });
+                return;
+            }
+
+            let version = latest_version.clone();
+            let launch_result = cx
+                .background_executor()
+                .spawn(async move {
+                    updater::launch_update_helper(&installer_path, &version)
+                })
+                .await;
+            match launch_result {
+                Ok(()) => {
+                    allow_quit.store(true, Ordering::Release);
+                    cx.update(|cx| cx.quit());
                 }
-                cx.notify();
-            });
-            if succeeded {
-                cx.background_executor()
-                    .timer(Duration::from_millis(450))
-                    .await;
-                allow_quit.store(true, Ordering::Release);
-                cx.update(|cx| cx.quit());
+                Err(error) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.state.app_updating.store(false, Ordering::SeqCst);
+                        this.update_progress = Some(AppUpdateProgress {
+                            stage: "error".into(),
+                            downloaded_bytes: 0,
+                            total_bytes: 0,
+                            percent: None,
+                            message: Some(error.clone()),
+                        });
+                        this.notify(error, true, cx);
+                        cx.notify();
+                    });
+                }
             }
         })
         .detach();

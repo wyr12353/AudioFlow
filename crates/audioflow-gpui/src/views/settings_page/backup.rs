@@ -14,6 +14,27 @@ pub(super) fn collect_backup_groups(
         .as_ref()
         .map(|d| d.data_dir.clone())
         .unwrap_or_else(|| storage::app_data_dir().display().to_string());
+    let import_btn = if app.data_operation_busy {
+        action_btn("bk-import", t(lang, "backupImportingBtn"), false, pal).opacity(0.42)
+    } else {
+        action_btn("bk-import", t(lang, "importBackupBtn"), false, pal).on_click(
+            cx.listener(|_this, _, _, cx| {
+                let dialog = rfd::FileDialog::new().add_filter("JSON Backup", &["json"]);
+                file_dialog::pick_file(cx, dialog, |this, p, cx| {
+                    this.open_modal(ActiveModal::ConfirmImportBackup { path: p }, cx);
+                });
+            }),
+        )
+    };
+    let reset_btn = if app.data_operation_busy {
+        danger_btn("bk-reset", t(lang, "resetSettingsBtn"), pal).opacity(0.42)
+    } else {
+        danger_btn("bk-reset", t(lang, "resetSettingsBtn"), pal).on_click(cx.listener(
+            |this, _, _, cx| {
+                this.open_modal(ActiveModal::ConfirmResetSettings, cx);
+            },
+        ))
+    };
 
     let mut g_data = FilteredGroup::new();
     g_data.push_row(
@@ -29,13 +50,24 @@ pub(super) fn collect_backup_groups(
                 file_dialog::save_file(cx, dialog, |this, p, cx| {
                     let settings = lock_unpoison(&this.state.settings).clone();
                     let profiles = lock_unpoison(&this.state.profiles).clone();
-                    match storage::export_backup_json(&settings, &profiles).and_then(|json| {
-                        storage::write_bytes_atomic(&p, json.as_bytes())
-                            .map_err(|e| format!("Write backup failed: {e}"))
-                    }) {
-                        Ok(()) => this.notify(t(this.lang(), "toastBackupExported"), false, cx),
-                        Err(e) => this.notify(e, true, cx),
-                    }
+                    cx.spawn(async move |this, cx| {
+                        let res = cx
+                            .background_executor()
+                            .spawn(async move {
+                                storage::export_backup_json(&settings, &profiles).and_then(|json| {
+                                    storage::write_bytes_atomic(&p, json.as_bytes())
+                                        .map_err(|e| format!("Write backup failed: {e}"))
+                                })
+                            })
+                            .await;
+                        let _ = this.update(cx, |this, cx| match res {
+                            Ok(()) => {
+                                this.notify(t(this.lang(), "toastBackupExported"), false, cx)
+                            }
+                            Err(e) => this.notify(e, true, cx),
+                        });
+                    })
+                    .detach();
                 });
             }))
             .into_any_element(),
@@ -46,14 +78,7 @@ pub(super) fn collect_backup_groups(
         t(lang, "importBackupLabel"),
         Some(t(lang, "importBackupDesc")),
         "import backup json restore 导入 备份 恢复",
-        action_btn("bk-import", t(lang, "importBackupBtn"), false, pal)
-            .on_click(cx.listener(|_this, _, _, cx| {
-                let dialog = rfd::FileDialog::new().add_filter("JSON Backup", &["json"]);
-                file_dialog::pick_file(cx, dialog, |this, p, cx| {
-                    this.open_modal(ActiveModal::ConfirmImportBackup { path: p }, cx);
-                });
-            }))
-            .into_any_element(),
+        import_btn.into_any_element(),
         pal,
     );
     g_data.push_hint(
@@ -75,11 +100,7 @@ pub(super) fn collect_backup_groups(
         t(lang, "resetSettingsLabel"),
         Some(t(lang, "resetSettingsDesc")),
         "reset factory default clear settings 重置 恢复默认",
-        danger_btn("bk-reset", t(lang, "resetSettingsBtn"), pal)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open_modal(ActiveModal::ConfirmResetSettings, cx);
-            }))
-            .into_any_element(),
+        reset_btn.into_any_element(),
         pal,
     );
     if let Some(el) = g_data.finish(t(lang, "groupBackupReset"), pal) {
@@ -118,12 +139,13 @@ fn render_profiles_manager(
                 prof_list = prof_list.child(
                     div()
                         .py(px(12.0))
-                        .text_size(px(13.5))
+                        .text_size(px(FONT_SUB))
                         .text_color(pal.text_muted)
                         .child(t(lang, "noProfilesYet")),
                 );
             } else {
                 let total_profiles = app.profiles.len();
+                let profiles_locked = app.data_operation_busy;
                 for (p_idx, p) in app.profiles.iter().enumerate() {
                     let p_edit = p.clone();
                     let pid_del = p.id.clone();
@@ -171,7 +193,7 @@ fn render_profiles_manager(
                                             .gap(px(6.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(14.5))
+                                                    .text_size(px(FONT_BODY))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(pal.text_primary)
                                                     .child(p.name.clone()),
@@ -206,7 +228,7 @@ fn render_profiles_manager(
                                     .when(!summary.is_empty(), |el| {
                                         el.child(
                                             div()
-                                                .text_size(px(12.5))
+                                                .text_size(px(FONT_CAPTION))
                                                 .text_color(pal.text_muted)
                                                 .truncate()
                                                 .child(summary),
@@ -227,8 +249,8 @@ fn render_profiles_manager(
                                                 false,
                                                 pal,
                                             )
-                                            .when(!can_up, |b| b.opacity(0.35))
-                                            .when(can_up, |b| {
+                                            .when(!can_up || profiles_locked, |b| b.opacity(0.35))
+                                            .when(can_up && !profiles_locked, |b| {
                                                 b.on_click(cx.listener(move |this, _, _, cx| {
                                                     this.move_profile_priority(
                                                         pid_up.clone(),
@@ -245,8 +267,8 @@ fn render_profiles_manager(
                                                 false,
                                                 pal,
                                             )
-                                            .when(!can_dn, |b| b.opacity(0.35))
-                                            .when(can_dn, |b| {
+                                            .when(!can_dn || profiles_locked, |b| b.opacity(0.35))
+                                            .when(can_dn && !profiles_locked, |b| {
                                                 b.on_click(cx.listener(move |this, _, _, cx| {
                                                     this.move_profile_priority(
                                                         pid_dn.clone(),
@@ -264,11 +286,12 @@ fn render_profiles_manager(
                                             false,
                                             pal,
                                         )
-                                        .on_click(
+                                        .when(!profiles_locked, |b| b.on_click(
                                             cx.listener(move |this, _, window, cx| {
                                                 this.open_profile_modal(Some(&p_edit), window, cx);
                                             }),
-                                        ),
+                                        ))
+                                        .when(profiles_locked, |b| b.opacity(0.35)),
                                     )
                                     .child(
                                         danger_btn(
@@ -276,7 +299,7 @@ fn render_profiles_manager(
                                             t(lang, "delete"),
                                             pal,
                                         )
-                                        .on_click(
+                                        .when(!profiles_locked, |b| b.on_click(
                                             cx.listener(move |this, _, _, cx| {
                                                 this.open_modal(
                                                     ActiveModal::ConfirmDeleteProfile {
@@ -286,7 +309,8 @@ fn render_profiles_manager(
                                                     cx,
                                                 );
                                             }),
-                                        ),
+                                        ))
+                                        .when(profiles_locked, |b| b.opacity(0.35)),
                                     ),
                             ),
                     );

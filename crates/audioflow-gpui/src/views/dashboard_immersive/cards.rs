@@ -253,7 +253,7 @@ pub fn render_soft_eq_card(
                             el.child(
                                 div()
                                     .font_family(FONT_MONO)
-                                    .text_size(px(12.5))
+                                    .text_size(px(FONT_CAPTION))
                                     .text_color(pal.text_secondary)
                                     .child(size_text),
                             )
@@ -335,7 +335,7 @@ pub fn render_soft_eq_card(
         card = card.child(actions).when(!status.engine_installed, |el| {
             el.child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(px(FONT_CAPTION))
                     .line_height(px(18.0))
                     .text_color(pal.text_muted)
                     .child(t(lang, "softEqInstallTempHint")),

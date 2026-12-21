@@ -4,7 +4,7 @@ mod profiles;
 mod refresh;
 
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 use std::time::Instant;
 
@@ -228,11 +228,15 @@ pub struct AppState {
     pub devices: Mutex<Vec<UnifiedDevice>>,
     pub selected_endpoint: Mutex<Option<String>>,
     pub settings: Mutex<AppSettings>,
+    pub settings_write_lock: Mutex<()>,
+    pub settings_revision: AtomicU64,
+    pub settings_saved_revision: AtomicU64,
     pub profiles: Mutex<Vec<SceneProfile>>,
     pub soft_eq_store: Mutex<HashMap<String, soft_eq::SoftEqEntry>>,
     pub soft_eq_installing: AtomicBool,
     pub soft_eq_cancel: AtomicBool,
     pub latest_update: Mutex<Option<UpdateCheckResult>>,
+    pub update_channel_revision: AtomicU64,
     pub app_updating: AtomicBool,
     pub autoeq_index: Mutex<Vec<crate::autoeq_online::AutoEqIndexEntry>>,
     pub peq_epochs: PeqEpochTracker,
@@ -246,14 +250,23 @@ pub struct AppState {
     pub single_instance_active: bool,
     pub tray_available: AtomicBool,
     pub startup_scan_complete: AtomicBool,
+    pub peq_edit_dirty: AtomicBool,
+    pub startup_notices: Mutex<Vec<String>>,
     pub hotkey_conflicts: Mutex<HashMap<String, String>>,
     pub events: Arc<EventHub>,
 }
 
 impl AppState {
     pub fn new(cli_minimized: bool, single_instance_active: bool) -> Self {
-        let settings = storage::load_settings();
-        let profiles = storage::load_profiles();
+        let settings_load = storage::load_settings_with_recovery();
+        let profiles_load = storage::load_profiles_with_recovery();
+        let settings = settings_load.settings;
+        let profiles = profiles_load.profiles;
+        let startup_notices = settings_load
+            .warning
+            .into_iter()
+            .chain(profiles_load.warning)
+            .collect::<Vec<_>>();
         let soft_eq_store = soft_eq::load_store();
         let start_minimized = cli_minimized || settings.start_to_tray;
         Self {
@@ -263,11 +276,15 @@ impl AppState {
             devices: Mutex::new(Vec::new()),
             selected_endpoint: Mutex::new(None),
             settings: Mutex::new(settings),
+            settings_write_lock: Mutex::new(()),
+            settings_revision: AtomicU64::new(0),
+            settings_saved_revision: AtomicU64::new(0),
             profiles: Mutex::new(profiles),
             soft_eq_store: Mutex::new(soft_eq_store),
             soft_eq_installing: AtomicBool::new(false),
             soft_eq_cancel: AtomicBool::new(false),
             latest_update: Mutex::new(None),
+            update_channel_revision: AtomicU64::new(0),
             app_updating: AtomicBool::new(false),
             autoeq_index: Mutex::new(crate::autoeq_online::load_cached_index().entries),
             peq_epochs: PeqEpochTracker::default(),
@@ -281,6 +298,8 @@ impl AppState {
             single_instance_active,
             tray_available: AtomicBool::new(false),
             startup_scan_complete: AtomicBool::new(false),
+            peq_edit_dirty: AtomicBool::new(false),
+            startup_notices: Mutex::new(startup_notices),
             hotkey_conflicts: Mutex::new(HashMap::new()),
             events: Arc::new(EventHub::new()),
         }

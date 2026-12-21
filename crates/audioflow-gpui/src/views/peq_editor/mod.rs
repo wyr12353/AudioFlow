@@ -21,7 +21,7 @@ use crate::app::{
     PopoverSlot,
 };
 use crate::i18n::t;
-use crate::theme::{AppPalette, FONT_MONO, FONT_SECTION};
+use crate::theme::{AppPalette, FONT_MICRO, FONT_MONO, FONT_SECTION, FONT_SUB};
 use crate::views::dashboard_immersive::{device_meta_line, device_scheme_badge};
 use crate::views::widgets::{
     action_btn, anchored_popover_shell, animated_pill_segmented, animated_toggle_switch, card_box,
@@ -268,7 +268,7 @@ pub fn render(
                     .line_height(px(22.0))
                     .truncate()
                     .font_family(FONT_MONO)
-                    .text_size(px(13.5))
+                    .text_size(px(FONT_SUB))
                     .text_color(pal.text_muted)
                     .tooltip(text_tooltip(meta_str.clone()))
                     .child(meta_str),
@@ -407,7 +407,7 @@ pub fn render(
                                     .px(px(8.0))
                                     .pt(px(if cat_idx == 0 { 2.0 } else { 8.0 }))
                                     .pb(px(2.0))
-                                    .text_size(px(11.5))
+                                    .text_size(px(FONT_MICRO))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_muted)
                                     .child(cat_title),
@@ -435,14 +435,14 @@ pub fn render(
                                         }))
                                         .child(
                                             div()
-                                                .text_size(px(13.5))
+                                                .text_size(px(FONT_SUB))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text_primary)
                                                 .child(t(lang, preset.name_key)),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(11.5))
+                                                .text_size(px(FONT_MICRO))
                                                 .text_color(pal.text_muted)
                                                 .child(t(lang, preset.desc_key)),
                                         ),
@@ -834,7 +834,7 @@ pub fn render(
                     .child(
                         div()
                             .w(px(10.0))
-                            .text_size(px(10.0))
+                            .text_size(px(crate::theme::FONT_NANO))
                             .font_family(FONT_MONO)
                             .text_color(pal.text_muted)
                             .child(ch),
@@ -1165,7 +1165,7 @@ pub fn render(
                                         };
                                         move |s| s.bg(h)
                                     })
-                                    .text_size(px(13.5))
+                                    .text_size(px(FONT_SUB))
                                     .font_weight(if active {
                                         FontWeight::SEMIBOLD
                                     } else {
@@ -1210,7 +1210,7 @@ pub fn render(
                                         };
                                         move |s| s.bg(h)
                                     })
-                                    .text_size(px(13.5))
+                                    .text_size(px(FONT_SUB))
                                     .text_color(if active { pal.accent } else { pal.text_primary })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.target_menu_open = false;

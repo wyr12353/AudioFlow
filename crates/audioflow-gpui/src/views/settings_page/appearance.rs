@@ -213,7 +213,61 @@ pub(super) fn collect_appearance_groups(
         Some(&theme_img_desc),
         "theme image wallpaper background photo gallery custom switch 主题图片 自定义 壁纸 背景 照片 快捷切换",
     ) {
-        let is_default_active = app.active_theme_image_path().is_none();
+        let target_pairs = app
+            .visible_devices()
+            .into_iter()
+            .map(|dev| {
+                (
+                    audioflow_core::device_images::stable_device_image_key(dev),
+                    app.device_display_name(dev),
+                )
+            })
+            .collect::<Vec<_>>();
+        let target_keys = target_pairs
+            .iter()
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+        let target_options = target_pairs
+            .iter()
+            .map(|(key, label)| {
+                (
+                    key.clone(),
+                    SharedString::from(label.clone()),
+                )
+            })
+            .collect::<Vec<_>>();
+        let target_key = app.image_library_target_key();
+        let target_idx = target_key
+            .as_ref()
+            .and_then(|key| target_keys.iter().position(|candidate| candidate == key))
+            .unwrap_or(0);
+        let target_ctrl = if target_options.is_empty() {
+            div()
+                .text_size(px(FONT_CAPTION))
+                .text_color(pal.text_muted)
+                .child(t(lang, "noDevices"))
+                .into_any_element()
+        } else {
+            settings_dropdown(
+                "set-image-assign-target",
+                target_options,
+                target_idx,
+                200.0,
+                app,
+                pal,
+                move |this, idx, _, cx| {
+                    if let Some(key) = target_keys.get(idx) {
+                        this.set_image_manager_target(key.clone(), cx);
+                    }
+                },
+                cx,
+            )
+        };
+        let active_image_id = target_key
+            .as_ref()
+            .and_then(|key| app.effective_image_id_for_device_key(key))
+            .map(str::to_string);
+        let is_default_active = active_image_id.is_none();
         let active_ring = pal.accent;
         let idle_border = pal.border_subtle;
         let hover_border = pal.border_strong;
@@ -249,9 +303,14 @@ pub(super) fn collect_appearance_groups(
                         st.border_color(hover_border)
                     }
                 })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.set_active_theme_image_id(None, cx);
-                }))
+                .on_click({
+                    let target_key = target_key.clone();
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(key) = target_key.clone() {
+                            this.set_device_library_image(key, None, cx);
+                        }
+                    })
+                })
                 .child(
                     div()
                         .size_full()
@@ -293,12 +352,13 @@ pub(super) fn collect_appearance_groups(
                         .bottom_0()
                         .px(px(8.0))
                         .py(px(4.0))
+                        .rounded_b(px(10.0))
                         .bg(if pal.dark {
                             Hsla::from(rgba(0x0b0e14a6))
                         } else {
                             Hsla::from(rgba(0x0f172a12))
                         })
-                        .text_size(px(11.5))
+                        .text_size(px(FONT_MICRO))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if pal.dark {
                             rgb(0xf2f4f8).into()
@@ -315,9 +375,10 @@ pub(super) fn collect_appearance_groups(
             let Some(img_path) = app.theme_image_paths.get(&item.id).cloned() else {
                 continue;
             };
-            let is_active = s.active_theme_image_id.as_deref() == Some(item.id.as_str());
+            let is_active = active_image_id.as_deref() == Some(item.id.as_str());
             let sel_id = item.id.clone();
             let del_id = item.id.clone();
+            let del_name = item.name.clone();
             let del_hover_bg = pal.danger;
 
             gallery = gallery.child(
@@ -339,13 +400,24 @@ pub(super) fn collect_appearance_groups(
                             st.border_color(hover_border)
                         }
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_active_theme_image_id(Some(sel_id.clone()), cx);
-                    }))
+                    .on_click({
+                        let target_key = target_key.clone();
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(key) = target_key.clone() {
+                                this.set_device_library_image(
+                                    key,
+                                    Some(sel_id.clone()),
+                                    cx,
+                                );
+                            }
+                        })
+                    })
                     .child(
                         img(img_path)
                             .w_full()
                             .h_full()
+                            .rounded(px(10.0))
+                            .overflow_hidden()
                             .object_fit(ObjectFit::Cover),
                     )
                     .when(is_active, |el| {
@@ -385,7 +457,13 @@ pub(super) fn collect_appearance_groups(
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.delete_custom_theme_image(del_id.clone(), cx);
+                                this.open_modal(
+                                    ActiveModal::ConfirmDeleteThemeImage {
+                                        id: del_id.clone(),
+                                        name: del_name.clone(),
+                                    },
+                                    cx,
+                                );
                             }))
                             .child(lucide_icon(IconName::X, 11.5, rgb(0xffffff).into())),
                     )
@@ -397,8 +475,9 @@ pub(super) fn collect_appearance_groups(
                             .bottom_0()
                             .px(px(8.0))
                             .py(px(4.0))
+                            .rounded_b(px(10.0))
                             .bg(rgba(0x0b0e14b0))
-                            .text_size(px(11.5))
+                            .text_size(px(FONT_MICRO))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(0xffffff))
                             .truncate()
@@ -439,6 +518,25 @@ pub(super) fn collect_appearance_groups(
                         })),
                     ),
             )
+            .child(
+                div()
+                    .py(px(12.0))
+                    .border_t_1()
+                    .border_color(pal.border_subtle)
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .text_size(px(FONT_BODY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_primary)
+                            .child(t(lang, "imageTargetLabel")),
+                    )
+                    .child(target_ctrl),
+            )
             .child(gallery);
 
         groups.push(
@@ -447,21 +545,39 @@ pub(super) fn collect_appearance_groups(
     }
 
     let mut g_win = FilteredGroup::new();
+    let system_badge_desc = if s.hide_non_hardware_devices {
+        format!(
+            "{} {}",
+            t(lang, "showSysBadgeDesc"),
+            t(lang, "showSysBadgeHiddenHint")
+        )
+    } else {
+        t(lang, "showSysBadgeDesc")
+    };
     g_win.push_row(
         query,
         t(lang, "showSysBadgeLabel"),
-        Some(t(lang, "showSysBadgeDesc")),
+        Some(system_badge_desc),
         "sidebar system audio badge 标签 侧边栏",
-        switch_ctrl(
-            "set-sys-badge",
-            s.show_system_audio_badge,
-            &app.anim,
-            pal,
-            |this, v, w, cx| {
-                this.update_settings_with(|c| c.show_system_audio_badge = v, w, cx);
-            },
-            cx,
-        ),
+        if s.hide_non_hardware_devices {
+            switch_ctrl_disabled(
+                "set-sys-badge",
+                s.show_system_audio_badge,
+                &app.anim,
+                pal,
+            )
+        } else {
+            switch_ctrl(
+                "set-sys-badge",
+                s.show_system_audio_badge,
+                &app.anim,
+                pal,
+                |this, v, w, cx| {
+                    this.update_settings_with(|c| c.show_system_audio_badge = v, w, cx);
+                },
+                cx,
+            )
+        },
         pal,
     );
     g_win.push_row(
@@ -518,7 +634,11 @@ pub(super) fn collect_appearance_groups(
     g_win.push_row(
         query,
         t(lang, "sidebarCollapsedDefLabel"),
-        Some(t(lang, "sidebarCollapsedDefDesc")),
+        Some(format!(
+            "{} {}",
+            t(lang, "sidebarCollapsedDefDesc"),
+            t(lang, "appliesNowAndStartupDefault")
+        )),
         "sidebar collapsed compact narrow default remember 侧边栏 折叠 紧凑 默认 记忆",
         switch_ctrl(
             "set-sb-collapsed",
@@ -550,116 +670,6 @@ pub(super) fn collect_appearance_groups(
         pal,
     );
     if let Some(el) = g_win.finish(t(lang, "groupSidebarWindow"), pal) {
-        groups.push(el);
-    }
-
-    let mut g_devs = FilteredGroup::new();
-    for (idx, dev) in app.devices.iter().enumerate() {
-        let display_name = app.device_display_name(dev);
-        let has_alias = s.device_aliases.contains_key(&dev.device_key);
-        let is_hidden = s.hidden_device_keys.contains(&dev.device_key);
-        let desc = if has_alias {
-            Some(format!(
-                "{}: {}",
-                t(lang, "deviceOriginalNameLabel"),
-                dev.name
-            ))
-        } else {
-            dev.capabilities.as_ref().map(|c| c.driver_name.clone())
-        };
-        let dk_rename = dev.device_key.clone();
-        let orig_name = dev.name.clone();
-        let dk_hide = dev.device_key.clone();
-        let mut ctrl = div().flex().items_center().gap(px(8.0));
-        if is_hidden {
-            ctrl = ctrl.child(pill(
-                t(lang, "deviceHiddenBadge"),
-                pal.bg_elevated,
-                pal.text_muted,
-            ));
-        }
-        ctrl = ctrl
-            .child(
-                action_btn(
-                    SharedString::from(format!("dev-alias-{idx}")),
-                    t(lang, "deviceRenameBtn"),
-                    false,
-                    pal,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_device_alias_modal(
-                        dk_rename.clone(),
-                        orig_name.clone(),
-                        window,
-                        cx,
-                    );
-                })),
-            )
-            .child(
-                action_btn(
-                    SharedString::from(format!("dev-hide-{idx}")),
-                    if is_hidden {
-                        t(lang, "deviceShowBtn")
-                    } else {
-                        t(lang, "deviceHideBtn")
-                    },
-                    is_hidden,
-                    pal,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.toggle_device_hidden(dk_hide.clone(), window, cx);
-                })),
-            );
-        let kw = format!(
-            "device alias rename hide show visibility {} {} 设备 别名 重命名 隐藏 显示 管理",
-            dev.name, display_name
-        );
-        g_devs.push_hint(query, display_name, desc, &kw, ctrl.into_any_element(), pal);
-    }
-    for (idx, hidden_key) in s.hidden_device_keys.iter().enumerate() {
-        if app.devices.iter().any(|d| &d.device_key == hidden_key) {
-            continue;
-        }
-        let label = s
-            .device_aliases
-            .get(hidden_key)
-            .cloned()
-            .unwrap_or_else(|| hidden_key.clone());
-        let dk_unhide = hidden_key.clone();
-        let ctrl = div()
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .child(pill(
-                t(lang, "deviceHiddenBadge"),
-                pal.bg_elevated,
-                pal.text_muted,
-            ))
-            .child(
-                action_btn(
-                    SharedString::from(format!("dev-unhide-offline-{idx}")),
-                    t(lang, "deviceShowBtn"),
-                    true,
-                    pal,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.toggle_device_hidden(dk_unhide.clone(), window, cx);
-                })),
-            );
-        let kw = format!(
-            "device alias hidden offline show restore {} {} 设备 隐藏 离线 恢复 显示",
-            hidden_key, label
-        );
-        g_devs.push_hint(
-            query,
-            label,
-            Some(t(lang, "deviceOfflineHiddenDesc")),
-            &kw,
-            ctrl.into_any_element(),
-            pal,
-        );
-    }
-    if let Some(el) = g_devs.finish(t(lang, "groupDeviceManagement"), pal) {
         groups.push(el);
     }
 

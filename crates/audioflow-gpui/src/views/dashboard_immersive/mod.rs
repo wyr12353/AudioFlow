@@ -2,6 +2,7 @@ mod cards;
 mod popovers;
 
 use std::cell::Cell;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
@@ -18,14 +19,17 @@ use crate::app::{ActiveModal, ActivePage, AudioFlowApp, PopoverSlot};
 use crate::backdrop_blur;
 use crate::i18n::{is_chinese_lang, t};
 use crate::platform::file_dialog;
-use crate::theme::{AppPalette, FONT_CAPTION, FONT_HERO, FONT_MONO, FONT_SECTION};
+use crate::theme::{
+    AppPalette, FONT_CAPTION, FONT_CARD_TITLE, FONT_HERO, FONT_MICRO, FONT_MONO, FONT_SECTION,
+    FONT_SUB,
+};
 use crate::views::widgets::{
     action_btn, anchored_popover_shell, animated_pill_segmented, animated_toggle_switch, card_box,
     danger_btn, device_vector_artwork_canvas, format_audio_format, format_dac_filter_desc,
-    format_dac_filter_short, format_gain_mode, format_profile_summary, format_work_mode, glass_btn,
-    glass_pill_btn, immersive_backdrop_canvas, immersive_glass_box_blurred, interactive_slider,
-    interactive_slider_full, interactive_slider_with_ticks, lucide_icon,
-    peq_mini_curve_canvas_ext, pill, pill_with_icon, text_tooltip,
+    format_dac_filter_short, format_gain_mode, format_profile_summary, format_work_mode,
+    frosted_pill, frosted_pill_with_icon, glass_btn, glass_pill_btn, immersive_backdrop_canvas,
+    immersive_glass_box_blurred, interactive_slider, interactive_slider_full,
+    interactive_slider_with_ticks, lucide_icon, peq_mini_curve_canvas_ext, pill, text_tooltip,
 };
 
 
@@ -76,11 +80,93 @@ pub fn device_meta_line(app: &AudioFlowApp, dev: &UnifiedDevice, sep: &str, fw_p
     parts.join(sep)
 }
 
+fn cover_photo_geometry(
+    bounds_w: f32,
+    bounds_h: f32,
+    image_w: f32,
+    image_h: f32,
+    focal_y: f32,
+) -> (f32, f32, f32, f32) {
+    let image_w = image_w.max(1.0);
+    let image_h = image_h.max(1.0);
+    let scale = (bounds_w / image_w).max(bounds_h / image_h);
+    let paint_w = image_w * scale;
+    let paint_h = image_h * scale;
+    (
+        paint_w,
+        paint_h,
+        (bounds_w - paint_w) * 0.5,
+        (bounds_h - paint_h) * focal_y,
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ImmersiveLayout {
+    hero_height: f32,
+    photo_layer_height: f32,
+    backdrop_height: f32,
+    body_overlap: f32,
+}
+
+fn immersive_layout_for_viewport(viewport_height: f32) -> ImmersiveLayout {
+    let hero_height = (viewport_height * 0.58).clamp(390.0, 540.0);
+    let photo_layer_height = hero_height + 168.0;
+    let ratio = backdrop_blur::IMMERSIVE_PHOTO_LAYER_HEIGHT
+        / backdrop_blur::IMMERSIVE_BACKDROP_HEIGHT;
+    ImmersiveLayout {
+        hero_height,
+        photo_layer_height,
+        backdrop_height: photo_layer_height / ratio,
+        body_overlap: (hero_height * 0.06).clamp(18.0, 32.0),
+    }
+}
+
+fn immersive_photo_canvas(path: &Path, cx: &App) -> AnyElement {
+    let photo = backdrop_blur::photo_render_image(path, cx);
+    canvas(
+        |bounds, _, _| bounds,
+        move |bounds, _, window, _| {
+            let Some(photo) = photo.as_ref() else {
+                return;
+            };
+            let image_size = photo.size(0);
+            let image_w = image_size.width.0.max(1) as f32;
+            let image_h = image_size.height.0.max(1) as f32;
+            let bounds_w = f32::from(bounds.size.width).max(1.0);
+            let bounds_h = f32::from(bounds.size.height).max(1.0);
+            let (paint_w, paint_h, offset_x, offset_y) = cover_photo_geometry(
+                bounds_w,
+                bounds_h,
+                image_w,
+                image_h,
+                backdrop_blur::IMMERSIVE_PHOTO_FOCAL_Y,
+            );
+            let image_bounds = Bounds::new(
+                point(
+                    px(f32::from(bounds.origin.x) + offset_x),
+                    px(f32::from(bounds.origin.y) + offset_y),
+                ),
+                size(px(paint_w), px(paint_h)),
+            );
+            let _ = window.paint_image(
+                bounds,
+                image_bounds,
+                Corners::default(),
+                photo.clone(),
+                0,
+                false,
+            );
+        },
+    )
+    .size_full()
+    .into_any_element()
+}
+
 
 pub fn render(
     app: &AudioFlowApp,
     pal: &AppPalette,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
     let lang = app.lang();
@@ -109,27 +195,46 @@ pub fn render(
             .into_any_element();
     };
 
+    let viewport = window.viewport_size();
+    let layout = immersive_layout_for_viewport(f32::from(viewport.height));
     let ep_id = dev.endpoint_id.clone();
     let is_hw = dev.is_hardware_dac();
     let is_soft = dev.is_software_eq();
     let meta = device_meta_line(app, &dev, " / ", "FW v");
 
+    // 1. Full-bleed Atmospheric Hero (opaque internal atmosphere inside solid workspace)
+    let active_img = app.active_device_image_path();
+    let backdrop_tex = backdrop_blur::immersive_textures(pal.dark, active_img.as_deref(), cx);
+    let sharp_backdrop = backdrop_tex.as_ref().map(|t| t.sharp.clone());
+    let blur_tracks_photo = backdrop_tex.as_ref().is_some_and(|t| t.is_custom_photo);
+    let blurred_backdrop = if blur_tracks_photo {
+        backdrop_tex.as_ref().map(|t| t.blurred.clone())
+    } else {
+        None
+    };
+    let backdrop_bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+    let pill_backdrop = blurred_backdrop
+        .as_ref()
+        .map(|blurred| (Rc::clone(&backdrop_bounds), Some(blurred.clone())));
+
     let mut badges = div().flex().flex_wrap().items_center().gap(px(8.0));
     if is_hw {
         if let Some(scheme) = device_scheme_badge(&dev) {
-            badges = badges.child(pill_with_icon(
+            badges = badges.child(frosted_pill_with_icon(
                 IconName::Cpu,
                 scheme,
                 pal.accent_soft,
                 pal.accent,
+                pill_backdrop.clone(),
             ));
         }
     } else if is_soft {
-        badges = badges.child(pill_with_icon(
+        badges = badges.child(frosted_pill_with_icon(
             IconName::SlidersVertical,
             format!("{} · Equalizer APO", t(lang, "softEqBadge")),
             pal.soft_eq_soft,
             pal.soft_eq,
+            pill_backdrop.clone(),
         ));
     } else {
         let sys_bg: Hsla = if pal.dark {
@@ -137,20 +242,26 @@ pub fn render(
         } else {
             rgba(0xffffff85).into()
         };
-        badges = badges.child(pill(t(lang, "systemAudio"), sys_bg, pal.text_secondary));
+        badges = badges.child(frosted_pill(
+            t(lang, "systemAudio"),
+            sys_bg,
+            pal.text_secondary,
+            pill_backdrop.clone(),
+        ));
     }
 
     if dev.is_default {
-        badges = badges.child(pill_with_icon(
+        badges = badges.child(frosted_pill_with_icon(
             IconName::Check,
             t(lang, "defaultDevice"),
             pal.ok_soft,
             pal.ok,
+            pill_backdrop.clone(),
         ));
     } else {
         let ep_def = ep_id.clone();
         badges = badges.child(
-            glass_pill_btn("imm-set-default", pal)
+            glass_pill_btn("imm-set-default", pal, pill_backdrop.clone())
                 .h(px(26.0))
                 .px(px(10.0))
                 .flex()
@@ -168,7 +279,12 @@ pub fn render(
     }
 
     if app.hw_saving {
-        badges = badges.child(pill(t(lang, "hwSaving"), pal.accent_soft, pal.accent));
+        badges = badges.child(frosted_pill(
+            t(lang, "hwSaving"),
+            pal.accent_soft,
+            pal.accent,
+            pill_backdrop.clone(),
+        ));
     }
 
     let active_prof_label = app
@@ -178,52 +294,40 @@ pub fn render(
         .map(|p| p.name.clone())
         .unwrap_or_else(|| t(lang, "presetListTitle"));
 
-    // 1. Full-bleed Atmospheric Hero (opaque internal atmosphere inside solid workspace)
-    let active_img = app.active_device_image_path();
-    let backdrop_tex = backdrop_blur::immersive_textures(pal.dark, active_img.as_deref(), cx);
-    let sharp_backdrop = backdrop_tex.as_ref().map(|t| t.sharp.clone());
-    let blur_tracks_photo = backdrop_tex.as_ref().is_some_and(|t| t.is_custom_photo);
     // Only run per-card clipped image blur when a custom photo sits behind the cards;
     // the default smooth Hero gradient already looks identical with single-quad glass_surface
     // and avoids 3 redundant full-width texture passes per scroll frame.
-    let blurred_backdrop = if blur_tracks_photo {
-        backdrop_tex.as_ref().map(|t| t.blurred.clone())
-    } else {
-        None
-    };
-    let backdrop_bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
 
     let hero_visual = if let Some(img_path) = &active_img {
-        let photo_bounds_slot = if blur_tracks_photo {
-            Some(Rc::clone(&backdrop_bounds))
+        let shade: Hsla = if pal.dark {
+            rgba(0x0a0d13ad).into()
         } else {
-            None
+            rgba(0xf4f6fab8).into()
         };
+        let top_shade: Hsla = if pal.dark {
+            rgba(0x0a0d135c).into()
+        } else {
+            rgba(0xf4f6fa4d).into()
+        };
+        let side_gradient = linear_gradient(
+            115.0,
+            linear_color_stop(shade, 0.0),
+            linear_color_stop(shade.opacity(0.0), 0.74),
+        );
+        let top_gradient = linear_gradient(
+            180.0,
+            linear_color_stop(top_shade, 0.0),
+            linear_color_stop(top_shade.opacity(0.0), 0.34),
+        );
         div()
             .relative()
             .size_full()
             .flex()
             .items_center()
             .justify_center()
-            .when_some(photo_bounds_slot, |el, slot| {
-                el.child(
-                    div().absolute().inset_0().child(
-                        canvas(
-                            |bounds, _, _| bounds,
-                            move |bounds, _, _, _| {
-                                slot.set(bounds);
-                            },
-                        )
-                        .size_full(),
-                    ),
-                )
-            })
-            .child(
-                img(img_path.clone())
-                    .w_full()
-                    .h_full()
-                    .object_fit(ObjectFit::Cover),
-            )
+            .child(immersive_photo_canvas(img_path, cx))
+            .child(div().absolute().inset_0().bg(side_gradient))
+            .child(div().absolute().inset_0().bg(top_gradient))
             .into_any_element()
     } else {
         div()
@@ -257,7 +361,7 @@ pub fn render(
             .items_center()
             .gap(px(6.0))
             .child(
-                glass_pill_btn("imm-upload-photo", pal)
+                glass_pill_btn("imm-upload-photo", pal, pill_backdrop.clone())
                     .h(px(30.0))
                     .px(px(11.0))
                     .flex()
@@ -275,7 +379,7 @@ pub fn render(
 
         if active_img.is_some() {
             actions = actions.child(
-                glass_pill_btn("imm-reset-photo", pal)
+                glass_pill_btn("imm-reset-photo", pal, pill_backdrop.clone())
                     .w(px(30.0))
                     .h(px(30.0))
                     .flex()
@@ -297,7 +401,7 @@ pub fn render(
         .id("imm-hero-hover-zone")
         .relative()
         .w_full()
-        .h(px(356.0))
+        .h(px(layout.hero_height))
         .flex_shrink_0()
         .flex()
         .justify_center()
@@ -349,7 +453,7 @@ pub fn render(
                                     el.child(
                                         div()
                                             .font_family(FONT_MONO)
-                                            .text_size(px(14.5))
+                                            .text_size(px(FONT_SUB))
                                             .text_color(pal.text_secondary)
                                             .truncate()
                                             .child(meta),
@@ -372,6 +476,7 @@ pub fn render(
                                                 active_prof_label,
                                                 true,
                                                 pal,
+                                                pill_backdrop.clone(),
                                             )
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 let opening = !this.profiles_menu_open;
@@ -392,6 +497,7 @@ pub fn render(
                                         t(lang, "newProfile"),
                                         false,
                                         pal,
+                                        pill_backdrop.clone(),
                                     )
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.close_all_popovers(cx);
@@ -408,7 +514,7 @@ pub fn render(
         .relative()
         .w_full()
         .max_w(px(1440.0))
-        .mt(px(-46.0))
+        .mt(px(-layout.body_overlap))
         .px(px(24.0))
         .pb(px(28.0))
         .flex()
@@ -497,7 +603,7 @@ pub fn render(
                                 .justify_between()
                                 .gap(px(14.0))
                                 .font_family(FONT_MONO)
-                                .text_size(px(15.5))
+                                .text_size(px(FONT_CARD_TITLE))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_primary)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -603,7 +709,7 @@ pub fn render(
                     .min_w(px(66.0))
                     .text_right()
                     .font_family(FONT_MONO)
-                    .text_size(px(15.5))
+                    .text_size(px(FONT_CARD_TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if cur_muted {
                         pal.text_muted
@@ -1028,7 +1134,7 @@ pub fn render(
                                 .gap(px(3.0))
                                 .child(
                                     div()
-                                        .text_size(px(15.5))
+                                        .text_size(px(FONT_CARD_TITLE))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
                                         .truncate()
@@ -1036,7 +1142,7 @@ pub fn render(
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(14.5))
+                                        .text_size(px(FONT_SUB))
                                         .text_color(pal.text_secondary)
                                         .truncate()
                                         .child(format_dac_filter_desc(cur_f, lang)),
@@ -1425,6 +1531,28 @@ pub fn render(
         }
     }
 
+    let photo_fade_overlay = active_img.as_ref().map(|_| {
+        let canvas_bg = pal.workspace_bg;
+        div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .right(px(0.0))
+            .h(px(layout.backdrop_height))
+            .bg(linear_gradient(
+                180.0,
+                linear_color_stop(
+                    canvas_bg.opacity(0.0),
+                    backdrop_blur::IMMERSIVE_PHOTO_FADE_START,
+                ),
+                linear_color_stop(
+                    canvas_bg,
+                    backdrop_blur::IMMERSIVE_PHOTO_FADE_END,
+                ),
+            ))
+    });
+    let photo_bounds_probe = blur_tracks_photo.then(|| Rc::clone(&backdrop_bounds));
+
     // Wrap entire scrollable view inside a full-width inner container so `overflow_y_scrollbar`
     // (which lifts `w_full` to its outer wrapper) never leaves a dark gap along the right window edge.
     div()
@@ -1443,7 +1571,7 @@ pub fn render(
                         .top(px(0.0))
                         .left(px(0.0))
                         .right(px(0.0))
-                        .h(px(780.0))
+                        .h(px(layout.backdrop_height))
                         .overflow_hidden()
                         .child(immersive_backdrop_canvas(
                             pal,
@@ -1460,9 +1588,21 @@ pub fn render(
                                 .top(px(0.0))
                                 .left(px(0.0))
                                 .right(px(0.0))
-                                .h(px(524.0))
+                                .h(px(layout.photo_layer_height))
                                 .child(hero_visual),
-                        ),
+                        )
+                        .when_some(photo_fade_overlay, |el, fade| el.child(fade))
+                        .when_some(photo_bounds_probe, |el, slot| {
+                            el.child(
+                                div().absolute().inset_0().child(
+                                    canvas(
+                                        |bounds, _, _| bounds,
+                                        move |bounds, _, _, _| slot.set(bounds),
+                                    )
+                                    .size_full(),
+                                ),
+                            )
+                        }),
                 )
                 .child(hero)
                 .child(body_col),
@@ -1472,4 +1612,54 @@ pub fn render(
         .scrollbar_inset_y(px(8.0))
         .scrollbar_right(px(2.0))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cover_photo_geometry, immersive_layout_for_viewport};
+
+    #[test]
+    fn custom_photo_cover_geometry_preserves_aspect_and_vertical_focus() {
+        let (width, height, offset_x, offset_y) =
+            cover_photo_geometry(1074.0, 524.0, 2560.0, 1440.0, 0.42);
+        assert!((width - 1074.0).abs() < 0.01);
+        assert!(height > 524.0);
+        assert!(offset_x.abs() < 0.01);
+        assert!((width / height - 2560.0 / 1440.0).abs() < 0.0001);
+        assert!((offset_y - (524.0 - height) * 0.42).abs() < 0.01);
+    }
+
+    #[test]
+    fn custom_photo_cover_geometry_adapts_to_window_aspect_ratio() {
+        let (wide_w, wide_h, _, wide_y) =
+            cover_photo_geometry(1600.0, 524.0, 2560.0, 1440.0, 0.0);
+        let (narrow_w, narrow_h, narrow_x, narrow_y) =
+            cover_photo_geometry(800.0, 524.0, 2560.0, 1440.0, 0.0);
+        assert!(wide_w > narrow_w && wide_h > narrow_h);
+        assert!((wide_w / wide_h - 2560.0 / 1440.0).abs() < 0.0001);
+        assert!((narrow_w / narrow_h - 2560.0 / 1440.0).abs() < 0.0001);
+        assert_eq!(wide_y, 0.0);
+        assert_eq!(narrow_y, 0.0);
+        assert!(narrow_x < 0.0);
+    }
+
+    #[test]
+    fn immersive_layout_moves_card_area_down_with_viewport_height() {
+        let compact = immersive_layout_for_viewport(600.0);
+        let regular = immersive_layout_for_viewport(720.0);
+        let tall = immersive_layout_for_viewport(1080.0);
+
+        assert_eq!(compact.hero_height, 390.0);
+        assert!((regular.hero_height - 417.6).abs() < 0.01);
+        assert_eq!(tall.hero_height, 540.0);
+        assert!(compact.hero_height < regular.hero_height);
+        assert!(regular.hero_height < tall.hero_height);
+
+        let regular_body_top = regular.hero_height - regular.body_overlap;
+        assert!(regular_body_top > 390.0);
+        assert!((regular.photo_layer_height - regular.hero_height - 168.0).abs() < 0.01);
+        assert!(regular.backdrop_height > regular.photo_layer_height);
+        assert!((regular.body_overlap - 25.056).abs() < 0.01);
+    }
+
 }

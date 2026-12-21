@@ -8,7 +8,9 @@ use gpui_kit::*;
 
 use crate::app::{ActivePage, AudioFlowApp};
 use crate::i18n::t;
-use crate::theme::{AppPalette, FONT_CAPTION, FONT_MONO, FONT_SECTION};
+use crate::theme::{
+    AppPalette, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO, FONT_SECTION, FONT_SUB,
+};
 use crate::views::dashboard_immersive::{
     device_meta_line, device_scheme_badge, render_extra_controls_immersive,
     render_format_popover_floating, render_luna_guide_card, render_profiles_popover_floating,
@@ -206,7 +208,7 @@ pub fn render(
             .items_center()
             .gap(px(6.0))
             .child(
-                glass_pill_btn("bento-upload-photo", pal)
+                glass_pill_btn("bento-upload-photo", pal, None)
                     .h(px(28.0))
                     .px(px(10.0))
                     .flex()
@@ -223,7 +225,7 @@ pub fn render(
             );
         if active_img.is_some() {
             media_actions = media_actions.child(
-                glass_pill_btn("bento-reset-photo", pal)
+                glass_pill_btn("bento-reset-photo", pal, None)
                     .w(px(28.0))
                     .h(px(28.0))
                     .flex()
@@ -270,7 +272,7 @@ pub fn render(
                     el.child(
                         div()
                             .font_family(FONT_MONO)
-                            .text_size(px(14.5))
+                            .text_size(px(FONT_SUB))
                             .text_color(pal.text_secondary)
                             .truncate()
                             .child(meta),
@@ -401,7 +403,7 @@ pub fn render(
                                 .items_center()
                                 .justify_between()
                                 .font_family(FONT_MONO)
-                                .text_size(px(15.5))
+                                .text_size(px(FONT_CARD_TITLE))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_primary)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1160,7 +1162,7 @@ pub fn render(
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(14.5))
+                                        .text_size(px(FONT_SUB))
                                         .text_color(pal.text_secondary)
                                         .truncate()
                                         .child(format_dac_filter_desc(cur_f, lang)),

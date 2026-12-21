@@ -89,12 +89,19 @@ impl AppState {
         for profile in &mut backup.profiles {
             storage::sanitize_profile(profile);
         }
+        let _write_guard = lock_unpoison(&self.settings_write_lock);
+        backup.settings.window_bounds = lock_unpoison(&self.settings).window_bounds.clone();
+        storage::restore_backup_files(&backup.settings, &backup.profiles)?;
         let mut settings = lock_unpoison(&self.settings);
         let mut profiles = lock_unpoison(&self.profiles);
-        backup.settings.window_bounds = settings.window_bounds.clone();
-        storage::restore_backup_files(&backup.settings, &backup.profiles)?;
         *settings = backup.settings.clone();
         *profiles = backup.profiles.clone();
+        let revision = self
+            .settings_revision
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            + 1;
+        self.settings_saved_revision
+            .store(revision, std::sync::atomic::Ordering::Release);
         Ok(backup)
     }
 

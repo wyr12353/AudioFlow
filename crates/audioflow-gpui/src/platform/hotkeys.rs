@@ -504,24 +504,10 @@ mod win_impl {
                     }
                 }
                 HotkeyAction::ApplyProfile(profile_id) => {
-                    let profile = lock_unpoison(&state.profiles)
-                        .iter()
-                        .find(|p| p.id == profile_id)
-                        .cloned();
-                    let Some(profile) = profile else {
-                        return;
-                    };
-                    if let Ok(res) = state.apply_profile_internal(&profile.id, None) {
-                        state.notify_manual_profile_apply(&res.device.device_key);
-                        state.events.emit(CoreEvent::DevicesChanged);
-                        state.events.emit(CoreEvent::TrayMenuChanged);
-                        state.events.emit(CoreEvent::HudNotice {
-                            title: profile.name.clone(),
-                            subtitle: display_name(&res.device),
-                            badge: Some("PRESET".to_string()),
-                            is_auto: false,
-                        });
-                    }
+                    state.events.emit(CoreEvent::ProfileApplyRequested {
+                        profile_id,
+                        device_key: None,
+                    });
                 }
             }
     }

@@ -187,7 +187,44 @@ pub(super) fn collect_audio_groups(
                     &app.anim,
                     pal,
                     |this, v, w, cx| {
-                        this.update_settings_with(|c| c.auto_fallback_on_dac_unplug = v, w, cx);
+                        if v
+                            && this
+                                .settings
+                                .fallback_output_device_key
+                                .as_deref()
+                                .is_none()
+                        {
+                            let Some(candidate) = this
+                                .devices
+                                .iter()
+                                .find(|device| !device.is_hardware_dac())
+                                .cloned()
+                            else {
+                                this.notify(
+                                    t(this.lang(), "fallbackDeviceRequired"),
+                                    true,
+                                    cx,
+                                );
+                                return;
+                            };
+                            let key = candidate.device_key;
+                            let name = candidate.name;
+                            this.update_settings_with(
+                                |settings| {
+                                    settings.fallback_output_device_key = Some(key);
+                                    settings.fallback_output_device_name = Some(name);
+                                    settings.auto_fallback_on_dac_unplug = true;
+                                },
+                                w,
+                                cx,
+                            );
+                        } else {
+                            this.update_settings_with(
+                                |settings| settings.auto_fallback_on_dac_unplug = v,
+                                w,
+                                cx,
+                            );
+                        }
                     },
                     cx,
                 ),
@@ -206,6 +243,14 @@ pub(super) fn collect_audio_groups(
                     })
                     .or_else(|| s.fallback_output_device_name.clone())
                     .unwrap_or_else(|| t(lang, "fallbackDeviceUnset"));
+                let fallback_available = s
+                    .fallback_output_device_key
+                    .as_deref()
+                    .is_some_and(|key| {
+                        app.devices
+                            .iter()
+                            .any(|device| device.device_key == key || device.endpoint_id == key)
+                    });
                 let popover =
                     if app.rendered_popover == Some(PopoverSlot::Settings("set-dd-fallback-dev")) {
                         let p_anim = app.popover_progress.clamp(0.0, 1.0);
@@ -326,7 +371,7 @@ pub(super) fn collect_audio_groups(
                             .items_center()
                             .justify_between()
                             .gap(px(8.0))
-                            .text_size(px(13.5))
+                            .text_size(px(FONT_SUB))
                             .text_color(pal.text_primary)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let opening =
@@ -352,9 +397,14 @@ pub(super) fn collect_audio_groups(
                     )
                     .when_some(popover, |e, p| e.child(p))
                     .into_any_element();
-                g_plug.push_custom(
-                    setting_row(t(lang, "fallbackDeviceLabel"), None, trigger, false, pal)
-                        .into_any_element(),
+                g_plug.push_hint(
+                    query,
+                    t(lang, "fallbackDeviceLabel"),
+                    (!fallback_available)
+                        .then(|| t(lang, "fallbackDeviceOfflineWarning")),
+                    "fallback output target device unplug warning 回退 目标 输出 设备",
+                    trigger,
+                    pal,
                 );
             }
             g_plug.push_row(
@@ -392,6 +442,119 @@ pub(super) fn collect_audio_groups(
                 pal,
             );
             if let Some(el) = g_plug.finish(t(lang, "groupPlugAutomation"), pal) {
+                groups.push(el);
+            }
+
+            let mut g_devs = FilteredGroup::new();
+            for (idx, dev) in app.devices.iter().enumerate() {
+                let display_name = app.device_display_name(dev);
+                let has_alias = s.device_aliases.contains_key(&dev.device_key);
+                let is_hidden = s.hidden_device_keys.contains(&dev.device_key);
+                let desc = if has_alias {
+                    Some(format!(
+                        "{}: {}",
+                        t(lang, "deviceOriginalNameLabel"),
+                        dev.name
+                    ))
+                } else {
+                    dev.capabilities.as_ref().map(|c| c.driver_name.clone())
+                };
+                let dk_rename = dev.device_key.clone();
+                let orig_name = dev.name.clone();
+                let dk_hide = dev.device_key.clone();
+                let mut ctrl = div().flex().items_center().gap(px(8.0));
+                if is_hidden {
+                    ctrl = ctrl.child(pill(
+                        t(lang, "deviceHiddenBadge"),
+                        pal.bg_elevated,
+                        pal.text_muted,
+                    ));
+                }
+                ctrl = ctrl
+                    .child(
+                        action_btn(
+                            SharedString::from(format!("dev-alias-{idx}")),
+                            t(lang, "deviceRenameBtn"),
+                            false,
+                            pal,
+                        )
+                        .when(!app.data_operation_busy, |button| button.on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_device_alias_modal(
+                                dk_rename.clone(),
+                                orig_name.clone(),
+                                window,
+                                cx,
+                            );
+                        })))
+                        .when(app.data_operation_busy, |button| button.opacity(0.35)),
+                    )
+                    .child(
+                        action_btn(
+                            SharedString::from(format!("dev-hide-{idx}")),
+                            if is_hidden {
+                                t(lang, "deviceShowBtn")
+                            } else {
+                                t(lang, "deviceHideBtn")
+                            },
+                            is_hidden,
+                            pal,
+                        )
+                        .when(!app.data_operation_busy, |button| button.on_click(cx.listener(move |this, _, window, cx| {
+                            this.toggle_device_hidden(dk_hide.clone(), window, cx);
+                        })))
+                        .when(app.data_operation_busy, |button| button.opacity(0.35)),
+                    );
+                let kw = format!(
+                    "device alias rename hide show visibility {} {} 设备 别名 重命名 隐藏 显示 管理",
+                    dev.name, display_name
+                );
+                g_devs.push_hint(query, display_name, desc, &kw, ctrl.into_any_element(), pal);
+            }
+            for (idx, hidden_key) in s.hidden_device_keys.iter().enumerate() {
+                if app.devices.iter().any(|d| &d.device_key == hidden_key) {
+                    continue;
+                }
+                let label = s
+                    .device_aliases
+                    .get(hidden_key)
+                    .cloned()
+                    .unwrap_or_else(|| hidden_key.clone());
+                let dk_unhide = hidden_key.clone();
+                let ctrl = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(pill(
+                        t(lang, "deviceHiddenBadge"),
+                        pal.bg_elevated,
+                        pal.text_muted,
+                    ))
+                    .child(
+                        action_btn(
+                            SharedString::from(format!("dev-unhide-offline-{idx}")),
+                            t(lang, "deviceShowBtn"),
+                            true,
+                            pal,
+                        )
+                        .when(!app.data_operation_busy, |button| button.on_click(cx.listener(move |this, _, window, cx| {
+                            this.toggle_device_hidden(dk_unhide.clone(), window, cx);
+                        })))
+                        .when(app.data_operation_busy, |button| button.opacity(0.35)),
+                    );
+                let kw = format!(
+                    "device alias hidden offline show restore {} {} 设备 隐藏 离线 恢复 显示",
+                    hidden_key, label
+                );
+                g_devs.push_hint(
+                    query,
+                    label,
+                    Some(t(lang, "deviceOfflineHiddenDesc")),
+                    &kw,
+                    ctrl.into_any_element(),
+                    pal,
+                );
+            }
+            if let Some(el) = g_devs.finish(t(lang, "groupDeviceManagement"), pal) {
                 groups.push(el);
             }
 
@@ -471,7 +634,7 @@ pub(super) fn collect_audio_groups(
                                 };
                                 move |st| st.bg(h)
                             })
-                            .text_size(px(13.5))
+                            .text_size(px(FONT_SUB))
                             .text_color(if active {
                                 pal.accent
                             } else {
@@ -582,7 +745,11 @@ pub(super) fn collect_audio_groups(
             g_peq.push_row(
                 query,
                 t(lang, "peqLoudnessDefLabel"),
-                Some(t(lang, "peqLoudnessDefDesc")),
+                Some(format!(
+                    "{} {}",
+                    t(lang, "peqLoudnessDefDesc"),
+                    t(lang, "appliesNowAndStartupDefault")
+                )),
                 "peq ab loudness match default compare 响度 匹配 对比 默认",
                 switch_ctrl(
                     "set-peq-loudness-def",
@@ -599,7 +766,11 @@ pub(super) fn collect_audio_groups(
             g_peq.push_row(
                 query,
                 t(lang, "peqRtaDefLabel"),
-                Some(t(lang, "peqRtaDefDesc")),
+                Some(format!(
+                    "{} {}",
+                    t(lang, "peqRtaDefDesc"),
+                    t(lang, "appliesNowAndStartupDefault")
+                )),
                 "peq rta spectrum analyzer default 频谱 实时 默认",
                 switch_ctrl(
                     "set-peq-rta-def",
@@ -616,7 +787,11 @@ pub(super) fn collect_audio_groups(
             g_peq.push_row(
                 query,
                 t(lang, "autoPreampDefLabel"),
-                Some(t(lang, "autoPreampDefDesc")),
+                Some(format!(
+                    "{} {}",
+                    t(lang, "autoPreampDefDesc"),
+                    t(lang, "appliesNowAndStartupDefault")
+                )),
                 "auto preamp clipping headroom peq eq 防削波 前级 均衡器",
                 switch_ctrl(
                     "set-auto-preamp-def",
@@ -642,7 +817,7 @@ pub(super) fn collect_audio_groups(
                     &app.anim,
                     pal,
                     |this, v, w, cx| {
-                        this.update_settings_with(|c| c.peq_live_ram_preview = v, w, cx);
+                        this.set_peq_live_preview(v, w, cx);
                     },
                     cx,
                 ),

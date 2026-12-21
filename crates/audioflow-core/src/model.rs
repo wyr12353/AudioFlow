@@ -652,9 +652,13 @@ pub struct AppSettings {
     /// "blue" | "emerald" | "amber" | "rose" | "violet" | "slate"
     #[serde(default = "default_accent_color")]
     pub accent_color: String,
-    /// Optional ID of an active saved custom theme image (`theme_images/index.json`).
+    /// Legacy library-wide default retained for upgrades. Per-device entries override it.
     #[serde(default)]
     pub active_theme_image_id: Option<String>,
+    /// Stable per-device assignments into the shared image library.
+    /// An empty string explicitly selects the built-in default and prevents legacy fallback.
+    #[serde(default)]
+    pub device_image_ids: std::collections::HashMap<String, String>,
     #[serde(default)]
     pub sidebar_collapsed_default: bool,
     #[serde(default)]
@@ -774,6 +778,7 @@ impl Default for AppSettings {
             chrome_material: default_chrome_material(),
             accent_color: default_accent_color(),
             active_theme_image_id: None,
+            device_image_ids: std::collections::HashMap::new(),
             sidebar_collapsed_default: false,
             skip_splash: false,
             device_aliases: std::collections::HashMap::new(),
@@ -873,6 +878,16 @@ pub struct ConfigBackup {
     pub version: u32,
     pub settings: AppSettings,
     pub profiles: Vec<SceneProfile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub theme_images: Vec<BackupThemeImage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupThemeImage {
+    pub id: String,
+    pub name: String,
+    pub data_base64: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -22,7 +22,9 @@ use crate::app::AudioFlowApp;
 use crate::backdrop_blur;
 use crate::i18n::{t, t_fmt};
 use crate::platform::dwm;
-use crate::theme::{AppPalette, FONT_CAPTION, FONT_MONO, FONT_SECTION};
+use crate::theme::{
+    AppPalette, FONT_CAPTION, FONT_MONO, FONT_SECTION, LINE_SECTION, SPACE_8,
+};
 use crate::views::widgets::{action_btn, lucide_icon};
 
 const HELPER_WINDOW_WIDTH: f32 = 460.0;
@@ -32,9 +34,9 @@ pub struct HelperArgs {
     installer: PathBuf,
     relaunch_exe: PathBuf,
     version: String,
-    /// PID of the AudioFlow process that spawned this helper; the installer
-    /// must not start until that process has exited and released its files.
-    parent_pid: Option<u32>,
+    parent_pid: u32,
+    expected_sha256: String,
+    ready_path: PathBuf,
 }
 
 /// Parses `--update-helper <installer> <relaunch_exe> <version> [parent_pid]`
@@ -48,21 +50,42 @@ pub fn parse_args(args: &[OsString]) -> Option<HelperArgs> {
     let version = args
         .get(4)
         .map(|v| v.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .filter(|version| !version.trim().is_empty())?;
     let parent_pid = args
-        .get(5)
-        .and_then(|v| v.to_string_lossy().trim().parse::<u32>().ok());
+        .get(5)?
+        .to_string_lossy()
+        .trim()
+        .parse::<u32>()
+        .ok()?;
+    let expected_sha256 = args.get(6)?.to_string_lossy().trim().to_ascii_lowercase();
+    if expected_sha256.len() != 64
+        || !expected_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let ready_path = PathBuf::from(args.get(7)?);
+    if !installer.is_absolute() || !relaunch_exe.is_absolute() || !ready_path.is_absolute() {
+        return None;
+    }
     Some(HelperArgs {
         installer,
         relaunch_exe,
         version,
         parent_pid,
+        expected_sha256,
+        ready_path,
     })
 }
 
 /// Runs the helper application loop until the installer finishes and the new
 /// app has been launched (or installation failed and the user closed the window).
 pub fn run(args: HelperArgs) {
+    if let Err(error) = validate_helper_args(&args) {
+        audioflow_core::logger::record("ERROR", "update-helper", &error);
+        return;
+    }
     let settings = storage::load_settings();
     let settings_for_view = settings.clone();
     let args_for_view = args;
@@ -75,6 +98,8 @@ pub fn run(args: HelperArgs) {
             let allow_close = Arc::new(AtomicBool::new(false));
             let allow_close_for_close = Arc::clone(&allow_close);
             let allow_close_for_view = Arc::clone(&allow_close);
+            let close_requested = Arc::new(AtomicBool::new(false));
+            let close_requested_for_close = Arc::clone(&close_requested);
 
             let bounds = WindowBounds::centered(
                 None,
@@ -103,13 +128,19 @@ pub fn run(args: HelperArgs) {
                         let hwnd = dwm::window_hwnd_raw(window).unwrap_or(0);
                         dwm::apply_window_icon(hwnd);
                         window.on_window_should_close(cx, move |_window, _cx| {
-                            allow_close_for_close.load(Ordering::Acquire)
+                            if allow_close_for_close.load(Ordering::Acquire) {
+                                true
+                            } else {
+                                close_requested_for_close.store(true, Ordering::Release);
+                                false
+                            }
                         });
                         cx.new(|cx| {
                             UpdateHelperView::new(
                                 args_for_view,
                                 settings_for_view,
                                 allow_close_for_view,
+                                close_requested,
                                 window,
                                 cx,
                             )
@@ -120,6 +151,32 @@ pub fn run(args: HelperArgs) {
             })
             .detach();
         });
+}
+
+fn validate_helper_args(args: &HelperArgs) -> Result<(), String> {
+    let staging = std::fs::canonicalize(updater::update_staging_dir())
+        .map_err(|error| format!("Invalid update staging directory: {error}"))?;
+    let installer = std::fs::canonicalize(&args.installer)
+        .map_err(|error| format!("Invalid installer path: {error}"))?;
+    if !installer.starts_with(&staging) {
+        return Err("Installer path is outside AudioFlow's update staging directory".to_string());
+    }
+    let relaunch_name = args
+        .relaunch_exe
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    if !relaunch_name.eq_ignore_ascii_case("audioflow.exe") {
+        return Err("Relaunch path does not reference AudioFlow.exe".to_string());
+    }
+    let ready_parent = args
+        .ready_path
+        .parent()
+        .and_then(|parent| std::fs::canonicalize(parent).ok());
+    if ready_parent.as_deref() != Some(staging.as_path()) {
+        return Err("Helper ready marker is outside the update staging directory".to_string());
+    }
+    Ok(())
 }
 
 enum HelperStatus {
@@ -133,11 +190,15 @@ struct UpdateHelperView {
     lang: String,
     pal: AppPalette,
     status: HelperStatus,
-    progress: f32,
     started_at: Instant,
-    rx: Option<mpsc::Receiver<Result<(), String>>>,
+    rx: Option<mpsc::Receiver<(u64, Result<(), String>)>>,
     allow_close: Arc<AtomicBool>,
+    close_requested: Arc<AtomicBool>,
+    cancel_install: Arc<AtomicBool>,
+    run_generation: u64,
+    cancelling: bool,
     relaunch_scheduled: bool,
+    ticker_started: bool,
 }
 
 impl UpdateHelperView {
@@ -145,6 +206,7 @@ impl UpdateHelperView {
         args: HelperArgs,
         settings: AppSettings,
         allow_close: Arc<AtomicBool>,
+        close_requested: Arc<AtomicBool>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -157,43 +219,103 @@ impl UpdateHelperView {
             lang,
             pal,
             status: HelperStatus::Installing,
-            progress: 0.0,
             started_at: Instant::now(),
             rx: None,
             allow_close,
+            close_requested,
+            cancel_install: Arc::new(AtomicBool::new(false)),
+            run_generation: 0,
+            cancelling: false,
             relaunch_scheduled: false,
+            ticker_started: false,
         };
-        view.start_install(cx);
+        if let Err(error) = std::fs::write(&view.args.ready_path, b"ready") {
+            view.status = HelperStatus::Failed(format!(
+                "Failed to signal the main application: {error}"
+            ));
+            view.spawn_ticker(cx);
+        } else {
+            view.start_install(cx);
+        }
         view
     }
 
     fn start_install(&mut self, cx: &mut Context<Self>) {
+        if self.rx.is_some() {
+            return;
+        }
         let installer = self.args.installer.clone();
+        let expected_sha256 = self.args.expected_sha256.clone();
         let parent_pid = self.args.parent_pid;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel_install = Arc::clone(&cancel);
+        self.run_generation = self.run_generation.wrapping_add(1);
+        let generation = self.run_generation;
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         self.status = HelperStatus::Installing;
-        self.progress = 0.0;
+        self.cancelling = false;
         self.started_at = Instant::now();
         self.relaunch_scheduled = false;
         self.allow_close.store(false, Ordering::Release);
         std::thread::spawn(move || {
             // Wait for the main process to exit so the installed exe is no
             // longer locked, then leave a short grace period for handle cleanup.
-            match parent_pid {
-                Some(pid) => {
-                    updater::wait_for_process_exit(pid, Duration::from_secs(8));
-                    std::thread::sleep(Duration::from_millis(200));
+            let deadline = Instant::now() + Duration::from_secs(8);
+            let mut parent_exited = false;
+            loop {
+                if cancel.load(Ordering::Acquire) {
+                    let _ = tx.send((
+                        generation,
+                        Err(updater::UPDATE_INSTALL_CANCELED.to_string()),
+                    ));
+                    return;
                 }
-                None => std::thread::sleep(Duration::from_millis(700)),
+                if updater::wait_for_process_exit(parent_pid, Duration::from_millis(100)) {
+                    parent_exited = true;
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    break;
+                }
             }
-            let _ = tx.send(updater::run_update_installer_silent(&installer));
+            if !parent_exited {
+                let _ = tx.send((
+                    generation,
+                    Err(
+                        "AudioFlow did not exit within 8 seconds. Close it and retry."
+                            .to_string(),
+                    ),
+                ));
+                return;
+            }
+            for _ in 0..2 {
+                if cancel.load(Ordering::Acquire) {
+                    let _ = tx.send((
+                        generation,
+                        Err(updater::UPDATE_INSTALL_CANCELED.to_string()),
+                    ));
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let result = updater::run_update_installer_silent(
+                &installer,
+                &expected_sha256,
+                &cancel,
+                Duration::from_secs(10 * 60),
+            );
+            let _ = tx.send((generation, result));
         });
         cx.notify();
         self.spawn_ticker(cx);
     }
 
-    fn spawn_ticker(&self, cx: &mut Context<Self>) {
+    fn spawn_ticker(&mut self, cx: &mut Context<Self>) {
+        if self.ticker_started {
+            return;
+        }
+        self.ticker_started = true;
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
                 .timer(Duration::from_millis(33))
@@ -217,8 +339,14 @@ impl UpdateHelperView {
         let mut outcome = Outcome::None;
         if let Some(rx) = &self.rx {
             match rx.try_recv() {
-                Ok(Ok(())) => outcome = Outcome::Success,
-                Ok(Err(message)) => outcome = Outcome::Failure(message),
+                Ok((generation, result)) if generation == self.run_generation => match result {
+                    Ok(()) => outcome = Outcome::Success,
+                    Err(message) if message == updater::UPDATE_INSTALL_CANCELED => {
+                        outcome = Outcome::Failure(t(self.lang.as_str(), "updateHelperCanceled"));
+                    }
+                    Err(message) => outcome = Outcome::Failure(message),
+                },
+                Ok(_) => {}
                 Err(mpsc::TryRecvError::Disconnected) => {
                     outcome = Outcome::Failure("Installer process ended unexpectedly".to_string());
                 }
@@ -230,46 +358,71 @@ impl UpdateHelperView {
             Outcome::Success => {
                 self.rx = None;
                 self.status = HelperStatus::Done;
-                self.progress = 1.0;
-                self.allow_close.store(true, Ordering::Release);
+                self.cancelling = false;
                 if !self.relaunch_scheduled {
                     self.relaunch_scheduled = true;
                     let relaunch = self.args.relaunch_exe.clone();
-                    cx.spawn(async move |_this, cx| {
+                    cx.spawn(async move |this, cx| {
                         cx.background_executor()
                             .timer(Duration::from_millis(950))
                             .await;
-                        let _ = updater::launch_updated_app(&relaunch);
-                        cx.update(|cx| cx.quit());
+                        let result = updater::launch_updated_app(&relaunch);
+                        let _ = this.update(cx, |this, cx| {
+                            this.finish_relaunch(result, cx);
+                        });
                     })
                     .detach();
                 }
+                cx.notify();
             }
             Outcome::Failure(message) => {
                 self.rx = None;
                 self.status = HelperStatus::Failed(message);
-                self.allow_close.store(true, Ordering::Release);
+                self.cancelling = false;
+                cx.notify();
             }
         }
         if matches!(self.status, HelperStatus::Installing) {
-            let elapsed = self.started_at.elapsed().as_secs_f32();
-            let ramp = 1.0 - (-elapsed / 1.7).exp();
-            self.progress = (0.07 + 0.86 * ramp).min(0.92);
             cx.notify();
-            true
-        } else {
-            cx.notify();
-            false
+        } else if self.close_requested.swap(false, Ordering::AcqRel) {
+            self.close_and_relaunch(cx);
+        }
+        true
+    }
+
+    fn finish_relaunch(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
+        match result {
+            Ok(()) => {
+                self.allow_close.store(true, Ordering::Release);
+                cx.quit();
+            }
+            Err(error) => {
+                self.relaunch_scheduled = false;
+                self.status = HelperStatus::Failed(format!(
+                    "{}: {error}",
+                    t(self.lang.as_str(), "updateHelperRelaunchFailed")
+                ));
+                cx.notify();
+            }
         }
     }
 
     fn close_and_relaunch(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.status, HelperStatus::Done) {
-            let _ = updater::launch_updated_app(&self.args.relaunch_exe);
+        let result = if matches!(self.status, HelperStatus::Done) {
+            updater::launch_updated_app(&self.args.relaunch_exe)
         } else {
-            let _ = updater::launch_installed_app(&self.args.relaunch_exe);
+            updater::launch_installed_app(&self.args.relaunch_exe)
+        };
+        self.finish_relaunch(result, cx);
+    }
+
+    fn cancel_current_install(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.status, HelperStatus::Installing) || self.cancelling {
+            return;
         }
-        cx.quit();
+        self.cancelling = true;
+        self.cancel_install.store(true, Ordering::Release);
+        cx.notify();
     }
 }
 
@@ -285,7 +438,14 @@ impl Render for UpdateHelperView {
             HelperStatus::Installing => (
                 t(lang, "updateHelperTitle"),
                 t_fmt(lang, "updateHelperDesc", &[("{version}", &version)]),
-                t(lang, "updateHelperStatus"),
+                t(
+                    lang,
+                    if self.cancelling {
+                        "updateHelperCanceling"
+                    } else {
+                        "updateHelperStatus"
+                    },
+                ),
                 String::new(),
                 pal.accent,
             ),
@@ -397,11 +557,12 @@ impl Render for UpdateHelperView {
                     .items_center()
                     .justify_center()
                     .gap(px(10.0))
-                    .px(px(30.0))
+                    .px(px(SPACE_8))
                     .when_some(icon, |el, icon_el| el.child(icon_el))
                     .child(
                         div()
                             .text_size(px(FONT_SECTION))
+                            .line_height(px(LINE_SECTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_primary)
                             .child(title),
@@ -420,6 +581,7 @@ impl Render for UpdateHelperView {
                         el.child(
                             div()
                                 .mt(px(4.0))
+                                .relative()
                                 .w_full()
                                 .max_w(px(360.0))
                                 .h(px(8.0))
@@ -429,9 +591,24 @@ impl Render for UpdateHelperView {
                                 .child(
                                     div()
                                         .h_full()
-                                        .w(relative(self.progress.clamp(0.0, 1.0)))
                                         .rounded(px(999.0))
-                                        .bg(bar_color),
+                                        .bg(bar_color)
+                                        .when(matches!(self.status, HelperStatus::Done), |bar| {
+                                            bar.w_full()
+                                        })
+                                        .when(
+                                            matches!(self.status, HelperStatus::Installing),
+                                            |bar| {
+                                                let phase = (self.started_at.elapsed()
+                                                    .as_secs_f32()
+                                                    % 1.8)
+                                                    / 1.8;
+                                                bar.absolute()
+                                                    .top_0()
+                                                    .w(relative(0.34))
+                                                    .left(relative(phase * 0.66))
+                                            },
+                                        ),
                                 ),
                         )
                         .when(!status_line.is_empty(), |el| {
@@ -448,16 +625,41 @@ impl Render for UpdateHelperView {
                                             .text_color(pal.text_muted)
                                             .child(status_line),
                                     )
-                                    .child(
-                                        div()
-                                            .font_family(FONT_MONO)
-                                            .text_size(px(FONT_CAPTION))
-                                            .text_color(pal.text_secondary)
-                                            .child(format!(
-                                                "{}%",
-                                                (self.progress * 100.0).round() as i32
-                                            )),
+                                    .when(matches!(self.status, HelperStatus::Installing), |el| {
+                                        el.child(
+                                            div()
+                                                .font_family(FONT_MONO)
+                                                .text_size(px(FONT_CAPTION))
+                                                .text_color(pal.text_secondary)
+                                                .child(format!(
+                                                    "{:.0}s",
+                                                    self.started_at.elapsed().as_secs_f32()
+                                                )),
+                                        )
+                                    }),
+                            )
+                        })
+                        .when(matches!(self.status, HelperStatus::Installing), |el| {
+                            el.child(
+                                action_btn(
+                                    "helper-cancel",
+                                    t(
+                                        lang,
+                                        if self.cancelling {
+                                            "updateHelperCanceling"
+                                        } else {
+                                            "updateHelperCancelBtn"
+                                        },
                                     ),
+                                    false,
+                                    &pal,
+                                )
+                                .when(!self.cancelling, |button| {
+                                    button.on_click(cx.listener(|this, _, _, cx| {
+                                        this.cancel_current_install(cx);
+                                    }))
+                                })
+                                .when(self.cancelling, |button| button.opacity(0.42)),
                             )
                         })
                     })
@@ -525,7 +727,8 @@ mod tests {
     }
 
     #[test]
-    fn parse_args_extracts_helper_arguments_and_optional_pid() {
+    fn parse_args_extracts_complete_helper_arguments() {
+        let hash = "a".repeat(64);
         let args = parse_args(&os_args(&[
             "AudioFlow.exe",
             "--update-helper",
@@ -533,6 +736,8 @@ mod tests {
             r"C:\Apps\AudioFlow\audioflow.exe",
             "0.6.6",
             "1234",
+            &hash,
+            r"C:\Temp\AudioFlow\updates\ready.marker",
         ]))
         .expect("helper args");
         assert_eq!(args.installer, PathBuf::from(r"C:\Temp\setup.exe"));
@@ -541,17 +746,8 @@ mod tests {
             PathBuf::from(r"C:\Apps\AudioFlow\audioflow.exe")
         );
         assert_eq!(args.version, "0.6.6");
-        assert_eq!(args.parent_pid, Some(1234));
-
-        let without_pid = parse_args(&os_args(&[
-            "AudioFlow.exe",
-            "--update-helper",
-            "setup.exe",
-            "audioflow.exe",
-        ]))
-        .expect("helper args without pid");
-        assert_eq!(without_pid.version, "");
-        assert_eq!(without_pid.parent_pid, None);
+        assert_eq!(args.parent_pid, 1234);
+        assert_eq!(args.expected_sha256, hash);
     }
 
     #[test]
@@ -566,6 +762,17 @@ mod tests {
             "0.6.6",
             "not-a-pid",
         ]))
-        .is_some_and(|args| args.parent_pid.is_none()));
+        .is_none());
+        assert!(parse_args(&os_args(&[
+            "AudioFlow.exe",
+            "--update-helper",
+            r"C:\Temp\setup.exe",
+            r"C:\Apps\AudioFlow\audioflow.exe",
+            "0.6.6",
+            "1234",
+            "not-a-sha256",
+            r"C:\Temp\ready.marker",
+        ]))
+        .is_none());
     }
 }

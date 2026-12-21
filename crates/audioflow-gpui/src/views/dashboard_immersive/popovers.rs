@@ -301,7 +301,7 @@ pub fn render_profiles_popover_floating(
                         .py(px(1.0))
                         .rounded(px(999.0))
                         .bg(pal.bg_elevated)
-                        .text_size(px(11.5))
+                        .text_size(px(FONT_MICRO))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_muted)
                         .child(format!("{count}")),

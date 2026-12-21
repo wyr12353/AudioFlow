@@ -40,12 +40,13 @@ use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::anim::AnimState;
+use crate::anim::{css_ease, ease_out, AnimState};
 use crate::backdrop_blur;
 use crate::i18n::{t, t_fmt, t_refresh_success};
 use crate::platform::{dwm, file_dialog};
 use crate::schedulers::{
-    apply_settings_atomic, HwWriteCoordinator, PeqRamCoordinator, VolumeWriteCoordinator,
+    apply_settings_atomic, persist_latest_settings, rollback_staged_settings,
+    stage_settings_update, HwWriteCoordinator, PeqRamCoordinator, VolumeWriteCoordinator,
     HW_SLIDER_DEBOUNCE, PEQ_RAM_DEBOUNCE, VOLUME_DEBOUNCE,
 };
 use crate::theme::AppPalette;
@@ -66,6 +67,7 @@ pub enum ActivePage {
 pub enum SettingsSection {
     Appearance,
     Tray,
+    Controls,
     Audio,
     Backup,
     Updates,
@@ -81,19 +83,25 @@ impl SettingsSection {
             Self::Appearance => {
                 (
                     "secAppearance",
-                    "appearance theme dark light accent color wallpaper background image photo layout bento immersive material mica acrylic language hide non-hardware window bounds always on top pin sidebar collapsed splash alias rename device 外观 主题 强调色 配色 壁纸 背景 图片 主题图片 布局 材质 语言 窗口 置顶 侧边栏 启动 动画 别名 重命名 隐藏 设备",
+                    "appearance theme dark light accent color wallpaper background image photo layout bento immersive material mica acrylic language hide non-hardware window bounds always on top pin sidebar collapsed splash 外观 主题 强调色 配色 壁纸 背景 图片 主题图片 布局 材质 语言 窗口 置顶 侧边栏 启动 动画",
                 )
             }
             Self::Tray => {
                 (
-                    "secTray",
-                    "tray close hide autostart startup login start minimize profiles gain led sample rate format hotkey shortcut volume step toggle window hud overlay duration 托盘 关闭 自启 启动 最小化 配置 增益 采样率 快捷键 热键 音量 步进 窗口 悬浮 时长",
+                    "secStartupTray",
+                    "tray close hide autostart startup login start minimize profiles gain led sample rate format 托盘 关闭 自启 启动 最小化 配置 增益 采样率",
+                )
+            }
+            Self::Controls => {
+                (
+                    "secControls",
+                    "global hotkey shortcut volume step toggle window hud overlay duration 快捷键 热键 音量 步进 窗口 悬浮 提示 时长",
                 )
             }
             Self::Audio => {
                 (
                     "secAudio",
-                    "audio auto apply connect process game switch default output live ram preview safe volume cap limit peq chime live sync target curve loudness match rta spectrum 音频 自动 连接 进程 游戏 切换 默认 输出 预览 安全 音量 上限 提示音 实时 同步 目标曲线 响度 频谱",
+                    "audio device alias rename hidden show connect process game switch default output live ram preview safe volume cap limit peq chime live sync target curve loudness match rta spectrum 音频 设备 别名 重命名 隐藏 显示 自动 连接 进程 游戏 切换 默认 输出 预览 安全 音量 上限 提示音 实时 同步 目标曲线 响度 频谱",
                 )
             }
             Self::Backup => (
@@ -170,11 +178,14 @@ pub enum ActiveModal {
     Profile { editing_id: Option<String> },
     ShareCard,
     ConfirmDeleteProfile { id: String, name: String },
+    ConfirmDeleteThemeImage { id: String, name: String },
     ConfirmResetSettings,
     ConfirmSwitchDevice { endpoint_id: String },
+    ConfirmApplyProfileWithUnsavedPeq { profile_id: String, device_key: Option<String> },
     ConfirmWriteOnlyCommit,
     ConfirmFactoryReset { endpoint_id: String, device_name: String },
     ConfirmImportBackup { path: PathBuf },
+    ConfirmQuitUnsavedPeq,
     EditDeviceAlias { device_key: String, original_name: String },
     UpdateProgress,
 }
@@ -245,15 +256,21 @@ pub struct AudioFlowApp {
     pub toast_blur_snapshot: Option<Arc<RenderImage>>,
     toast_blur_attempted: bool,
     pub busy: bool,
+    pub data_operation_busy: bool,
     profile_applying: bool,
-    pending_profile_id: Option<String>,
+    pending_profile_apply: Option<(String, Option<String>)>,
+    apply_profile_after_peq_save: Option<(String, Option<String>)>,
+    profile_after_ram_restore: Option<(String, Option<String>)>,
     pub libusb0_busy: bool,
     pub checking_updates: bool,
     splash_started_at: Instant,
-    splash_exit_started: Option<Instant>,
+    splash_transition_started: Option<Instant>,
     splash_done: bool,
     pub hw_saving: bool,
     pub peq_saving: bool,
+    quit_after_peq_save: bool,
+    restore_ram_after_save: bool,
+    quit_flushing_settings: bool,
     pub peq_saved_until: Option<std::time::Instant>,
     pub switching_slot: bool,
     pub peq_toggling_enabled: bool,
@@ -352,11 +369,12 @@ pub struct AudioFlowApp {
     pub device_alias_input: Entity<InputState>,
     pub settings_query: String,
 
-    // Custom device images loaded into memory for preview badges
+    // Resolved per-device references into the shared image library
     pub device_image_paths: HashMap<String, Option<String>>,
-    // Saved custom theme images gallery (`theme_images/index.json`) + cached resolved paths
+    // Shared custom image library (`theme_images/index.json`) + cached resolved paths
     pub theme_images: Vec<SavedThemeImage>,
     pub theme_image_paths: HashMap<String, PathBuf>,
+    pub image_manager_target: Option<String>,
 
     // Schedulers
     pub peq_ram: Arc<PeqRamCoordinator>,
@@ -578,8 +596,13 @@ impl AudioFlowApp {
         let rta_init = settings.peq_rta_default;
 
         Self::sync_gpui_theme(&settings.theme, &settings.accent_color, window, cx);
+        let startup_material = if skip_splash_init {
+            settings.chrome_material.as_str()
+        } else {
+            "acrylic"
+        };
         let backdrop_active =
-            dwm::apply_window_material(window, &settings.theme, &settings.chrome_material, cx);
+            dwm::apply_window_material(window, &settings.theme, startup_material, cx);
 
         let autoeq_results = {
             let idx = lock_unpoison(&state.autoeq_index);
@@ -589,10 +612,15 @@ impl AudioFlowApp {
         let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
             if this.settings.theme == "system" {
                 Self::sync_gpui_theme(&this.settings.theme, &this.settings.accent_color, window, cx);
+                let material = if this.splash_done {
+                    this.settings.chrome_material.as_str()
+                } else {
+                    "acrylic"
+                };
                 this.backdrop_active = dwm::apply_window_material(
                     window,
                     &this.settings.theme,
-                    &this.settings.chrome_material,
+                    material,
                     cx,
                 );
                 this.share_card_dark = Self::is_dark_mode(&this.settings.theme);
@@ -652,15 +680,21 @@ impl AudioFlowApp {
             toast_blur_snapshot: None,
             toast_blur_attempted: false,
             busy: false,
+            data_operation_busy: false,
             profile_applying: false,
-            pending_profile_id: None,
+            pending_profile_apply: None,
+            apply_profile_after_peq_save: None,
+            profile_after_ram_restore: None,
             libusb0_busy: false,
             checking_updates: false,
             splash_started_at: Instant::now(),
-            splash_exit_started: None,
+            splash_transition_started: None,
             splash_done: skip_splash_init,
             hw_saving: false,
             peq_saving: false,
+            quit_after_peq_save: false,
+            restore_ram_after_save: false,
+            quit_flushing_settings: false,
             peq_saved_until: None,
             switching_slot: false,
             peq_toggling_enabled: false,
@@ -756,6 +790,7 @@ impl AudioFlowApp {
             device_image_paths: HashMap::new(),
             theme_images: Vec::new(),
             theme_image_paths: HashMap::new(),
+            image_manager_target: None,
             peq_ram: Arc::new(PeqRamCoordinator::default()),
             hw_queue: Arc::new(HwWriteCoordinator::default()),
             volume_queue: Arc::new(VolumeWriteCoordinator::default()),
@@ -775,17 +810,26 @@ impl AudioFlowApp {
             ],
         };
 
+        let _ = device_images::cleanup_orphaned_theme_files();
         app.reload_theme_images_cache();
+        app.migrate_unified_image_storage();
         app.apply_default_target_preset();
         app.audio_meter.set_rta_enabled(app.rta_enabled);
-        app.load_device_image_for_active(cx);
+        app.refresh_all_device_images_silent();
         app.subscribe_core_events(cx);
+        if app.splash_done {
+            let notices = std::mem::take(&mut *lock_unpoison(&app.state.startup_notices));
+            if !notices.is_empty() {
+                app.notify(notices.join(" "), true, cx);
+            }
+        }
         if !app.splash_done {
-            cx.spawn(async move |this, cx| loop {
+            cx.spawn_in(window, async move |this, cx| loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
                     .await;
-                let keep_running = this.update(cx, |this, cx| this.tick_splash(cx));
+                let keep_running =
+                    this.update_in(cx, |this, window, cx| this.tick_splash(window, cx));
                 if !matches!(keep_running, Ok(true)) {
                     break;
                 }
@@ -795,42 +839,71 @@ impl AudioFlowApp {
         app
     }
 
-    fn tick_splash(&mut self, cx: &mut Context<Self>) -> bool {
+    fn tick_splash(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.splash_done {
             return false;
         }
         cx.notify();
         let now = Instant::now();
-        if self.splash_exit_started.is_none()
-            && self
-                .state
-                .startup_scan_complete
-                .load(Ordering::Acquire)
-            && now.duration_since(self.splash_started_at) >= Duration::from_millis(650)
-        {
-            self.splash_exit_started = Some(now);
-            cx.notify();
+        let reduce_motion = cx.reduce_motion();
+        if let Some(started) = self.splash_transition_started {
+            if reduce_motion
+                || now.duration_since(started)
+                    >= Duration::from_millis(SPLASH_TRANSITION_MS)
+            {
+                self.finish_splash(window, cx);
+                return false;
+            }
+            return true;
         }
+
         if self
-            .splash_exit_started
-            .is_some_and(|exit| now.duration_since(exit) >= Duration::from_millis(520))
+            .state
+            .startup_scan_complete
+            .load(Ordering::Acquire)
+            && (reduce_motion
+                || now.duration_since(self.splash_started_at)
+                    >= Duration::from_millis(SPLASH_LOGO_ANIMATION_MS))
         {
-            self.splash_done = true;
+            if reduce_motion {
+                self.finish_splash(window, cx);
+                return false;
+            }
+            self.splash_transition_started = Some(now);
             cx.notify();
-            return false;
         }
         true
     }
 
-    fn splash_opacities(&self) -> (f32, f32) {
-        let intro = (self.splash_started_at.elapsed().as_secs_f32() / 0.30).clamp(0.0, 1.0);
-        let Some(exit) = self.splash_exit_started else {
-            return (1.0, intro);
+    fn finish_splash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.splash_done = true;
+        self.splash_transition_started = None;
+        self.backdrop_active = dwm::apply_window_material(
+            window,
+            &self.settings.theme,
+            &self.settings.chrome_material,
+            cx,
+        );
+        let notices = std::mem::take(&mut *lock_unpoison(&self.state.startup_notices));
+        if !notices.is_empty() {
+            self.notify(notices.join(" "), true, cx);
+        }
+        cx.notify();
+    }
+
+    fn splash_logo_state(&self, reduce_motion: bool) -> (f32, f32) {
+        splash_logo_animation(self.splash_started_at.elapsed(), reduce_motion)
+    }
+
+    fn splash_transition_layers(&self, reduce_motion: bool) -> (f32, f32, f32) {
+        let Some(started) = self.splash_transition_started else {
+            return (0.0, 0.0, 1.0);
         };
-        let elapsed = exit.elapsed().as_secs_f32();
-        let icon = (1.0 - elapsed / 0.22).clamp(0.0, 1.0);
-        let overlay = (1.0 - ((elapsed - 0.22) / 0.30).max(0.0)).clamp(0.0, 1.0);
-        (overlay, icon)
+        if reduce_motion {
+            (1.0, 1.0, 0.0)
+        } else {
+            splash_transition_layers_at(started.elapsed())
+        }
     }
 
     pub fn is_dark_mode(theme_pref: &str) -> bool {
@@ -1050,7 +1123,11 @@ impl AudioFlowApp {
     }
 
     pub fn is_peq_dirty(&self) -> bool {
-        is_peq_dirty(self.committed_hw.as_ref(), self.draft_hw.as_ref())
+        let dirty = is_peq_dirty(self.committed_hw.as_ref(), self.draft_hw.as_ref());
+        self.state
+            .peq_edit_dirty
+            .store(dirty || self.solo_band_idx.is_some(), Ordering::Release);
+        dirty
     }
 
     pub fn loudness_comp_db(&self) -> f32 {
@@ -1554,13 +1631,33 @@ impl Render for AudioFlowApp {
             );
         }
 
+        let reduce_motion = cx.reduce_motion();
+        let (backdrop_opacity, content_opacity, logo_opacity) = if self.splash_done {
+            (0.0, 1.0, 0.0)
+        } else {
+            self.splash_transition_layers(reduce_motion)
+        };
+        let mut frame = div().relative().size_full();
+        if !self.splash_done && backdrop_opacity > 0.001 {
+            frame = frame.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(pal.bg_canvas)
+                    .opacity(backdrop_opacity),
+            );
+        }
+        frame = frame.child(root.opacity(content_opacity));
+
         if !self.splash_done {
-            let (overlay_opacity, icon_opacity) = self.splash_opacities();
+            let (icon_opacity, icon_scale) = self.splash_logo_state(reduce_motion);
+            let icon_size = 108.0 * icon_scale;
+            let icon_radius = 26.0 * icon_scale;
             let icon = backdrop_blur::app_icon_image(cx).map(|icon_img| {
                 div()
-                    .w(px(108.0))
-                    .h(px(108.0))
-                    .rounded(px(26.0))
+                    .w(px(icon_size))
+                    .h(px(icon_size))
+                    .rounded(px(icon_radius))
                     .overflow_hidden()
                     .shadow_lg()
                     .child(
@@ -1570,7 +1667,7 @@ impl Render for AudioFlowApp {
                                 let _ = window.paint_image(
                                     bounds,
                                     bounds,
-                                    Corners::all(px(26.0)),
+                                    Corners::all(px(icon_radius)),
                                     icon_img.clone(),
                                     0,
                                     false,
@@ -1586,30 +1683,84 @@ impl Render for AudioFlowApp {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(pal.bg_canvas.opacity(overlay_opacity))
                 .flex()
                 .items_center()
                 .justify_center()
+                .when(logo_opacity < 0.999, |el| el.opacity(logo_opacity))
                 .when_some(icon, |el, icon| el.child(icon));
-            root = root.child(deferred(splash).with_priority(100));
+            frame = frame.child(deferred(splash).with_priority(100));
         }
 
         if self.anim.has_active() {
             window.request_animation_frame();
         }
 
-        root
+        frame
     }
+}
+
+const SPLASH_LOGO_ANIMATION_MS: u64 = 720;
+const SPLASH_LOGO_FADE_MS: u64 = 140;
+const SPLASH_BACKDROP_FADE_MS: u64 = 220;
+const SPLASH_CONTENT_FADE_MS: u64 = 220;
+const SPLASH_TRANSITION_MS: u64 = SPLASH_BACKDROP_FADE_MS + SPLASH_CONTENT_FADE_MS;
+
+fn splash_transition_layers_at(elapsed: Duration) -> (f32, f32, f32) {
+    let backdrop_progress =
+        (elapsed.as_secs_f32() / (SPLASH_BACKDROP_FADE_MS as f32 / 1000.0)).clamp(0.0, 1.0);
+    let content_elapsed = elapsed.saturating_sub(Duration::from_millis(SPLASH_BACKDROP_FADE_MS));
+    let content_progress =
+        (content_elapsed.as_secs_f32() / (SPLASH_CONTENT_FADE_MS as f32 / 1000.0)).clamp(0.0, 1.0);
+    let content_opacity = css_ease(content_progress);
+    let logo_progress =
+        (elapsed.as_secs_f32() / (SPLASH_LOGO_FADE_MS as f32 / 1000.0)).clamp(0.0, 1.0);
+    (
+        css_ease(backdrop_progress),
+        content_opacity,
+        1.0 - css_ease(logo_progress),
+    )
+}
+
+fn splash_logo_animation(elapsed: Duration, reduce_motion: bool) -> (f32, f32) {
+    if reduce_motion {
+        return (1.0, 1.0);
+    }
+
+    const KEYFRAMES: [(f32, f32, f32); 4] = [
+        (0.0, 0.0, 0.90),
+        (0.50, 1.0, 1.012),
+        (0.76, 1.0, 0.997),
+        (1.0, 1.0, 1.0),
+    ];
+
+    let progress =
+        (elapsed.as_secs_f32() / (SPLASH_LOGO_ANIMATION_MS as f32 / 1000.0)).clamp(0.0, 1.0);
+    for frames in KEYFRAMES.windows(2) {
+        let (from, to) = (frames[0], frames[1]);
+        if progress <= to.0 {
+            let local = ((progress - from.0) / (to.0 - from.0)).clamp(0.0, 1.0);
+            let eased = ease_out(local);
+            return (
+                from.1 + (to.1 - from.1) * eased,
+                from.2 + (to.2 - from.2) * eased,
+            );
+        }
+    }
+    (1.0, 1.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        peq_sync_matches, revert_hw_patch_fields, sync_hw_non_peq_fields, SettingsSection,
+        peq_sync_matches, revert_hw_patch_fields, splash_logo_animation,
+        splash_transition_layers_at, sync_hw_non_peq_fields, SettingsSection,
+        SPLASH_BACKDROP_FADE_MS, SPLASH_CONTENT_FADE_MS, SPLASH_LOGO_ANIMATION_MS,
+        SPLASH_LOGO_FADE_MS, SPLASH_TRANSITION_MS,
     };
     use audioflow_core::model::{
         DacFilter, FilterType, GainMode, HardwareControlsPatch, HardwareState, PeqBand,
     };
+    use std::time::Duration;
 
     fn hardware_state() -> HardwareState {
         serde_json::from_value(serde_json::json!({
@@ -1696,7 +1847,62 @@ mod tests {
         assert!(SettingsSection::Appearance.matches_query("bento theme", "en-US"));
         assert!(SettingsSection::Backup.matches_query("restore", "en-US"));
         assert!(SettingsSection::Audio.matches_query("音量", "zh-CN"));
+        assert!(SettingsSection::Audio.matches_query("device alias", "en-US"));
+        assert!(!SettingsSection::Appearance.matches_query("device alias", "en-US"));
+        assert!(SettingsSection::Controls.matches_query("global hotkey", "en-US"));
+        assert!(!SettingsSection::Tray.matches_query("global hotkey", "en-US"));
         assert!(!SettingsSection::Tray.matches_query("diagnostics", "en-US"));
         assert!(SettingsSection::Updates.matches_query("", "en-US"));
+    }
+
+    #[test]
+    fn splash_logo_uses_zcode_pop_keyframes() {
+        for (progress, expected_opacity, expected_scale) in [
+            (0.0, 0.0, 0.90),
+            (0.50, 1.0, 1.012),
+            (0.76, 1.0, 0.997),
+            (1.0, 1.0, 1.0),
+        ] {
+            let elapsed =
+                Duration::from_millis((SPLASH_LOGO_ANIMATION_MS as f32 * progress) as u64);
+            let (opacity, scale) = splash_logo_animation(elapsed, false);
+            assert!((opacity - expected_opacity).abs() < 0.001);
+            assert!((scale - expected_scale).abs() < 0.001);
+        }
+
+        let after = Duration::from_millis(SPLASH_LOGO_ANIMATION_MS);
+        assert_eq!(splash_logo_animation(after, false), (1.0, 1.0));
+        assert_eq!(splash_logo_animation(Duration::ZERO, true), (1.0, 1.0));
+    }
+
+    #[test]
+    fn splash_transition_reveals_dark_backdrop_before_main_content() {
+        assert_eq!(splash_transition_layers_at(Duration::ZERO), (0.0, 0.0, 1.0));
+        let dark_ready = splash_transition_layers_at(Duration::from_millis(
+            SPLASH_BACKDROP_FADE_MS,
+        ));
+        assert_eq!(dark_ready, (1.0, 0.0, 0.0));
+
+        let logo_gone = splash_transition_layers_at(Duration::from_millis(
+            SPLASH_LOGO_FADE_MS,
+        ));
+        assert_eq!(logo_gone.1, 0.0);
+        assert_eq!(logo_gone.2, 0.0);
+
+        let content_midpoint = splash_transition_layers_at(Duration::from_millis(
+            SPLASH_BACKDROP_FADE_MS + SPLASH_CONTENT_FADE_MS / 2,
+        ));
+        assert_eq!(content_midpoint.0, 1.0);
+        assert!(content_midpoint.1 > 0.75 && content_midpoint.1 < 0.85);
+        assert_eq!(content_midpoint.2, 0.0);
+
+        assert_eq!(
+            splash_transition_layers_at(Duration::from_millis(SPLASH_TRANSITION_MS)),
+            (1.0, 1.0, 0.0)
+        );
+        assert_eq!(
+            splash_transition_layers_at(Duration::from_millis(SPLASH_TRANSITION_MS + 100)),
+            (1.0, 1.0, 0.0)
+        );
     }
 }

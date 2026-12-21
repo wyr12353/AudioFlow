@@ -6,7 +6,7 @@ use gpui_kit::*;
 use crate::anim::SpringPreset;
 use crate::app::{ActivePage, AudioFlowApp};
 use crate::i18n::t;
-use crate::theme::{AppPalette, FONT_BODY, FONT_MICRO, RADIUS_INNER};
+use crate::theme::{AppPalette, FONT_BODY, FONT_CARD_TITLE, FONT_MICRO, RADIUS_INNER};
 use crate::views::widgets::{lucide_icon, refresh_icon_canvas, text_tooltip};
 
 pub fn render(
@@ -198,7 +198,7 @@ pub fn render(
                         .gap(px(3.0))
                         .child(
                             div()
-                                .text_size(px(15.5))
+                                .text_size(px(FONT_CARD_TITLE))
                                 .line_height(px(23.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_primary)

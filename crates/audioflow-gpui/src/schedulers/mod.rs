@@ -367,15 +367,86 @@ pub fn apply_settings_atomic(
     state: &Arc<AppState>,
     next: AppSettings,
 ) -> Result<AppSettings, String> {
+    let _write_guard = lock_unpoison(&state.settings_write_lock);
     let mut settings = lock_unpoison(&state.settings);
     let mut sanitized = next;
     audioflow_core::storage::merge_runtime_settings(&settings, &mut sanitized);
     audioflow_core::storage::save_settings(&sanitized)?;
     *settings = sanitized.clone();
+    let revision = state
+        .settings_revision
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+        + 1;
+    state
+        .settings_saved_revision
+        .store(revision, std::sync::atomic::Ordering::Release);
     state
         .events
         .emit(audioflow_core::events::CoreEvent::TrayMenuChanged);
     Ok(sanitized)
+}
+
+pub fn stage_settings_update(
+    state: &Arc<AppState>,
+    next: AppSettings,
+) -> (AppSettings, u64) {
+    let mut settings = lock_unpoison(&state.settings);
+    let mut sanitized = next;
+    audioflow_core::storage::merge_runtime_settings(&settings, &mut sanitized);
+    *settings = sanitized.clone();
+    let revision = state
+        .settings_revision
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+        + 1;
+    state
+        .events
+        .emit(audioflow_core::events::CoreEvent::TrayMenuChanged);
+    (sanitized, revision)
+}
+
+pub fn persist_latest_settings(state: &Arc<AppState>) -> Result<u64, String> {
+    let _write_guard = lock_unpoison(&state.settings_write_lock);
+    let (snapshot, revision) = {
+        let settings = lock_unpoison(&state.settings);
+        (
+            settings.clone(),
+            state
+                .settings_revision
+                .load(std::sync::atomic::Ordering::Acquire),
+        )
+    };
+    if state
+        .settings_saved_revision
+        .load(std::sync::atomic::Ordering::Acquire)
+        >= revision
+    {
+        return Ok(revision);
+    }
+    audioflow_core::storage::save_settings(&snapshot)?;
+    state
+        .settings_saved_revision
+        .store(revision, std::sync::atomic::Ordering::Release);
+    Ok(revision)
+}
+
+pub fn rollback_staged_settings(
+    state: &Arc<AppState>,
+    expected_revision: u64,
+    previous: AppSettings,
+) -> bool {
+    let mut settings = lock_unpoison(&state.settings);
+    if state
+        .settings_revision
+        .load(std::sync::atomic::Ordering::Acquire)
+        != expected_revision
+    {
+        return false;
+    }
+    *settings = previous;
+    state
+        .settings_revision
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    true
 }
 
 pub const PEQ_RAM_DEBOUNCE: Duration = Duration::from_millis(140);

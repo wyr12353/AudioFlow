@@ -10,7 +10,10 @@ use crate::anim::SpringPreset;
 use crate::app::{ActiveModal, AudioFlowApp, AutoEqImportTab, AutoEqModalMode};
 use crate::i18n::t;
 use crate::platform::file_dialog;
-use crate::theme::{AppPalette, FONT_CAPTION, FONT_MONO, FONT_SECTION, RADIUS_CARD};
+use crate::theme::{
+    AppPalette, FONT_CAPTION, FONT_MONO, FONT_SECTION, FONT_SUB, LINE_SECTION, RADIUS_CARD,
+    SPACE_3, SPACE_4, SPACE_5,
+};
 use crate::views::widgets::{
     action_btn, animated_pill_segmented, check_box, danger_btn, format_audio_format,
     format_dac_filter_short, format_gain_mode, frosted_surface_box, lucide_icon, pill,
@@ -149,6 +152,7 @@ fn modal_shell(
                         .child(
                             div()
                                 .text_size(px(FONT_SECTION))
+                                .line_height(px(LINE_SECTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_primary)
                                 .child(title.into()),
@@ -222,12 +226,12 @@ fn confirm_modal_shell(
 
     let card_inner = div()
         .relative()
-        .px(px(18.0))
-        .pt(px(16.0))
-        .pb(px(15.0))
+        .px(px(SPACE_5))
+        .pt(px(SPACE_4))
+        .pb(px(SPACE_4))
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(px(SPACE_3))
         .child(
             div()
                 .flex()
@@ -254,6 +258,7 @@ fn confirm_modal_shell(
                         .child(
                             div()
                                 .text_size(px(FONT_SECTION))
+                                .line_height(px(LINE_SECTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_primary)
                                 .child(title.into()),
@@ -284,7 +289,7 @@ fn confirm_modal_shell(
             div()
                 .pl(px(38.0))
                 .pr(px(4.0))
-                .text_size(px(13.5))
+                .text_size(px(FONT_SUB))
                 .text_color(pal.text_secondary)
                 .child(message.into()),
         )
@@ -306,6 +311,100 @@ fn confirm_modal_shell(
         );
 
     modal_frame(388.0, None, app, pal, card_inner, true, cx)
+}
+
+fn unsaved_peq_action_modal_shell(
+    title: impl Into<SharedString>,
+    message: impl Into<SharedString>,
+    discard_id: &'static str,
+    discard_label: impl Into<SharedString>,
+    primary_id: &'static str,
+    primary_label: impl Into<SharedString>,
+    app: &AudioFlowApp,
+    pal: &AppPalette,
+    on_discard: impl Fn(&mut AudioFlowApp, &ClickEvent, &mut Window, &mut Context<AudioFlowApp>) + 'static,
+    on_primary: impl Fn(&mut AudioFlowApp, &ClickEvent, &mut Window, &mut Context<AudioFlowApp>) + 'static,
+    cx: &mut Context<AudioFlowApp>,
+) -> AnyElement {
+    let lang = app.lang();
+    let card_inner = div()
+        .relative()
+        .px(px(SPACE_5))
+        .pt(px(SPACE_4))
+        .pb(px(SPACE_4))
+        .flex()
+        .flex_col()
+        .gap(px(SPACE_3))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .rounded(px(9.0))
+                        .bg(pal.danger_soft)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .child(lucide_icon(
+                            IconName::TriangleAlert,
+                            14.5,
+                            pal.danger,
+                        )),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_SECTION))
+                        .line_height(px(LINE_SECTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_primary)
+                        .child(title.into()),
+                ),
+        )
+        .child(
+            div()
+                .pl(px(38.0))
+                .pr(px(4.0))
+                .text_size(px(FONT_SUB))
+                .text_color(pal.text_secondary)
+                .child(message.into()),
+        )
+        .child(
+            div()
+                .pt(px(6.0))
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(8.0))
+                .child(
+                    action_btn("quit-cancel", t(lang, "cancel"), false, pal).on_click(
+                        cx.listener(|this, _, _, cx| this.close_modal(cx)),
+                    ),
+                )
+                .child(
+                    danger_btn(
+                        discard_id,
+                        discard_label,
+                        pal,
+                    )
+                    .on_click(cx.listener(on_discard)),
+                )
+                .child(
+                    action_btn(
+                        primary_id,
+                        primary_label,
+                        true,
+                        pal,
+                    )
+                    .on_click(cx.listener(on_primary)),
+                ),
+        );
+
+    modal_frame(460.0, None, app, pal, card_inner, true, cx)
 }
 
 fn render_update_modal(
@@ -410,6 +509,7 @@ fn render_update_modal(
                         .child(
                             div()
                                 .text_size(px(FONT_SECTION))
+                                .line_height(px(LINE_SECTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_primary)
                                 .child(title),
@@ -510,7 +610,7 @@ fn render_update_modal(
                         div()
                             .flex_1()
                             .min_w(px(0.0))
-                            .text_size(px(13.5))
+                            .text_size(px(FONT_SUB))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_primary)
                             .child(status_text),
@@ -549,7 +649,7 @@ fn render_update_modal(
                         el.child(
                             div()
                                 .font_family(FONT_MONO)
-                                .text_size(px(12.5))
+                                .text_size(px(FONT_CAPTION))
                                 .text_color(pal.text_secondary)
                                 .child(size_text),
                         )
@@ -598,6 +698,22 @@ pub fn render_active_modal(
                 app,
                 pal,
                 move |this, _, _, cx| this.delete_profile(id.clone(), cx),
+                cx,
+            ))
+        }
+        ActiveModal::ConfirmDeleteThemeImage { id, name } => {
+            let id = id.clone();
+            Some(confirm_modal_shell(
+                t(lang, "confirmDeleteThemeImageTitle"),
+                format!("{} \"{name}\"? {}", t(lang, "delete"), t(lang, "confirmDeleteThemeImageMsg")),
+                IconName::TriangleAlert,
+                true,
+                "theme-img-del-cancel",
+                "theme-img-del-confirm",
+                t(lang, "delete"),
+                app,
+                pal,
+                move |this, _, _, cx| this.delete_custom_theme_image(id.clone(), cx),
                 cx,
             ))
         }
@@ -702,6 +818,65 @@ pub fn render_active_modal(
                 move |this, _, window, cx| {
                     this.close_modal(cx);
                     this.import_backup_from_path(path.clone(), window, cx);
+                },
+                cx,
+            ))
+        }
+        ActiveModal::ConfirmQuitUnsavedPeq => {
+            Some(unsaved_peq_action_modal_shell(
+                t(lang, "confirmQuitPeqTitle"),
+                t(lang, "confirmQuitPeqMsg"),
+                "quit-discard",
+                t(lang, "discardAndQuit"),
+                "quit-save",
+                t(lang, "saveAndQuit"),
+                app,
+                pal,
+                |this, _, _, cx| {
+                    this.close_modal(cx);
+                    this.discard_peq_and_quit(cx);
+                },
+                |this, _, _, cx| {
+                    this.close_modal(cx);
+                    this.save_peq_and_quit(cx);
+                },
+                cx,
+            ))
+        }
+        ActiveModal::ConfirmApplyProfileWithUnsavedPeq {
+            profile_id,
+            device_key,
+        } => {
+            let profile_id = profile_id.clone();
+            let device_key = device_key.clone();
+            let discard_profile_id = profile_id.clone();
+            let discard_device_key = device_key.clone();
+            let save_profile_id = profile_id.clone();
+            let save_device_key = device_key.clone();
+            Some(unsaved_peq_action_modal_shell(
+                t(lang, "confirmApplyProfilePeqTitle"),
+                t(lang, "confirmApplyProfilePeqMsg"),
+                "profile-peq-discard",
+                t(lang, "discardAndApply"),
+                "profile-peq-save",
+                t(lang, "saveAndApply"),
+                app,
+                pal,
+                move |this, _, _, cx| {
+                    this.close_modal(cx);
+                    this.discard_peq_and_apply_profile(
+                        discard_profile_id.clone(),
+                        discard_device_key.clone(),
+                        cx,
+                    );
+                },
+                move |this, _, _, cx| {
+                    this.close_modal(cx);
+                    this.save_peq_and_apply_profile(
+                        save_profile_id.clone(),
+                        save_device_key.clone(),
+                        cx,
+                    );
                 },
                 cx,
             ))
@@ -1811,7 +1986,7 @@ fn render_profile_modal(
                 .flex()
                 .items_center()
                 .justify_between()
-                .text_size(px(13.5))
+                .text_size(px(FONT_SUB))
                 .text_color(if new_active {
                     pal.accent
                 } else {
@@ -1851,7 +2026,7 @@ fn render_profile_modal(
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_size(px(13.5))
+                    .text_size(px(FONT_SUB))
                     .text_color(if active {
                         pal.accent
                     } else {
@@ -2440,7 +2615,7 @@ fn render_edit_device_alias(
                 .gap(px(4.0))
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(FONT_CAPTION))
                         .text_color(pal.text_muted)
                         .child(t(lang, "deviceOriginalNameLabel")),
                 )
@@ -2452,7 +2627,7 @@ fn render_edit_device_alias(
                         .bg(pal.bg_canvas)
                         .border_1()
                         .border_color(pal.border_subtle)
-                        .text_size(px(13.5))
+                        .text_size(px(FONT_SUB))
                         .text_color(pal.text_secondary)
                         .truncate()
                         .child(original_name),
@@ -2465,7 +2640,7 @@ fn render_edit_device_alias(
                 .gap(px(6.0))
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
                         .child(t(lang, "deviceAliasInputLabel")),

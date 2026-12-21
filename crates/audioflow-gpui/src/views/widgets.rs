@@ -22,8 +22,9 @@ use crate::anim::{lerp_f32, lerp_hsla, AnimState, SpringPreset};
 use crate::backdrop_blur;
 use crate::i18n::{is_chinese_lang, t};
 use crate::theme::{
-    AppPalette, FONT_BODY, FONT_CAPTION, FONT_SUB, RADIUS_CARD, RADIUS_CHECK, RADIUS_CONTROL,
-    RADIUS_MINI, RADIUS_PILL, RADIUS_POPOVER,
+    AppPalette, CONTROL_HEIGHT, FONT_MICRO, FONT_NANO, FONT_SUB,
+    LINE_CAPTION, RADIUS_CARD, RADIUS_CHECK, RADIUS_CONTROL, RADIUS_MINI, RADIUS_PILL,
+    RADIUS_POPOVER, SPACE_4, SPACE_5,
 };
 
 pub fn text_tooltip(
@@ -260,8 +261,8 @@ pub fn card_box(pal: &AppPalette) -> Div {
         .border_color(pal.border_subtle)
         .hover(move |s| s.border_color(border_hover))
         .rounded(px(RADIUS_CARD))
-        .px(px(20.0))
-        .py(px(18.0))
+        .px(px(SPACE_5))
+        .py(px(SPACE_4))
 }
 
 /// Clean silky frosted glass card with optional GPU-clipped Gaussian backdrop blur
@@ -276,11 +277,15 @@ pub fn immersive_glass_box_blurred(
     let glaze = pal.glass_surface;
 
     if let Some(blurred) = blurred_backdrop {
+        let texture_bottom = backdrop_blur::opaque_image_bottom_color(&blurred);
         let bg_layer = canvas(
             |bounds, _, _| bounds,
             move |card_bounds, _, window, _| {
                 let radii = Corners::all(px(RADIUS_CARD));
                 let bg_bounds = backdrop_bounds.get();
+                if let Some(fallback) = texture_bottom {
+                    window.paint_quad(fill(card_bounds, fallback).corner_radii(radii));
+                }
                 if bg_bounds.size.width > Pixels::ZERO && bg_bounds.size.height > Pixels::ZERO {
                     let img_bounds = backdrop_blur::padded_image_bounds(bg_bounds, &blurred);
                     let _ = window.paint_image(
@@ -400,7 +405,51 @@ pub fn anchored_popover_shell(
     .with_priority(2)
 }
 
-/// Standard 26px pill badge (height 26px, padding 0 11px, font-size 12.5px).
+pub type BlurBackdrop = (Rc<Cell<Bounds<Pixels>>>, Option<Arc<RenderImage>>);
+
+fn blur_underlay(
+    backdrop: Option<BlurBackdrop>,
+    radius: f32,
+    glaze: Hsla,
+) -> Option<AnyElement> {
+    let (backdrop_bounds, blurred) = backdrop?;
+    let blurred = blurred?;
+    Some(
+        div()
+            .absolute()
+            .inset_0()
+            .rounded(px(radius))
+            .overflow_hidden()
+            .child(
+                canvas(
+                    |bounds, _, _| bounds,
+                    move |bounds, _, window, _| {
+                        let radii = Corners::all(px(radius));
+                        let bg_bounds = backdrop_bounds.get();
+                        if bg_bounds.size.width > Pixels::ZERO
+                            && bg_bounds.size.height > Pixels::ZERO
+                        {
+                            let img_bounds =
+                                backdrop_blur::padded_image_bounds(bg_bounds, &blurred);
+                            let _ = window.paint_image(
+                                bounds,
+                                img_bounds,
+                                radii,
+                                blurred.clone(),
+                                0,
+                                false,
+                            );
+                        }
+                        window.paint_quad(fill(bounds, glaze).corner_radii(radii));
+                    },
+                )
+                .size_full(),
+            )
+            .into_any_element(),
+    )
+}
+
+/// Standard compact badge shared by headers, cards, and settings.
 pub fn pill(text: impl Into<SharedString>, bg: Hsla, fg: Hsla) -> Div {
     div()
         .h(px(26.0))
@@ -408,12 +457,40 @@ pub fn pill(text: impl Into<SharedString>, bg: Hsla, fg: Hsla) -> Div {
         .rounded(px(RADIUS_PILL))
         .bg(bg)
         .text_color(fg)
-        .text_size(px(FONT_CAPTION))
+        .text_size(px(FONT_MICRO))
+        .line_height(px(LINE_CAPTION))
         .font_weight(FontWeight::MEDIUM)
         .flex()
         .items_center()
         .gap(px(5.0))
         .child(text.into())
+}
+
+pub fn frosted_pill(
+    text: impl Into<SharedString>,
+    bg: Hsla,
+    fg: Hsla,
+    backdrop: Option<BlurBackdrop>,
+) -> Div {
+    let underlay = blur_underlay(backdrop, RADIUS_PILL, bg);
+    let mut pill = div()
+        .relative()
+        .h(px(26.0))
+        .px(px(10.0))
+        .rounded(px(RADIUS_PILL))
+        .text_color(fg)
+        .text_size(px(FONT_MICRO))
+        .line_height(px(LINE_CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .flex()
+        .items_center()
+        .gap(px(5.0));
+    pill = if let Some(underlay) = underlay {
+        pill.child(underlay)
+    } else {
+        pill.bg(bg)
+    };
+    pill.child(div().relative().child(text.into()))
 }
 
 pub fn pill_with_icon(icon: IconName, text: impl Into<SharedString>, bg: Hsla, fg: Hsla) -> Div {
@@ -423,13 +500,44 @@ pub fn pill_with_icon(icon: IconName, text: impl Into<SharedString>, bg: Hsla, f
         .rounded(px(RADIUS_PILL))
         .bg(bg)
         .text_color(fg)
-        .text_size(px(FONT_CAPTION))
+        .text_size(px(FONT_MICRO))
+        .line_height(px(LINE_CAPTION))
         .font_weight(FontWeight::MEDIUM)
         .flex()
         .items_center()
         .gap(px(5.0))
         .child(lucide_icon(icon, 12.5, fg))
         .child(text.into())
+}
+
+pub fn frosted_pill_with_icon(
+    icon: IconName,
+    text: impl Into<SharedString>,
+    bg: Hsla,
+    fg: Hsla,
+    backdrop: Option<BlurBackdrop>,
+) -> Div {
+    let underlay = blur_underlay(backdrop, RADIUS_PILL, bg);
+    let mut pill = div()
+        .relative()
+        .h(px(26.0))
+        .px(px(10.0))
+        .rounded(px(RADIUS_PILL))
+        .text_color(fg)
+        .text_size(px(FONT_MICRO))
+        .line_height(px(LINE_CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .flex()
+        .items_center()
+        .gap(px(5.0));
+    pill = if let Some(underlay) = underlay {
+        pill.child(underlay)
+    } else {
+        pill.bg(bg)
+    };
+    pill.child(div().relative().flex().items_center().gap(px(5.0))
+        .child(lucide_icon(icon, 12.5, fg))
+        .child(text.into()))
 }
 
 /// Standard `.btn.btn-sm` (height 36px, padding 0 14px, radius 10px, font-size 14px).
@@ -459,7 +567,7 @@ pub fn action_btn(
     div()
         .id(id)
         .cursor_pointer()
-        .h(px(36.0))
+        .h(px(CONTROL_HEIGHT))
         .px(px(14.0))
         .rounded(px(RADIUS_CONTROL))
         .bg(bg)
@@ -467,7 +575,7 @@ pub fn action_btn(
         .border_1()
         .border_color(border)
         .text_color(fg)
-        .text_size(px(FONT_BODY))
+        .text_size(px(FONT_SUB))
         .font_weight(FontWeight::MEDIUM)
         .flex()
         .items_center()
@@ -483,16 +591,19 @@ pub fn glass_btn(
     label: impl Into<SharedString>,
     trailing_chevron: bool,
     pal: &AppPalette,
+    backdrop: Option<BlurBackdrop>,
 ) -> Stateful<Div> {
     let hover_bg = pal.glass_btn_hover;
     let border = pal.glass_btn_border;
     let hover_border = pal.border_strong;
     let fg = pal.text_primary;
     let muted = pal.text_secondary;
-    div()
+    let underlay = blur_underlay(backdrop, RADIUS_CONTROL, pal.glass_btn_bg);
+    let mut button = div()
         .id(id)
         .cursor_pointer()
-        .h(px(38.0))
+        .relative()
+        .h(px(CONTROL_HEIGHT))
         .px(px(14.0))
         .rounded(px(RADIUS_CONTROL))
         .bg(pal.glass_btn_bg)
@@ -500,8 +611,16 @@ pub fn glass_btn(
         .border_1()
         .border_color(border)
         .text_color(fg)
-        .text_size(px(FONT_BODY))
+        .text_size(px(FONT_SUB))
         .font_weight(FontWeight::MEDIUM)
+        .flex()
+        .items_center()
+        .gap(px(6.0));
+    if let Some(underlay) = underlay {
+        button = button.child(underlay);
+    }
+    let content = div()
+        .relative()
         .flex()
         .items_center()
         .gap(px(6.0))
@@ -509,21 +628,32 @@ pub fn glass_btn(
         .child(label.into())
         .when(trailing_chevron, |el| {
             el.child(lucide_icon(IconName::ChevronDown, 13.0, pal.text_muted))
-        })
+        });
+    button.child(content)
 }
 
 /// Compact semi-transparent frosted pill chip button.
-pub fn glass_pill_btn(id: impl Into<ElementId>, pal: &AppPalette) -> Stateful<Div> {
+pub fn glass_pill_btn(
+    id: impl Into<ElementId>,
+    pal: &AppPalette,
+    backdrop: Option<BlurBackdrop>,
+) -> Stateful<Div> {
     let hover_bg = pal.glass_btn_hover;
     let hover_border = pal.border_strong;
-    div()
+    let underlay = blur_underlay(backdrop, RADIUS_PILL, pal.glass_btn_bg);
+    let mut button = div()
         .id(id)
         .cursor_pointer()
+        .relative()
         .rounded(px(RADIUS_PILL))
         .bg(pal.glass_btn_bg)
         .hover(move |s| s.bg(hover_bg).border_color(hover_border))
         .border_1()
-        .border_color(pal.glass_btn_border)
+        .border_color(pal.glass_btn_border);
+    if let Some(underlay) = underlay {
+        button = button.child(underlay);
+    }
+    button
 }
 
 pub fn danger_btn(
@@ -534,7 +664,7 @@ pub fn danger_btn(
     div()
         .id(id)
         .cursor_pointer()
-        .h(px(36.0))
+        .h(px(CONTROL_HEIGHT))
         .px(px(14.0))
         .rounded(px(RADIUS_CONTROL))
         .bg(pal.danger_soft)
@@ -545,7 +675,7 @@ pub fn danger_btn(
         .border_1()
         .border_color(pal.danger.opacity(0.35))
         .text_color(pal.danger)
-        .text_size(px(FONT_BODY))
+        .text_size(px(FONT_SUB))
         .font_weight(FontWeight::MEDIUM)
         .flex()
         .items_center()
@@ -1824,7 +1954,7 @@ pub fn peq_mini_curve_canvas_ext(
                     .w(px(24.0))
                     .top(px(pad_t + plot_h * frac - 7.0))
                     .text_right()
-                    .text_size(px(10.5))
+                    .text_size(px(FONT_NANO))
                     .text_color(pal.text_muted)
                     .child(lbl),
             );
@@ -1855,7 +1985,7 @@ pub fn peq_mini_curve_canvas_ext(
                     .ml(px(-14.0))
                     .w(px(28.0))
                     .text_center()
-                    .text_size(px(10.5))
+                    .text_size(px(FONT_NANO))
                     .text_color(pal.text_muted)
                     .child(lbl),
             );
@@ -2034,7 +2164,7 @@ pub fn dac_filter_impulse_canvas_morph(
                 .w(px(24.0))
                 .top(px(y - 6.5))
                 .text_right()
-                .text_size(px(10.0))
+                .text_size(px(FONT_NANO))
                 .text_color(pal.text_muted)
                 .child(lbl),
         );
@@ -2058,7 +2188,7 @@ pub fn dac_filter_impulse_canvas_morph(
                 .ml(px(-14.0))
                 .w(px(28.0))
                 .text_center()
-                .text_size(px(10.0))
+                .text_size(px(FONT_NANO))
                 .text_color(pal.text_muted)
                 .child(*lbl),
         );

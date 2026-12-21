@@ -1,7 +1,9 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui_kit::{App, Image, ImageFormat, RenderImage, Window};
 
@@ -14,6 +16,11 @@ const BENTO_H: u32 = 72;
 /// Replicated edge apron added around generated/captured textures so GPU bilinear
 /// filtering can never bleed pixels from adjacent tiles in GPUI's shared sprite atlas.
 pub const TEXTURE_PAD: u32 = 2;
+pub const IMMERSIVE_PHOTO_FOCAL_Y: f32 = 0.0;
+pub const IMMERSIVE_PHOTO_LAYER_HEIGHT: f32 = 524.0;
+pub const IMMERSIVE_BACKDROP_HEIGHT: f32 = 780.0;
+pub const IMMERSIVE_PHOTO_FADE_START: f32 = 0.39;
+pub const IMMERSIVE_PHOTO_FADE_END: f32 = 0.672;
 
 #[derive(Clone)]
 pub struct ImmersiveBackdropTextures {
@@ -23,10 +30,118 @@ pub struct ImmersiveBackdropTextures {
 }
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/128x128@2x.png");
+const PHOTO_PRELOAD_MAX_WIDTH: u32 = 2560;
+const PHOTO_PRELOAD_MAX_HEIGHT: u32 = 1600;
+
+enum PreparedPhoto {
+    Pending,
+    Ready(Arc<Vec<u8>>),
+    Failed,
+}
+
+struct PhotoPreloadState {
+    target: Option<PathBuf>,
+    prepared: PreparedPhoto,
+}
+
+static PHOTO_PRELOAD: OnceLock<Mutex<PhotoPreloadState>> = OnceLock::new();
+static PHOTO_PRELOAD_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn photo_preload_state() -> &'static Mutex<PhotoPreloadState> {
+    PHOTO_PRELOAD.get_or_init(|| {
+        Mutex::new(PhotoPreloadState {
+            target: None,
+            prepared: PreparedPhoto::Failed,
+        })
+    })
+}
+
+pub fn photo_preload_generation() -> u64 {
+    PHOTO_PRELOAD_GENERATION.load(Ordering::Acquire)
+}
+
+fn request_photo_preload(path: &Path) {
+    {
+        let mut state = photo_preload_state()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.target.as_deref() == Some(path)
+            && !matches!(state.prepared, PreparedPhoto::Failed)
+        {
+            return;
+        }
+        state.target = Some(path.to_path_buf());
+        state.prepared = PreparedPhoto::Pending;
+    }
+    let path = path.to_path_buf();
+    let worker_path = path.clone();
+    if std::thread::Builder::new()
+        .name("audioflow-photo-decode".into())
+        .spawn(move || {
+            let prepared = std::fs::read(&worker_path)
+                .ok()
+                .and_then(|bytes| image::load_from_memory(&bytes).ok())
+                .and_then(|image| {
+                    let image = image.thumbnail(
+                        PHOTO_PRELOAD_MAX_WIDTH,
+                        PHOTO_PRELOAD_MAX_HEIGHT,
+                    );
+                    let mut encoded = Cursor::new(Vec::new());
+                    image
+                        .write_to(&mut encoded, image::ImageFormat::Bmp)
+                        .ok()?;
+                    Some(Arc::new(encoded.into_inner()))
+                });
+            let mut state = photo_preload_state()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if state.target.as_deref() == Some(worker_path.as_path()) {
+                state.prepared = match prepared {
+                    Some(bytes) => PreparedPhoto::Ready(bytes),
+                    None => PreparedPhoto::Failed,
+                };
+            }
+            drop(state);
+            PHOTO_PRELOAD_GENERATION.fetch_add(1, Ordering::Release);
+        })
+        .is_err()
+    {
+        let mut state = photo_preload_state()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.target.as_deref() == Some(path.as_path()) {
+            state.prepared = PreparedPhoto::Failed;
+        }
+        PHOTO_PRELOAD_GENERATION.fetch_add(1, Ordering::Release);
+    }
+}
+
+enum PreparedLookup {
+    Ready(Arc<Vec<u8>>),
+    Pending,
+    Failed,
+}
+
+fn prepared_photo(path: &Path) -> PreparedLookup {
+    let state = photo_preload_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if state.target.as_deref() != Some(path) {
+        drop(state);
+        request_photo_preload(path);
+        return PreparedLookup::Pending;
+    }
+    match &state.prepared {
+        PreparedPhoto::Ready(bytes) => PreparedLookup::Ready(Arc::clone(bytes)),
+        PreparedPhoto::Pending => PreparedLookup::Pending,
+        PreparedPhoto::Failed => PreparedLookup::Failed,
+    }
+}
 
 #[derive(Default)]
 struct BackdropCache {
     atmospheres: HashMap<bool, ImmersiveBackdropTextures>,
+    sharp_photos: HashMap<PathBuf, Arc<RenderImage>>,
     custom_photos: HashMap<(PathBuf, bool), Arc<RenderImage>>,
     bento_spotlights: HashMap<bool, Arc<RenderImage>>,
     app_icon: Option<Arc<RenderImage>>,
@@ -40,9 +155,38 @@ thread_local! {
 pub fn invalidate_custom_photo(path: &Path) {
     CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
+        cache.sharp_photos.remove(path);
         cache.custom_photos.remove(&(path.to_path_buf(), false));
         cache.custom_photos.remove(&(path.to_path_buf(), true));
     });
+}
+
+pub fn invalidate_all_custom_photos() {
+    CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        cache.sharp_photos.clear();
+        cache.custom_photos.clear();
+    });
+}
+
+pub fn opaque_image_bottom_color(img: &RenderImage) -> Option<gpui_kit::Hsla> {
+    let size = img.size(0);
+    let width = size.width.0.max(1) as usize;
+    let height = size.height.0.max(1) as usize;
+    let bytes = img.as_bytes(0)?;
+    let x = width / 2;
+    let y = height.saturating_sub(TEXTURE_PAD as usize + 1);
+    let index = (y * width + x) * 4;
+    let pixel = bytes.get(index..index + 4)?;
+    Some(
+        gpui_kit::Rgba {
+            r: pixel[2] as f32 / 255.0,
+            g: pixel[1] as f32 / 255.0,
+            b: pixel[0] as f32 / 255.0,
+            a: pixel[3] as f32 / 255.0,
+        }
+        .into(),
+    )
 }
 
 /// Returns cached silky-smooth Immersive backdrop + its real Gaussian-blurred
@@ -255,12 +399,52 @@ pub fn bento_spotlight_texture(dark: bool, cx: &App) -> Option<Arc<RenderImage>>
     })
 }
 
-fn build_blurred_photo_texture(path: &Path, dark: bool, cx: &App) -> Option<Arc<RenderImage>> {
-    let bytes = std::fs::read(path).ok()?;
-    let format = detect_image_format(path, &bytes)?;
-    let decoded = Image::from_bytes(format, bytes)
+/// Decodes and caches the full custom photo once so the hero can paint it with
+/// aspect-preserving cover cropping and a controllable vertical focal point.
+pub fn photo_render_image(path: &Path, cx: &App) -> Option<Arc<RenderImage>> {
+    let prepared = match prepared_photo(path) {
+        PreparedLookup::Ready(bytes) => bytes,
+        PreparedLookup::Pending => {
+            return CACHE.with(|cell| {
+                cell.borrow()
+                    .sharp_photos
+                    .values()
+                    .next()
+                    .cloned()
+            });
+        }
+        PreparedLookup::Failed => return None,
+    };
+    CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        cache
+            .sharp_photos
+            .retain(|cached, _| cached.as_path() == path);
+        cache
+            .custom_photos
+            .retain(|(cached, _), _| cached.as_path() == path);
+    });
+    if let Some(hit) = CACHE.with(|cell| cell.borrow().sharp_photos.get(path).cloned()) {
+        return Some(hit);
+    }
+
+    let format = detect_image_format(path, &prepared)?;
+    let decoded = Image::from_bytes(format, prepared.as_ref().clone())
         .to_image_data(cx.svg_renderer())
         .ok()?;
+    CACHE.with(|cell| {
+        cell.borrow_mut()
+            .sharp_photos
+            .insert(path.to_path_buf(), decoded.clone());
+    });
+    Some(decoded)
+}
+
+fn build_blurred_photo_texture(path: &Path, dark: bool, cx: &App) -> Option<Arc<RenderImage>> {
+    if !matches!(prepared_photo(path), PreparedLookup::Ready(_)) {
+        return None;
+    }
+    let decoded = photo_render_image(path, cx)?;
     let bgra = decoded.as_bytes(0)?;
     let sz = decoded.size(0);
     let src_w = sz.width.0.max(0) as u32;
@@ -270,8 +454,24 @@ fn build_blurred_photo_texture(path: &Path, dark: bool, cx: &App) -> Option<Arc<
     }
 
     // Cover-crop & bilinear downsample into BACKDROP_W x BACKDROP_H RGBA
-    let downsampled = downsample_bgra_cover_to_rgba(bgra, src_w, src_h, BACKDROP_W, BACKDROP_H);
-    let blurred = build_frosted_blur_from_rgba(&downsampled, BACKDROP_W, BACKDROP_H, dark, 7, 2);
+    let photo_h = (BACKDROP_H as f32
+        * IMMERSIVE_PHOTO_LAYER_HEIGHT
+        / IMMERSIVE_BACKDROP_HEIGHT)
+        .round()
+        .max(1.0) as u32;
+    let photo = downsample_bgra_cover_to_rgba(
+        bgra,
+        src_w,
+        src_h,
+        BACKDROP_W,
+        photo_h,
+        IMMERSIVE_PHOTO_FOCAL_Y,
+    );
+    let mut backdrop_input = vec![0u8; (BACKDROP_W * BACKDROP_H * 4) as usize];
+    backdrop_input[..photo.len()].copy_from_slice(&photo);
+    let composed =
+        compose_photo_display_gradients(&backdrop_input, BACKDROP_W, BACKDROP_H, dark);
+    let blurred = build_frosted_blur_from_rgba(&composed, BACKDROP_W, BACKDROP_H, dark, 7, 2);
     rgba_to_padded_render_image(&blurred, BACKDROP_W, BACKDROP_H, cx)
 }
 
@@ -305,6 +505,7 @@ fn downsample_bgra_cover_to_rgba(
     src_h: u32,
     dst_w: u32,
     dst_h: u32,
+    focal_y: f32,
 ) -> Vec<u8> {
     let mut out = vec![0u8; (dst_w * dst_h * 4) as usize];
     let src_aspect = src_w as f32 / src_h as f32;
@@ -315,7 +516,12 @@ fn downsample_bgra_cover_to_rgba(
         ((src_w as f32 - cw) * 0.5, 0.0, cw, src_h as f32)
     } else {
         let ch = src_w as f32 / dst_aspect;
-        (0.0, (src_h as f32 - ch) * 0.5, src_w as f32, ch)
+        (
+            0.0,
+            (src_h as f32 - ch) * focal_y.clamp(0.0, 1.0),
+            src_w as f32,
+            ch,
+        )
     };
 
     for y in 0..dst_h {
@@ -351,6 +557,63 @@ fn downsample_bgra_cover_to_rgba(
                 let bot = c01[ch] + (c11[ch] - c01[ch]) * wx;
                 out[di + ch] = (top + (bot - top) * wy).round().clamp(0.0, 255.0) as u8;
             }
+        }
+    }
+    out
+}
+
+fn compose_photo_display_gradients(rgba: &[u8], w: u32, h: u32, dark: bool) -> Vec<u8> {
+    let (shade, top_shade, canvas) = if dark {
+        (
+            [10.0_f32, 13.0, 19.0],
+            [10.0_f32, 13.0, 19.0],
+            [18.0_f32, 20.0, 23.0],
+        )
+    } else {
+        (
+            [244.0_f32, 246.0, 250.0],
+            [244.0_f32, 246.0, 250.0],
+            [245.0_f32, 247.0, 251.0],
+        )
+    };
+    let strong_alpha = if dark { 0.68 } else { 0.72 };
+    let top_alpha = if dark { 0.36 } else { 0.30 };
+    let layer_ratio = IMMERSIVE_PHOTO_LAYER_HEIGHT / IMMERSIVE_BACKDROP_HEIGHT;
+    let photo_h = ((h as f32 * layer_ratio).round() as u32).clamp(1, h);
+    let fade_start = IMMERSIVE_PHOTO_FADE_START / layer_ratio;
+    let fade_end = IMMERSIVE_PHOTO_FADE_END / layer_ratio;
+
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        if y >= photo_h {
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                out[idx] = canvas[0] as u8;
+                out[idx + 1] = canvas[1] as u8;
+                out[idx + 2] = canvas[2] as u8;
+                out[idx + 3] = 255;
+            }
+            continue;
+        }
+        let ny = (y as f32 + 0.5) / photo_h as f32;
+        let top_a = top_alpha * (1.0 - (ny / 0.34).clamp(0.0, 1.0));
+        let bottom_a = ((ny - fade_start) / (fade_end - fade_start).max(0.001)).clamp(0.0, 1.0);
+        for x in 0..w {
+            let nx = (x as f32 + 0.5) / w as f32;
+            let side_a = strong_alpha * (1.0 - (nx / 0.74).clamp(0.0, 1.0));
+            let idx = ((y * w + x) * 4) as usize;
+            let mut rgb = [
+                rgba[idx] as f32,
+                rgba[idx + 1] as f32,
+                rgba[idx + 2] as f32,
+            ];
+            for channel in 0..3 {
+                rgb[channel] += (shade[channel] - rgb[channel]) * side_a;
+                rgb[channel] += (top_shade[channel] - rgb[channel]) * top_a;
+                rgb[channel] += (canvas[channel] - rgb[channel]) * bottom_a;
+                out[idx + channel] = rgb[channel].round().clamp(0.0, 255.0) as u8;
+            }
+            out[idx + 3] = 255;
         }
     }
     out
@@ -791,5 +1054,22 @@ mod tests {
         // Bottom-right apron copies pixel (1, 1)
         let last = ((ph * pw - 1) * 4) as usize;
         assert_eq!(&padded[last..last + 4], &[100, 110, 120, 255]);
+    }
+
+    #[test]
+    fn blurred_photo_input_includes_visible_display_gradients() {
+        let w = 16u32;
+        let h = 80u32;
+        let white = vec![255u8; (w * h * 4) as usize];
+        let composed = compose_photo_display_gradients(&white, w, h, true);
+        let top_left = &composed[0..3];
+        let bottom = &composed[((h - 1) * w + w / 2) as usize * 4..][0..3];
+        assert!(top_left[0] < 120, "side/top shade was not applied");
+        assert!(
+            (bottom[0] as i16 - 18).abs() <= 4
+                && (bottom[1] as i16 - 20).abs() <= 4
+                && (bottom[2] as i16 - 23).abs() <= 4,
+            "bottom did not dissolve to the dark canvas: {bottom:?}"
+        );
     }
 }

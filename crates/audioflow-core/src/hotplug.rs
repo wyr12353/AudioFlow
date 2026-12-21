@@ -138,6 +138,17 @@ pub fn start_device_watcher(state: Arc<AppState>) {
 
                     // 3. Auto-apply bound default profile using the settled device_key
                     if cfg.auto_apply_on_connect && (hw_ready || dev.is_software_eq()) {
+                        let selected_here = lock_unpoison(&state.selected_endpoint).as_deref()
+                            == Some(dev.endpoint_id.as_str());
+                        let edit_conflict = selected_here
+                            && state.peq_edit_dirty.load(std::sync::atomic::Ordering::Acquire);
+                        if edit_conflict {
+                            crate::logger::record(
+                                "INFO",
+                                "hotplug",
+                                "deferred automatic profile apply while PEQ has unsaved edits",
+                            );
+                        }
                         let settled_key = dev.device_key.as_str();
                         let matched_profile = lock_unpoison(&state.profiles)
                             .iter()
@@ -147,7 +158,12 @@ pub fn start_device_watcher(state: Arc<AppState>) {
                             })
                             .cloned();
                         if let Some(profile) = matched_profile {
-                            if let Err(error) =
+                            if edit_conflict {
+                                state.events.emit(CoreEvent::ProfileApplyRequested {
+                                    profile_id: profile.id,
+                                    device_key: Some(settled_key.to_string()),
+                                });
+                            } else if let Err(error) =
                                 state.apply_profile_internal(&profile.id, Some(settled_key))
                             {
                                 actions_ok = false;
