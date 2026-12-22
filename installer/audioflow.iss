@@ -61,9 +61,9 @@ Type: files; Name: "{localappdata}\AudioFlow\native\endpoint-manager.ps1"
 
 [Files]
 Source: "..\target\dist\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\target\dist\AudioFlowApo.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\target\dist\AudioFlowApo.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist uninsneveruninstall
 Source: "..\target\dist\audioflow-apo-host.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "..\target\dist\native\endpoint-manager.ps1"; DestDir: "{app}\native"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\target\dist\native\endpoint-manager.ps1"; DestDir: "{app}\native"; Flags: ignoreversion skipifsourcedoesntexist uninsneveruninstall
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\{#AppExeName}"
@@ -136,5 +136,25 @@ begin
       releases. A per-user install usually cannot write under Program Files,
       so never make this fatal (unlike an [InstallDelete] entry). }
     DeleteFile(ExpandConstant('{commonpf64}\EqualizerAPO\config\audioflow.txt'));
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usPostUninstall then
+  begin
+    { The APO DLL and its endpoint manager are kept by Inno so that an
+      unelevated/silent uninstall cannot delete a DLL that is still registered
+      or still referenced by an endpoint. Remove them here only when the
+      uninstall run step restored every endpoint and unregistered the APO. }
+    if (not RegKeyExists(HKLM,
+          'SOFTWARE\Classes\CLSID\{92d74466-9ce1-4a7d-a05a-40732cb1898f}\InprocServer32'))
+        and (not RegKeyExists(HKLM,
+          'SOFTWARE\AudioFlow\ApoProbe\Endpoints')) then
+    begin
+      DeleteFile(ExpandConstant('{app}\AudioFlowApo.dll'));
+      DeleteFile(ExpandConstant('{app}\native\endpoint-manager.ps1'));
+      RemoveDir(ExpandConstant('{app}\native'));
+    end;
   end;
 end;
