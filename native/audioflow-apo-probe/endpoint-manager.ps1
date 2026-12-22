@@ -675,7 +675,7 @@ if ($Action -eq "RestoreAll") {
             $arguments += " -RestartAudio"
         }
         $process = Start-Process -FilePath $powershell -Verb RunAs `
-            -ArgumentList $arguments -Wait -PassThru
+            -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
         exit $process.ExitCode
     }
     $restoredAny = $false
