@@ -638,6 +638,7 @@ impl AudioFlowApp {
 
         let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
             if this.settings.theme == "system" {
+                audioflow_core::storage::invalidate_windows_dark_theme_cache();
                 Self::sync_gpui_theme(
                     &this.settings.theme,
                     &this.settings.accent_color,
@@ -944,6 +945,7 @@ impl AudioFlowApp {
         window: &mut Window,
         cx: &mut App,
     ) {
+        audioflow_core::storage::invalidate_windows_dark_theme_cache();
         let mode = if Self::is_dark_mode(theme_pref) {
             ThemeMode::Dark
         } else {
@@ -1106,7 +1108,7 @@ impl AudioFlowApp {
             {
                 self.settings_section = section;
                 if section == SettingsSection::Diagnostics {
-                    self.refresh_diagnostics();
+                    self.refresh_diagnostics(cx);
                 }
             }
         }
@@ -1292,7 +1294,7 @@ impl AudioFlowApp {
                 self.meter_snapshot = MeterSnapshot::default();
             }
             if page == ActivePage::Settings {
-                self.refresh_diagnostics();
+                self.refresh_diagnostics(cx);
             }
             self.active_page = page;
             if page == ActivePage::Peq {
@@ -1334,8 +1336,11 @@ impl AudioFlowApp {
                         this.meter_poll_active = false;
                         return false;
                     }
-                    this.meter_snapshot = this.audio_meter.snapshot();
-                    cx.notify();
+                    let snapshot = this.audio_meter.snapshot();
+                    if snapshot != this.meter_snapshot {
+                        this.meter_snapshot = snapshot;
+                        cx.notify();
+                    }
                     true
                 })
                 .unwrap_or(false);
@@ -1363,8 +1368,19 @@ impl AudioFlowApp {
             .map(|hw| self.active_peq_bands(hw).to_vec())
     }
 
-    pub fn refresh_diagnostics(&mut self) {
-        self.diagnostics_cache = Some(diagnostics::build_diagnostics(&self.state));
+    pub fn refresh_diagnostics(&mut self, cx: &mut Context<Self>) {
+        let state = Arc::clone(&self.state);
+        cx.spawn(async move |this, cx| {
+            let cache = cx
+                .background_executor()
+                .spawn(async move { diagnostics::build_diagnostics(&state) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.diagnostics_cache = Some(cache);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn matching_profiles_for_active(&self) -> Vec<SceneProfile> {
@@ -1380,15 +1396,20 @@ impl AudioFlowApp {
 impl Render for AudioFlowApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.anim.begin_frame();
-        self.anim.set_reduce_motion(cx.reduce_motion());
+        let reduce_motion = cx.reduce_motion();
+        self.anim.set_reduce_motion(reduce_motion);
 
         let modal_open = !matches!(self.active_modal, ActiveModal::None) && !self.modal_closing;
         let modal_presence = Presence::new("modal-presence", modal_open)
-            .transition(Transition::new(Duration::from_millis(if modal_open {
-                200
-            } else {
-                180
-            })))
+            .transition(Transition::new(Duration::from_millis(
+                if reduce_motion {
+                    0
+                } else if modal_open {
+                    200
+                } else {
+                    180
+                },
+            )))
             .sample(window, cx);
         self.modal_progress = modal_presence.progress;
         if !modal_presence.should_render() && self.modal_closing {
@@ -1416,7 +1437,13 @@ impl Render for AudioFlowApp {
             current_popover.is_some(),
         )
         .transition(Transition::new(Duration::from_millis(
-            if current_popover.is_some() { 180 } else { 150 },
+            if reduce_motion {
+                0
+            } else if current_popover.is_some() {
+                180
+            } else {
+                150
+            },
         )))
         .sample(window, cx);
         self.popover_progress = popover_presence.progress;
@@ -1427,11 +1454,15 @@ impl Render for AudioFlowApp {
 
         let toast_visible = self.toast.as_ref().is_some_and(|t| !t.dismissing);
         let toast_presence = Presence::new("toast-presence", toast_visible)
-            .transition(Transition::new(Duration::from_millis(if toast_visible {
-                240
-            } else {
-                200
-            })))
+            .transition(Transition::new(Duration::from_millis(
+                if reduce_motion {
+                    0
+                } else if toast_visible {
+                    240
+                } else {
+                    200
+                },
+            )))
             .sample(window, cx);
         if !toast_presence.should_render() && !toast_visible {
             self.toast = None;

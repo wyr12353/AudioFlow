@@ -169,7 +169,7 @@ pub fn render(
                         }
                         this.settings_section = sec;
                         if sec == SettingsSection::Diagnostics {
-                            this.refresh_diagnostics();
+                            this.refresh_diagnostics(cx);
                         }
                         cx.notify();
                     }

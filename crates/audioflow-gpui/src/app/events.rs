@@ -849,7 +849,7 @@ impl AudioFlowApp {
                         let count = devs.len();
                         this.sync_from_core();
                         if this.active_page == ActivePage::Settings {
-                            this.refresh_diagnostics();
+                            this.refresh_diagnostics(cx);
                         }
                         this.state.events.emit(CoreEvent::TrayMenuChanged);
                         this.notify(t_refresh_success(this.lang(), count), false, cx);

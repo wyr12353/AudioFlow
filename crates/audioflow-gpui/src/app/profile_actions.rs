@@ -205,8 +205,17 @@ impl AudioFlowApp {
     }
 
     pub fn refresh_running_processes(&mut self, cx: &mut Context<Self>) {
-        self.running_processes = process_watcher::list_visible_app_processes();
-        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let processes = cx
+                .background_executor()
+                .spawn(async { process_watcher::list_visible_app_processes() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.running_processes = processes;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn add_profile_process_from_input(
@@ -548,20 +557,30 @@ impl AudioFlowApp {
             hardware,
         };
 
-        match self.state.save_profile(prof) {
-            Ok(profiles) => {
-                self.profiles = profiles;
-                if can_snapshot_active {
-                    self.active_profile_id = Some(id);
+        let state = Arc::clone(&self.state);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { state.save_profile(prof) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(profiles) => {
+                        this.profiles = profiles;
+                        if can_snapshot_active {
+                            this.active_profile_id = Some(id);
+                        }
+                        this.close_modal(cx);
+                        this.state.events.emit(CoreEvent::HotkeysConfigChanged);
+                        this.state.events.emit(CoreEvent::TrayMenuChanged);
+                        this.notify(t(this.lang(), "toastProfileSaved"), false, cx);
+                    }
+                    Err(e) => this.notify(e, true, cx),
                 }
-                self.close_modal(cx);
-                self.state.events.emit(CoreEvent::HotkeysConfigChanged);
-                self.state.events.emit(CoreEvent::TrayMenuChanged);
-                self.notify(t(self.lang(), "toastProfileSaved"), false, cx);
-            }
-            Err(e) => self.notify(e, true, cx),
-        }
-        cx.notify();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn apply_profile(&mut self, profile_id: String, cx: &mut Context<Self>) {
@@ -667,20 +686,31 @@ impl AudioFlowApp {
     }
 
     pub fn delete_profile(&mut self, id: String, cx: &mut Context<Self>) {
-        match self.state.delete_profile(&id) {
-            Ok(profiles) => {
-                self.profiles = profiles;
-                if self.active_profile_id.as_deref() == Some(id.as_str()) {
-                    self.active_profile_id = None;
+        let state = Arc::clone(&self.state);
+        cx.spawn(async move |this, cx| {
+            let target = id.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { state.delete_profile(&target) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(profiles) => {
+                        this.profiles = profiles;
+                        if this.active_profile_id.as_deref() == Some(id.as_str()) {
+                            this.active_profile_id = None;
+                        }
+                        this.close_modal(cx);
+                        this.state.events.emit(CoreEvent::HotkeysConfigChanged);
+                        this.state.events.emit(CoreEvent::TrayMenuChanged);
+                        this.notify(t(this.lang(), "toastProfileDeleted"), false, cx);
+                    }
+                    Err(e) => this.notify(e, true, cx),
                 }
-                self.close_modal(cx);
-                self.state.events.emit(CoreEvent::HotkeysConfigChanged);
-                self.state.events.emit(CoreEvent::TrayMenuChanged);
-                self.notify(t(self.lang(), "toastProfileDeleted"), false, cx);
-            }
-            Err(e) => self.notify(e, true, cx),
-        }
-        cx.notify();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn move_profile_priority(&mut self, id: String, delta: isize, cx: &mut Context<Self>) {

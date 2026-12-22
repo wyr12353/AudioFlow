@@ -239,7 +239,7 @@ pub(super) fn render_diagnostics(
                                                 )
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.refresh_devices(cx);
-                                                    this.refresh_diagnostics();
+                                                    this.refresh_diagnostics(cx);
                                                     cx.notify();
                                                 })),
                                             )

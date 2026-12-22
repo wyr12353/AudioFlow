@@ -364,11 +364,17 @@ pub fn render(
                             cx.stop_propagation();
                         })
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.pinned_on_top = !this.pinned_on_top;
+                            let pinned = !this.pinned_on_top;
+                            this.pinned_on_top = pinned;
                             if let Some(hwnd) = dwm::window_hwnd_raw(window) {
-                                dwm::set_always_on_top(hwnd, this.pinned_on_top);
+                                dwm::set_always_on_top(hwnd, pinned);
                             }
-                            let msg = if this.pinned_on_top {
+                            this.update_settings_with(
+                                |settings| settings.start_always_on_top = pinned,
+                                window,
+                                cx,
+                            );
+                            let msg = if pinned {
                                 t(this.lang(), "pinWindow")
                             } else {
                                 t(this.lang(), "unpinWindow")

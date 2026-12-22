@@ -49,10 +49,12 @@ mod win_impl {
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetForegroundWindow,
         GetMessageW, GetSystemMetrics, KillTimer, PostMessageW, RegisterClassW, SetTimer,
-        SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, MSG,
-        SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
-        ULW_ALPHA, WM_APP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, UpdateLayeredWindow,
+        HWND_TOPMOST, MSG, SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, WM_APP, WM_TIMER, WNDCLASSW,
+        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        WS_POPUP,
     };
 
     use crate::app::AudioFlowApp;
@@ -97,6 +99,7 @@ mod win_impl {
         position_bottom: bool,
         base_x: i32,
         base_y: i32,
+        reduce_motion: bool,
         last_drawn_alpha: Option<u8>,
         last_drawn_y: Option<i32>,
     }
@@ -219,6 +222,20 @@ mod win_impl {
         }
     }
 
+    /// Honors the Windows "Show animations" accessibility preference.
+    fn system_reduce_motion() -> bool {
+        let mut animations_enabled: i32 = 1;
+        unsafe {
+            let _ = SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                Some(&mut animations_enabled as *mut i32 as *mut c_void),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            );
+        }
+        animations_enabled == 0
+    }
+
     fn disable_dwm_frame_artifacts(hwnd: HWND) {
         unsafe {
             let color = DWMWA_COLOR_NONE;
@@ -322,7 +339,10 @@ mod win_impl {
         });
 
         let was_visible = prev_state.is_some();
-        let entry_slide = if msg.position_bottom {
+        let reduce_motion = system_reduce_motion();
+        let entry_slide = if reduce_motion {
+            0.0
+        } else if msg.position_bottom {
             SLIDE_IN_DP * dpi_scale
         } else {
             -SLIDE_IN_DP * dpi_scale
@@ -333,6 +353,12 @@ mod win_impl {
             Some((prev_a, prev_s, true)) => (HudPhase::FadeIn, prev_a.clamp(0.05, 0.95), prev_s),
             _ => (HudPhase::FadeIn, 0.04, entry_slide),
         };
+        let (phase, start_alpha) = if reduce_motion {
+            (HudPhase::Hold, 1.0)
+        } else {
+            (phase, start_alpha)
+        };
+        let start_slide = if reduce_motion { 0.0 } else { start_slide };
 
         let mut active = ActiveHud {
             bitmap,
@@ -348,6 +374,7 @@ mod win_impl {
             position_bottom: msg.position_bottom,
             base_x,
             base_y,
+            reduce_motion,
             last_drawn_alpha: None,
             last_drawn_y: None,
         };
@@ -408,6 +435,11 @@ mod win_impl {
                     }
                 }
                 HudPhase::FadeOut => {
+                    if hud.reduce_motion {
+                        hide = true;
+                        *slot = None;
+                        return;
+                    }
                     let t = (elapsed / FADE_OUT_MS).clamp(0.0, 1.0);
                     if t >= 1.0 {
                         hide = true;

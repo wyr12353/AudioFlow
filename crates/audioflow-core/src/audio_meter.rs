@@ -18,7 +18,7 @@ const RTA_MIN_DB: f32 = -72.0;
 const CLIP_THRESHOLD_LINEAR: f32 = 0.9885; // ~ -0.1 dBFS
 const CLIP_HOLD_SECS: f32 = 3.0;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MeterSnapshot {
     pub active: bool,
     pub peak_l_db: f32,
