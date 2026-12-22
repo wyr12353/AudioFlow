@@ -204,9 +204,39 @@ pub struct MatchRule {
     pub report_ids: Vec<HexU8>,
     #[serde(default)]
     pub spp_uuids: Vec<String>,
+    // Precomputed normalized forms, filled once at load. Without this every
+    // refresh re-normalizes ~200 catalog rules for each connected device.
+    #[serde(skip)]
+    norm_product_exact: Vec<String>,
+    #[serde(skip)]
+    norm_product_prefix: Vec<String>,
+    #[serde(skip)]
+    norm_product_any: Vec<String>,
+    #[serde(skip)]
+    norm_product_all: Vec<String>,
+    #[serde(skip)]
+    norm_product_none: Vec<String>,
+    #[serde(skip)]
+    norm_manufacturer_or_product_any: Vec<String>,
 }
 
 impl MatchRule {
+    fn precompute(&mut self) {
+        let normalize = |values: &[String]| {
+            values
+                .iter()
+                .map(|value| normalize_match_text(value))
+                .collect::<Vec<_>>()
+        };
+        self.norm_product_exact = normalize(&self.product_exact);
+        self.norm_product_prefix = normalize(&self.product_prefix);
+        self.norm_product_any = normalize(&self.product_any);
+        self.norm_product_all = normalize(&self.product_all);
+        self.norm_product_none = normalize(&self.product_none);
+        self.norm_manufacturer_or_product_any =
+            normalize(&self.manufacturer_or_product_any);
+    }
+
     fn has_positive_criterion(&self) -> bool {
         !self.vids.is_empty()
             || !self.product_exact.is_empty()
@@ -374,77 +404,69 @@ fn evaluate_rule(rule: &MatchRule, hid: &HidDeviceInfo, norm_prod: &str, norm_mf
         score += 8;
     }
 
-    if !rule.product_none.is_empty()
+    if !rule.norm_product_none.is_empty()
         && rule
-            .product_none
+            .norm_product_none
             .iter()
-            .any(|bad| !bad.is_empty() && text_matches_token(norm_prod, &normalize_match_text(bad)))
+            .any(|bad| text_matches_token(norm_prod, bad))
     {
         return None;
     }
 
-    if !rule.product_exact.is_empty() {
+    if !rule.norm_product_exact.is_empty() {
         if norm_prod.is_empty() {
             return None;
         }
-        let matched = rule
-            .product_exact
-            .iter()
-            .any(|cand| normalize_match_text(cand) == norm_prod);
-        if !matched {
+        if !rule.norm_product_exact.iter().any(|cand| cand == norm_prod) {
             return None;
         }
         score += 50;
     }
 
-    if !rule.product_prefix.is_empty() {
+    if !rule.norm_product_prefix.is_empty() {
         if norm_prod.is_empty() {
             return None;
         }
         let best_len = rule
-            .product_prefix
+            .norm_product_prefix
             .iter()
-            .map(|p| normalize_match_text(p))
             .filter(|p| !p.is_empty() && norm_prod.starts_with(p.as_str()))
             .map(|p| p.len() as u32)
             .max()?;
         score += 35 + best_len;
     }
 
-    if !rule.product_all.is_empty() {
+    if !rule.norm_product_all.is_empty() {
         if norm_prod.is_empty() {
             return None;
         }
         let mut total_len: u32 = 0;
-        for token in &rule.product_all {
-            let nt = normalize_match_text(token);
-            if nt.is_empty() || !text_matches_token(norm_prod, &nt) {
+        for nt in &rule.norm_product_all {
+            if nt.is_empty() || !text_matches_token(norm_prod, nt) {
                 return None;
             }
             total_len += nt.len() as u32;
         }
-        score += 25 + (rule.product_all.len() as u32 * 5) + total_len;
+        score += 25 + (rule.norm_product_all.len() as u32 * 5) + total_len;
     }
 
-    if !rule.product_any.is_empty() {
+    if !rule.norm_product_any.is_empty() {
         if norm_prod.is_empty() {
             return None;
         }
         let best_len = rule
-            .product_any
+            .norm_product_any
             .iter()
-            .map(|tok| normalize_match_text(tok))
             .filter(|tok| !tok.is_empty() && text_matches_token(norm_prod, tok.as_str()))
             .map(|tok| tok.len() as u32)
             .max()?;
         score += 20 + best_len;
     }
 
-    if !rule.manufacturer_or_product_any.is_empty() {
+    if !rule.norm_manufacturer_or_product_any.is_empty() {
         let best_len = rule
-            .manufacturer_or_product_any
+            .norm_manufacturer_or_product_any
             .iter()
-            .map(|tok| normalize_match_text(tok))
             .filter(|tok| {
                 !tok.is_empty()
                     && (text_matches_token(norm_prod, tok.as_str())
@@ -459,7 +481,14 @@ fn evaluate_rule(rule: &MatchRule, hid: &HidDeviceInfo, norm_prod: &str, norm_mf
 }
 
 impl DeviceDb {
-    fn from_models(models: Vec<DeviceModel>) -> Self {
+    fn from_models(mut models: Vec<DeviceModel>) -> Self {
+        for model in &mut models {
+            for variant in &mut model.variants {
+                for rule in &mut variant.match_rules {
+                    rule.precompute();
+                }
+            }
+        }
         Self { models }
     }
 
