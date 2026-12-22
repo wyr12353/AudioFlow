@@ -849,19 +849,19 @@ mod win_reg {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_millis() as u64)
             .unwrap_or(0);
-        let checked_at = DARK_THEME_CACHE_AT_MS.load(Ordering::Relaxed);
+        let checked_at = DARK_THEME_CACHE_AT_MS.load(Ordering::Acquire);
         if checked_at != 0 && now.saturating_sub(checked_at) < TTL_MS {
-            return DARK_THEME_CACHE_VALUE.load(Ordering::Relaxed);
+            return DARK_THEME_CACHE_VALUE.load(Ordering::Acquire);
         }
         let dark = read_windows_dark_theme_uncached();
-        DARK_THEME_CACHE_VALUE.store(dark, Ordering::Relaxed);
-        DARK_THEME_CACHE_AT_MS.store(now.max(1), Ordering::Relaxed);
+        DARK_THEME_CACHE_VALUE.store(dark, Ordering::Release);
+        DARK_THEME_CACHE_AT_MS.store(now.max(1), Ordering::Release);
         dark
     }
 
     /// Forces the next `is_windows_dark_theme` call to re-read the registry.
     pub fn invalidate_windows_dark_theme_cache() {
-        DARK_THEME_CACHE_AT_MS.store(0, Ordering::Relaxed);
+        DARK_THEME_CACHE_AT_MS.store(0, Ordering::Release);
     }
 
     fn read_windows_dark_theme_uncached() -> bool {

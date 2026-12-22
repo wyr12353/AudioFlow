@@ -59,6 +59,10 @@ jobs:
             throw "gpui_renderer_d3d11 is not pinned to vendor/gpui_renderer_d3d11: $renderer"
           }
 
+      - name: Build and smoke-test native APO
+        shell: pwsh
+        run: ./native/audioflow-apo-probe/build.ps1
+
       - name: Rust clippy (-D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
 

@@ -260,6 +260,7 @@ pub struct AudioFlowApp {
     pub latest_update: Option<UpdateCheckResult>,
     pub update_progress: Option<AppUpdateProgress>,
     pub diagnostics_cache: Option<AppDiagnostics>,
+    diagnostics_refresh_seq: u64,
 
     pub active_page: ActivePage,
     pub settings_section: SettingsSection,
@@ -284,6 +285,7 @@ pub struct AudioFlowApp {
     pub busy: bool,
     pub data_operation_busy: bool,
     profile_applying: bool,
+    profile_io_busy: bool,
     pending_profile_apply: Option<(String, Option<String>)>,
     apply_profile_after_peq_save: Option<(String, Option<String>)>,
     profile_after_ram_restore: Option<(String, Option<String>)>,
@@ -378,6 +380,7 @@ pub struct AudioFlowApp {
     pub profile_foreground_only: bool,
     pub profile_hotkey: Option<HotkeyBinding>,
     pub running_processes: Vec<String>,
+    process_list_refresh_seq: u64,
     pub recording_hotkey: Option<HotkeyRecordTarget>,
     pub hotkey_conflicts: HashMap<String, String>,
 
@@ -687,6 +690,7 @@ impl AudioFlowApp {
             latest_update,
             update_progress: None,
             diagnostics_cache: None,
+            diagnostics_refresh_seq: 0,
             active_page: ActivePage::Device,
             settings_section: SettingsSection::Appearance,
             active_modal: ActiveModal::None,
@@ -710,6 +714,7 @@ impl AudioFlowApp {
             busy: false,
             data_operation_busy: false,
             profile_applying: false,
+            profile_io_busy: false,
             pending_profile_apply: None,
             apply_profile_after_peq_save: None,
             profile_after_ram_restore: None,
@@ -801,6 +806,7 @@ impl AudioFlowApp {
             profile_foreground_only: false,
             profile_hotkey: None,
             running_processes: Vec::new(),
+            process_list_refresh_seq: 0,
             recording_hotkey: None,
             hotkey_conflicts: HashMap::new(),
             share_subtitle_input,
@@ -1369,6 +1375,8 @@ impl AudioFlowApp {
     }
 
     pub fn refresh_diagnostics(&mut self, cx: &mut Context<Self>) {
+        self.diagnostics_refresh_seq = self.diagnostics_refresh_seq.wrapping_add(1);
+        let refresh_seq = self.diagnostics_refresh_seq;
         let state = Arc::clone(&self.state);
         cx.spawn(async move |this, cx| {
             let cache = cx
@@ -1376,8 +1384,10 @@ impl AudioFlowApp {
                 .spawn(async move { diagnostics::build_diagnostics(&state) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.diagnostics_cache = Some(cache);
-                cx.notify();
+                if this.diagnostics_refresh_seq == refresh_seq {
+                    this.diagnostics_cache = Some(cache);
+                    cx.notify();
+                }
             });
         })
         .detach();

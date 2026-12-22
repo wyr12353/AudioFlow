@@ -205,14 +205,18 @@ impl AudioFlowApp {
     }
 
     pub fn refresh_running_processes(&mut self, cx: &mut Context<Self>) {
+        self.process_list_refresh_seq = self.process_list_refresh_seq.wrapping_add(1);
+        let refresh_seq = self.process_list_refresh_seq;
         cx.spawn(async move |this, cx| {
             let processes = cx
                 .background_executor()
                 .spawn(async { process_watcher::list_visible_app_processes() })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.running_processes = processes;
-                cx.notify();
+                if this.process_list_refresh_seq == refresh_seq {
+                    this.running_processes = processes;
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -469,6 +473,9 @@ impl AudioFlowApp {
     }
 
     pub fn save_current_profile(&mut self, editing_id: Option<String>, cx: &mut Context<Self>) {
+        if self.profile_io_busy {
+            return;
+        }
         let name = self.profile_name_input.read(cx).value().trim().to_string();
         if name.is_empty() {
             self.notify(t(self.lang(), "profileNamePlaceholder"), true, cx);
@@ -557,6 +564,8 @@ impl AudioFlowApp {
             hardware,
         };
 
+        self.profile_io_busy = true;
+        cx.notify();
         let state = Arc::clone(&self.state);
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -564,6 +573,7 @@ impl AudioFlowApp {
                 .spawn(async move { state.save_profile(prof) })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.profile_io_busy = false;
                 match result {
                     Ok(profiles) => {
                         this.profiles = profiles;
@@ -686,6 +696,11 @@ impl AudioFlowApp {
     }
 
     pub fn delete_profile(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.profile_io_busy {
+            return;
+        }
+        self.profile_io_busy = true;
+        cx.notify();
         let state = Arc::clone(&self.state);
         cx.spawn(async move |this, cx| {
             let target = id.clone();
@@ -694,6 +709,7 @@ impl AudioFlowApp {
                 .spawn(async move { state.delete_profile(&target) })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.profile_io_busy = false;
                 match result {
                     Ok(profiles) => {
                         this.profiles = profiles;

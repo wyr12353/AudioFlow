@@ -13,7 +13,7 @@ pub const UPDATE_INSTALL_CANCELED: &str = "AUDIOFLOW_UPDATE_CANCELED";
 pub const DOWNLOAD_CANCELED_ERR: &str = "__AUDIOFLOW_CANCELED__";
 
 fn validate_pe_executable(path: &Path) -> Result<(), String> {
-    use std::io::Read;
+    use std::io::{Read, Seek, SeekFrom};
 
     let metadata =
         fs::metadata(path).map_err(|error| format!("Executable file unreadable: {error}"))?;
@@ -23,32 +23,36 @@ fn validate_pe_executable(path: &Path) -> Result<(), String> {
             metadata.len()
         ));
     }
-    let mut header = [0_u8; 4096];
     let mut file =
         fs::File::open(path).map_err(|error| format!("Failed to open executable: {error}"))?;
-    let read = file
-        .read(&mut header)
+    let mut dos_header = [0_u8; 64];
+    file.read_exact(&mut dos_header)
         .map_err(|error| format!("Failed to inspect executable: {error}"))?;
-    let header = &header[..read];
-    if header.len() < 64 || &header[..2] != b"MZ" {
+    if &dos_header[..2] != b"MZ" {
         return Err("Downloaded file is not a Windows executable".to_string());
     }
-    let pe_offset = u32::from_le_bytes([header[0x3c], header[0x3d], header[0x3e], header[0x3f]])
-        as usize;
-    let coff_end = pe_offset
-        .checked_add(24)
-        .ok_or_else(|| "Downloaded file has an invalid PE header".to_string())?;
-    if coff_end > header.len() || &header[pe_offset..pe_offset + 4] != b"PE\0\0" {
+    let pe_offset = u32::from_le_bytes([
+        dos_header[0x3c],
+        dos_header[0x3d],
+        dos_header[0x3e],
+        dos_header[0x3f],
+    ]);
+    file.seek(SeekFrom::Start(u64::from(pe_offset)))
+        .map_err(|error| format!("Failed to inspect executable: {error}"))?;
+    let mut pe_header = [0_u8; 26];
+    file.read_exact(&mut pe_header)
+        .map_err(|_| "Downloaded file has an invalid PE header".to_string())?;
+    if &pe_header[..4] != b"PE\0\0" {
         return Err("Downloaded file has an invalid PE header".to_string());
     }
-    let machine = u16::from_le_bytes([header[pe_offset + 4], header[pe_offset + 5]]);
+    let machine = u16::from_le_bytes([pe_header[4], pe_header[5]]);
     // Inno Setup's bootstrap is typically x86 even for a 64-bit payload.
     if machine != 0x014c && machine != 0x8664 {
         return Err(format!(
             "Downloaded executable targets an unsupported CPU (0x{machine:04x})"
         ));
     }
-    let optional_magic = u16::from_le_bytes([header[pe_offset + 24], header[pe_offset + 25]]);
+    let optional_magic = u16::from_le_bytes([pe_header[24], pe_header[25]]);
     if optional_magic != 0x10b && optional_magic != 0x20b {
         return Err("Downloaded executable has an unsupported PE optional header".to_string());
     }
@@ -1465,6 +1469,21 @@ mod tests {
         fs::write(&path, bytes).unwrap();
         let error = validate_pe_executable(&path).unwrap_err();
         assert!(error.contains("invalid PE header"), "{error}");
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn pe_header_after_the_first_page_is_accepted() {
+        let path =
+            std::env::temp_dir().join(format!("audioflow_pe_high_offset_{}.exe", std::process::id()));
+        let mut bytes = vec![0u8; 1_000_100];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c..0x40].copy_from_slice(&0x1800_u32.to_le_bytes());
+        bytes[0x1800..0x1804].copy_from_slice(b"PE\0\0");
+        bytes[0x1804..0x1806].copy_from_slice(&0x8664_u16.to_le_bytes());
+        bytes[0x1818..0x181a].copy_from_slice(&0x20b_u16.to_le_bytes());
+        fs::write(&path, bytes).unwrap();
+        assert!(validate_pe_executable(&path).is_ok());
         let _ = fs::remove_file(path);
     }
 
