@@ -1,16 +1,12 @@
-use audioflow_core::model::{
-    DacFilter, DacWorkMode, FilterType, GainMode, HardwareControlsPatch,
-};
-use gpui_kit::assets::IconName;
 use crate::smooth_scroll::SmoothScrollableElement;
+use audioflow_core::model::{DacFilter, DacWorkMode, FilterType, GainMode, HardwareControlsPatch};
+use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::app::{ActivePage, AudioFlowApp};
 use crate::i18n::t;
-use crate::theme::{
-    AppPalette, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO, FONT_SECTION, FONT_SUB,
-};
+use crate::theme::{AppPalette, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO, FONT_SECTION, FONT_SUB};
 use crate::views::dashboard_immersive::{
     device_meta_line, device_scheme_badge, render_extra_controls_immersive,
     render_format_popover_floating, render_luna_guide_card, render_profiles_popover_floating,
@@ -161,7 +157,12 @@ pub fn render(
                 cx.notify();
             }
         }))
-        .child(div().absolute().inset_0().child(bento_media_backdrop_canvas(pal, cx)));
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .child(bento_media_backdrop_canvas(pal, cx)),
+        );
 
     let active_img = app.active_device_image_path();
     if let Some(img_path) = &active_img {
@@ -174,12 +175,17 @@ pub fn render(
         );
     } else {
         left_media = left_media
-            .child(div().relative().p(px(14.0)).child(device_vector_artwork_canvas(
-                dev.art_kind,
-                pal,
-                320.0,
-                160.0,
-            )))
+            .child(
+                div()
+                    .relative()
+                    .p(px(14.0))
+                    .child(device_vector_artwork_canvas(
+                        dev.art_kind,
+                        pal,
+                        320.0,
+                        160.0,
+                    )),
+            )
             .child(
                 div()
                     .absolute()
@@ -353,7 +359,11 @@ pub fn render(
                             this.close_all_popovers(cx);
                             this.open_profile_modal(None, window, cx);
                         }))
-                        .child(lucide_icon(IconName::BookmarkPlus, 14.0, pal.text_secondary))
+                        .child(lucide_icon(
+                            IconName::BookmarkPlus,
+                            14.0,
+                            pal.text_secondary,
+                        ))
                         .child(t(lang, "newProfile")),
                 ),
         );
@@ -413,7 +423,11 @@ pub fn render(
                                     cx.notify();
                                 }))
                                 .child(cur_fmt)
-                                .child(lucide_icon(IconName::ChevronDown, 13.0, pal.text_secondary)),
+                                .child(lucide_icon(
+                                    IconName::ChevronDown,
+                                    13.0,
+                                    pal.text_secondary,
+                                )),
                         )
                         .when_some(
                             render_format_popover_floating(app, &dev, pal, None, 40.0, cx),
@@ -446,9 +460,7 @@ pub fn render(
 
     // 2. Adaptive 2x2 Bento Grid (exact `.bento-grid`: gap 12px)
     let vol_pct = (dev.volume * 100.0).round() as i32;
-    let anim_vol_pct = app
-        .anim
-        .sample("bento-vol-arc", vol_pct as f32, 180);
+    let anim_vol_pct = app.anim.sample("bento-vol-arc", vol_pct as f32, 180);
     let safe_cap = if dev.is_hardware_dac() && app.settings.safe_volume_limit_enabled {
         Some(app.settings.safe_volume_limit_percent as f32 / 100.0)
     } else {
@@ -853,7 +865,10 @@ pub fn render(
                 if caps.has_led_switch {
                     if let Some(cur) = hw.led_enabled {
                         let labels = vec![
-                            ("bento-led-off".into(), SharedString::from(t(lang, "ledOff"))),
+                            (
+                                "bento-led-off".into(),
+                                SharedString::from(t(lang, "ledOff")),
+                            ),
                             ("bento-led-on".into(), SharedString::from(t(lang, "ledOn"))),
                         ];
                         let entity = cx.entity().downgrade();
@@ -911,7 +926,10 @@ pub fn render(
                 if caps.has_dre_switch {
                     if let Some(cur) = hw.dre_enabled {
                         let labels = vec![
-                            ("bento-dre-off".into(), SharedString::from(t(lang, "ledOff"))),
+                            (
+                                "bento-dre-off".into(),
+                                SharedString::from(t(lang, "ledOff")),
+                            ),
                             ("bento-dre-on".into(), SharedString::from(t(lang, "ledOn"))),
                         ];
                         let entity = cx.entity().downgrade();
@@ -1181,13 +1199,7 @@ pub fn render(
                                     pal,
                                 )),
                         )
-                        .child(
-                            div()
-                                .min_h(px(56.0))
-                                .flex()
-                                .items_end()
-                                .child(f_track),
-                        ),
+                        .child(div().min_h(px(56.0)).flex().items_end().child(f_track)),
                 );
             }
         }
@@ -1261,17 +1273,15 @@ pub fn render(
                                     .items_center()
                                     .gap(px(8.0))
                                     .when(caps.has_peq_toggle, |e| {
-                                        e.child(
-                                            animated_toggle_switch(
-                                                "bento-peq-switch",
-                                                en,
-                                                &app.anim,
-                                                pal,
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.toggle_peq_enabled(!en, cx);
-                                            })),
-                                        )
+                                        e.child(animated_toggle_switch(
+                                            "bento-peq-switch",
+                                            en,
+                                            &app.anim,
+                                            pal,
+                                            cx.listener(move |this, next, _, cx| {
+                                                this.toggle_peq_enabled(*next, cx);
+                                            }),
+                                        ))
                                     })
                                     .child(
                                         div()

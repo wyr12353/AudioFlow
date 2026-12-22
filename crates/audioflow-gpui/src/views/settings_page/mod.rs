@@ -25,9 +25,9 @@ use crate::theme::{
     SPACE_6, SPACE_8,
 };
 use crate::views::widgets::{
-    action_btn, anchored_popover_shell, animated_toggle_switch, card_box_plain, danger_btn,
-    format_audio_format, format_profile_summary, interactive_slider, lucide_icon, pill,
-    refresh_icon_canvas,
+    action_btn, anchored_popover_shell, animated_toggle_switch, animated_toggle_switch_visual,
+    card_box_plain, danger_btn, format_audio_format, format_profile_summary, interactive_slider,
+    lucide_icon, pill, refresh_icon_canvas,
 };
 
 pub fn render(

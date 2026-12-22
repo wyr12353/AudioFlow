@@ -332,13 +332,15 @@ pub fn render(
                         .child(t(lang, "peqTitle")),
                 )
                 .when(caps.has_peq_toggle, |el| {
-                    el.child(
-                        animated_toggle_switch("peq-master-toggle", en, &app.anim, pal).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.toggle_peq_enabled(!en, cx);
-                            }),
-                        ),
-                    )
+                    el.child(animated_toggle_switch(
+                        "peq-master-toggle",
+                        en,
+                        &app.anim,
+                        pal,
+                        cx.listener(move |this, next, _, cx| {
+                            this.toggle_peq_enabled(*next, cx);
+                        }),
+                    ))
                     .child(
                         div()
                             .text_size(px(14.0))
@@ -702,7 +704,7 @@ pub fn render(
                         .text_size(px(14.0))
                         .text_color(pal.text_secondary)
                         .child(lucide_icon(IconName::SlidersVertical, 14.0, pal.soft_eq))
-                .child(
+                        .child(
                             div()
                                 .flex_1()
                                 .min_w(px(0.0))
@@ -713,24 +715,20 @@ pub fn render(
                     el.child(pill(t(lang, "softEqActiveBadge"), pal.ok_soft, pal.ok))
                 })
                 .when(endpoint_bound && !endpoint_active, |el| {
-                    el.child(pill(
-                        t(lang, "softEqBoundBadge"),
-                        pal.warn_soft,
-                        pal.warn,
-                    ))
+                    el.child(pill(t(lang, "softEqBoundBadge"), pal.warn_soft, pal.warn))
                 })
                 .when(!endpoint_bound, |el| {
                     el.child(
-                    subtle_tool_btn(
+                        subtle_tool_btn(
                             "peq-install-audioflow-dsp",
-                        None,
+                            None,
                             t(lang, "softEqInstallBtn").into(),
-                        false,
-                        pal,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
+                            false,
+                            pal,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.install_soft_eq(cx);
-                    })),
+                        })),
                     )
                 }),
         );
@@ -843,12 +841,15 @@ pub fn render(
                             })
                             .child(format!("{:.1} dB", draft.global_gain_db)),
                     )
-                    .child(
-                        animated_toggle_switch("peq-auto-preamp", app.auto_preamp, &app.anim, pal)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_auto_preamp(!this.auto_preamp, cx);
-                            })),
-                    )
+                    .child(animated_toggle_switch(
+                        "peq-auto-preamp",
+                        app.auto_preamp,
+                        &app.anim,
+                        pal,
+                        cx.listener(|this, next, _, cx| {
+                            this.toggle_auto_preamp(*next, cx);
+                        }),
+                    ))
                     .child(
                         div()
                             .text_size(px(14.0))
@@ -1023,14 +1024,17 @@ pub fn render(
                         }),
                     ),
                 )
-                .child(
-                    animated_toggle_switch("ab-loudness", app.loudness_match, &app.anim, pal)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.loudness_match = !this.loudness_match;
-                            this.schedule_live_ram_preview(cx);
-                            cx.notify();
-                        })),
-                )
+                .child(animated_toggle_switch(
+                    "ab-loudness",
+                    app.loudness_match,
+                    &app.anim,
+                    pal,
+                    cx.listener(|this, next, _, cx| {
+                        this.loudness_match = *next;
+                        this.schedule_live_ram_preview(cx);
+                        cx.notify();
+                    }),
+                ))
                 .child(
                     div()
                         .text_size(px(13.0))
@@ -1050,7 +1054,7 @@ pub fn render(
                                 )
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                    this.set_peq_channel_edit(PeqChannelEdit::Linked, cx);
+                                        this.set_peq_channel_edit(PeqChannelEdit::Linked, cx);
                                     },
                                 )),
                             )
@@ -1063,7 +1067,7 @@ pub fn render(
                                 )
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                    this.set_peq_channel_edit(PeqChannelEdit::Left, cx);
+                                        this.set_peq_channel_edit(PeqChannelEdit::Left, cx);
                                     },
                                 )),
                             )
@@ -1076,7 +1080,7 @@ pub fn render(
                                 )
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                    this.set_peq_channel_edit(PeqChannelEdit::Right, cx);
+                                        this.set_peq_channel_edit(PeqChannelEdit::Right, cx);
                                     },
                                 )),
                             ),
@@ -1097,7 +1101,7 @@ pub fn render(
                             )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                this.copy_dual_channel_bands(copy_l_to_r, cx);
+                                    this.copy_dual_channel_bands(copy_l_to_r, cx);
                                 },
                             )),
                         )

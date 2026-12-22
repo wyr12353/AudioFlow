@@ -7,6 +7,9 @@ thread_local! {
     /// Persists active slider drag `(element_id, last_value)` across GPUI re-renders
     /// so `on_mouse_up` / `on_mouse_up_out` reliably fires `on_commit` after `cx.notify()`.
     static ACTIVE_SLIDER_DRAG: RefCell<Option<(String, f32)>> = const { RefCell::new(None) };
+    static ACTIVE_SWITCH_DRAG: RefCell<Option<(String, f32)>> = const { RefCell::new(None) };
+    static SWITCH_DRAG_START: RefCell<Option<(String, f32, f32)>> = const { RefCell::new(None) };
+    static SUPPRESS_SWITCH_CLICK: Cell<bool> = const { Cell::new(false) };
 }
 
 use audioflow_core::biquad::{compute_combined_curve, freq_to_norm_x, sample_freqs};
@@ -22,14 +25,11 @@ use crate::anim::{lerp_f32, lerp_hsla, AnimState, SpringPreset};
 use crate::backdrop_blur;
 use crate::i18n::{is_chinese_lang, t};
 use crate::theme::{
-    AppPalette, CONTROL_HEIGHT, FONT_MICRO, FONT_NANO, FONT_SUB,
-    LINE_CAPTION, RADIUS_CARD, RADIUS_CHECK, RADIUS_CONTROL, RADIUS_MINI, RADIUS_PILL,
-    RADIUS_POPOVER, SPACE_4, SPACE_5,
+    AppPalette, CONTROL_HEIGHT, FONT_MICRO, FONT_NANO, FONT_SUB, LINE_CAPTION, RADIUS_CARD,
+    RADIUS_CHECK, RADIUS_CONTROL, RADIUS_MINI, RADIUS_PILL, RADIUS_POPOVER, SPACE_4, SPACE_5,
 };
 
-pub fn text_tooltip(
-    text: impl Into<SharedString>,
-) -> impl Fn(&mut Window, &mut App) -> AnyView {
+pub fn text_tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     let tip: SharedString = text.into();
     move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
 }
@@ -514,9 +514,15 @@ pub fn frosted_pill_with_icon(
     } else {
         pill.bg(bg)
     };
-    pill.child(div().relative().flex().items_center().gap(px(5.0))
-        .child(lucide_icon(icon, 12.5, fg))
-        .child(text.into()))
+    pill.child(
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .child(lucide_icon(icon, 12.5, fg))
+            .child(text.into()),
+    )
 }
 
 /// Standard `.btn.btn-sm` (height 36px, padding 0 14px, radius 10px, font-size 14px).
@@ -815,18 +821,115 @@ where
         .child(row)
 }
 
-/// Exact `.af-switch` plump pill switch with GPUI 0.3.0 bouncy spring knob physics.
+#[derive(Clone)]
+struct SwitchDrag {
+    key: String,
+}
+
+type ToggleChange = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
+
+impl Render for SwitchDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// Exact `.af-switch` plump pill switch with click and knob-drag interaction.
 pub fn animated_toggle_switch(
     id: &'static str,
     checked: bool,
     anim: &AnimState,
     pal: &AppPalette,
+    on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let p = anim.sample_spring(id, if checked { 1.0 } else { 0.0 }, SpringPreset::Bouncy);
+    toggle_switch(id, checked, anim, pal, Some(Rc::new(on_change)))
+}
+
+/// Non-interactive visual used for disabled settings.
+pub fn animated_toggle_switch_visual(
+    id: &'static str,
+    checked: bool,
+    anim: &AnimState,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    toggle_switch(id, checked, anim, pal, None)
+}
+
+fn toggle_switch(
+    id: &'static str,
+    checked: bool,
+    anim: &AnimState,
+    pal: &AppPalette,
+    on_change: Option<ToggleChange>,
+) -> Stateful<Div> {
+    let drag_progress = ACTIVE_SWITCH_DRAG.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|(key, _)| key == id)
+            .map(|(_, progress)| *progress)
+    });
+    let p = if let Some(progress) = drag_progress {
+        anim.set_spring_position(id, progress, SpringPreset::Bouncy);
+        progress
+    } else {
+        anim.sample_spring(id, if checked { 1.0 } else { 0.0 }, SpringPreset::Bouncy)
+    };
     let track_bg = lerp_hsla(pal.bg_elevated_hover, pal.accent, p);
     let knob_bg = lerp_hsla(pal.text_secondary, rgb(0xffffff).into(), p);
     let knob_left = 3.0 + p * 20.0;
-    div()
+    let drag_key = id.to_string();
+    let move_key = drag_key.clone();
+    let start_key = drag_key.clone();
+    let knob = div()
+        .id(SharedString::from(format!("{id}-knob")))
+        .ml(px(knob_left))
+        .w(px(20.0))
+        .h(px(20.0))
+        .rounded(px(10.0))
+        .bg(knob_bg)
+        .shadow(vec![gpui_kit::BoxShadow::new(
+            px(0.0),
+            px(0.0),
+            rgba(0x00000033).into(),
+        )
+        .blur_radius(px(2.0))])
+        .when(on_change.is_some(), move |el| {
+            el.on_mouse_down(MouseButton::Left, move |event, _, _| {
+                SUPPRESS_SWITCH_CLICK.set(false);
+                SWITCH_DRAG_START.with(|slot| {
+                    *slot.borrow_mut() = Some((
+                        start_key.clone(),
+                        f32::from(event.position.x),
+                        p.clamp(0.0, 1.0),
+                    ));
+                });
+            })
+            .on_drag(SwitchDrag { key: drag_key }, |drag, _, _, cx| {
+                cx.stop_propagation();
+                cx.new(|_| drag.clone())
+            })
+            .on_drag_move::<SwitchDrag>(move |event, _, cx| {
+                if event.drag(cx).key != move_key {
+                    return;
+                }
+                let Some((start_x, start_progress)) = SWITCH_DRAG_START.with(|slot| {
+                    slot.borrow()
+                        .as_ref()
+                        .filter(|(key, _, _)| key == &move_key)
+                        .map(|(_, x, progress)| (*x, *progress))
+                }) else {
+                    return;
+                };
+                let delta = (f32::from(event.event.position.x) - start_x) / 20.0;
+                let progress = (start_progress + delta).clamp(0.0, 1.0);
+                ACTIVE_SWITCH_DRAG.with(|slot| {
+                    *slot.borrow_mut() = Some((move_key.clone(), progress));
+                });
+                cx.refresh_windows();
+            })
+        });
+
+    let mut root = div()
         .id(id)
         .cursor_pointer()
         .relative()
@@ -835,17 +938,73 @@ pub fn animated_toggle_switch(
         .rounded(px(999.0))
         .bg(track_bg)
         .flex_shrink_0()
-        .child(
-            div()
-                .absolute()
-                .top(px(3.0))
-                .left(px(knob_left))
-                .w(px(20.0))
-                .h(px(20.0))
-                .rounded(px(10.0))
-                .bg(knob_bg)
-                .shadow_sm(),
-        )
+        .child(div().absolute().inset_0().flex().items_center().child(knob));
+
+    if let Some(callback) = on_change {
+        let click_callback = Rc::clone(&callback);
+        let up_callback = Rc::clone(&callback);
+        let up_out_callback = Rc::clone(&callback);
+        let up_key = id.to_string();
+        let up_out_key = id.to_string();
+
+        root = root
+            .on_mouse_down(MouseButton::Left, |_, _, _| {
+                SUPPRESS_SWITCH_CLICK.set(false);
+            })
+            .on_click(move |_, window, cx| {
+                if SUPPRESS_SWITCH_CLICK.replace(false) {
+                    return;
+                }
+                click_callback(&!checked, window, cx);
+            })
+            .on_mouse_up(MouseButton::Left, move |_, window, cx| {
+                finish_switch_drag(&up_key, checked, &up_callback, window, cx);
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
+                finish_switch_drag(&up_out_key, checked, &up_out_callback, window, cx);
+            });
+    }
+
+    root
+}
+
+fn finish_switch_drag(
+    key: &str,
+    checked: bool,
+    callback: &ToggleChange,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let progress = ACTIVE_SWITCH_DRAG.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot
+            .as_ref()
+            .is_some_and(|(active_key, _)| active_key == key)
+        {
+            slot.take().map(|(_, progress)| progress)
+        } else {
+            None
+        }
+    });
+    SWITCH_DRAG_START.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot
+            .as_ref()
+            .is_some_and(|(start_key, _, _)| start_key == key)
+        {
+            slot.take();
+        }
+    });
+    let Some(progress) = progress else {
+        return;
+    };
+
+    SUPPRESS_SWITCH_CLICK.set(true);
+    let next = progress >= 0.5;
+    if next != checked {
+        callback(&next, window, cx);
+    }
+    cx.refresh_windows();
 }
 
 /// Exact `.af-checkbox` (20x20px, radius 6px, 1.5px border, 12px white checkmark).
@@ -1226,14 +1385,7 @@ pub fn bento_media_backdrop_canvas(pal: &AppPalette, cx: &App) -> AnyElement {
             };
             if let Some(ref img) = spotlight {
                 let img_bounds = backdrop_blur::padded_image_bounds(bounds, img);
-                let _ = window.paint_image(
-                    bounds,
-                    img_bounds,
-                    radii,
-                    img.clone(),
-                    0,
-                    false,
-                );
+                let _ = window.paint_image(bounds, img_bounds, radii, img.clone(), 0, false);
             } else {
                 window.paint_quad(fill(bounds, fallback).corner_radii(radii));
             }

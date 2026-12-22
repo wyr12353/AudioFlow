@@ -5,12 +5,12 @@ use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 
+use crate::smooth_scroll::SmoothScrollableElement;
 use audioflow_core::model::{
     DacFilter, DacWorkMode, ExtraControlKind, FilterType, GainMode, HardwareControlsPatch,
     UnifiedDevice,
 };
 use gpui_kit::assets::IconName;
-use crate::smooth_scroll::SmoothScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -30,7 +30,6 @@ use crate::views::widgets::{
     interactive_slider_with_ticks, lucide_icon, peq_mini_curve_canvas_ext, pill, text_tooltip,
 };
 
-
 pub use cards::{render_extra_controls_immersive, render_luna_guide_card, render_soft_eq_card};
 pub use popovers::{
     render_format_popover_floating, render_profiles_popover_floating, GlassBackdrop,
@@ -49,7 +48,12 @@ pub fn device_scheme_badge(dev: &UnifiedDevice) -> Option<String> {
     Some(caps.driver_name.clone())
 }
 
-pub fn device_meta_line(app: &AudioFlowApp, dev: &UnifiedDevice, sep: &str, fw_prefix: &str) -> String {
+pub fn device_meta_line(
+    app: &AudioFlowApp,
+    dev: &UnifiedDevice,
+    sep: &str,
+    fw_prefix: &str,
+) -> String {
     let mut parts = Vec::new();
     if let (Some(v), Some(p)) = (dev.vid, dev.pid) {
         if sep == " / " {
@@ -109,8 +113,8 @@ struct ImmersiveLayout {
 fn immersive_layout_for_viewport(viewport_height: f32) -> ImmersiveLayout {
     let hero_height = (viewport_height * 0.58).clamp(390.0, 540.0);
     let photo_layer_height = hero_height + 168.0;
-    let ratio = backdrop_blur::IMMERSIVE_PHOTO_LAYER_HEIGHT
-        / backdrop_blur::IMMERSIVE_BACKDROP_HEIGHT;
+    let ratio =
+        backdrop_blur::IMMERSIVE_PHOTO_LAYER_HEIGHT / backdrop_blur::IMMERSIVE_BACKDROP_HEIGHT;
     ImmersiveLayout {
         hero_height,
         photo_layer_height,
@@ -159,7 +163,6 @@ fn immersive_photo_canvas(path: &Path, cx: &App) -> AnyElement {
     .size_full()
     .into_any_element()
 }
-
 
 pub fn render(
     app: &AudioFlowApp,
@@ -395,117 +398,122 @@ pub fn render(
         None
     };
 
-    let hero = div()
-        .id("imm-hero-hover-zone")
-        .relative()
-        .w_full()
-        .h(px(layout.hero_height))
-        .flex_shrink_0()
-        .flex()
-        .justify_center()
-        .on_hover(cx.listener(|this, &hovered, _, cx| {
-            if this.hero_media_hovered != hovered {
-                this.hero_media_hovered = hovered;
-                cx.notify();
-            }
-        }))
-        .child(
-            div()
-                .relative()
-                .w_full()
-                .max_w(px(1440.0))
-                .h_full()
-                .px(px(24.0))
-                .pt(px(24.0))
-                .pb(px(62.0))
-                .flex()
-                .flex_col()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_start()
-                        .justify_between()
-                        .gap(px(16.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .gap(px(9.0))
-                                .min_w(px(220.0))
-                                .max_w(px(760.0))
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .text_size(px(FONT_HERO))
-                                        .line_height(px(46.0))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(pal.text_primary)
-                                        .truncate()
-                                        .child(app.device_display_name(&dev)),
-                                )
-                                .child(badges)
-                                .when(!meta.is_empty(), |el| {
-                                    el.child(
+    let hero =
+        div()
+            .id("imm-hero-hover-zone")
+            .relative()
+            .w_full()
+            .h(px(layout.hero_height))
+            .flex_shrink_0()
+            .flex()
+            .justify_center()
+            .on_hover(cx.listener(|this, &hovered, _, cx| {
+                if this.hero_media_hovered != hovered {
+                    this.hero_media_hovered = hovered;
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .max_w(px(1440.0))
+                    .h_full()
+                    .px(px(24.0))
+                    .pt(px(24.0))
+                    .pb(px(62.0))
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_start()
+                            .justify_between()
+                            .gap(px(16.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(9.0))
+                                    .min_w(px(220.0))
+                                    .max_w(px(760.0))
+                                    .overflow_hidden()
+                                    .child(
                                         div()
-                                            .font_family(FONT_MONO)
-                                            .text_size(px(FONT_SUB))
-                                            .text_color(pal.text_secondary)
+                                            .text_size(px(FONT_HERO))
+                                            .line_height(px(46.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(pal.text_primary)
                                             .truncate()
-                                            .child(meta),
+                                            .child(app.device_display_name(&dev)),
                                     )
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .flex_shrink_0()
-                                .child(
-                                    div()
-                                        .relative()
-                                        .child(
-                                            glass_btn(
-                                                "imm-presets-btn",
-                                                Some(IconName::Bookmark),
-                                                active_prof_label,
-                                                true,
-                                                pal,
-                                                pill_backdrop.clone(),
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                let opening = !this.profiles_menu_open;
-                                                this.close_all_popovers(cx);
-                                                this.profiles_menu_open = opening;
-                                                cx.notify();
-                                            })),
+                                    .child(badges)
+                                    .when(!meta.is_empty(), |el| {
+                                        el.child(
+                                            div()
+                                                .font_family(FONT_MONO)
+                                                .text_size(px(FONT_SUB))
+                                                .text_color(pal.text_secondary)
+                                                .truncate()
+                                                .child(meta),
                                         )
-                                        .when_some(
-                                            render_profiles_popover_floating(app, pal, true, 38.0, cx),
-                                            |el, pop| el.child(pop),
-                                        ),
-                                )
-                                .child(
-                                    glass_btn(
-                                        "imm-save-preset-btn",
-                                        Some(IconName::BookmarkPlus),
-                                        t(lang, "newProfile"),
-                                        false,
-                                        pal,
-                                        pill_backdrop.clone(),
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .flex_shrink_0()
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .child(
+                                                glass_btn(
+                                                    "imm-presets-btn",
+                                                    Some(IconName::Bookmark),
+                                                    active_prof_label,
+                                                    true,
+                                                    pal,
+                                                    pill_backdrop.clone(),
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    let opening = !this.profiles_menu_open;
+                                                    this.close_all_popovers(cx);
+                                                    this.profiles_menu_open = opening;
+                                                    cx.notify();
+                                                })),
+                                            )
+                                            .when_some(
+                                                render_profiles_popover_floating(
+                                                    app, pal, true, 38.0, cx,
+                                                ),
+                                                |el, pop| el.child(pop),
+                                            ),
                                     )
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.close_all_popovers(cx);
-                                        this.open_profile_modal(None, window, cx);
-                                    })),
-                                ),
-                        ),
-                )
-                .when_some(photo_actions, |el, act| el.child(act)),
-        );
+                                    .child(
+                                        glass_btn(
+                                            "imm-save-preset-btn",
+                                            Some(IconName::BookmarkPlus),
+                                            t(lang, "newProfile"),
+                                            false,
+                                            pal,
+                                            pill_backdrop.clone(),
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.close_all_popovers(cx);
+                                                this.open_profile_modal(None, window, cx);
+                                            }),
+                                        ),
+                                    ),
+                            ),
+                    )
+                    .when_some(photo_actions, |el, act| el.child(act)),
+            );
 
     // 2. Main Body Column (exact `.immersive-body`: max-w 1440px, px 24px, mt -46px, gap 14px)
     let mut body_col = div()
@@ -543,19 +551,16 @@ pub fn render(
     let ep_vol = ep_id.clone();
     let ep_vol_commit = ep_id.clone();
 
-    let mut utility_bar = immersive_glass_box_blurred(
-        pal,
-        Rc::clone(&backdrop_bounds),
-        blurred_backdrop.clone(),
-    )
-        .min_h(px(60.0))
-        .px(px(22.0))
-        .py(px(11.0))
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(px(16.0));
+    let mut utility_bar =
+        immersive_glass_box_blurred(pal, Rc::clone(&backdrop_bounds), blurred_backdrop.clone())
+            .min_h(px(60.0))
+            .px(px(22.0))
+            .py(px(11.0))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(16.0));
 
     if app.settings.dashboard_show_format {
         let cur_fmt = dev
@@ -611,7 +616,11 @@ pub fn render(
                                     cx.notify();
                                 }))
                                 .child(cur_fmt)
-                                .child(lucide_icon(IconName::ChevronDown, 13.0, pal.text_secondary)),
+                                .child(lucide_icon(
+                                    IconName::ChevronDown,
+                                    13.0,
+                                    pal.text_secondary,
+                                )),
                         )
                         .when_some(
                             render_format_popover_floating(app, &dev, pal, Some(236.0), 38.0, cx),
@@ -621,66 +630,67 @@ pub fn render(
         );
     }
 
-    utility_bar = utility_bar.child(
-        div()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(px(10.0))
-            .flex_1()
-            .min_w(px(260.0))
-            .max_w(px(400.0))
-            .child(
-                div()
-                    .text_size(px(15.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(pal.text_secondary)
-                    .child(t(lang, "volumeLabel")),
-            )
-            .when_some(safe_cap, |el, cap| {
-                el.child(pill(
-                    format!("{} {}%", t(lang, "safeVolumeChip"), (cap * 100.0).round() as i32),
-                    pal.warn_soft,
-                    pal.warn,
-                ))
-            })
-            .child(
-                div()
-                    .id("imm-mute-btn")
-                    .cursor_pointer()
-                    .w(px(28.0))
-                    .h(px(28.0))
-                    .rounded(px(8.0))
-                    .hover({
-                        let h = pal.bg_elevated;
-                        move |s| s.bg(h)
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_mute(ep_mute.clone(), cx);
-                    }))
-                    .child(lucide_icon(
-                        if cur_muted {
-                            IconName::VolumeX
-                        } else {
-                            IconName::Volume2
-                        },
-                        16.0,
-                        if cur_muted {
-                            pal.text_muted
-                        } else {
-                            pal.text_secondary
-                        },
-                    )),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(120.0))
-                    .max_w(px(224.0))
-                    .child(interactive_slider_full(
+    utility_bar =
+        utility_bar.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(10.0))
+                .flex_1()
+                .min_w(px(260.0))
+                .max_w(px(400.0))
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(pal.text_secondary)
+                        .child(t(lang, "volumeLabel")),
+                )
+                .when_some(safe_cap, |el, cap| {
+                    el.child(pill(
+                        format!(
+                            "{} {}%",
+                            t(lang, "safeVolumeChip"),
+                            (cap * 100.0).round() as i32
+                        ),
+                        pal.warn_soft,
+                        pal.warn,
+                    ))
+                })
+                .child(
+                    div()
+                        .id("imm-mute-btn")
+                        .cursor_pointer()
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .rounded(px(8.0))
+                        .hover({
+                            let h = pal.bg_elevated;
+                            move |s| s.bg(h)
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_mute(ep_mute.clone(), cx);
+                        }))
+                        .child(lucide_icon(
+                            if cur_muted {
+                                IconName::VolumeX
+                            } else {
+                                IconName::Volume2
+                            },
+                            16.0,
+                            if cur_muted {
+                                pal.text_muted
+                            } else {
+                                pal.text_secondary
+                            },
+                        )),
+                )
+                .child(div().flex_1().min_w(px(120.0)).max_w(px(224.0)).child(
+                    interactive_slider_full(
                         "imm-vol-slider",
                         dev.volume,
                         0.0,
@@ -700,27 +710,27 @@ pub fn render(
                                 this.commit_volume(ep_vol_commit.clone(), v, cx);
                             });
                         }),
-                    )),
-            )
-            .child(
-                div()
-                    .min_w(px(66.0))
-                    .text_right()
-                    .font_family(FONT_MONO)
-                    .text_size(px(FONT_CARD_TITLE))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if cur_muted {
-                        pal.text_muted
-                    } else {
-                        pal.text_primary
-                    })
-                    .child(if cur_muted {
-                        "—".to_string()
-                    } else {
-                        format!("{vol_pct}%")
-                    }),
-            ),
-    );
+                    ),
+                ))
+                .child(
+                    div()
+                        .min_w(px(66.0))
+                        .text_right()
+                        .font_family(FONT_MONO)
+                        .text_size(px(FONT_CARD_TITLE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if cur_muted {
+                            pal.text_muted
+                        } else {
+                            pal.text_primary
+                        })
+                        .child(if cur_muted {
+                            "—".to_string()
+                        } else {
+                            format!("{vol_pct}%")
+                        }),
+                ),
+        );
 
     body_col = body_col.child(utility_bar);
 
@@ -970,7 +980,10 @@ pub fn render(
             if caps.has_depop_switch {
                 if let Some(cur) = hw.depop_enabled {
                     let labels = vec![
-                        ("imm-depop-off".into(), SharedString::from(t(lang, "ledOff"))),
+                        (
+                            "imm-depop-off".into(),
+                            SharedString::from(t(lang, "ledOff")),
+                        ),
                         ("imm-depop-on".into(), SharedString::from(t(lang, "ledOn"))),
                     ];
                     let entity = cx.entity().downgrade();
@@ -1033,20 +1046,20 @@ pub fn render(
                 Rc::clone(&backdrop_bounds),
                 blurred_backdrop.clone(),
             )
-                .px(px(22.0))
-                .py(px(18.0))
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .pb(px(14.0))
-                        .border_b_1()
-                        .border_color(pal.border_subtle)
-                        .text_size(px(FONT_SECTION))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.text_primary)
-                        .child(t(lang, "hardwareTitle")),
-                );
+            .px(px(22.0))
+            .py(px(18.0))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .pb(px(14.0))
+                    .border_b_1()
+                    .border_color(pal.border_subtle)
+                    .text_size(px(FONT_SECTION))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text_primary)
+                    .child(t(lang, "hardwareTitle")),
+            );
 
             if !toggle_cols.is_empty() {
                 let cols = toggle_cols.len().min(3) as u16;
@@ -1146,7 +1159,13 @@ pub fn render(
                                         .child(format_dac_filter_desc(cur_f, lang)),
                                 ),
                         )
-                        .child(div().col_span(2).min_w(px(0.0)).overflow_hidden().child(f_track)),
+                        .child(
+                            div()
+                                .col_span(2)
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .child(f_track),
+                        ),
                 );
             }
 
@@ -1365,10 +1384,17 @@ pub fn render(
                 let active_count = hw
                     .bands
                     .iter()
-                    .filter(|b| b.enabled && (b.gain.abs() >= 0.05 || b.filter_type != FilterType::PK))
+                    .filter(|b| {
+                        b.enabled && (b.gain.abs() >= 0.05 || b.filter_type != FilterType::PK)
+                    })
                     .count();
                 let band_summary = if en {
-                    format!("{}/{} {}", active_count, hw.bands.len(), t(lang, "bentoBandsActive"))
+                    format!(
+                        "{}/{} {}",
+                        active_count,
+                        hw.bands.len(),
+                        t(lang, "bentoBandsActive")
+                    )
                 } else {
                     t(lang, "bentoPeqBypassed")
                 };
@@ -1392,137 +1418,135 @@ pub fn render(
                         Rc::clone(&backdrop_bounds),
                         blurred_backdrop.clone(),
                     )
-                        .px(px(22.0))
-                        .pt(px(18.0))
-                        .pb(px(20.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(14.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(12.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .child(lucide_icon(
-                                            IconName::SlidersVertical,
-                                            17.0,
-                                            pal.text_primary,
+                    .px(px(22.0))
+                    .pt(px(18.0))
+                    .pb(px(20.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(lucide_icon(
+                                        IconName::SlidersVertical,
+                                        17.0,
+                                        pal.text_primary,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(px(FONT_SECTION))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child(t(lang, "peqTitle")),
+                                    )
+                                    .when(app.is_peq_dirty(), |el| {
+                                        el.child(pill(
+                                            t(lang, "bentoUnsavedShort"),
+                                            pal.warn_soft,
+                                            pal.warn,
                                         ))
-                                        .child(
-                                            div()
-                                                .text_size(px(FONT_SECTION))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(pal.text_primary)
-                                                .child(t(lang, "peqTitle")),
-                                        )
-                                        .when(app.is_peq_dirty(), |el| {
-                                            el.child(pill(
-                                                t(lang, "bentoUnsavedShort"),
-                                                pal.warn_soft,
-                                                pal.warn,
-                                            ))
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(10.0))
-                                        .when(caps.has_peq_toggle, |el| {
-                                            el.child(
-                                                animated_toggle_switch(
-                                                    "imm-peq-switch",
-                                                    en,
-                                                    &app.anim,
-                                                    pal,
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.toggle_peq_enabled(!en, cx);
-                                                })),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .id("imm-open-peq")
-                                                .cursor_pointer()
-                                                .h(px(38.0))
-                                                .px(px(13.0))
-                                                .rounded(px(10.0))
-                                                .bg(pal.bg_elevated)
-                                                .hover({
-                                                    let h = pal.bg_elevated_hover;
-                                                    let b = pal.border_strong;
-                                                    move |s| s.bg(h).border_color(b)
-                                                })
-                                                .border_1()
-                                                .border_color(pal.border_subtle)
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(5.0))
-                                                .text_size(px(14.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(pal.text_primary)
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.navigate_to(ActivePage::Peq, cx);
-                                                }))
-                                                .child(t(lang, "bentoOpenPeqConsole"))
-                                                .child(lucide_icon(
-                                                    IconName::ArrowUpRight,
-                                                    15.0,
-                                                    pal.text_secondary,
-                                                )),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("imm-peq-preview-click")
-                                .cursor_pointer()
-                                .rounded(px(10.0))
-                                .bg(pal.glass_recessed)
-                                .border_1()
-                                .border_color(pal.border_subtle)
-                                .hover({
-                                    let b = pal.accent.opacity(0.55);
-                                    move |s| s.border_color(b)
-                                })
-                                .overflow_hidden()
-                                .flex()
-                                .flex_col()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.navigate_to(ActivePage::Peq, cx);
-                                }))
-                                .child(peq_mini_curve_canvas_ext(
-                                    hw.bands.clone(),
-                                    hw.global_gain_db,
-                                    en,
-                                    160.0,
-                                    true,
-                                    pal,
-                                ))
-                                .child(
-                                    div()
-                                        .h(px(30.0))
-                                        .px(px(12.0))
-                                        .border_t_1()
-                                        .border_color(pal.border_subtle)
-                                        .bg(pal.bg_surface.opacity(0.55))
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .text_size(px(12.0))
-                                        .text_color(pal.text_secondary)
-                                        .child(band_summary)
-                                        .when(caps.has_global_gain, |el| el.child(preamp_str))
-                                        .when_some(active_slot, |el, slot| el.child(slot)),
-                                ),
-                        ),
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .when(caps.has_peq_toggle, |el| {
+                                        el.child(animated_toggle_switch(
+                                            "imm-peq-switch",
+                                            en,
+                                            &app.anim,
+                                            pal,
+                                            cx.listener(move |this, next, _, cx| {
+                                                this.toggle_peq_enabled(*next, cx);
+                                            }),
+                                        ))
+                                    })
+                                    .child(
+                                        div()
+                                            .id("imm-open-peq")
+                                            .cursor_pointer()
+                                            .h(px(38.0))
+                                            .px(px(13.0))
+                                            .rounded(px(10.0))
+                                            .bg(pal.bg_elevated)
+                                            .hover({
+                                                let h = pal.bg_elevated_hover;
+                                                let b = pal.border_strong;
+                                                move |s| s.bg(h).border_color(b)
+                                            })
+                                            .border_1()
+                                            .border_color(pal.border_subtle)
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.0))
+                                            .text_size(px(14.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_primary)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.navigate_to(ActivePage::Peq, cx);
+                                            }))
+                                            .child(t(lang, "bentoOpenPeqConsole"))
+                                            .child(lucide_icon(
+                                                IconName::ArrowUpRight,
+                                                15.0,
+                                                pal.text_secondary,
+                                            )),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("imm-peq-preview-click")
+                            .cursor_pointer()
+                            .rounded(px(10.0))
+                            .bg(pal.glass_recessed)
+                            .border_1()
+                            .border_color(pal.border_subtle)
+                            .hover({
+                                let b = pal.accent.opacity(0.55);
+                                move |s| s.border_color(b)
+                            })
+                            .overflow_hidden()
+                            .flex()
+                            .flex_col()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.navigate_to(ActivePage::Peq, cx);
+                            }))
+                            .child(peq_mini_curve_canvas_ext(
+                                hw.bands.clone(),
+                                hw.global_gain_db,
+                                en,
+                                160.0,
+                                true,
+                                pal,
+                            ))
+                            .child(
+                                div()
+                                    .h(px(30.0))
+                                    .px(px(12.0))
+                                    .border_t_1()
+                                    .border_color(pal.border_subtle)
+                                    .bg(pal.bg_surface.opacity(0.55))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .text_size(px(12.0))
+                                    .text_color(pal.text_secondary)
+                                    .child(band_summary)
+                                    .when(caps.has_global_gain, |el| el.child(preamp_str))
+                                    .when_some(active_slot, |el, slot| el.child(slot)),
+                            ),
+                    ),
                 );
             }
         }
@@ -1551,10 +1575,7 @@ pub fn render(
                     canvas_bg.opacity(0.0),
                     backdrop_blur::IMMERSIVE_PHOTO_FADE_START,
                 ),
-                linear_color_stop(
-                    canvas_bg,
-                    backdrop_blur::IMMERSIVE_PHOTO_FADE_END,
-                ),
+                linear_color_stop(canvas_bg, backdrop_blur::IMMERSIVE_PHOTO_FADE_END),
             ))
     });
     let photo_bounds_probe = blur_tracks_photo.then(|| Rc::clone(&backdrop_bounds));
@@ -1637,8 +1658,7 @@ mod tests {
 
     #[test]
     fn custom_photo_cover_geometry_adapts_to_window_aspect_ratio() {
-        let (wide_w, wide_h, _, wide_y) =
-            cover_photo_geometry(1600.0, 524.0, 2560.0, 1440.0, 0.0);
+        let (wide_w, wide_h, _, wide_y) = cover_photo_geometry(1600.0, 524.0, 2560.0, 1440.0, 0.0);
         let (narrow_w, narrow_h, narrow_x, narrow_y) =
             cover_photo_geometry(800.0, 524.0, 2560.0, 1440.0, 0.0);
         assert!(wide_w > narrow_w && wide_h > narrow_h);
@@ -1667,5 +1687,4 @@ mod tests {
         assert!(regular.backdrop_height > regular.photo_layer_height);
         assert!((regular.body_overlap - 25.056).abs() < 0.01);
     }
-
 }

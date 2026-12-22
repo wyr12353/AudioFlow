@@ -38,13 +38,7 @@ struct SpringTrack {
 }
 
 impl SpringTrack {
-    fn settled(
-        target: f32,
-        config: SpringConfig,
-        epsilon: f32,
-        now: Instant,
-        frame: u64,
-    ) -> Self {
+    fn settled(target: f32, config: SpringConfig, epsilon: f32, now: Instant, frame: u64) -> Self {
         Self {
             state: SpringState {
                 position: target,
@@ -72,7 +66,10 @@ impl SpringTrack {
         if dt > 0.0 {
             self.state = self.config.step(self.state, self.target, dt);
         }
-        if self.config.is_settled(self.state, self.target, self.epsilon) {
+        if self
+            .config
+            .is_settled(self.state, self.target, self.epsilon)
+        {
             self.state = SpringState {
                 position: self.target,
                 velocity: 0.0,
@@ -158,7 +155,11 @@ impl Tween {
         if now.saturating_duration_since(self.started) >= self.duration {
             self.to
         } else {
-            lerp_f32(self.from, self.to, timed_progress(self.started, self.duration, now))
+            lerp_f32(
+                self.from,
+                self.to,
+                timed_progress(self.started, self.duration, now),
+            )
         }
     }
 
@@ -304,6 +305,29 @@ impl AnimState {
         self.sample_spring_with_epsilon(key, target, preset, 0.001, Instant::now())
     }
 
+    /// Synchronizes a spring to a manually dragged position without starting a new animation.
+    /// The next `sample_spring` call can retarget from this exact position with zero velocity.
+    pub fn set_spring_position(&self, key: &str, position: f32, preset: SpringPreset) {
+        let now = Instant::now();
+        let frame = self.frame_id.get();
+        let config = preset.config();
+        let mut springs = self.springs.borrow_mut();
+        if let Some(track) = springs.get_mut(key) {
+            track.state.position = position;
+            track.state.velocity = 0.0;
+            track.target = position;
+            track.config = config;
+            track.last_tick = now;
+            track.last_frame = frame;
+            track.active = false;
+        } else {
+            springs.insert(
+                key.to_string(),
+                SpringTrack::settled(position, config, 0.001, now, frame),
+            );
+        }
+    }
+
     /// Samples an analytic, velocity-preserving GPUI 0.3.0 spring for pixel coordinates.
     pub fn sample_spring_px(&self, key: &str, target: f32, preset: SpringPreset) -> f32 {
         self.sample_spring_with_epsilon(key, target, preset, 0.2, Instant::now())
@@ -423,13 +447,7 @@ impl AnimState {
         }
     }
 
-    pub fn trigger_theme_ripple(
-        &self,
-        origin_x: f32,
-        origin_y: f32,
-        old_bg: Hsla,
-        accent: Hsla,
-    ) {
+    pub fn trigger_theme_ripple(&self, origin_x: f32, origin_y: f32, old_bg: Hsla, accent: Hsla) {
         if self.reduce_motion.get() {
             *self.theme_ripple.borrow_mut() = None;
             return;
@@ -467,9 +485,8 @@ impl AnimState {
             Some(cur) => {
                 let elapsed = now.saturating_duration_since(cur.started).as_secs_f32();
                 let next_turn = (elapsed / REFRESH_TURN_SECS).floor() + 1.0;
-                cur.stop_at = Some(
-                    cur.started + Duration::from_secs_f32(next_turn * REFRESH_TURN_SECS),
-                );
+                cur.stop_at =
+                    Some(cur.started + Duration::from_secs_f32(next_turn * REFRESH_TURN_SECS));
                 cur.last_frame = frame;
             }
             None => {
@@ -554,11 +571,7 @@ impl AnimState {
         {
             return true;
         }
-        if self
-            .theme_ripple
-            .borrow()
-            .is_some_and(|r| r.is_active(now))
-        {
+        if self.theme_ripple.borrow().is_some_and(|r| r.is_active(now)) {
             return true;
         }
         if self

@@ -69,28 +69,18 @@ pub(super) fn settings_dropdown<T: Into<SharedString>>(
                     } else {
                         FontWeight::NORMAL
                     })
-                    .text_color(if active {
-                        pal.accent
-                    } else {
-                        pal.text_primary
-                    })
+                    .text_color(if active { pal.accent } else { pal.text_primary })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.settings_menu_open = None;
                         cb(this, idx, window, cx);
                     }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .truncate()
-                            .child(label),
-                    )
+                    .child(div().flex_1().min_w(px(0.0)).truncate().child(label))
                     .when(active, |el| {
-                        el.child(
-                            div()
-                                .flex_shrink_0()
-                                .child(lucide_icon(IconName::Check, 13.5, pal.accent)),
-                        )
+                        el.child(div().flex_shrink_0().child(lucide_icon(
+                            IconName::Check,
+                            13.5,
+                            pal.accent,
+                        )))
                     }),
             );
         }
@@ -160,13 +150,7 @@ pub(super) fn settings_dropdown<T: Into<SharedString>>(
                     }
                     cx.notify();
                 }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .truncate()
-                        .child(active_label),
-                )
+                .child(div().flex_1().min_w(px(0.0)).truncate().child(active_label))
                 .child(lucide_icon(IconName::ChevronDown, 13.0, pal.text_secondary)),
         )
         .when_some(popover, |el, p| el.child(p))
@@ -246,7 +230,12 @@ fn setting_row_inner(
     row
 }
 
-pub(super) fn setting_matches(query: &str, title: &str, desc: Option<&str>, keywords: &str) -> bool {
+pub(super) fn setting_matches(
+    query: &str,
+    title: &str,
+    desc: Option<&str>,
+    keywords: &str,
+) -> bool {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return true;
@@ -351,11 +340,16 @@ pub(super) fn switch_ctrl(
     on_toggle: impl Fn(&mut AudioFlowApp, bool, &mut Window, &mut Context<AudioFlowApp>) + 'static,
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
-    animated_toggle_switch(id, checked, anim, pal)
-        .on_click(cx.listener(move |this, _, window, cx| {
-            on_toggle(this, !checked, window, cx);
-        }))
-        .into_any_element()
+    animated_toggle_switch(
+        id,
+        checked,
+        anim,
+        pal,
+        cx.listener(move |this, next, window, cx| {
+            on_toggle(this, *next, window, cx);
+        }),
+    )
+    .into_any_element()
 }
 
 pub(super) fn switch_ctrl_disabled(
@@ -364,7 +358,7 @@ pub(super) fn switch_ctrl_disabled(
     anim: &AnimState,
     pal: &AppPalette,
 ) -> AnyElement {
-    animated_toggle_switch(id, checked, anim, pal)
+    animated_toggle_switch_visual(id, checked, anim, pal)
         .opacity(0.42)
         .into_any_element()
 }
@@ -390,17 +384,7 @@ pub(super) fn disabled_choice_display(
         .gap(px(8.0))
         .text_size(px(FONT_SUB))
         .text_color(pal.text_primary)
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .truncate()
-                .child(label),
-        )
-        .child(lucide_icon(
-            IconName::ChevronDown,
-            13.0,
-            pal.text_secondary,
-        ))
+        .child(div().flex_1().min_w(px(0.0)).truncate().child(label))
+        .child(lucide_icon(IconName::ChevronDown, 13.0, pal.text_secondary))
         .into_any_element()
 }

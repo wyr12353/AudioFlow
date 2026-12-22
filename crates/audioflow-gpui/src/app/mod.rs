@@ -173,18 +173,39 @@ pub enum BandCellField {
 pub enum ActiveModal {
     None,
     AutoEq(AutoEqModalMode),
-    Profile { editing_id: Option<String> },
+    Profile {
+        editing_id: Option<String>,
+    },
     ShareCard,
-    ConfirmDeleteProfile { id: String, name: String },
-    ConfirmDeleteThemeImage { id: String, name: String },
+    ConfirmDeleteProfile {
+        id: String,
+        name: String,
+    },
+    ConfirmDeleteThemeImage {
+        id: String,
+        name: String,
+    },
     ConfirmResetSettings,
-    ConfirmSwitchDevice { endpoint_id: String },
-    ConfirmApplyProfileWithUnsavedPeq { profile_id: String, device_key: Option<String> },
+    ConfirmSwitchDevice {
+        endpoint_id: String,
+    },
+    ConfirmApplyProfileWithUnsavedPeq {
+        profile_id: String,
+        device_key: Option<String>,
+    },
     ConfirmWriteOnlyCommit,
-    ConfirmFactoryReset { endpoint_id: String, device_name: String },
-    ConfirmImportBackup { path: PathBuf },
+    ConfirmFactoryReset {
+        endpoint_id: String,
+        device_name: String,
+    },
+    ConfirmImportBackup {
+        path: PathBuf,
+    },
     ConfirmQuitUnsavedPeq,
-    EditDeviceAlias { device_key: String, original_name: String },
+    EditDeviceAlias {
+        device_key: String,
+        original_name: String,
+    },
     UpdateProgress,
 }
 
@@ -446,7 +467,6 @@ pub(super) fn hardware_sync_matches(current: &HardwareState, actual: &HardwareSt
     audioflow_core::state::hardware_states_match_for_sync(current, actual)
 }
 
-
 impl AudioFlowApp {
     pub fn new(
         state: Arc<AppState>,
@@ -479,10 +499,12 @@ impl AudioFlowApp {
                 .placeholder("Preamp: -4.0 dB\nFilter 1: ON PK Fc 105 Hz Gain 3.5 dB Q 0.71")
         });
         let fit_measured_input = cx.new(|cx| {
-            TextareaState::new(window, cx).placeholder("frequency,raw\n20,0.0\n1000,0.0\n20000,-3.0")
+            TextareaState::new(window, cx)
+                .placeholder("frequency,raw\n20,0.0\n1000,0.0\n20000,-3.0")
         });
         let fit_target_input = cx.new(|cx| {
-            TextareaState::new(window, cx).placeholder("frequency,target\n20,4.0\n1000,0.0\n20000,-2.0")
+            TextareaState::new(window, cx)
+                .placeholder("frequency,target\n20,4.0\n1000,0.0\n20000,-2.0")
         });
         let fit_measured_sub = cx.subscribe(
             &fit_measured_input,
@@ -537,9 +559,8 @@ impl AudioFlowApp {
         let settings_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t(&lang, "settingsSearchPlaceholder"))
         });
-        let device_alias_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t(&lang, "deviceAliasPlaceholder"))
-        });
+        let device_alias_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder(t(&lang, "deviceAliasPlaceholder")));
         let device_alias_sub = cx.subscribe_in(
             &device_alias_input,
             window,
@@ -617,18 +638,19 @@ impl AudioFlowApp {
 
         let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
             if this.settings.theme == "system" {
-                Self::sync_gpui_theme(&this.settings.theme, &this.settings.accent_color, window, cx);
+                Self::sync_gpui_theme(
+                    &this.settings.theme,
+                    &this.settings.accent_color,
+                    window,
+                    cx,
+                );
                 let material = if this.splash_done {
                     this.settings.chrome_material.as_str()
                 } else {
                     "acrylic"
                 };
-                this.backdrop_active = dwm::apply_window_material(
-                    window,
-                    &this.settings.theme,
-                    material,
-                    cx,
-                );
+                this.backdrop_active =
+                    dwm::apply_window_material(window, &this.settings.theme, material, cx);
                 this.share_card_dark = Self::is_dark_mode(&this.settings.theme);
                 cx.notify();
             }
@@ -854,8 +876,7 @@ impl AudioFlowApp {
         let reduce_motion = cx.reduce_motion();
         if let Some(started) = self.splash_transition_started {
             if reduce_motion
-                || now.duration_since(started)
-                    >= Duration::from_millis(SPLASH_TRANSITION_MS)
+                || now.duration_since(started) >= Duration::from_millis(SPLASH_TRANSITION_MS)
             {
                 self.finish_splash(window, cx);
                 return false;
@@ -863,10 +884,7 @@ impl AudioFlowApp {
             return true;
         }
 
-        if self
-            .state
-            .startup_scan_complete
-            .load(Ordering::Acquire)
+        if self.state.startup_scan_complete.load(Ordering::Acquire)
             && (reduce_motion
                 || now.duration_since(self.splash_started_at)
                     >= Duration::from_millis(SPLASH_LOGO_ANIMATION_MS))
@@ -1261,7 +1279,6 @@ impl AudioFlowApp {
         cx.notify();
     }
 
-
     pub fn navigate_to(&mut self, page: ActivePage, cx: &mut Context<Self>) {
         self.recording_hotkey = None;
         if self.active_page != page {
@@ -1359,7 +1376,6 @@ impl AudioFlowApp {
             .collect()
     }
 }
-
 
 impl Render for AudioFlowApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1857,14 +1873,11 @@ mod tests {
     #[test]
     fn splash_transition_reveals_dark_backdrop_before_main_content() {
         assert_eq!(splash_transition_layers_at(Duration::ZERO), (0.0, 0.0, 1.0));
-        let dark_ready = splash_transition_layers_at(Duration::from_millis(
-            SPLASH_BACKDROP_FADE_MS,
-        ));
+        let dark_ready =
+            splash_transition_layers_at(Duration::from_millis(SPLASH_BACKDROP_FADE_MS));
         assert_eq!(dark_ready, (1.0, 0.0, 0.0));
 
-        let logo_gone = splash_transition_layers_at(Duration::from_millis(
-            SPLASH_LOGO_FADE_MS,
-        ));
+        let logo_gone = splash_transition_layers_at(Duration::from_millis(SPLASH_LOGO_FADE_MS));
         assert_eq!(logo_gone.1, 0.0);
         assert_eq!(logo_gone.2, 0.0);
 
