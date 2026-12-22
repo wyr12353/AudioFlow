@@ -386,6 +386,7 @@ impl DacDriver for KtMicroDriver {
         };
 
         let mut bands = Vec::with_capacity(5);
+        let mut bands_complete = true;
         for (i, regs) in spec.band_regs.iter().enumerate() {
             let fallback = DEFAULT_BAND_FREQS[(i * 2) % DEFAULT_BAND_FREQS.len()];
             let gf = Self::query_reg(
@@ -404,8 +405,17 @@ impl DacDriver for KtMicroDriver {
                         fallback,
                     ));
                 }
-                _ => bands.push(default_peq_band(i as u8, fallback)),
+                _ => {
+                    bands_complete = false;
+                    bands.push(default_peq_band(i as u8, fallback));
+                }
             }
+        }
+        if !bands_complete {
+            return Err(
+                "KT Micro PEQ readback was incomplete; refusing to report a flat curve"
+                    .to_string(),
+            );
         }
         let mut extra_values = std::collections::BTreeMap::new();
         if spec.supports_digital_adc {

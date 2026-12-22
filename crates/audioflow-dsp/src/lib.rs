@@ -332,7 +332,12 @@ impl DspProcessor {
 
     #[inline]
     fn process_channel_sample(&mut self, channel: usize, source: f32) -> f32 {
-        self.chains[channel].process(source as f64 * self.global_gain) as f32
+        match self.chains.get_mut(channel) {
+            Some(chain) => chain.process(source as f64 * self.global_gain) as f32,
+            // Defensive: channels are validated in `new`, but never panic on the
+            // real-time path if a future caller violates the invariant.
+            None => source,
+        }
     }
 }
 

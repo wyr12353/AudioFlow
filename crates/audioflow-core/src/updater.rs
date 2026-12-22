@@ -23,13 +23,34 @@ fn validate_pe_executable(path: &Path) -> Result<(), String> {
             metadata.len()
         ));
     }
-    let mut header = [0_u8; 2];
+    let mut header = [0_u8; 4096];
     let mut file =
         fs::File::open(path).map_err(|error| format!("Failed to open executable: {error}"))?;
-    file.read_exact(&mut header)
+    let read = file
+        .read(&mut header)
         .map_err(|error| format!("Failed to inspect executable: {error}"))?;
-    if &header != b"MZ" {
+    let header = &header[..read];
+    if header.len() < 64 || &header[..2] != b"MZ" {
         return Err("Downloaded file is not a Windows executable".to_string());
+    }
+    let pe_offset = u32::from_le_bytes([header[0x3c], header[0x3d], header[0x3e], header[0x3f]])
+        as usize;
+    let coff_end = pe_offset
+        .checked_add(24)
+        .ok_or_else(|| "Downloaded file has an invalid PE header".to_string())?;
+    if coff_end > header.len() || &header[pe_offset..pe_offset + 4] != b"PE\0\0" {
+        return Err("Downloaded file has an invalid PE header".to_string());
+    }
+    let machine = u16::from_le_bytes([header[pe_offset + 4], header[pe_offset + 5]]);
+    // Inno Setup's bootstrap is typically x86 even for a 64-bit payload.
+    if machine != 0x014c && machine != 0x8664 {
+        return Err(format!(
+            "Downloaded executable targets an unsupported CPU (0x{machine:04x})"
+        ));
+    }
+    let optional_magic = u16::from_le_bytes([header[pe_offset + 24], header[pe_offset + 25]]);
+    if optional_magic != 0x10b && optional_magic != 0x20b {
+        return Err("Downloaded executable has an unsupported PE optional header".to_string());
     }
     Ok(())
 }
@@ -1418,6 +1439,10 @@ mod tests {
             std::env::temp_dir().join(format!("audioflow_hash_guard_{}.exe", std::process::id()));
         let mut bytes = vec![0u8; 1_000_002];
         bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c..0x40].copy_from_slice(&0x80_u32.to_le_bytes());
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x84..0x86].copy_from_slice(&0x8664_u16.to_le_bytes());
+        bytes[0x98..0x9a].copy_from_slice(&0x20b_u16.to_le_bytes());
         fs::write(&path, bytes).unwrap();
         let cancel = AtomicBool::new(false);
         let error = run_update_installer_silent(
@@ -1428,6 +1453,18 @@ mod tests {
         )
         .expect_err("a changed installer must be rejected");
         assert!(error.contains("SHA-256 changed"));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn malformed_pe_is_rejected_even_with_mz_prefix() {
+        let path =
+            std::env::temp_dir().join(format!("audioflow_pe_guard_{}.exe", std::process::id()));
+        let mut bytes = vec![0u8; 1_000_002];
+        bytes[..2].copy_from_slice(b"MZ");
+        fs::write(&path, bytes).unwrap();
+        let error = validate_pe_executable(&path).unwrap_err();
+        assert!(error.contains("invalid PE header"), "{error}");
         let _ = fs::remove_file(path);
     }
 

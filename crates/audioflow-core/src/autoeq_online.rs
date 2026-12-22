@@ -6,7 +6,7 @@
 //! offline caching in `<app_data_dir>/autoeq_cache/`.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -330,12 +330,71 @@ pub fn fetch_profile_text(rel_path: &str, app_version: &str) -> Result<String, S
     }
     let _ = fs::create_dir_all(&dir);
     let _ = storage::write_bytes_atomic(&cache_file, resp.body.as_bytes());
+    prune_profile_cache(&dir, 512);
     Ok(resp.body)
+}
+
+/// Keeps the per-profile offline cache bounded so long-term use cannot grow it without limit.
+/// Cached files are recreatable, so evicting the oldest entries is safe.
+fn prune_profile_cache(dir: &Path, max_files: usize) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(SystemTime, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            let is_txt = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"));
+            if !is_txt {
+                return None;
+            }
+            let modified = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .unwrap_or(UNIX_EPOCH);
+            Some((modified, path))
+        })
+        .collect();
+    if files.len() <= max_files {
+        return;
+    }
+    files.sort_by_key(|(modified, _)| *modified);
+    let remove_count = files.len() - max_files;
+    for (_, path) in files.into_iter().take(remove_count) {
+        let _ = fs::remove_file(path);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_cache_pruning_keeps_the_newest_files_only() {
+        let dir = std::env::temp_dir().join(format!(
+            "audioflow-autoeq-prune-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        for index in 0..5 {
+            fs::write(dir.join(format!("cache-{index}.txt")), b"data").unwrap();
+        }
+        prune_profile_cache(&dir, 3);
+        let remaining = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "txt"))
+            .count();
+        assert_eq!(remaining, 3);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn parses_index_md_including_nested_parens_and_form_factors() {

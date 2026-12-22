@@ -137,6 +137,14 @@ impl AppState {
                             .to_string(),
                     );
                 }
+                let connected = lock_unpoison(&self.devices)
+                    .iter()
+                    .any(|device| device.device_key == bound_key);
+                if !connected {
+                    return Err(
+                        "Profile is bound to a device that is not currently connected".to_string(),
+                    );
+                }
                 Some(bound_key)
             }
             None => target_device_key,

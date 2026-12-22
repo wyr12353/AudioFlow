@@ -306,6 +306,7 @@ impl DacDriver for FosiDriver {
         lock_unpoison(&self.band_counts).insert(path.to_ascii_lowercase(), band_count);
 
         let mut bands = Vec::with_capacity(band_count as usize);
+        let mut bands_complete = true;
         for i in 0..band_count {
             let default_band = fosi_default_band(i, band_count);
             let mut req = [0u8; 63];
@@ -322,7 +323,13 @@ impl DacDriver for FosiDriver {
                     }
                 }
             }
+            bands_complete = false;
             bands.push(default_band);
+        }
+        if !bands_complete {
+            return Err(
+                "Fosi PEQ readback was incomplete; refusing to report a flat curve".to_string(),
+            );
         }
 
         Ok(HardwareState {

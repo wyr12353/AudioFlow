@@ -1089,6 +1089,13 @@ impl DacDriver for WalkPlayDriver {
                 constrain_model_filter_type(pk_only, scheme, allow_lp_hp, band.filter_type);
         }
 
+        if !bands_read_complete {
+            return Err(
+                "WalkPlay PEQ readback was incomplete; refusing to report a flat curve"
+                    .to_string(),
+            );
+        }
+
         let hw_read_complete =
             peq_slot_read.is_some() && global_gain_read.is_some() && bands_read_complete;
 

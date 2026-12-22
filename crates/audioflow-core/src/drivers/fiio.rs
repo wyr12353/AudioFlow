@@ -642,18 +642,29 @@ impl DacDriver for FiioDriver {
             .min(caps.peq_bands);
 
         let mut bands = Vec::with_capacity(caps.peq_bands as usize);
+        let mut bands_complete = true;
         for i in 0..caps.peq_bands {
             let fallback = default_band_freq(i as usize, caps.peq_bands as usize);
-            if i < count {
-                match Self::query(&ch, spec.report_id, CMD_FILTER_PARAMS, &[i], 500) {
-                    Ok(body) if body.len() >= 14 => {
-                        bands.push(parse_fiio_band_with_spec(i, &body, &spec, fallback));
-                        continue;
-                    }
-                    _ => {}
+            if i >= count {
+                // Devices announce fewer active bands than the capability maximum;
+                // the remaining slots are intentionally unused.
+                bands.push(default_peq_band(i, fallback));
+                continue;
+            }
+            match Self::query(&ch, spec.report_id, CMD_FILTER_PARAMS, &[i], 500) {
+                Ok(body) if body.len() >= 14 => {
+                    bands.push(parse_fiio_band_with_spec(i, &body, &spec, fallback));
+                }
+                _ => {
+                    bands_complete = false;
+                    bands.push(default_peq_band(i, fallback));
                 }
             }
-            bands.push(default_peq_band(i, fallback));
+        }
+        if !bands_complete {
+            return Err(
+                "FiiO PEQ readback was incomplete; refusing to report a flat curve".to_string(),
+            );
         }
 
         Ok(HardwareState {

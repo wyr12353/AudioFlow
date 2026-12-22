@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::audio_win;
+use crate::logger;
 use crate::model::{HardwareState, UnifiedDevice};
 use crate::soft_eq;
 
@@ -137,7 +138,21 @@ impl AppState {
                     .or_else(|| {
                         let lock = self.registry.device_lock(&h.path);
                         let _guard = lock_unpoison(&lock);
-                        drv.read_state(&h.path, caps).ok()
+                        match drv.read_state(&h.path, caps) {
+                            Ok(state) => Some(state),
+                            Err(error) => {
+                                logger::record(
+                                    "WARN",
+                                    "refresh",
+                                    &format!(
+                                        "{} read_state failed for {}: {error}",
+                                        drv.id(),
+                                        h.path
+                                    ),
+                                );
+                                None
+                            }
+                        }
                     });
                 (
                     Some(h.vid),

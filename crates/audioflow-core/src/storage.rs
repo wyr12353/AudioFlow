@@ -455,6 +455,12 @@ fn export_backup_json_with_images(
 pub fn parse_backup_json(text: &str) -> Result<ConfigBackup, String> {
     let mut backup: ConfigBackup =
         serde_json::from_str(text).map_err(|e| format!("Invalid backup file: {e}"))?;
+    if backup.version == 0 || backup.version > 2 {
+        return Err(format!(
+            "Unsupported backup version {} (this build supports versions 1 and 2)",
+            backup.version
+        ));
+    }
     sanitize_settings(&mut backup.settings);
     for profile in &mut backup.profiles {
         sanitize_profile(profile);
@@ -789,6 +795,8 @@ pub fn export_autoeq_txt(preamp_db: f32, bands: &[PeqBand]) -> String {
 
 #[cfg(windows)]
 mod win_reg {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
     use crate::drivers::win_hid::utf16_z;
     use windows::core::PCWSTR;
     use windows::Win32::System::Registry::{
@@ -828,7 +836,35 @@ mod win_reg {
         }
     }
 
+    static DARK_THEME_CACHE_AT_MS: AtomicU64 = AtomicU64::new(0);
+    static DARK_THEME_CACHE_VALUE: AtomicBool = AtomicBool::new(true);
+
+    /// Cached Windows app-theme lookup. `palette()` runs on every GPUI frame, so
+    /// reading HKCU each time is a measurable per-frame cost; the registry is
+    /// re-read at most once per second (or immediately after explicit invalidation).
     pub fn is_windows_dark_theme() -> bool {
+        const TTL_MS: u64 = 1_000;
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as u64)
+            .unwrap_or(0);
+        let checked_at = DARK_THEME_CACHE_AT_MS.load(Ordering::Relaxed);
+        if checked_at != 0 && now.saturating_sub(checked_at) < TTL_MS {
+            return DARK_THEME_CACHE_VALUE.load(Ordering::Relaxed);
+        }
+        let dark = read_windows_dark_theme_uncached();
+        DARK_THEME_CACHE_VALUE.store(dark, Ordering::Relaxed);
+        DARK_THEME_CACHE_AT_MS.store(now.max(1), Ordering::Relaxed);
+        dark
+    }
+
+    /// Forces the next `is_windows_dark_theme` call to re-read the registry.
+    pub fn invalidate_windows_dark_theme_cache() {
+        DARK_THEME_CACHE_AT_MS.store(0, Ordering::Relaxed);
+    }
+
+    fn read_windows_dark_theme_uncached() -> bool {
         let Ok(key) = RegKey::open_hkcu(THEME_SUBKEY, KEY_READ) else {
             return true;
         };
@@ -881,12 +917,17 @@ mod win_reg {
 }
 
 #[cfg(windows)]
-pub use win_reg::{is_autostart_enabled, is_windows_dark_theme, set_autostart_enabled};
+pub use win_reg::{
+    invalidate_windows_dark_theme_cache, is_autostart_enabled, is_windows_dark_theme,
+    set_autostart_enabled,
+};
 
 #[cfg(not(windows))]
 pub fn is_windows_dark_theme() -> bool {
     true
 }
+#[cfg(not(windows))]
+pub fn invalidate_windows_dark_theme_cache() {}
 #[cfg(not(windows))]
 pub fn is_autostart_enabled() -> bool {
     false
@@ -968,6 +1009,23 @@ mod tests {
         }));
 
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn backup_version_is_validated() {
+        let mut backup = ConfigBackup {
+            version: 3,
+            settings: AppSettings::default(),
+            profiles: Vec::new(),
+            theme_images: Vec::new(),
+        };
+        let unsupported = serde_json::to_string(&backup).unwrap();
+        let error = parse_backup_json(&unsupported).unwrap_err();
+        assert!(error.contains("Unsupported backup version 3"), "{error}");
+
+        backup.version = 1;
+        let supported = serde_json::to_string(&backup).unwrap();
+        assert!(parse_backup_json(&supported).is_ok());
     }
 
     #[test]
