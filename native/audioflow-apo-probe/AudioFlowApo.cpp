@@ -541,7 +541,11 @@ public:
                 L"ChildLock",
                 static_cast<long>(childResult));
             if (FAILED(childResult)) {
-                return childResult;
+                // A vendor child APO may reject a format/chain the endpoint still
+                // supports. Dropping the child keeps the endpoint alive and lets
+                // AudioFlow's own DSP run, instead of failing audio construction.
+                ReleaseChild();
+                WriteEndpointChildState(endpointGuid_, false);
             }
         }
 
