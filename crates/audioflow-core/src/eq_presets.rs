@@ -194,10 +194,10 @@ pub fn build_bands_for_device(
 
     while out.len() < target_len {
         let idx = out.len();
-        out.push(default_peq_band(
-            idx as u8,
-            default_band_freq(idx, target_len),
-        ));
+        // Padding bands are inert placeholders, not part of the preset.
+        let mut band = default_peq_band(idx as u8, default_band_freq(idx, target_len));
+        band.enabled = false;
+        out.push(band);
     }
 
     out

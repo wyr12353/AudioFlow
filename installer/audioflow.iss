@@ -51,17 +51,13 @@ Name: "chinesesimplified"; MessagesFile: "languages\ChineseSimplified.isl"
 [InstallDelete]
 ; Clean up the uninstaller left by the legacy NSIS-based installer.
 Type: files; Name: "{app}\uninstall.exe"
-; Remove the executable/uninstaller/scripts of a previous per-user install so
-; stale binaries cannot be launched or execute privileged scripts later.
-; The previous AudioFlowApo.dll is intentionally kept: an endpoint may still
-; reference it until the user runs "Install / Repair" in the new build.
-Type: files; Name: "{localappdata}\AudioFlow\audioflow.exe"
-Type: files; Name: "{localappdata}\AudioFlow\audioflow-apo-host.exe"
-Type: files; Name: "{localappdata}\AudioFlow\native\endpoint-manager.ps1"
+; Do not pre-delete the app/host/script: if a later step aborts (e.g. the APO
+; DLL is still loaded), the previous working install must remain intact. The
+; running app is stopped in PrepareToInstall and files are overwritten below.
 
 [Files]
 Source: "..\target\dist\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\target\dist\AudioFlowApo.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist uninsneveruninstall
+Source: "..\target\dist\AudioFlowApo.dll"; DestDir: "{app}"; DestName: "AudioFlowApo-{#APP_VERSION}.dll"; Flags: ignoreversion skipifsourcedoesntexist uninsneveruninstall
 Source: "..\target\dist\audioflow-apo-host.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\target\dist\native\endpoint-manager.ps1"; DestDir: "{app}\native"; Flags: ignoreversion skipifsourcedoesntexist uninsneveruninstall
 
@@ -102,24 +98,15 @@ begin
     ewWaitUntilTerminated,
     ResultCode);
 
-  { audiodg keeps the previous APO DLL loaded. Only when an AudioFlow APO is
-    registered do we need elevation to restart audiodg; a normal per-user
-    install without soft EQ never prompts for UAC or interrupts audio. }
-  if RegKeyExists(HKLM,
-      'SOFTWARE\Classes\CLSID\{92d74466-9ce1-4a7d-a05a-40732cb1898f}\InprocServer32') then
-    ShellExec(
-      'runas',
-      ExpandConstant('{sys}\taskkill.exe'),
-      '/F /IM audiodg.exe',
-      '',
-      SW_HIDE,
-      ewWaitUntilTerminated,
-      ResultCode);
+  { The APO engine is installed under a versioned file name, so an update never
+    overwrites the DLL audiodg has loaded. No elevation is needed here; the
+    engine is re-registered from the new file when the user next runs Repair. }
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   OldValue: String;
+  ResultCode: Integer;
 begin
   if CurStep = ssPostInstall then
   begin
@@ -132,6 +119,14 @@ begin
         'AudioFlow',
         '"' + ExpandConstant('{app}\audioflow.exe') + '" --minimized');
 
+    { audiodg runs as LOCAL SERVICE and loads the APO from this per-user
+      directory. Copying the DLL resets its explicit ACE, so restore the read
+      grant after every install/update (the app also does this on Repair). }
+    if FileExists(ExpandConstant('{app}\AudioFlowApo-{#APP_VERSION}.dll')) then
+      Exec(ExpandConstant('{sys}\icacls.exe'),
+        '"' + ExpandConstant('{app}\AudioFlowApo-{#APP_VERSION}.dll') + '" /grant *S-1-5-19:(RX)',
+        '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
     { Best-effort cleanup of the obsolete Equalizer APO include from older
       releases. A per-user install usually cannot write under Program Files,
       so never make this fatal (unlike an [InstallDelete] entry). }
@@ -140,10 +135,12 @@ begin
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  FindRec: TFindRec;
 begin
   if CurUninstallStep = usPostUninstall then
   begin
-    { The APO DLL and its endpoint manager are kept by Inno so that an
+    { The APO DLLs and their endpoint manager are kept by Inno so that an
       unelevated/silent uninstall cannot delete a DLL that is still registered
       or still referenced by an endpoint. Remove them here only when the
       uninstall run step restored every endpoint and unregistered the APO. }
@@ -152,6 +149,15 @@ begin
         and (not RegKeyExists(HKLM,
           'SOFTWARE\AudioFlow\ApoProbe\Endpoints')) then
     begin
+      { Versioned engine DLLs from every previous update. }
+      if FindFirst(ExpandConstant('{app}\AudioFlowApo-*.dll'), FindRec) then
+      try
+        repeat
+          DeleteFile(ExpandConstant('{app}\') + FindRec.Name);
+        until not FindNext(FindRec);
+      finally
+        FindClose(FindRec);
+      end;
       DeleteFile(ExpandConstant('{app}\AudioFlowApo.dll'));
       DeleteFile(ExpandConstant('{app}\native\endpoint-manager.ps1'));
       RemoveDir(ExpandConstant('{app}\native'));

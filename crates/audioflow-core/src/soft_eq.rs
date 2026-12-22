@@ -179,13 +179,36 @@ pub fn extract_endpoint_guid(endpoint_id: &str) -> Option<String> {
     }
 }
 
+/// Older builds created 10 disabled, zero-gain bands. Treat that untouched
+/// shape as "all bands off by default" and enable it for the new default.
+fn enable_untouched_default_bands(bands: &mut [PeqBand]) {
+    let untouched = bands.iter().all(|band| {
+        !band.enabled && band.gain.abs() < 0.01 && band.filter_type == FilterType::PK
+    });
+    if untouched {
+        for band in bands {
+            band.enabled = true;
+        }
+    }
+}
+
 pub fn entry_to_hardware_state(entry: &SoftEqEntry) -> HardwareState {
+    let mut bands = normalize_bands(&entry.bands);
+    let mut bands_right = if entry.dual_channel_peq {
+        normalize_bands(&entry.bands_right)
+    } else {
+        Vec::new()
+    };
+    if !entry.enabled {
+        enable_untouched_default_bands(&mut bands);
+        enable_untouched_default_bands(&mut bands_right);
+    }
     HardwareState {
         firmware_version: None,
         peq_slot: 0,
         peq_enabled: entry.enabled,
         global_gain_db: entry.global_gain_db,
-        bands: normalize_bands(&entry.bands),
+        bands,
         gain_mode: None,
         dac_filter: None,
         dac_work_mode: None,
@@ -196,11 +219,7 @@ pub fn entry_to_hardware_state(entry: &SoftEqEntry) -> HardwareState {
         depop_enabled: None,
         extra_values: Default::default(),
         dual_channel_peq: entry.dual_channel_peq,
-        bands_right: if entry.dual_channel_peq {
-            normalize_bands(&entry.bands_right)
-        } else {
-            Vec::new()
-        },
+        bands_right,
     }
 }
 

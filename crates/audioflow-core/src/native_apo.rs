@@ -276,6 +276,7 @@ pub fn endpoint_status(endpoint_id: &str, engine_installed: bool) -> SoftEqDevic
             enhancements_disabled: false,
             runtime_active: false,
             child_apo_ok: None,
+            pending_verification: false,
         };
     };
     #[cfg(windows)]
@@ -322,12 +323,21 @@ pub fn endpoint_status(endpoint_id: &str, engine_installed: bool) -> SoftEqDevic
     #[cfg(not(windows))]
     let (runtime_active, child_apo_ok) = (false, None);
 
+    #[cfg(windows)]
+    let pending_verification = {
+        let subkey = format!("SOFTWARE\\AudioFlow\\ApoProbe\\Endpoints\\{guid}");
+        registry_dword(&subkey, "PendingVerification").is_some_and(|value| value != 0)
+    };
+    #[cfg(not(windows))]
+    let pending_verification = false;
+
     SoftEqDeviceStatus {
         engine_installed,
         endpoint_enabled,
         enhancements_disabled,
         runtime_active,
         child_apo_ok,
+        pending_verification,
     }
 }
 
@@ -354,6 +364,64 @@ fn resource_path(packaged: &str, source: &str) -> Option<PathBuf> {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     let candidate = workspace.join(source);
     candidate.is_file().then_some(candidate)
+}
+
+const APO_DLL_STEM: &str = "AudioFlowApo";
+
+/// Parses `AudioFlowApo-<major>.<minor>.<patch>[-prerelease].dll` into a
+/// comparable key; a final release outranks a pre-release of the same version.
+/// The unversioned legacy name returns `None`.
+fn engine_version_key(stem: &str) -> Option<(Vec<u64>, bool)> {
+    let version = stem.strip_prefix(APO_DLL_STEM)?.strip_prefix('-')?;
+    let is_release = !version.contains('-') && !version.contains('+');
+    let numeric = version.split(['-', '+']).next()?;
+    let parts = numeric
+        .split('.')
+        .map(|part| part.parse::<u64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    (!parts.is_empty()).then_some((parts, is_release))
+}
+
+fn newest_versioned_dll(dir: &Path) -> Option<PathBuf> {
+    let mut best: Option<((Vec<u64>, bool), PathBuf)> = None;
+    for entry in std::fs::read_dir(dir).ok()? {
+        let path = entry.ok()?.path();
+        if !path.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("dll") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        let Some(key) = engine_version_key(stem) else {
+            continue;
+        };
+        if best
+            .as_ref()
+            .is_none_or(|(best_key, _)| key > *best_key)
+        {
+            best = Some((key, path));
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+/// Resolves the APO DLL to register/repair with: the newest versioned DLL the
+/// installer placed beside the exe, then the legacy unversioned name, then the
+/// source-tree build for `cargo run`.
+fn engine_dll_path() -> Option<PathBuf> {
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    {
+        if let Some(path) = newest_versioned_dll(&dir) {
+            return Some(path);
+        }
+        let legacy = dir.join("AudioFlowApo.dll");
+        if legacy.is_file() {
+            return Some(legacy);
+        }
+    }
+    resource_path("AudioFlowApo.dll", r"target\dist\AudioFlowApo.dll")
 }
 
 fn quote_windows_parameter(value: &str) -> String {
@@ -566,7 +634,7 @@ pub fn manage_endpoint(endpoint_id: &str, action: &str) -> Result<(), String> {
     if action == "Install"
         && endpoint_status(endpoint_id, engine_status().installed).endpoint_enabled
     {
-        let expected = resource_path("AudioFlowApo.dll", r"target\dist\AudioFlowApo.dll");
+        let expected = engine_dll_path();
         let registered = registered_dll_path();
         let healthy =
             expected
@@ -602,8 +670,8 @@ pub fn manage_endpoint(endpoint_id: &str, action: &str) -> Result<(), String> {
         guid,
     ];
     if !matches!(action, "Restore") {
-        let dll = resource_path("AudioFlowApo.dll", r"target\dist\AudioFlowApo.dll")
-            .ok_or_else(|| "AudioFlowApo.dll is not installed".to_string())?;
+        let dll = engine_dll_path()
+            .ok_or_else(|| "AudioFlow APO engine DLL is not installed".to_string())?;
         let host = resource_path(
             "audioflow-apo-host.exe",
             r"target\dist\audioflow-apo-host.exe",
@@ -631,7 +699,7 @@ pub fn manage_endpoint(endpoint_id: &str, action: &str) -> Result<(), String> {
     let exit_code = run_elevated_script(&script, &arguments)?;
     if exit_code == 3010 {
         return Err(
-            "AudioFlow DSP is installed. Because the APO is not signed yet, a Windows audio-protection compatibility switch was enabled and needs a restart to take effect. Restoring this endpoint or uninstalling AudioFlow restores the original switch value."
+            "AudioFlow DSP is installed but activation could not be verified yet. Because the APO is not signed, a Windows audio-protection compatibility switch was enabled and needs a restart. Restart Windows, then click Repair (the device shows Setup pending) to finish verification. Restoring this endpoint or uninstalling AudioFlow restores the original switch value."
                 .to_string(),
         );
     }
@@ -642,6 +710,34 @@ pub fn manage_endpoint(endpoint_id: &str, action: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::model::DEFAULT_BAND_FREQS;
+
+    #[test]
+    fn newest_versioned_engine_dll_is_selected() {
+        let dir = std::env::temp_dir().join(format!(
+            "audioflow-apo-dll-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        for name in [
+            "AudioFlowApo-0.6.6.dll",
+            "AudioFlowApo-0.10.0.dll",
+            "AudioFlowApo-0.10.0-rc1.dll",
+            "AudioFlowApo.dll",
+            "Unrelated.dll",
+        ] {
+            std::fs::write(dir.join(name), b"x").expect("write dll stub");
+        }
+        let selected = newest_versioned_dll(&dir).expect("versioned dll");
+        assert_eq!(
+            selected.file_name().and_then(|name| name.to_str()),
+            Some("AudioFlowApo-0.10.0.dll")
+        );
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
 
     #[test]
     fn entry_conversion_preserves_dual_channel_values() {

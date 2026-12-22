@@ -259,6 +259,9 @@ pub fn render_soft_eq_card(
                 ),
             );
         } else if status.endpoint_enabled {
+            actions = actions.when(status.pending_verification, |el| {
+                el.child(pill(t(lang, "softEqPendingBadge"), pal.warn_soft, pal.warn))
+            });
             actions = actions
                 .child(
                     action_btn("repair-soft-eq", t(lang, "softEqRepairDevice"), true, pal)

@@ -18,10 +18,13 @@ $ErrorActionPreference = "Stop"
 # If an install fails after the unsigned-APO compatibility switch was flipped,
 # restore the original value unless another endpoint is still bound to us.
 trap {
+    # A bare `throw` inside a trap replaces the original message with
+    # "ScriptHalted"; rethrow the captured record instead.
+    $failure = $_
     if ($Action -eq "Install" -or $Action -eq "InstallBest") {
         try { Restore-ProtectedAudioDgIfUnused } catch { }
     }
-    throw
+    throw $failure
 }
 
 $OurClsid = "{92d74466-9ce1-4a7d-a05a-40732cb1898f}"
@@ -225,6 +228,19 @@ function Remove-RegistryValueExact {
     }
 }
 
+function Grant-ServiceReadAccess {
+    param([Parameter(Mandatory)][string]$Path)
+    # audiodg runs as LOCAL SERVICE and loads the APO from the per-user install
+    # directory, whose inherited ACL only covers the user/SYSTEM/Administrators.
+    # Replacing the DLL during an update resets this, so grant it on every
+    # install/repair, not just once.
+    $icacls = Join-Path $env:SystemRoot "System32\icacls.exe"
+    & $icacls $Path /grant '*S-1-5-19:(RX)' | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to grant the audio service read access to $Path (icacls exit $LASTEXITCODE)"
+    }
+}
+
 function Invoke-RegServer {
     param(
         [Parameter(Mandatory)]
@@ -232,6 +248,9 @@ function Invoke-RegServer {
         [switch]$Unregister
     )
 
+    if (-not $Unregister) {
+        Grant-ServiceReadAccess -Path $Path
+    }
     $regsvr32 = Join-Path $env:SystemRoot "System32\regsvr32.exe"
     $arguments = if ($Unregister) {
         @("/s", "/u", $Path)
@@ -313,6 +332,43 @@ function Clear-EndpointRuntime {
                 -Name $name
         }
     }
+}
+
+function Set-PendingVerification {
+    param([string]$BackupPath)
+    New-ItemProperty -LiteralPath $BackupPath -Name "PendingVerification" `
+        -PropertyType DWord -Value 1 -Force | Out-Null
+}
+
+function Clear-PendingVerification {
+    param([string]$BackupPath)
+    if (Test-Path -LiteralPath $BackupPath) {
+        Remove-ItemProperty -LiteralPath $BackupPath `
+            -Name "PendingVerification" -ErrorAction SilentlyContinue
+    }
+}
+
+# Slots already present on the endpoint are tried first, then the rest.
+function Get-CandidateModes {
+    $combined = Get-RegistryValueState `
+        -Path (Join-Path $endpointKey "Properties") `
+        -Name "{b3f8fa53-0004-438e-9003-51a46e139bfc},41"
+    if ($combined.Exists) {
+        return @("SFX", "MFX", "GFX", "LFX", "EFX")
+    }
+    $modes = @()
+    foreach ($name in @("MFX", "SFX", "GFX", "LFX", "EFX")) {
+        $state = Get-RegistryValueState -Path $fxPath -Name $SlotDefinitions[$name].Value
+        if ($state.Exists) {
+            $modes += $name
+        }
+    }
+    foreach ($name in @("MFX", "SFX", "GFX", "LFX", "EFX")) {
+        if ($modes -notcontains $name) {
+            $modes += $name
+        }
+    }
+    return $modes
 }
 
 function Get-SlotDefinitions {
@@ -863,13 +919,15 @@ if ($Action -eq "Install" -or $Action -eq "InstallBest") {
         if ($RestartAudio) {
             Restart-AudioGraph
         }
-        if ($rebootRequired) {
-            Write-Host "AudioFlow DSP is bound. Restart Windows before using it."
-            exit 3010
-        }
         if (Test-EndpointActivation -ResolvedProbe $resolvedProbe) {
+            Clear-PendingVerification -BackupPath $backupPath
             Write-Host "AudioFlow DSP is active on $normalizedGuid"
             return
+        }
+        if ($rebootRequired) {
+            Set-PendingVerification -BackupPath $backupPath
+            Write-Host "AudioFlow DSP is bound. Restart Windows to finish setup."
+            exit 3010
         }
         if ($Action -ne "InstallBest") {
             throw "The existing AudioFlow binding did not initialize"
@@ -898,65 +956,74 @@ if ($Action -eq "Install" -or $Action -eq "InstallBest") {
         if ($RestartAudio) {
             Restart-AudioGraph
         }
+        if (Test-EndpointActivation -ResolvedProbe $resolvedProbe) {
+            Clear-PendingVerification -BackupPath $backupPath
+            Write-Host "Bound and verified AudioFlow DSP in $mode on $normalizedGuid"
+            return
+        }
         if ($rebootRequired) {
-            Write-Host "AudioFlow DSP is bound. Restart Windows before using it."
+            Set-PendingVerification -BackupPath $backupPath
+            Write-Host "AudioFlow DSP is bound. Restart Windows to finish setup."
             exit 3010
         }
-        if (-not (Test-EndpointActivation -ResolvedProbe $resolvedProbe)) {
-            Remove-BackingEndpoint -BackupPath $backupPath -FxPath $fxPath
-            Restore-ProtectedAudioDgIfUnused
-            throw "AudioFlow DSP was rolled back because $mode did not initialize"
-        }
-        Write-Host "Bound and verified AudioFlow DSP in $mode on $normalizedGuid"
-        return
+        Remove-BackingEndpoint -BackupPath $backupPath -FxPath $fxPath
+        Restore-ProtectedAudioDgIfUnused
+        throw "AudioFlow DSP was rolled back because $mode did not initialize"
     }
 
     if ($rebootRequired) {
-        Bind-Endpoint -Mode "EFX" -ResolvedDll $resolvedDll `
-            -UseOriginalChild ($SetOriginalChild -ne "Disable") `
-            -FxPath $fxPath -BackupPath $backupPath
+        # The compatibility switch only takes effect for some systems after a
+        # reboot, so activation cannot be proven yet. Bind the first usable
+        # slot, try once, and leave a pending marker for post-reboot completion.
+        $chosen = $null
+        foreach ($candidate in (Get-CandidateModes)) {
+            try {
+                Bind-Endpoint -Mode $candidate -ResolvedDll $resolvedDll `
+                    -UseOriginalChild ($SetOriginalChild -ne "Disable") `
+                    -FxPath $fxPath -BackupPath $backupPath `
+                    -AllowOriginalWrap:$AllowOriginalWrap
+                $chosen = $candidate
+                break
+            } catch {
+                Write-Host "Skipping $candidate`: $($_.Exception.Message)"
+            }
+        }
+        if (-not $chosen) {
+            throw "No AudioFlow APO slot could be bound on this endpoint"
+        }
         $backupExists = $true
         if ($RestartAudio) {
             Restart-AudioGraph
         }
-        Write-Host "AudioFlow DSP is bound. Restart Windows before using it."
+        if (Test-EndpointActivation -ResolvedProbe $resolvedProbe) {
+            Clear-PendingVerification -BackupPath $backupPath
+            Write-Host "Verified AudioFlow DSP in $chosen on $normalizedGuid"
+            return
+        }
+        Set-PendingVerification -BackupPath $backupPath
+        Write-Host "AudioFlow DSP is bound in $chosen. Restart Windows to finish setup."
         exit 3010
     }
 
-    $combined = Get-RegistryValueState `
-        -Path (Join-Path $endpointKey "Properties") `
-        -Name "{b3f8fa53-0004-438e-9003-51a46e139bfc},41"
-    if ($combined.Exists) {
-        $modes = @("SFX", "MFX", "GFX", "LFX", "EFX")
-    } else {
-        $modes = @()
-        $states = @{
-            LFX = $lfxState
-            GFX = $gfxState
-            SFX = $sfxState
-            MFX = $mfxState
-            EFX = $efxState
-        }
-        foreach ($name in @("MFX", "SFX", "GFX", "LFX", "EFX")) {
-            if ($states[$name].Exists) {
-                $modes += $name
-            }
-        }
-        foreach ($name in @("MFX", "SFX", "GFX", "LFX", "EFX")) {
-            if ($modes -notcontains $name) {
-                $modes += $name
-            }
-        }
-    }
+    $modes = Get-CandidateModes
     $verified = $false
     foreach ($candidate in $modes) {
-        Bind-Endpoint -Mode $candidate -ResolvedDll $resolvedDll `
-            -UseOriginalChild $true -FxPath $fxPath `
-            -BackupPath $backupPath
+        try {
+            Bind-Endpoint -Mode $candidate -ResolvedDll $resolvedDll `
+                -UseOriginalChild $true -FxPath $fxPath `
+                -BackupPath $backupPath `
+                -AllowOriginalWrap:$AllowOriginalWrap
+        } catch {
+            # A slot that already holds another vendor APO and was not approved
+            # for wrapping must not abort the remaining candidates.
+            Write-Host "Skipping $candidate`: $($_.Exception.Message)"
+            continue
+        }
         $backupExists = $true
         Restart-AudioGraph
         if (Test-EndpointActivation -ResolvedProbe $resolvedProbe) {
             $verified = $true
+            Clear-PendingVerification -BackupPath $backupPath
             Write-Host "Verified AudioFlow DSP in $candidate on $normalizedGuid"
             break
         }
@@ -966,11 +1033,13 @@ if ($Action -eq "Install" -or $Action -eq "InstallBest") {
     if (-not $verified -and $resolvedProbe -ne "") {
         Bind-Endpoint -Mode "MFX" -ResolvedDll $resolvedDll `
             -UseOriginalChild $false -FxPath $fxPath `
-            -BackupPath $backupPath
+            -BackupPath $backupPath `
+            -AllowOriginalWrap:$AllowOriginalWrap
         $backupExists = $true
         Restart-AudioGraph
         if (Test-EndpointActivation -ResolvedProbe $resolvedProbe) {
             $verified = $true
+            Clear-PendingVerification -BackupPath $backupPath
             Write-Warning "AudioFlow DSP is active with the original APO disabled"
         } else {
             Remove-BackingEndpoint -BackupPath $backupPath -FxPath $fxPath

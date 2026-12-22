@@ -552,6 +552,23 @@ pub fn render(
                         this.open_share_card_modal(window, cx);
                     })),
                 )
+                .child({
+                    let all_enabled = app.active_peq_bands_cloned().is_some_and(|bands| {
+                        !bands.is_empty() && bands.iter().all(|band| band.enabled)
+                    });
+                    let label = if all_enabled {
+                        t(lang, "disableAllBands")
+                    } else {
+                        t(lang, "enableAllBands")
+                    };
+                    toolbar_ghost_btn("peq-toggle-all", None, Some(label.into()), false, pal)
+                        .when(peq_locked, |el| el.opacity(0.4).cursor_default())
+                        .when(!peq_locked, |el| {
+                            el.on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_all_peq_bands_enabled(!all_enabled, cx);
+                            }))
+                        })
+                })
                 .child(
                     toolbar_ghost_btn("peq-flat", None, Some(t(lang, "flat").into()), false, pal)
                         .when(peq_locked, |el| el.opacity(0.4).cursor_default())
@@ -682,6 +699,10 @@ pub fn render(
             .soft_eq_status
             .as_ref()
             .is_some_and(|status| status.runtime_active);
+        let pending_verification = dev
+            .soft_eq_status
+            .as_ref()
+            .is_some_and(|status| status.pending_verification);
         banners = banners.child(
             div()
                 .px(px(14.0))
@@ -715,7 +736,12 @@ pub fn render(
                     el.child(pill(t(lang, "softEqActiveBadge"), pal.ok_soft, pal.ok))
                 })
                 .when(endpoint_bound && !endpoint_active, |el| {
-                    el.child(pill(t(lang, "softEqBoundBadge"), pal.warn_soft, pal.warn))
+                    let key = if pending_verification {
+                        "softEqPendingBadge"
+                    } else {
+                        "softEqBoundBadge"
+                    };
+                    el.child(pill(t(lang, key), pal.warn_soft, pal.warn))
                 })
                 .when(!endpoint_bound, |el| {
                     el.child(

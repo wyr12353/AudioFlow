@@ -1050,6 +1050,22 @@ impl AudioFlowApp {
         );
     }
 
+    pub fn set_all_peq_bands_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.is_peq_locked() {
+            return;
+        }
+        let Some(mut bands) = self.active_peq_bands_cloned() else {
+            return;
+        };
+        if bands.is_empty() || bands.iter().all(|band| band.enabled == enabled) {
+            return;
+        }
+        for band in &mut bands {
+            band.enabled = enabled;
+        }
+        self.update_peq_bands(bands, None, true, cx);
+    }
+
     pub fn peq_flat(&mut self, cx: &mut Context<Self>) {
         let Some(bands) = self.active_peq_bands_cloned() else {
             return;

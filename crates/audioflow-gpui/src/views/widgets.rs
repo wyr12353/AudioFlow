@@ -258,8 +258,7 @@ pub fn format_profile_summary(p: &SceneProfile, lang: &str) -> String {
 
 /// Standard 18px Soft Carbon / Layered Frosted Card.
 pub fn card_box(pal: &AppPalette) -> Div {
-    let border_hover = pal.border_strong;
-    card_box_plain(pal).hover(move |s| s.border_color(border_hover))
+    card_box_plain(pal)
 }
 
 /// Card surface without hover or click-driven border feedback.
@@ -281,7 +280,6 @@ pub fn immersive_glass_box_blurred(
     backdrop_bounds: Rc<Cell<Bounds<Pixels>>>,
     blurred_backdrop: Option<Arc<RenderImage>>,
 ) -> Div {
-    let border_hover = pal.border_strong;
     let glaze = pal.glass_surface;
 
     if let Some(blurred) = blurred_backdrop {
@@ -314,7 +312,6 @@ pub fn immersive_glass_box_blurred(
             .relative()
             .border_1()
             .border_color(pal.glass_border)
-            .hover(move |s| s.border_color(border_hover))
             .rounded(px(RADIUS_CARD))
             .child(div().absolute().inset_0().child(bg_layer))
     } else {
@@ -322,7 +319,6 @@ pub fn immersive_glass_box_blurred(
             .bg(glaze)
             .border_1()
             .border_color(pal.glass_border)
-            .hover(move |s| s.border_color(border_hover))
             .rounded(px(RADIUS_CARD))
     }
 }

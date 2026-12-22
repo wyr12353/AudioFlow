@@ -20,6 +20,10 @@ pub(super) fn collect_audio_groups(
         .active_device()
         .and_then(|device| device.soft_eq_status.as_ref())
         .is_some_and(|status| status.runtime_active);
+    let pending_verification = app
+        .active_device()
+        .and_then(|device| device.soft_eq_status.as_ref())
+        .is_some_and(|status| status.pending_verification);
     let child_apo_failed = app
         .active_device()
         .and_then(|device| device.soft_eq_status.as_ref())
@@ -61,8 +65,13 @@ pub(super) fn collect_audio_groups(
                 })),
             );
     } else if endpoint_bound {
+        let bound_label = if pending_verification {
+            "softEqPendingBadge"
+        } else {
+            "softEqBoundBadge"
+        };
         apo_controls = apo_controls
-            .child(pill(t(lang, "softEqBoundBadge"), pal.warn_soft, pal.warn))
+            .child(pill(t(lang, bound_label), pal.warn_soft, pal.warn))
             .child(
                 action_btn(
                     "settings-apo-install",

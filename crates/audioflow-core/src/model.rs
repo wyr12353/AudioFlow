@@ -74,7 +74,7 @@ pub struct PeqBand {
 pub fn default_peq_band(index: u8, freq: f32) -> PeqBand {
     PeqBand {
         index,
-        enabled: false,
+        enabled: true,
         filter_type: FilterType::PK,
         freq,
         gain: 0.0,
@@ -364,6 +364,10 @@ pub struct SoftEqDeviceStatus {
     pub runtime_active: bool,
     #[serde(default)]
     pub child_apo_ok: Option<bool>,
+    /// Set when a reboot-required install could not be verified yet; the app
+    /// should offer to finish setup after the restart.
+    #[serde(default)]
+    pub pending_verification: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
