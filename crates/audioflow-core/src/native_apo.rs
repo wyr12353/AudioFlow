@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use audioflow_apo_protocol::{LiveConfig, SharedBand, SharedEqData, MAX_BANDS};
+use audioflow_apo_protocol::{SharedBand, SharedEqData, SharedEqSnapshot, MAX_BANDS};
 
 use crate::model::FilterType;
 use crate::model::{SoftEqDeviceStatus, SoftEqEngineStatus};
@@ -24,14 +24,6 @@ fn shared_state_dir() -> PathBuf {
         .join("Documents")
         .join("AudioFlow")
         .join("Apo")
-}
-
-fn profiles_path() -> PathBuf {
-    shared_state_dir().join("profiles.json")
-}
-
-fn live_path() -> PathBuf {
-    shared_state_dir().join("live.json")
 }
 
 fn filter_type_code(filter_type: FilterType) -> u32 {
@@ -79,34 +71,75 @@ fn shared_data(entry: &SoftEqEntry) -> SharedEqData {
     data
 }
 
-fn publish_live_file(endpoint_guid: &str, data: SharedEqData) -> Result<(), String> {
-    static LIVE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
-    let sequence = LIVE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let wire = LiveConfig {
-        endpoint_guid: endpoint_guid.to_string(),
-        sequence,
-        data,
-    };
-    let json = serde_json::to_string(&wire).map_err(|error| error.to_string())?;
-    crate::storage::write_atomic_volatile(&live_path(), &json)
+fn compact_endpoint_guid(endpoint_guid: &str) -> Option<String> {
+    let compact = endpoint_guid
+        .chars()
+        .filter(|character| character.is_ascii_hexdigit())
+        .flat_map(char::to_lowercase)
+        .collect::<String>();
+    (compact.len() == 32).then_some(compact)
+}
+
+fn snapshot_path(endpoint_guid: &str) -> Option<PathBuf> {
+    compact_endpoint_guid(endpoint_guid).map(|compact| {
+        shared_state_dir()
+            .join("snapshots")
+            .join(format!("{compact}.bin"))
+    })
+}
+
+fn snapshot_generation() -> u64 {
+    // A process-local counter alone restarts at 1 after the app restarts, which
+    // can collide with the generation the surviving audiodg APO already applied.
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0);
+    (millis << 12) | (COUNTER.fetch_add(1, Ordering::Relaxed) & 0x0fff)
+}
+
+fn publish_snapshot(endpoint_guid: &str, data: SharedEqData) -> Result<(), String> {
+    let path = snapshot_path(endpoint_guid)
+        .ok_or_else(|| "invalid AudioFlow DSP endpoint GUID".to_string())?;
+    let snapshot = SharedEqSnapshot::new(snapshot_generation(), data);
+    crate::storage::write_bytes_atomic_volatile(&path, &snapshot.as_bytes())
 }
 
 pub fn publish_preview(entry: &SoftEqEntry) -> Result<(), String> {
-    let data = shared_data(entry);
-    publish_live_file(&entry.endpoint_guid, data)
+    publish_snapshot(&entry.endpoint_guid, shared_data(entry))
 }
 
 pub fn publish_store(store: &HashMap<String, SoftEqEntry>) -> Result<(), String> {
     let mut first_error = None;
-    let mut committed = HashMap::with_capacity(store.len());
+    let mut active = HashSet::with_capacity(store.len());
     for entry in store.values() {
-        let data = shared_data(entry);
-        committed.insert(entry.endpoint_guid.clone(), data);
+        if let Some(compact) = compact_endpoint_guid(&entry.endpoint_guid) {
+            active.insert(compact);
+        }
+        if let Err(error) = publish_preview(entry) {
+            first_error.get_or_insert(error);
+        }
     }
-    let json = serde_json::to_string(&committed).map_err(|error| error.to_string())?;
-    if let Err(error) = crate::storage::write_atomic(&profiles_path(), &json) {
-        if first_error.is_none() {
-            first_error = Some(error);
+
+    let snapshots = shared_state_dir().join("snapshots");
+    if let Ok(entries) = std::fs::read_dir(&snapshots) {
+        for path in entries.flatten().map(|entry| entry.path()) {
+            if path.extension().and_then(|value| value.to_str()) != Some("bin") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|value| value.to_str()) else {
+                continue;
+            };
+            if active.contains(stem) {
+                continue;
+            }
+            let snapshot = SharedEqSnapshot::new(snapshot_generation(), SharedEqData::default());
+            if let Err(error) =
+                crate::storage::write_bytes_atomic_volatile(&path, &snapshot.as_bytes())
+            {
+                first_error.get_or_insert(error);
+            }
         }
     }
     first_error.map_or(Ok(()), Err)
@@ -250,14 +283,12 @@ pub fn endpoint_status(endpoint_id: &str, engine_installed: bool) -> SoftEqDevic
         let subkey = format!(
             "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\Render\\{guid}\\FxProperties"
         );
-        [
-            MFX_VALUE, GFX_VALUE, LFX_VALUE, SFX_VALUE, EFX_VALUE,
-        ]
-        .iter()
-        .any(|value_name| {
-            registry_string(&subkey, Some(value_name))
-                .is_some_and(|value| value.eq_ignore_ascii_case(APO_CLSID))
-        })
+        [MFX_VALUE, GFX_VALUE, LFX_VALUE, SFX_VALUE, EFX_VALUE]
+            .iter()
+            .any(|value_name| {
+                registry_string(&subkey, Some(value_name))
+                    .is_some_and(|value| value.eq_ignore_ascii_case(APO_CLSID))
+            })
     };
     #[cfg(not(windows))]
     let endpoint_enabled = false;
@@ -278,20 +309,14 @@ pub fn endpoint_status(endpoint_id: &str, engine_installed: bool) -> SoftEqDevic
             .flat_map(char::to_lowercase)
             .collect::<String>();
         let runtime_key = "SOFTWARE\\AudioFlow\\ApoProbe\\Runtime";
-        let heartbeat = registry_u64(
-            runtime_key,
-            &format!("Endpoint.{compact}.Heartbeat"),
-        );
+        let heartbeat = registry_u64(runtime_key, &format!("Endpoint.{compact}.Heartbeat"));
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_secs())
             .unwrap_or(0);
         let runtime_active = heartbeat.is_some_and(|heartbeat| now.saturating_sub(heartbeat) <= 5);
-        let child_apo_ok = registry_dword(
-            runtime_key,
-            &format!("Endpoint.{compact}.ChildOk"),
-        )
-        .map(|value| value != 0);
+        let child_apo_ok = registry_dword(runtime_key, &format!("Endpoint.{compact}.ChildOk"))
+            .map(|value| value != 0);
         (runtime_active, child_apo_ok)
     };
     #[cfg(not(windows))]
@@ -331,48 +356,210 @@ fn resource_path(packaged: &str, source: &str) -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
-fn powershell_quote(value: &Path) -> String {
-    format!("'{}'", value.display().to_string().replace('\'', "''"))
+fn quote_windows_parameter(value: &str) -> String {
+    if !value.is_empty()
+        && !value
+            .chars()
+            .any(|character| character == '"' || character.is_whitespace())
+    {
+        return value.to_string();
+    }
+
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('"');
+    let mut backslashes = 0usize;
+    for character in value.chars() {
+        match character {
+            '\\' => backslashes += 1,
+            '"' => {
+                quoted.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                quoted.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                quoted.extend(std::iter::repeat_n('\\', backslashes));
+                quoted.push(character);
+                backslashes = 0;
+            }
+        }
+    }
+    quoted.extend(std::iter::repeat_n('\\', backslashes * 2));
+    quoted.push('"');
+    quoted
 }
 
-fn run_elevated_script(script: &Path, arguments: &[String]) -> Result<(), String> {
-    let mut argument_items = vec![powershell_quote(script)];
-    argument_items.extend(
-        arguments
-            .iter()
-            .map(|argument| format!("'{}'", argument.replace('\'', "''"))),
-    );
-    let argument_list = argument_items.join(",");
-    let command = format!(
-        "$p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',{argument_list}); exit $p.ExitCode"
-    );
-    let output = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            &command,
-        ])
-        .output()
-        .map_err(|error| format!("Failed to start elevated endpoint manager: {error}"))?;
-    if output.status.success() {
-        Ok(())
+fn powershell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+#[cfg(windows)]
+fn run_elevated_script(script: &Path, arguments: &[String]) -> Result<u32, String> {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_CANCELLED};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
+    use windows::Win32::UI::Shell::{
+        ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    let system_root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let powershell = system_root
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    static ELEVATED_LOG_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    // The elevated helper truncates and writes this file, so its name must not
+    // be predictable: the user-writable temp directory could otherwise contain
+    // a pre-planted file/hardlink that the admin token writes through.
+    let nonce = {
+        use std::hash::{BuildHasher, Hasher};
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u32(std::process::id());
+        hasher.write_u64(ELEVATED_LOG_SEQUENCE.fetch_add(1, Ordering::Relaxed));
+        hasher.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0),
+        );
+        hasher.finish()
+    };
+    let log_path = std::env::temp_dir().join(format!(
+        "audioflow-apo-endpoint-{}-{nonce:016x}.log",
+        std::process::id()
+    ));
+    let mut invocation = format!("& {}", powershell_quote(&script.display().to_string()));
+    for argument in arguments {
+        invocation.push(' ');
+        invocation.push_str(&powershell_quote(argument));
+    }
+    invocation.push_str(" *> ");
+    invocation.push_str(&powershell_quote(&log_path.display().to_string()));
+    invocation.push_str("; exit $LASTEXITCODE");
+
+    let parameter_values = [
+        "-NoProfile".to_string(),
+        "-ExecutionPolicy".to_string(),
+        "Bypass".to_string(),
+        "-WindowStyle".to_string(),
+        "Hidden".to_string(),
+        "-Command".to_string(),
+        invocation,
+    ];
+    let parameters = parameter_values
+        .iter()
+        .map(|value| quote_windows_parameter(value))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let wide = |value: &str| {
+        value
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<Vec<_>>()
+    };
+    let powershell_w = wide(&powershell.display().to_string());
+    let parameters_w = wide(&parameters);
+    let mut execute_info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(powershell_w.as_ptr()),
+        lpParameters: PCWSTR(parameters_w.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+
+    if let Err(error) = unsafe { ShellExecuteExW(&mut execute_info) } {
+        let code = unsafe { GetLastError() };
+        let _ = std::fs::remove_file(&log_path);
+        if code == ERROR_CANCELLED {
+            return Err("AudioFlow DSP installation was cancelled.".to_string());
+        }
+        return Err(format!(
+            "Failed to start elevated APO endpoint manager: {error} (Win32 {})",
+            code.0
+        ));
+    }
+
+    let mut exit_code = 1u32;
+    if !execute_info.hProcess.is_invalid() {
+        unsafe {
+            WaitForSingleObject(execute_info.hProcess, INFINITE);
+            let _ = GetExitCodeProcess(execute_info.hProcess, &mut exit_code);
+            let _ = CloseHandle(execute_info.hProcess);
+        }
+    }
+    let detail = std::fs::read_to_string(&log_path)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let _ = std::fs::remove_file(&log_path);
+    if exit_code == 0 || exit_code == 3010 {
+        Ok(exit_code)
     } else {
+        let detail = if detail.is_empty() {
+            "No endpoint-manager output was captured.".to_string()
+        } else {
+            detail
+        };
         Err(format!(
-            "AudioFlow APO endpoint manager failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            "AudioFlow DSP endpoint manager failed with exit code {exit_code}: {detail}"
         ))
     }
 }
 
-fn ensure_background_host() {
-    if let Some(host) = resource_path(
+#[cfg(not(windows))]
+fn run_elevated_script(_script: &Path, _arguments: &[String]) -> Result<u32, String> {
+    Err("AudioFlow APO endpoint management is only available on Windows.".to_string())
+}
+
+pub fn disable_legacy_background_host() {
+    let Some(host) = resource_path(
         "audioflow-apo-host.exe",
         r"target\dist\audioflow-apo-host.exe",
-    ) {
-        let _ = Command::new(host).arg("--install-startup").status();
+    ) else {
+        return;
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Stdio;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // The legacy host is a console executable. Without CREATE_NO_WINDOW a
+        // GUI launch allocates a console and flashes a command window.
+        let _ = Command::new(host)
+            .arg("--uninstall-startup")
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new(host).arg("--uninstall-startup").status();
+    }
+}
+
+pub fn uninstall_engine() -> Result<(), String> {
+    let script = resource_path(
+        r"native\endpoint-manager.ps1",
+        r"native\audioflow-apo-probe\endpoint-manager.ps1",
+    )
+    .ok_or_else(|| "AudioFlow APO endpoint manager is not installed".to_string())?;
+    run_elevated_script(
+        &script,
+        &[
+            "-Action".to_string(),
+            "UninstallEngine".to_string(),
+            "-RestartAudio".to_string(),
+        ],
+    )?;
+    disable_legacy_background_host();
+    Ok(())
 }
 
 pub fn manage_endpoint(endpoint_id: &str, action: &str) -> Result<(), String> {
@@ -393,7 +580,6 @@ pub fn manage_endpoint(endpoint_id: &str, action: &str) -> Result<(), String> {
                 });
         let status = endpoint_status(endpoint_id, true);
         if healthy && status.runtime_active && status.child_apo_ok != Some(false) {
-            ensure_background_host();
             return Ok(());
         }
     }
@@ -442,9 +628,12 @@ pub fn manage_endpoint(endpoint_id: &str, action: &str) -> Result<(), String> {
     } else if action == "Restore" {
         arguments.push("-RestartAudio".to_string());
     }
-    run_elevated_script(&script, &arguments)?;
-    if !matches!(action, "Restore") {
-        ensure_background_host();
+    let exit_code = run_elevated_script(&script, &arguments)?;
+    if exit_code == 3010 {
+        return Err(
+            "AudioFlow DSP is installed. Because the APO is not signed yet, a Windows audio-protection compatibility switch was enabled and needs a restart to take effect. Restoring this endpoint or uninstalling AudioFlow restores the original switch value."
+                .to_string(),
+        );
     }
     Ok(())
 }
@@ -481,5 +670,19 @@ mod tests {
         assert_eq!(data.right[1].filter_type, 2);
         assert_eq!(data.right[1].gain_db, -4.0);
         assert_eq!(data.left[9].frequency_hz, DEFAULT_BAND_FREQS[9] as f64);
+    }
+
+    #[test]
+    fn windows_parameters_are_quoted_for_shell_execute() {
+        assert_eq!(quote_windows_parameter("simple"), "simple");
+        assert_eq!(
+            quote_windows_parameter(r"C:\Program Files\AudioFlow\endpoint.ps1"),
+            r#""C:\Program Files\AudioFlow\endpoint.ps1""#
+        );
+        assert_eq!(quote_windows_parameter(r#"say"hi"#), r#""say\"hi""#);
+        assert_eq!(
+            quote_windows_parameter(r"C:\path with space\"),
+            r#""C:\path with space\\""#
+        );
     }
 }

@@ -4,7 +4,6 @@ const GRID_FREQS: &[f64] = &[
     20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0,
 ];
 
-
 pub(super) fn render_peq_canvas(
     app: &AudioFlowApp,
     pal: &AppPalette,
@@ -189,7 +188,7 @@ pub(super) fn render_peq_canvas(
                     };
                     paint_curve(window, sel_c, pal_copy.accent.opacity(sel_alpha), 1.8);
                 }
-                let right_col = hsla(24.0 / 360.0, 0.92, 0.56, 1.0);
+                let right_col = pal_copy.channel_right;
                 let active_col = if edit_right {
                     right_col
                 } else {
@@ -247,7 +246,7 @@ pub(super) fn render_peq_canvas(
                 pal.accent
             };
             let txt_c = if is_sel {
-                rgb(0xffffff).into()
+                pal.accent_contrast
             } else if b.enabled {
                 pal.text_primary
             } else {
@@ -464,7 +463,8 @@ pub(super) fn render_peq_canvas(
                             band.freq = norm_x_to_freq(blended_nx) as f32;
                             if !matches!(band.filter_type, FilterType::LP | FilterType::HP) {
                                 let blended_g = band.gain + (new_gain - band.gain) * 0.25;
-                                band.gain = ((blended_g * 10.0).round() / 10.0).clamp(gain_min, gain_max);
+                                band.gain =
+                                    ((blended_g * 10.0).round() / 10.0).clamp(gain_min, gain_max);
                             }
                         } else {
                             band.freq = new_freq;

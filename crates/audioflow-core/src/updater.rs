@@ -423,12 +423,14 @@ fn fetch_checksum_text(url: &str, current_version: &str) -> Result<String, Strin
 
 /// Verifies a downloaded update installer against `SHA256SUMS.txt` (fail-closed).
 /// Deletes `dest` immediately if checksum metadata is missing, untrusted, or mismatched.
+/// Returns the verified SHA-256 so callers can hand the exact checked value to the
+/// privileged helper instead of re-hashing a file that may have been replaced.
 pub fn verify_update_checksum(
     dest: &Path,
     asset_name: &str,
     checksum_url: Option<&str>,
     current_version: &str,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let Some(url) = checksum_url.filter(|u| !u.trim().is_empty()) else {
         let _ = fs::remove_file(dest);
         return Err(
@@ -466,7 +468,7 @@ pub fn verify_update_checksum(
             "Installer SHA-256 checksum mismatch (expected {expected}, got {actual})"
         ));
     }
-    Ok(())
+    Ok(actual)
 }
 
 pub fn download_update_installer<F>(
@@ -543,9 +545,20 @@ pub fn update_helper_exe_path() -> PathBuf {
 /// The helper shows the custom install progress window, waits for this process
 /// (`pid`) to exit, and runs the downloaded installer silently instead of
 /// letting Inno Setup draw its own wizard.
-pub fn launch_update_helper(installer_path: &Path, new_version: &str) -> Result<(), String> {
+pub fn launch_update_helper(
+    installer_path: &Path,
+    new_version: &str,
+    expected_sha256: &str,
+) -> Result<(), String> {
     validate_pe_executable(installer_path)?;
-    let expected_sha256 = sha256_file_hex(installer_path)?;
+    let expected_sha256 = expected_sha256.trim();
+    if expected_sha256.len() != 64
+        || !expected_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(
+            "Refusing to launch the update helper with an invalid verified SHA-256".to_string(),
+        );
+    }
     let current_exe = std::env::current_exe()
         .map_err(|e| format!("Failed to locate the running executable: {e}"))?;
     let helper = update_helper_exe_path();
@@ -556,6 +569,15 @@ pub fn launch_update_helper(installer_path: &Path, new_version: &str) -> Result<
     }
     fs::copy(&current_exe, &helper)
         .map_err(|e| format!("Failed to stage the update helper: {e}"))?;
+    // Verify the copy before handing it to CreateProcess. This does not fully
+    // close the path-based TOCTOU window, but it rejects a helper replaced
+    // during or immediately after the copy.
+    let source_hash = sha256_file_hex(&current_exe)?;
+    let helper_hash = sha256_file_hex(&helper)?;
+    if source_hash != helper_hash {
+        let _ = fs::remove_file(&helper);
+        return Err("Update helper was modified while being staged".to_string());
+    }
     let ready_path = update_staging_dir().join(format!(
         "helper-ready-{}-{}.marker",
         std::process::id(),
@@ -571,7 +593,7 @@ pub fn launch_update_helper(installer_path: &Path, new_version: &str) -> Result<
         .arg(&current_exe)
         .arg(new_version)
         .arg(std::process::id().to_string())
-        .arg(&expected_sha256)
+        .arg(expected_sha256)
         .arg(&ready_path)
         .spawn()
         .map_err(|e| format!("Failed to start the update helper: {e}"))?;
@@ -680,15 +702,23 @@ pub fn launch_installed_app(exe_path: &Path) -> Result<(), String> {
 }
 
 /// Resolves the executable to relaunch after a successful install. Prefers the
-/// install directory recorded by Inno Setup (`HKCU\Software\AudioFlow\InstallDir`),
-/// which also covers updates started from a portable copy, and falls back to
-/// the previously running executable.
+/// per-user install directory recorded by Inno Setup under
+/// `HKCU\Software\AudioFlow\InstallDir`, falling back to `HKLM` for older
+/// machine-wide layouts; this covers updates started from a portable copy or a
+/// previous install location. Falls back to the executable beside the previous
+/// one, then to the previous path.
 pub fn resolve_updated_app_exe(previous_exe: &Path) -> PathBuf {
     #[cfg(windows)]
     if let Some(dir) = win_net::read_install_dir() {
         let candidate = Path::new(&dir).join("audioflow.exe");
         if candidate.is_file() {
             return candidate;
+        }
+    }
+    if let Some(parent) = previous_exe.parent() {
+        let sibling = parent.join("audioflow.exe");
+        if sibling.is_file() {
+            return sibling;
         }
     }
     previous_exe.to_path_buf()
@@ -820,6 +850,7 @@ mod win_net {
         BCryptHashData, BCryptOpenAlgorithmProvider, BCRYPT_ALG_HANDLE, BCRYPT_HASH_HANDLE,
         BCRYPT_SHA256_ALGORITHM,
     };
+    use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -888,10 +919,17 @@ mod win_net {
         Ok(hex)
     }
 
-    /// Reads the install directory recorded by the Inno Setup installer.
+    /// Reads the install directory recorded by the Inno Setup installer for the
+    /// current user (per-user install). Falls back to the machine-wide value for
+    /// older/external layouts.
     pub fn read_install_dir() -> Option<String> {
+        read_install_dir_from(HKEY_CURRENT_USER)
+            .or_else(|| read_install_dir_from(HKEY_LOCAL_MACHINE))
+    }
+
+    fn read_install_dir_from(root: HKEY) -> Option<String> {
         use windows::Win32::Foundation::ERROR_SUCCESS;
-        use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+        use windows::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_SZ};
 
         let subkey = utf16_z("Software\\AudioFlow");
         let value = utf16_z("InstallDir");
@@ -899,7 +937,7 @@ mod win_net {
         let mut bytes = (buf.len() * 2) as u32;
         let status = unsafe {
             RegGetValueW(
-                HKEY_CURRENT_USER,
+                root,
                 PCWSTR(subkey.as_ptr()),
                 PCWSTR(value.as_ptr()),
                 RRF_RT_REG_SZ,

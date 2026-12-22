@@ -703,6 +703,41 @@ pub fn render_active_modal(
                 cx,
             ))
         }
+        ActiveModal::ConfirmUninstallSoftEqEngine => Some(confirm_modal_shell(
+            t(lang, "softEqUninstallEngineConfirmTitle"),
+            t(lang, "softEqUninstallEngineConfirmMsg"),
+            IconName::TriangleAlert,
+            true,
+            "soft-eq-engine-cancel",
+            "soft-eq-engine-confirm",
+            t(lang, "softEqUninstallEngineConfirmBtn"),
+            app,
+            pal,
+            |this, _, _, cx| {
+                this.close_modal(cx);
+                this.perform_uninstall_soft_eq_engine(cx);
+            },
+            cx,
+        )),
+        ActiveModal::ConfirmUninstallLibusb0 { vid, pid } => {
+            let (vid, pid) = (*vid, *pid);
+            Some(confirm_modal_shell(
+                t(lang, "libusbUninstallConfirmTitle"),
+                t(lang, "libusbUninstallConfirmMsg"),
+                IconName::TriangleAlert,
+                true,
+                "libusb-uninstall-cancel",
+                "libusb-uninstall-confirm",
+                t(lang, "libusbUninstallConfirmBtn"),
+                app,
+                pal,
+                move |this, _, _, cx| {
+                    this.close_modal(cx);
+                    this.perform_uninstall_builtin_libusb0_driver(vid, pid, cx);
+                },
+                cx,
+            ))
+        }
         ActiveModal::ConfirmResetSettings => Some(confirm_modal_shell(
             t(lang, "confirmResetTitle"),
             t(lang, "confirmResetMsg"),

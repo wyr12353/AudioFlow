@@ -171,7 +171,14 @@ impl AppState {
                 validate_peq_parameters(hardware.global_gain_db, &hardware.bands_right)?;
             }
         }
-        let (target_endpoint_id, prev_format, prev_volume, prev_hw, is_hw_dac) = {
+        let (
+            target_endpoint_id,
+            prev_format,
+            prev_volume,
+            prev_volume_known,
+            prev_hw,
+            is_hw_dac,
+        ) = {
             let devs = lock_unpoison(&self.devices);
             let dev = key_hint
                 .and_then(|k| devs.iter().find(|d| d.device_key == k))
@@ -186,6 +193,7 @@ impl AppState {
                 dev.endpoint_id.clone(),
                 dev.current_format,
                 dev.volume,
+                dev.volume_known,
                 dev.hardware.clone(),
                 dev.is_hardware_dac(),
             )
@@ -256,7 +264,10 @@ impl AppState {
                     }
                     return Err(err);
                 }
-                self.mutate_device(&target_endpoint_id, |d| d.volume = vol);
+                self.mutate_device(&target_endpoint_id, |d| {
+                    d.volume = vol;
+                    d.volume_known = true;
+                });
                 volume_changed = true;
             }
         }
@@ -379,10 +390,16 @@ impl AppState {
 
         if let Err(err) = hw_step_res {
             // Roll back step 1 audio format & volume changes so partial failure never leaves stray mutations
+            // Only restore a volume we actually observed; the unknown fallback
+            // (1.0) must never be written back as a "restore".
             if volume_changed
+                && prev_volume_known
                 && audio_win::set_endpoint_volume(&target_endpoint_id, prev_volume).is_ok()
             {
-                self.mutate_device(&target_endpoint_id, |d| d.volume = prev_volume);
+                self.mutate_device(&target_endpoint_id, |d| {
+                    d.volume = prev_volume;
+                    d.volume_known = true;
+                });
             }
             if format_changed {
                 if let Some(prev_fmt) = prev_format {
@@ -400,7 +417,10 @@ impl AppState {
         if let Some(vol) = target_volume {
             if !volume_changed && (vol - prev_volume).abs() >= 0.002 {
                 audio_win::set_endpoint_volume(&target_endpoint_id, vol)?;
-                self.mutate_device(&target_endpoint_id, |d| d.volume = vol);
+                self.mutate_device(&target_endpoint_id, |d| {
+                    d.volume = vol;
+                    d.volume_known = true;
+                });
             }
         }
 

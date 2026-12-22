@@ -41,7 +41,10 @@ pub(super) fn collect_appearance_groups(
     let layout_ctrl = settings_dropdown(
         "set-dd-layout",
         vec![
-            ("imm", SharedString::from(t(lang, "dashboardLayoutImmersive"))),
+            (
+                "imm",
+                SharedString::from(t(lang, "dashboardLayoutImmersive")),
+            ),
             ("bento", SharedString::from(t(lang, "dashboardLayoutBento"))),
         ],
         if s.dashboard_layout == "bento" { 1 } else { 0 },
@@ -66,8 +69,14 @@ pub(super) fn collect_appearance_groups(
         vec![
             ("none", SharedString::from(t(lang, "chromeMaterialNone"))),
             ("mica", SharedString::from(t(lang, "chromeMaterialMica"))),
-            ("tabbed", SharedString::from(t(lang, "chromeMaterialTabbed"))),
-            ("acrylic", SharedString::from(t(lang, "chromeMaterialAcrylic"))),
+            (
+                "tabbed",
+                SharedString::from(t(lang, "chromeMaterialTabbed")),
+            ),
+            (
+                "acrylic",
+                SharedString::from(t(lang, "chromeMaterialAcrylic")),
+            ),
         ],
         mat_idx,
         200.0,
@@ -154,7 +163,7 @@ pub(super) fn collect_appearance_groups(
                         .items_center()
                         .justify_center()
                         .when(active, |el| {
-                            el.child(lucide_icon(IconName::Check, 12.0, rgb(0xffffff).into()))
+                            el.child(lucide_icon(IconName::Check, 12.0, pal.accent_contrast))
                         }),
                 ),
         );
@@ -560,12 +569,7 @@ pub(super) fn collect_appearance_groups(
         Some(system_badge_desc),
         "sidebar system audio badge 标签 侧边栏",
         if s.hide_non_hardware_devices {
-            switch_ctrl_disabled(
-                "set-sys-badge",
-                s.show_system_audio_badge,
-                &app.anim,
-                pal,
-            )
+            switch_ctrl_disabled("set-sys-badge", s.show_system_audio_badge, &app.anim, pal)
         } else {
             switch_ctrl(
                 "set-sys-badge",

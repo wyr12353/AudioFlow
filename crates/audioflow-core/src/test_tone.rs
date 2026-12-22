@@ -168,6 +168,7 @@ impl SynthState {
 pub struct TestToneEngine {
     params: Arc<SharedParams>,
     stream: Arc<Mutex<Option<Stream>>>,
+    preferred_device_name: Option<String>,
 }
 
 impl Default for TestToneEngine {
@@ -187,6 +188,23 @@ impl TestToneEngine {
                 level_linear_bits: AtomicU32::new(db_to_linear(-24.0).to_bits()),
             }),
             stream: Arc::new(Mutex::new(None)),
+            preferred_device_name: None,
+        }
+    }
+
+    /// Routes the test tone to the selected endpoint instead of always using
+    /// the Windows default output. Matching is by friendly name because CPAL
+    /// exposes device names rather than WASAPI endpoint IDs.
+    pub fn set_output_device(&mut self, name: Option<String>) {
+        if self.preferred_device_name == name {
+            return;
+        }
+        self.preferred_device_name = name;
+        self.params.playing.store(false, Ordering::Relaxed);
+        self.params.playback_epoch.fetch_add(1, Ordering::SeqCst);
+        if let Some(stream) = crate::state::lock_unpoison(&self.stream).take() {
+            let _ = stream.pause();
+            drop(stream);
         }
     }
 
@@ -199,9 +217,25 @@ impl TestToneEngine {
             return Ok(());
         }
         let host = cpal::default_host();
-        let device = host
-            .default_output_device()
-            .ok_or_else(|| "No default audio output device found".to_string())?;
+        let device = self
+            .preferred_device_name
+            .as_deref()
+            .and_then(|name| {
+                let devices: Vec<_> = host.output_devices().ok()?.collect();
+                // Prefer an exact (case-insensitive) name match; only fall back
+                // to a substring match if no device matches exactly.
+                let index = devices
+                    .iter()
+                    .position(|candidate| candidate.to_string().eq_ignore_ascii_case(name))
+                    .or_else(|| {
+                        devices
+                            .iter()
+                            .position(|candidate| candidate.to_string().contains(name))
+                    })?;
+                devices.into_iter().nth(index)
+            })
+            .or_else(|| host.default_output_device())
+            .ok_or_else(|| "No audio output device found".to_string())?;
         let supported = device
             .default_output_config()
             .map_err(|e| format!("Failed to query output config: {e}"))?;

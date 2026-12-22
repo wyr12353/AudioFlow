@@ -197,6 +197,12 @@ impl ProcessAutoSwitchState {
         self.slots.remove(device_key).and_then(|s| s.restore)
     }
 
+    /// Forgets a latch whose profile application failed so the next poll can
+    /// retry the trigger instead of treating it as already active.
+    pub fn rollback_failed_apply(&mut self, device_key: &str) {
+        self.slots.remove(device_key);
+    }
+
     /// Reconciles currently running processes against saved profiles and connected devices.
     ///
     /// Rules:
@@ -482,6 +488,8 @@ pub fn start_process_watcher(state: Arc<AppState>) {
                                 }));
                         }
                         Err(err) => {
+                            lock_unpoison(&state.process_switch)
+                                .rollback_failed_apply(&device_key);
                             logger::record(
                                 "WARN",
                                 "process_watcher",
@@ -682,20 +690,6 @@ fn enumerate_process_map() -> HashMap<u32, String> {
         let _ = CloseHandle(snap);
     }
     map
-}
-
-/// Returns all currently running process image names (lowercased, e.g. `"cs2.exe"`).
-#[cfg(windows)]
-pub fn enumerate_running_processes() -> HashSet<String> {
-    enumerate_process_map()
-        .into_values()
-        .map(|s| s.to_ascii_lowercase())
-        .collect()
-}
-
-#[cfg(not(windows))]
-pub fn enumerate_running_processes() -> HashSet<String> {
-    HashSet::new()
 }
 
 /// Returns deduplicated, sorted executable names for apps that currently own a visible

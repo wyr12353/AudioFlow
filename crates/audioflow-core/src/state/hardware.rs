@@ -55,8 +55,16 @@ impl AppState {
         soft_eq::save_store(&next_store)?;
         if let Err(error) = native_apo::publish_store(&next_store) {
             let rollback_error = soft_eq::save_store(store).err();
+            // The publish may have updated some endpoint snapshots before failing.
+            // Republish the committed store so the APO, disk and UI converge again.
+            let republish_error = native_apo::publish_store(store).err();
             let detail = rollback_error
                 .map(|rollback| format!("; rollback also failed: {rollback}"))
+                .or_else(|| {
+                    republish_error.map(|republish| {
+                        format!("; committed snapshot republish also failed: {republish}")
+                    })
+                })
                 .unwrap_or_default();
             logger::record("ERROR", "native_apo", &error);
             return Err(format!(

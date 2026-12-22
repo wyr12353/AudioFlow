@@ -2,6 +2,28 @@
 
 All notable changes to AudioFlow are documented here. / 本项目的重要变更记录于此文件。
 
+## [Unreleased]
+
+### 🔒 安全、安装与驱动
+
+- **主程序恢复标准用户运行**：移除每次启动的全局管理员提权；安装、更新与日常运行均不提权，只有启用/卸载软 EQ 与安装内置驱动时按需请求 UAC。
+- **保持 per-user 安装**：安装到 `%LOCALAPPDATA%\AudioFlow`，安装、更新与日常运行均不请求管理员权限；只有启用软 EQ、卸载 DSP 或安装内置兼容性驱动时才按需 UAC。APO 组件仍位于用户目录，属于已知取舍。
+- **AudioFlow DSP 标注为实验性**：安装前检查 VC++ 运行库；记录 `DisableProtectedAudioDG` 原始值，并在最后一个端点还原或卸载时恢复；旧版本遗留的无备份值会警告并保留。
+- **更新器**：使用校验时得到的 SHA-256 启动助手，避免校验后文件被替换；安装路径改为优先读取当前用户的 HKCU InstallDir。
+- **驱动修复**：BTHPORT 蓝牙名称按 UTF-16LE 解码；Topping 异常 profile 计数快速失败；Fosi 回读不再强制切换硬件预设。
+- **状态与恢复**：音量读取失败不再被当成 100%（避免热插拔安全音量反而抬高音量）；静音/音量写入失败会回滚；进程触发应用失败会解除锁存并在下一轮重试；软件 EQ 发布失败会重新发布已提交配置；电平线程退出会清空过期峰值；备份导入限制图片数量与解码前大小；诊断日志对已拔设备路径/GUID/用户名做模式化脱敏；日志轮转失败时截断原文件。
+- **界面一致性**：卸载 DSP 引擎/内置驱动保留单次确认；强调色勾选/频点文字改用自动对比色；危险按钮悬停可读性修正；玻璃按钮不再叠加双重心色；设置搜索不再强制切换分区；下拉宽度参数生效；PEQ 页设备消失时自动返回设备页。
+
+### English
+
+- **Standard-user runtime**: removed the per-launch administrator elevation; install, updates and normal use require no UAC. UAC is requested only for enabling/removing soft EQ and installing the built-in driver.
+- **Per-user install retained**: `%LOCALAPPDATA%\AudioFlow`; install, updates and normal use require no administrator rights. UAC is requested only to enable/remove soft EQ or install the built-in compatibility driver. Keeping APO assets under the user profile is an accepted trade-off.
+- **AudioFlow DSP marked experimental**: preflight the VC++ runtime, back up and restore `DisableProtectedAudioDG` with the last endpoint/uninstall, and warn about legacy values without a backup.
+- **Updater**: pass the already verified SHA-256 to the helper instead of re-hashing the path; prefer the current user's HKCU InstallDir.
+- **Driver fixes**: decode BTHPORT names as UTF-16LE, fail fast on invalid Topping profile counts, and keep Fosi readback side-effect free.
+- **State and recovery**: unknown volume is no longer treated as 100%, mute/volume writes roll back on failure, failed process-trigger applies are retried, soft-EQ publish failures republish the committed store, meter workers clear stale peaks, backup imports cap image count/decoded size, diagnostics redact device paths/GUIDs/user names, and log rotation falls back to truncation.
+- **UI consistency**: single confirmation for DSP engine/driver uninstall, automatic accent-contrast glyphs, readable danger-button hover, single-layer glass buttons, stable settings search section, working dropdown widths, and automatic return from the PEQ page when its device disappears.
+
 ## [0.6.6] - 2026-12-20
 
 ### 🐛 修复与优化

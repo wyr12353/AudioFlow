@@ -152,7 +152,8 @@ fn theme_icon_canvas(sun_t: f32, size_px: f32, color: Hsla) -> AnyElement {
                 let outer_steps = 20usize;
                 let mut crescent = PathBuilder::stroke(px(stroke_w));
                 for i in 0..=outer_steps {
-                    let a = outer_start + (outer_end - outer_start) * (i as f32 / outer_steps as f32);
+                    let a =
+                        outer_start + (outer_end - outer_start) * (i as f32 / outer_steps as f32);
                     let pt = xf(r * a.cos(), r * a.sin());
                     if i == 0 {
                         crescent.move_to(pt);
@@ -238,9 +239,11 @@ pub fn render(
     let close_active_bg: Hsla = rgb(0xc50f1f).into();
     let close_hover_fg: Hsla = rgb(0xffffff).into();
 
-    let sun_t = app
-        .anim
-        .sample_spring("titlebar-theme", if is_dark { 1.0 } else { 0.0 }, SpringPreset::Snappy);
+    let sun_t = app.anim.sample_spring(
+        "titlebar-theme",
+        if is_dark { 1.0 } else { 0.0 },
+        SpringPreset::Snappy,
+    );
     let pin_t = app.anim.sample_spring(
         "titlebar-pin",
         if app.pinned_on_top { 1.0 } else { 0.0 },
@@ -267,10 +270,7 @@ pub fn render(
     // Sibling native Windows control buttons (NOT inside WindowControlArea::Drag) so
     // WM_NCHITTEST returns HTMINBUTTON / HTMAXBUTTON / HTCLOSE cleanly, enabling native
     // Minimize, Maximize/Restore, Windows 11 Snap Layouts on hover, and Close.
-    let sys_btn = |id: &'static str,
-                   icon: IconName,
-                   area: WindowControlArea,
-                   is_close: bool| {
+    let sys_btn = |id: &'static str, icon: IconName, area: WindowControlArea, is_close: bool| {
         let icon_fg = pal.text_primary;
         let hbg = if is_close { close_hover_bg } else { hover_bg };
         let abg = if is_close { close_active_bg } else { active_bg };
@@ -348,11 +348,7 @@ pub fn render(
                                 old_canvas_bg,
                                 accent,
                             );
-                            this.update_settings_with(
-                                |s| s.theme = next.to_string(),
-                                window,
-                                cx,
-                            );
+                            this.update_settings_with(|s| s.theme = next.to_string(), window, cx);
                         }),
                     ),
                 )

@@ -242,6 +242,7 @@ impl AppState {
                 is_default: ep.is_default,
                 volume: ep.volume,
                 muted: ep.muted,
+                volume_known: ep.volume_known,
                 current_format: ep.current_format,
                 supported_formats: ep.supported_formats,
                 vid,

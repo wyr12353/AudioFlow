@@ -18,12 +18,12 @@ mod windows_runtime {
     use windows::Win32::Foundation::{
         CloseHandle, GetLastError, SetLastError, ERROR_ALREADY_EXISTS, HANDLE, NO_ERROR,
     };
-    use windows::Win32::System::Threading::{
-        CreateEventW, CreateMutexW, OpenEventW, SetEvent, EVENT_MODIFY_STATE,
-    };
     use windows::Win32::Storage::FileSystem::{
         FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
         FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
+    };
+    use windows::Win32::System::Threading::{
+        CreateEventW, CreateMutexW, OpenEventW, SetEvent, EVENT_MODIFY_STATE,
     };
 
     pub struct HostInstance {
@@ -136,8 +136,8 @@ mod windows_runtime {
 
     impl DirectoryWatcher {
         pub fn new(directory: &Path) -> Self {
-            use windows::core::PCWSTR;
             use std::os::windows::ffi::OsStrExt;
+            use windows::core::PCWSTR;
 
             let wide = directory
                 .as_os_str()
@@ -159,9 +159,7 @@ mod windows_runtime {
         }
 
         pub fn wait(&mut self, stop_event: isize, timeout_ms: u32) -> bool {
-            use windows::Win32::Foundation::{
-                HANDLE, WAIT_OBJECT_0,
-            };
+            use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
             use windows::Win32::System::Threading::WaitForMultipleObjects;
 
             if self.handle == 0 {
@@ -171,21 +169,14 @@ mod windows_runtime {
                 HANDLE(stop_event as *mut core::ffi::c_void),
                 HANDLE(self.handle as *mut core::ffi::c_void),
             ];
-            let result = unsafe {
-                WaitForMultipleObjects(
-                    &handles,
-                    false,
-                    timeout_ms,
-                )
-            };
+            let result = unsafe { WaitForMultipleObjects(&handles, false, timeout_ms) };
             if result == WAIT_OBJECT_0 {
                 return true;
             }
             if result.0 == WAIT_OBJECT_0.0 + 1 {
                 unsafe {
-                    let _ = FindNextChangeNotification(HANDLE(
-                        self.handle as *mut core::ffi::c_void,
-                    ));
+                    let _ =
+                        FindNextChangeNotification(HANDLE(self.handle as *mut core::ffi::c_void));
                 }
                 thread::sleep(Duration::from_millis(10));
                 return false;
@@ -202,9 +193,8 @@ mod windows_runtime {
         fn drop(&mut self) {
             if self.handle != 0 {
                 unsafe {
-                    let _ = FindCloseChangeNotification(HANDLE(
-                        self.handle as *mut core::ffi::c_void,
-                    ));
+                    let _ =
+                        FindCloseChangeNotification(HANDLE(self.handle as *mut core::ffi::c_void));
                 }
             }
         }
@@ -252,8 +242,8 @@ fn snapshot_generation() -> u64 {
 }
 
 fn write_snapshot(endpoint_guid: &str, data: SharedEqData) -> Result<(), String> {
-    let path = snapshot_path(endpoint_guid)
-        .ok_or_else(|| "invalid APO endpoint GUID".to_string())?;
+    let path =
+        snapshot_path(endpoint_guid).ok_or_else(|| "invalid APO endpoint GUID".to_string())?;
     let parent = path
         .parent()
         .ok_or_else(|| "invalid APO snapshot path".to_string())?;
@@ -406,8 +396,8 @@ fn uninstall_startup() -> Result<(), String> {
 }
 
 fn dump_mapping(endpoint_guid: &str) -> Result<(), String> {
-    let path = snapshot_path(endpoint_guid)
-        .ok_or_else(|| "invalid APO endpoint GUID".to_string())?;
+    let path =
+        snapshot_path(endpoint_guid).ok_or_else(|| "invalid APO endpoint GUID".to_string())?;
     let bytes = fs::read(path).map_err(|error| format!("read APO snapshot: {error}"))?;
     let snapshot = SharedEqSnapshot::from_bytes(&bytes)
         .ok_or_else(|| "APO snapshot is invalid or uses another protocol".to_string())?;
@@ -437,7 +427,8 @@ fn probe_audio_graph(endpoint_id: &str, hold: Duration) -> Result<(), String> {
     {
         use windows::core::PCWSTR;
         use windows::Win32::Media::Audio::{
-            IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED,
+            IAudioClient, IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator,
+            AUDCLNT_SHAREMODE_SHARED,
         };
         use windows::Win32::System::Com::{
             CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
@@ -466,21 +457,42 @@ fn probe_audio_graph(endpoint_id: &str, hold: Duration) -> Result<(), String> {
                 if format.is_null() {
                     return Err("GetMixFormat returned null".to_string());
                 }
-                let initialization = client.Initialize(
-                    AUDCLNT_SHAREMODE_SHARED,
-                    0,
-                    1_000_000,
-                    0,
-                    format,
-                    None,
-                );
+                let block_align = (*format).nBlockAlign as usize;
+                let initialization =
+                    client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1_000_000, 0, format, None);
                 CoTaskMemFree(Some(format.cast()));
-                initialization.map_err(|error| {
-                    format!("IAudioClient::Initialize failed: {error}")
-                })?;
-                if !hold.is_zero() {
-                    thread::sleep(hold);
+                initialization
+                    .map_err(|error| format!("IAudioClient::Initialize failed: {error}"))?;
+                let buffer_frames = client
+                    .GetBufferSize()
+                    .map_err(|error| format!("GetBufferSize failed: {error}"))?;
+                if buffer_frames > 0 && block_align > 0 {
+                    let render: IAudioRenderClient = client.GetService().map_err(|error| {
+                        format!("GetService(IAudioRenderClient) failed: {error}")
+                    })?;
+                    let buffer = render.GetBuffer(buffer_frames).map_err(|error| {
+                        format!("IAudioRenderClient::GetBuffer failed: {error}")
+                    })?;
+                    if !buffer.is_null() {
+                        std::ptr::write_bytes(
+                            buffer,
+                            0,
+                            (buffer_frames as usize).saturating_mul(block_align),
+                        );
+                    }
+                    render.ReleaseBuffer(buffer_frames, 0).map_err(|error| {
+                        format!("IAudioRenderClient::ReleaseBuffer failed: {error}")
+                    })?;
                 }
+                client
+                    .Start()
+                    .map_err(|error| format!("IAudioClient::Start failed: {error}"))?;
+                thread::sleep(if hold.is_zero() {
+                    Duration::from_millis(500)
+                } else {
+                    hold
+                });
+                let _ = client.Stop();
                 Ok(())
             })();
             if initialized {

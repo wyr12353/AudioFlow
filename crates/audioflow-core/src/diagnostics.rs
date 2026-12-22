@@ -3,6 +3,94 @@ use crate::model::{AppDiagnostics, DriverBrandInfo};
 use crate::state::{lock_unpoison, AppState};
 use crate::storage;
 
+fn redact_guids(mut line: String) -> String {
+    let mut output = String::with_capacity(line.len());
+    let mut rest = line.as_str();
+    while let Some(open) = rest.find('{') {
+        output.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        if let Some(close) = after.find('}') {
+            let inner = &after[..close];
+            if inner.len() == 36
+                && inner
+                    .chars()
+                    .all(|character| character.is_ascii_hexdigit() || character == '-')
+            {
+                output.push_str("{guid}");
+                rest = &after[close + 1..];
+                continue;
+            }
+        }
+        output.push('{');
+        rest = after;
+    }
+    output.push_str(rest);
+    line = output;
+    line
+}
+
+fn redact_device_paths(mut line: String) -> String {
+    let mut offset = 0;
+    while let Some(relative) = line[offset..].find("\\\\?\\") {
+        let start = offset + relative;
+        let end = line[start..]
+            .find(|character: char| character.is_whitespace() || character == '"' || character == '\'')
+            .map(|length| start + length)
+            .unwrap_or(line.len());
+        if end > start {
+            line.replace_range(start..end, "<device-path>");
+        }
+        offset = start + "<device-path>".len();
+        if offset >= line.len() {
+            break;
+        }
+    }
+    line
+}
+
+fn redact_user_profile_paths(mut line: String) -> String {
+    let marker = "\\Users\\";
+    let mut search_from = 0;
+    while let Some(relative) = line[search_from..].find(marker) {
+        let after_marker = search_from + relative + marker.len();
+        if after_marker >= line.len() {
+            break;
+        }
+        // Malformed or escaped paths can contain repeated separators. Skip
+        // them so the username is still found and no slice lands mid-char.
+        let rest = &line[after_marker..];
+        let name_start = after_marker + (rest.len() - rest.trim_start_matches('\\').len());
+        if name_start >= line.len() {
+            break;
+        }
+        let name_end = line[name_start..]
+            .find(|character: char| {
+                character == '\\' || character.is_whitespace() || character == '"' || character == '\''
+            })
+            .map(|length| name_start + length)
+            .unwrap_or(line.len());
+        let advance = if line[name_start..name_end].is_empty() {
+            name_start + 1
+        } else if &line[name_start..name_end] == "<user>" {
+            name_start + 6
+        } else {
+            line.replace_range(name_start..name_end, "<user>");
+            name_start + 6
+        };
+        search_from = advance;
+        if search_from >= line.len() {
+            break;
+        }
+    }
+    line
+}
+
+fn sanitize_log_line(line: &str) -> String {
+    let line = redact_guids(line.to_string());
+    let line = redact_device_paths(line);
+    redact_user_profile_paths(line)
+}
+
 pub fn diagnostics_report_json(diagnostics: &AppDiagnostics) -> String {
     let mut report = diagnostics.clone();
     let mut sensitive = vec![report.data_dir.clone()];
@@ -25,6 +113,7 @@ pub fn diagnostics_report_json(diagnostics: &AppDiagnostics) -> String {
         for secret in &sensitive {
             *line = line.replace(secret, "<redacted>");
         }
+        *line = sanitize_log_line(line);
     }
     report.data_dir = "<user data directory>".to_string();
     for device in &mut report.devices {
@@ -183,6 +272,29 @@ mod tests {
     use crate::model::{AppDiagnostics, DeviceArtworkKind, UnifiedDevice};
 
     #[test]
+    fn log_sanitizer_redacts_paths_and_guids_of_removed_devices() {
+        let line = r#"probe \\?\hid#vid_1234&pid_5678#serial-998877 C:\Users\alice\AppData\Local\AudioFlow {11111111-1111-1111-1111-111111111111}"#;
+        let sanitized = sanitize_log_line(line);
+        assert!(!sanitized.contains("serial-998877"));
+        assert!(!sanitized.contains("alice"));
+        assert!(!sanitized.contains("11111111-1111"));
+        assert!(sanitized.contains("<device-path>"));
+        assert!(sanitized.contains("<user>"));
+        assert!(sanitized.contains("{guid}"));
+    }
+
+    #[test]
+    fn log_sanitizer_handles_malformed_user_paths() {
+        // Doubled separators (escaped logs) must still redact the user name.
+        assert!(!sanitize_log_line(r"C:\\Users\\alice\\AppData").contains("alice"));
+        // Empty user segment and a trailing marker must not panic or slice
+        // past the end of the line.
+        assert!(!sanitize_log_line(r"C:\Users\\secret").contains("secret"));
+        let _ = sanitize_log_line(r"C:\Users\\");
+        let _ = sanitize_log_line(r"C:\Users\");
+    }
+
+    #[test]
     fn support_copy_removes_device_identifiers_and_user_paths_from_logs() {
         let serial = "DAC-SERIAL-8472";
         let endpoint = r"\\?\SWD#MMDEVAPI#{private-endpoint}";
@@ -200,6 +312,7 @@ mod tests {
                 is_default: true,
                 volume: 0.5,
                 muted: false,
+                volume_known: true,
                 current_format: None,
                 supported_formats: Vec::new(),
                 vid: Some(0x1234),

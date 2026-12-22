@@ -215,7 +215,11 @@ pub fn format_profile_summary(p: &SceneProfile, lang: &str) -> String {
     }
     if let Some(vol) = p.volume {
         if vol.is_finite() {
-            parts.push(format!("Vol {}%", (vol * 100.0).round() as i32));
+            parts.push(format!(
+                "{} {}%",
+                t(lang, "volumeLabel"),
+                (vol * 100.0).round() as i32
+            ));
         }
     }
     if let Some(hw) = &p.hardware {
@@ -233,9 +237,9 @@ pub fn format_profile_summary(p: &SceneProfile, lang: &str) -> String {
             parts.push(format_dac_filter_short(flt).into());
         }
         parts.push(if hw.peq_enabled {
-            "PEQ ON".into()
+            t(lang, "peqOn")
         } else {
-            "PEQ OFF".into()
+            t(lang, "peqOff")
         });
     }
     if !p.trigger_processes.is_empty() {
@@ -584,6 +588,7 @@ pub fn glass_btn(
     let fg = pal.text_primary;
     let muted = pal.text_secondary;
     let underlay = blur_underlay(backdrop, RADIUS_CONTROL, pal.glass_btn_bg);
+    let has_underlay = underlay.is_some();
     let mut button = div()
         .id(id)
         .cursor_pointer()
@@ -591,7 +596,7 @@ pub fn glass_btn(
         .h(px(CONTROL_HEIGHT))
         .px(px(14.0))
         .rounded(px(RADIUS_CONTROL))
-        .bg(pal.glass_btn_bg)
+        .when(!has_underlay, |el| el.bg(pal.glass_btn_bg))
         .hover(move |s| s.bg(hover_bg).border_color(hover_border))
         .border_1()
         .border_color(border)
@@ -626,12 +631,13 @@ pub fn glass_pill_btn(
     let hover_bg = pal.glass_btn_hover;
     let hover_border = pal.border_strong;
     let underlay = blur_underlay(backdrop, RADIUS_PILL, pal.glass_btn_bg);
+    let has_underlay = underlay.is_some();
     let mut button = div()
         .id(id)
         .cursor_pointer()
         .relative()
         .rounded(px(RADIUS_PILL))
-        .bg(pal.glass_btn_bg)
+        .when(!has_underlay, |el| el.bg(pal.glass_btn_bg))
         .hover(move |s| s.bg(hover_bg).border_color(hover_border))
         .border_1()
         .border_color(pal.glass_btn_border);
@@ -655,7 +661,12 @@ pub fn danger_btn(
         .bg(pal.danger_soft)
         .hover({
             let danger = pal.danger;
-            move |s| s.bg(danger).text_color(rgb(0xffffff))
+            let hover_fg: Hsla = if pal.dark {
+                pal.bg_canvas
+            } else {
+                rgb(0xffffff).into()
+            };
+            move |s| s.bg(danger).text_color(hover_fg)
         })
         .border_1()
         .border_color(pal.danger.opacity(0.35))
@@ -1026,7 +1037,7 @@ pub fn check_box(id: impl Into<ElementId>, checked: bool, pal: &AppPalette) -> S
         .items_center()
         .justify_center()
         .when(checked, |el| {
-            el.child(lucide_icon(IconName::Check, 12.0, rgb(0xffffff).into()))
+            el.child(lucide_icon(IconName::Check, 12.0, pal.accent_contrast))
         })
 }
 

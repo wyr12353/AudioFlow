@@ -386,10 +386,7 @@ pub fn apply_settings_atomic(
     Ok(sanitized)
 }
 
-pub fn stage_settings_update(
-    state: &Arc<AppState>,
-    next: AppSettings,
-) -> (AppSettings, u64) {
+pub fn stage_settings_update(state: &Arc<AppState>, next: AppSettings) -> (AppSettings, u64) {
     let mut settings = lock_unpoison(&state.settings);
     let mut sanitized = next;
     audioflow_core::storage::merge_runtime_settings(&settings, &mut sanitized);
@@ -480,8 +477,7 @@ mod tests {
 
         let (_, _, first_spawn) = coord.schedule("ep1", -2.0, b1.clone(), None, false, false);
         assert!(first_spawn);
-        let (gen2, ep2, second_spawn) =
-            coord.schedule("ep1", -3.0, b2.clone(), None, false, false);
+        let (gen2, ep2, second_spawn) = coord.schedule("ep1", -3.0, b2.clone(), None, false, false);
         assert!(!second_spawn);
         coord.schedule("ep2", 0.0, b1, None, false, false);
 

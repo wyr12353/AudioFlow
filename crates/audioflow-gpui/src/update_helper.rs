@@ -22,9 +22,7 @@ use crate::app::AudioFlowApp;
 use crate::backdrop_blur;
 use crate::i18n::{t, t_fmt};
 use crate::platform::dwm;
-use crate::theme::{
-    AppPalette, FONT_CAPTION, FONT_MONO, FONT_SECTION, LINE_SECTION, SPACE_8,
-};
+use crate::theme::{AppPalette, FONT_CAPTION, FONT_MONO, FONT_SECTION, LINE_SECTION, SPACE_8};
 use crate::views::widgets::{action_btn, lucide_icon};
 
 const HELPER_WINDOW_WIDTH: f32 = 460.0;
@@ -51,17 +49,9 @@ pub fn parse_args(args: &[OsString]) -> Option<HelperArgs> {
         .get(4)
         .map(|v| v.to_string_lossy().into_owned())
         .filter(|version| !version.trim().is_empty())?;
-    let parent_pid = args
-        .get(5)?
-        .to_string_lossy()
-        .trim()
-        .parse::<u32>()
-        .ok()?;
+    let parent_pid = args.get(5)?.to_string_lossy().trim().parse::<u32>().ok()?;
     let expected_sha256 = args.get(6)?.to_string_lossy().trim().to_ascii_lowercase();
-    if expected_sha256.len() != 64
-        || !expected_sha256
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
+    if expected_sha256.len() != 64 || !expected_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
         return None;
     }
@@ -230,9 +220,8 @@ impl UpdateHelperView {
             ticker_started: false,
         };
         if let Err(error) = std::fs::write(&view.args.ready_path, b"ready") {
-            view.status = HelperStatus::Failed(format!(
-                "Failed to signal the main application: {error}"
-            ));
+            view.status =
+                HelperStatus::Failed(format!("Failed to signal the main application: {error}"));
             view.spawn_ticker(cx);
         } else {
             view.start_install(cx);
@@ -282,10 +271,7 @@ impl UpdateHelperView {
             if !parent_exited {
                 let _ = tx.send((
                     generation,
-                    Err(
-                        "AudioFlow did not exit within 8 seconds. Close it and retry."
-                            .to_string(),
-                    ),
+                    Err("AudioFlow did not exit within 8 seconds. Close it and retry.".to_string()),
                 ));
                 return;
             }
@@ -599,10 +585,9 @@ impl Render for UpdateHelperView {
                                         .when(
                                             matches!(self.status, HelperStatus::Installing),
                                             |bar| {
-                                                let phase = (self.started_at.elapsed()
-                                                    .as_secs_f32()
-                                                    % 1.8)
-                                                    / 1.8;
+                                                let phase =
+                                                    (self.started_at.elapsed().as_secs_f32() % 1.8)
+                                                        / 1.8;
                                                 bar.absolute()
                                                     .top_0()
                                                     .w(relative(0.34))
@@ -639,29 +624,32 @@ impl Render for UpdateHelperView {
                                     }),
                             )
                         })
-                        .when(matches!(self.status, HelperStatus::Installing), |el| {
-                            el.child(
-                                action_btn(
-                                    "helper-cancel",
-                                    t(
-                                        lang,
-                                        if self.cancelling {
-                                            "updateHelperCanceling"
-                                        } else {
-                                            "updateHelperCancelBtn"
-                                        },
-                                    ),
-                                    false,
-                                    &pal,
+                        .when(
+                            matches!(self.status, HelperStatus::Installing),
+                            |el| {
+                                el.child(
+                                    action_btn(
+                                        "helper-cancel",
+                                        t(
+                                            lang,
+                                            if self.cancelling {
+                                                "updateHelperCanceling"
+                                            } else {
+                                                "updateHelperCancelBtn"
+                                            },
+                                        ),
+                                        false,
+                                        &pal,
+                                    )
+                                    .when(!self.cancelling, |button| {
+                                        button.on_click(cx.listener(|this, _, _, cx| {
+                                            this.cancel_current_install(cx);
+                                        }))
+                                    })
+                                    .when(self.cancelling, |button| button.opacity(0.42)),
                                 )
-                                .when(!self.cancelling, |button| {
-                                    button.on_click(cx.listener(|this, _, _, cx| {
-                                        this.cancel_current_install(cx);
-                                    }))
-                                })
-                                .when(self.cancelling, |button| button.opacity(0.42)),
-                            )
-                        })
+                            },
+                        )
                     })
                     .when(is_failed, |el| {
                         el.child(

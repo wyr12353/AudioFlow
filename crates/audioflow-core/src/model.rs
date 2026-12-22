@@ -390,6 +390,10 @@ pub enum DeviceArtworkKind {
     Unknown,
 }
 
+fn default_volume_known() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnifiedDevice {
@@ -400,6 +404,8 @@ pub struct UnifiedDevice {
     pub is_default: bool,
     pub volume: f32,
     pub muted: bool,
+    #[serde(default = "default_volume_known")]
+    pub volume_known: bool,
     pub current_format: Option<AudioFormat>,
     pub supported_formats: Vec<AudioFormat>,
     pub vid: Option<u16>,

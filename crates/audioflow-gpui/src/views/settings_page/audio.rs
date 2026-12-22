@@ -111,6 +111,16 @@ pub(super) fn collect_audio_groups(
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.install_soft_eq(cx);
                 })),
+            )
+            .child(
+                danger_btn(
+                    "settings-apo-uninstall-engine",
+                    t(lang, "softEqUninstallEngine"),
+                    pal,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.uninstall_soft_eq_engine(cx);
+                })),
             );
     } else {
         apo_controls = apo_controls

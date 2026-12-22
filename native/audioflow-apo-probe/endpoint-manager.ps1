@@ -1,5 +1,5 @@
 param(
-    [ValidateSet("List", "Status", "Install", "InstallBest", "Restore", "RestoreAll")]
+    [ValidateSet("List", "Status", "Install", "InstallBest", "Restore", "RestoreAll", "UninstallEngine")]
     [string]$Action = "List",
     [string]$EndpointGuid,
     [string]$DllPath = "",
@@ -15,11 +15,22 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# If an install fails after the unsigned-APO compatibility switch was flipped,
+# restore the original value unless another endpoint is still bound to us.
+trap {
+    if ($Action -eq "Install" -or $Action -eq "InstallBest") {
+        try { Restore-ProtectedAudioDgIfUnused } catch { }
+    }
+    throw
+}
+
 $OurClsid = "{92d74466-9ce1-4a7d-a05a-40732cb1898f}"
 $DefaultProcessingMode = "{c18e2f7e-933d-4965-b7d1-1eef228d2af3}"
 $RenderRoot = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render"
 $BackupRoot = "HKLM:\SOFTWARE\AudioFlow\ApoProbe\Endpoints"
 $RuntimeDiagnosticsKey = "HKLM:\SOFTWARE\AudioFlow\ApoProbe\Runtime"
+$ProtectedAudioDgKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio"
+$ProtectedAudioDgBackup = "HKLM:\SOFTWARE\AudioFlow\ApoProbe\ProtectedAudioDg"
 $SlotDefinitions = [ordered]@{
     LFX = @{
         Value = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},1"
@@ -81,6 +92,80 @@ function Get-RegistryValueState {
     return [pscustomobject]@{
         Exists = $true
         Value = Get-ItemPropertyValue -LiteralPath $Path -Name $Name
+    }
+}
+
+function Enable-ProtectedAudioDgCompatibility {
+    $state = Get-RegistryValueState -Path $ProtectedAudioDgKey `
+        -Name "DisableProtectedAudioDG"
+    if ($state.Exists -and [int]$state.Value -eq 1) {
+        return $false
+    }
+    if (-not (Test-Path -LiteralPath $ProtectedAudioDgBackup)) {
+        New-Item -Path $ProtectedAudioDgBackup -Force | Out-Null
+        # Write the original value first and "OriginalPresent" last: the latter
+        # is the completion marker, so a crash between the writes cannot look
+        # like a complete backup without its value.
+        if ($state.Exists) {
+            New-ItemProperty -LiteralPath $ProtectedAudioDgBackup `
+                -Name "OriginalValue" -PropertyType DWord `
+                -Value ([int]$state.Value) -Force | Out-Null
+        }
+        New-ItemProperty -LiteralPath $ProtectedAudioDgBackup `
+            -Name "OriginalPresent" -PropertyType DWord `
+            -Value $(if ($state.Exists) { 1 } else { 0 }) -Force | Out-Null
+    }
+    New-Item -Path $ProtectedAudioDgKey -Force | Out-Null
+    New-ItemProperty -LiteralPath $ProtectedAudioDgKey `
+        -Name "DisableProtectedAudioDG" -PropertyType DWord -Value 1 `
+        -Force | Out-Null
+    Write-Warning "AudioFlow DSP needs DisableProtectedAudioDG=1 while its APO is unsigned; the original value is backed up and restored on Restore/Uninstall."
+    return $true
+}
+
+function Restore-ProtectedAudioDgCompatibility {
+    if (-not (Test-Path -LiteralPath $ProtectedAudioDgBackup)) {
+        return $false
+    }
+    $present = Get-RegistryValueState -Path $ProtectedAudioDgBackup `
+        -Name "OriginalPresent"
+    if (-not $present.Exists) {
+        Write-Warning "ProtectedAudioDg backup is incomplete; keeping it and leaving the current DisableProtectedAudioDG value unchanged. Inspect $ProtectedAudioDgBackup before removing it manually."
+        return $false
+    }
+    if ([int]$present.Value -eq 1) {
+        $original = Get-RegistryValueState -Path $ProtectedAudioDgBackup `
+            -Name "OriginalValue"
+        if (-not $original.Exists) {
+            Write-Warning "ProtectedAudioDg backup is missing its original value; keeping it and leaving the current DisableProtectedAudioDG value unchanged. Inspect $ProtectedAudioDgBackup before removing it manually."
+            return $false
+        }
+        New-Item -Path $ProtectedAudioDgKey -Force | Out-Null
+        Set-RegistryValueExact -Path $ProtectedAudioDgKey `
+            -Name "DisableProtectedAudioDG" -Value ([int]$original.Value) `
+            -Kind DWord
+    } elseif (Test-Path -LiteralPath $ProtectedAudioDgKey) {
+        $current = Get-RegistryValueState -Path $ProtectedAudioDgKey `
+            -Name "DisableProtectedAudioDG"
+        if ($current.Exists) {
+            Remove-RegistryValueExact -Path $ProtectedAudioDgKey `
+                -Name "DisableProtectedAudioDG"
+        }
+    }
+    Remove-Item -LiteralPath $ProtectedAudioDgBackup -Recurse -Force
+    Write-Host "Restored the original DisableProtectedAudioDG state"
+    return $true
+}
+
+function Restore-ProtectedAudioDgIfUnused {
+    $remaining = if (Test-Path -LiteralPath $BackupRoot) {
+        @(Get-ChildItem -LiteralPath $BackupRoot `
+            -ErrorAction SilentlyContinue).Count
+    } else {
+        0
+    }
+    if ($remaining -eq 0) {
+        Restore-ProtectedAudioDgCompatibility | Out-Null
     }
 }
 
@@ -359,7 +444,9 @@ function Bind-Endpoint {
             [string]$original.Value,
             $OurClsid,
             [StringComparison]::OrdinalIgnoreCase)) {
-        throw "Endpoint already points to AudioFlow in $Mode without a backup"
+        # A failed verification can leave the value pointing at AudioFlow after
+        # its backup was removed. Treat it as an orphan and rebind cleanly.
+        $original = [pscustomobject]@{ Exists = $false; Value = $null }
     }
     if ($original.Exists -and -not $AllowOriginalWrap) {
         throw "Endpoint has an original $Mode APO and wrapping was not approved"
@@ -459,9 +546,31 @@ function Test-EndpointActivation {
         return $true
     }
     $endpointId = "{0.0.0.00000000}.$normalizedGuid"
+    $probeTag = [Guid]::NewGuid().ToString("N")
+    $stdoutPath = Join-Path $env:TEMP "audioflow-apo-probe-$probeTag.out.log"
+    $stderrPath = Join-Path $env:TEMP "audioflow-apo-probe-$probeTag.err.log"
     $process = Start-Process -FilePath $ResolvedProbe `
         -ArgumentList @("--probe-endpoint", $endpointId) `
+        -RedirectStandardOutput $stdoutPath `
+        -RedirectStandardError $stderrPath `
         -Wait -PassThru -WindowStyle Hidden
+    $stdout = if (Test-Path -LiteralPath $stdoutPath) {
+        Get-Content -LiteralPath $stdoutPath -Raw
+    } else {
+        ""
+    }
+    $stderr = if (Test-Path -LiteralPath $stderrPath) {
+        Get-Content -LiteralPath $stderrPath -Raw
+    } else {
+        ""
+    }
+    Remove-Item -LiteralPath $stdoutPath, $stderrPath -Force `
+        -ErrorAction SilentlyContinue
+    $detail = (@($stdout, $stderr) |
+        Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join " "
+    if ($process.ExitCode -ne 0 -and -not [string]::IsNullOrWhiteSpace($detail)) {
+        Write-Host "APO probe failed: $($detail.Trim())"
+    }
     return $process.ExitCode -eq 0
 }
 
@@ -495,14 +604,109 @@ if ($Action -eq "RestoreAll") {
     if (-not [Environment]::Is64BitProcess) {
         throw "Run this script from 64-bit PowerShell"
     }
-    if (-not (Test-Administrator)) {
-        throw "RestoreAll requires an elevated 64-bit PowerShell process"
+    $backupCount = if (Test-Path -LiteralPath $BackupRoot) {
+        @(Get-ChildItem -LiteralPath $BackupRoot -ErrorAction SilentlyContinue).Count
+    } else {
+        0
     }
+    if (-not (Test-Administrator)) {
+        if ($backupCount -eq 0) {
+            return
+        }
+        $powershell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+        $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Action RestoreAll"
+        if ($RestartAudio) {
+            $arguments += " -RestartAudio"
+        }
+        $process = Start-Process -FilePath $powershell -Verb RunAs `
+            -ArgumentList $arguments -Wait -PassThru
+        exit $process.ExitCode
+    }
+    $restoredAny = $false
     if (Test-Path -LiteralPath $BackupRoot) {
         foreach ($entry in @(Get-ChildItem -LiteralPath $BackupRoot)) {
             & $PSCommandPath -Action Restore -EndpointGuid $entry.PSChildName -Force
+            $restoredAny = $true
         }
     }
+    $remainingBackups = if (Test-Path -LiteralPath $BackupRoot) {
+        @(Get-ChildItem -LiteralPath $BackupRoot -ErrorAction SilentlyContinue).Count
+    } else {
+        0
+    }
+    if ($remainingBackups -eq 0) {
+        Restore-ProtectedAudioDgCompatibility | Out-Null
+    }
+    if ($RestartAudio -and $restoredAny) {
+        Restart-AudioGraph
+    }
+    return
+}
+
+if ($Action -eq "UninstallEngine") {
+    if (-not [Environment]::Is64BitProcess) {
+        throw "Run this script from 64-bit PowerShell"
+    }
+    if (-not (Test-Administrator)) {
+        throw "UninstallEngine requires an elevated 64-bit PowerShell process"
+    }
+    $backups = if (Test-Path -LiteralPath $BackupRoot) {
+        @(Get-ChildItem -LiteralPath $BackupRoot -ErrorAction SilentlyContinue)
+    } else {
+        @()
+    }
+    # "Uninstall engine" means removing it from every endpoint, matching the
+    # confirmation shown in the app. Restore each endpoint first so the user
+    # never has to unbind devices one by one.
+    foreach ($entry in $backups) {
+        & $PSCommandPath -Action Restore -EndpointGuid $entry.PSChildName -Force
+    }
+
+    $comRegistration = "HKLM:\SOFTWARE\Classes\CLSID\$OurClsid"
+    $engineRegistration =
+        "HKLM:\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\$OurClsid"
+    $inprocRegistration = Join-Path $comRegistration "InprocServer32"
+    $dllPath = $null
+    if (Test-Path -LiteralPath $inprocRegistration) {
+        $key = Open-RegistryKey -Path $inprocRegistration `
+            -Rights ([Security.AccessControl.RegistryRights]::ReadKey)
+        try {
+            $dllPath = [string]$key.GetValue("")
+        } finally {
+            $key.Close()
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($dllPath) -and
+        (Test-Path -LiteralPath $dllPath -PathType Leaf)) {
+        Invoke-RegServer -Path $dllPath -Unregister
+    } else {
+        foreach ($registration in @($comRegistration, $engineRegistration)) {
+            if (Test-Path -LiteralPath $registration) {
+                Remove-Item -LiteralPath $registration -Recurse -Force
+            }
+        }
+    }
+    Restore-ProtectedAudioDgCompatibility | Out-Null
+    $protectedState = Get-RegistryValueState -Path $ProtectedAudioDgKey `
+        -Name "DisableProtectedAudioDG"
+    if ($protectedState.Exists -and [int]$protectedState.Value -eq 1 -and
+        -not (Test-Path -LiteralPath $ProtectedAudioDgBackup)) {
+        Write-Warning "DisableProtectedAudioDG=1 was not set by this AudioFlow version and was left unchanged. Remove it manually if you do not need it."
+    }
+    if (Test-Path -LiteralPath $RuntimeDiagnosticsKey) {
+        Remove-Item -LiteralPath $RuntimeDiagnosticsKey -Recurse -Force
+    }
+    foreach ($root in @(
+            $BackupRoot,
+            "HKLM:\SOFTWARE\AudioFlow\ApoProbe",
+            "HKLM:\SOFTWARE\AudioFlow")) {
+        if ((Test-Path -LiteralPath $root) -and
+            @(Get-ChildItem -LiteralPath $root `
+                -ErrorAction SilentlyContinue).Count -eq 0) {
+            Remove-Item -LiteralPath $root -Force
+        }
+    }
+    Write-Host "Uninstalled the AudioFlow DSP engine"
     if ($RestartAudio) {
         Restart-AudioGraph
     }
@@ -521,6 +725,36 @@ $endpointKey = Join-Path $RenderRoot $normalizedGuid
 $fxPath = Join-Path $endpointKey "FxProperties"
 $backupPath = Join-Path $BackupRoot $normalizedGuid
 if (-not (Test-Path -LiteralPath $endpointKey)) {
+    if ($Action -eq "Restore" -and (Test-Path -LiteralPath $backupPath)) {
+        # The endpoint was removed (device uninstalled from Windows) while a
+        # backup remained. There is nothing to restore, but the stale backup
+        # must not block RestoreAll/uninstall forever.
+        $dllState = Get-RegistryValueState -Path $backupPath -Name "DllPath"
+        Remove-Item -LiteralPath $backupPath -Recurse -Force
+        $remaining = @(Get-ChildItem -LiteralPath $BackupRoot `
+            -ErrorAction SilentlyContinue)
+        if ($remaining.Count -eq 0) {
+            $comRegistration = "HKLM:\SOFTWARE\Classes\CLSID\$OurClsid"
+            $engineRegistration =
+                "HKLM:\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\$OurClsid"
+            $isRegistered = (Test-Path -LiteralPath $comRegistration) -or
+                (Test-Path -LiteralPath $engineRegistration)
+            if ($dllState.Exists -and
+                (Test-Path -LiteralPath $dllState.Value -PathType Leaf) -and
+                $isRegistered) {
+                Invoke-RegServer -Path $dllState.Value -Unregister
+            }
+            Restore-ProtectedAudioDgCompatibility | Out-Null
+            if (Test-Path -LiteralPath $RuntimeDiagnosticsKey) {
+                Remove-Item -LiteralPath $RuntimeDiagnosticsKey -Recurse -Force
+            }
+        }
+        Write-Host "Dropped the backup for removed endpoint $normalizedGuid"
+        if ($RestartAudio) {
+            Restart-AudioGraph
+        }
+        return
+    }
     throw "Render endpoint not found: $normalizedGuid"
 }
 $backupExists = Test-Path -LiteralPath $backupPath
@@ -583,7 +817,19 @@ if ($Action -eq "Install" -or $Action -eq "InstallBest") {
     if (-not (Test-Path -LiteralPath $resolvedDll -PathType Leaf)) {
         throw "APO DLL not found: $resolvedDll"
     }
+    $system32 = Join-Path $env:SystemRoot "System32"
+    $missingVcRuntime = @(
+        @("VCRUNTIME140.dll", "VCRUNTIME140_1.dll", "MSVCP140.dll") |
+            Where-Object {
+                -not (Test-Path -LiteralPath (Join-Path $system32 $_))
+            }
+    )
+    if ($missingVcRuntime.Count -gt 0) {
+        throw ("AudioFlow DSP requires the Microsoft Visual C++ 2015-2022 Redistributable (x64). Missing: " +
+            ($missingVcRuntime -join ", "))
+    }
     $resolvedProbe = Resolve-ProbePath
+    $rebootRequired = Enable-ProtectedAudioDgCompatibility
     if ($backupExists) {
         $managedVersion = Get-RegistryValueState `
             -Path $backupPath -Name "ManagedVersion"
@@ -617,6 +863,10 @@ if ($Action -eq "Install" -or $Action -eq "InstallBest") {
         if ($RestartAudio) {
             Restart-AudioGraph
         }
+        if ($rebootRequired) {
+            Write-Host "AudioFlow DSP is bound. Restart Windows before using it."
+            exit 3010
+        }
         if (Test-EndpointActivation -ResolvedProbe $resolvedProbe) {
             Write-Host "AudioFlow DSP is active on $normalizedGuid"
             return
@@ -648,12 +898,29 @@ if ($Action -eq "Install" -or $Action -eq "InstallBest") {
         if ($RestartAudio) {
             Restart-AudioGraph
         }
+        if ($rebootRequired) {
+            Write-Host "AudioFlow DSP is bound. Restart Windows before using it."
+            exit 3010
+        }
         if (-not (Test-EndpointActivation -ResolvedProbe $resolvedProbe)) {
             Remove-BackingEndpoint -BackupPath $backupPath -FxPath $fxPath
+            Restore-ProtectedAudioDgIfUnused
             throw "AudioFlow DSP was rolled back because $mode did not initialize"
         }
         Write-Host "Bound and verified AudioFlow DSP in $mode on $normalizedGuid"
         return
+    }
+
+    if ($rebootRequired) {
+        Bind-Endpoint -Mode "EFX" -ResolvedDll $resolvedDll `
+            -UseOriginalChild ($SetOriginalChild -ne "Disable") `
+            -FxPath $fxPath -BackupPath $backupPath
+        $backupExists = $true
+        if ($RestartAudio) {
+            Restart-AudioGraph
+        }
+        Write-Host "AudioFlow DSP is bound. Restart Windows before using it."
+        exit 3010
     }
 
     $combined = Get-RegistryValueState `
@@ -710,6 +977,7 @@ if ($Action -eq "Install" -or $Action -eq "InstallBest") {
         }
     }
     if (-not $verified) {
+        Restore-ProtectedAudioDgIfUnused
         throw "No verified APO installation mode worked; the endpoint was restored"
     }
     return
@@ -755,6 +1023,7 @@ if ($Action -eq "Restore") {
         Invoke-RegServer -Path $dllState.Value -Unregister
     }
     if ($remaining.Count -eq 0) {
+        Restore-ProtectedAudioDgCompatibility | Out-Null
         if (Test-Path -LiteralPath $RuntimeDiagnosticsKey) {
             Remove-Item -LiteralPath $RuntimeDiagnosticsKey -Recurse -Force
         }

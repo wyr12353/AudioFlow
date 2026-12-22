@@ -229,10 +229,6 @@ fn store_path() -> PathBuf {
     storage::app_data_dir().join("soft_eq.json")
 }
 
-pub fn load_store() -> HashMap<String, SoftEqEntry> {
-    load_store_with_recovery().0
-}
-
 pub fn load_store_with_recovery() -> (HashMap<String, SoftEqEntry>, Option<String>) {
     let (store, warning) =
         storage::recover_json_file::<HashMap<String, SoftEqEntry>>(&store_path(), "soft_eq");

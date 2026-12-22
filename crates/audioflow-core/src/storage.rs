@@ -42,8 +42,8 @@ fn write_staged_file_with_sync(path: &Path, content: &[u8], sync: bool) -> Resul
         f.write_all(content)
             .map_err(|e| format!("write temp failed: {e}"))?;
         if sync {
-        f.sync_all().map_err(|e| format!("sync temp failed: {e}"))?;
-    }
+            f.sync_all().map_err(|e| format!("sync temp failed: {e}"))?;
+        }
     }
     Ok(stage)
 }
@@ -83,10 +83,6 @@ pub(crate) fn write_bytes_atomic_volatile(path: &Path, content: &[u8]) -> Result
         return Err(format!("rename failed: {e}"));
     }
     Ok(())
-}
-
-pub(crate) fn write_atomic_volatile(path: &Path, content: &str) -> Result<(), String> {
-    write_bytes_atomic_volatile(path, content.as_bytes())
 }
 
 pub(crate) fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
@@ -461,6 +457,9 @@ pub fn parse_backup_json(text: &str) -> Result<ConfigBackup, String> {
             backup.version
         ));
     }
+    if backup.profiles.len() > 2_000 {
+        return Err("Backup contains too many profiles".to_string());
+    }
     sanitize_settings(&mut backup.settings);
     for profile in &mut backup.profiles {
         sanitize_profile(profile);
@@ -469,7 +468,17 @@ pub fn parse_backup_json(text: &str) -> Result<ConfigBackup, String> {
 }
 
 pub fn restore_backup_images(backup: &mut ConfigBackup) -> Result<(), String> {
+    const MAX_BACKUP_IMAGE_BASE64_BYTES: usize = 16 * 1024 * 1024;
+    if backup.theme_images.len() > 24 {
+        return Err("Backup contains too many theme images".to_string());
+    }
     for image in &backup.theme_images {
+        if image.data_base64.len() > MAX_BACKUP_IMAGE_BASE64_BYTES {
+            return Err(format!(
+                "Backup image '{}' is too large before decoding",
+                image.name
+            ));
+        }
         let bytes = base64_decode(&image.data_base64)
             .map_err(|error| format!("Invalid backup image '{}': {error}", image.name))?;
         let (saved, remapped_from) =
@@ -595,10 +604,6 @@ pub fn load_profiles_with_recovery() -> ProfilesLoadOutcome {
         sanitize_profile(profile);
     }
     ProfilesLoadOutcome { profiles, warning }
-}
-
-pub fn load_profiles() -> Vec<SceneProfile> {
-    load_profiles_with_recovery().profiles
 }
 
 pub fn load_custom_targets() -> Vec<crate::model::SavedTargetCurve> {
@@ -1002,11 +1007,11 @@ mod tests {
             .unwrap()
             .filter_map(Result::ok)
             .any(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("settings.corrupt-")
-        }));
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("settings.corrupt-")
+            }));
 
         fs::remove_dir_all(dir).unwrap();
     }

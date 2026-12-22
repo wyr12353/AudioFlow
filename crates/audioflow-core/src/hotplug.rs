@@ -96,7 +96,10 @@ pub fn start_device_watcher(state: Arc<AppState>) {
 
                     // 1. Ear-safety volume clamp on newly plugged hardware DACs
                     let safe_volume = effective_system_volume(dev.volume, is_hw_dac, &cfg);
-                    if is_hw_dac && (dev.volume - safe_volume).abs() >= 0.0001 {
+                    if is_hw_dac
+                        && dev.volume_known
+                        && (dev.volume - safe_volume).abs() >= 0.0001
+                    {
                         if let Err(error) = state.set_endpoint_audio_state(
                             &dev.endpoint_id,
                             safe_volume,
@@ -463,6 +466,7 @@ mod win_watch {
             self.state.mutate_device(&self.endpoint_id, |d| {
                 d.volume = volume;
                 d.muted = muted;
+                d.volume_known = true;
             });
             self.state.events.emit(CoreEvent::VolumeChanged {
                 endpoint_id: self.endpoint_id.clone(),

@@ -133,7 +133,14 @@ mod tests {
         let mut missing = Vec::new();
         for file in files {
             let content = std::fs::read_to_string(&file).expect("read rs");
-            for needle in ["t(lang, \"", "t(&lang, \"", "t(this.lang(), \"", "t(self.lang(), \"", "t_fmt(lang, \"", "t_fmt(self.lang(), \""] {
+            for needle in [
+                "t(lang, \"",
+                "t(&lang, \"",
+                "t(this.lang(), \"",
+                "t(self.lang(), \"",
+                "t_fmt(lang, \"",
+                "t_fmt(self.lang(), \"",
+            ] {
                 let mut rest = content.as_str();
                 while let Some(pos) = rest.find(needle) {
                     rest = &rest[pos + needle.len()..];

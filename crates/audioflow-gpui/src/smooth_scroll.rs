@@ -448,9 +448,7 @@ mod tests {
         let mut st = SmoothScrollState::default();
         let t0 = Instant::now();
         assert!(st.push_wheel_delta(-200.0, 0.0, 800.0, t0));
-        let y1 = st
-            .step(0.0, 800.0, t0 + Duration::from_millis(16))
-            .unwrap();
+        let y1 = st.step(0.0, 800.0, t0 + Duration::from_millis(16)).unwrap();
         assert!(y1 < 0.0);
 
         // Simulate user dragging scrollbar thumb directly to -500px
@@ -477,14 +475,13 @@ mod tests {
         let mut st = SmoothScrollState::default();
         let t0 = Instant::now();
         assert!(st.push_wheel_delta(-180.0, 0.0, 800.0, t0));
-        let y1 = st
-            .step(0.0, 800.0, t0 + Duration::from_millis(16))
-            .unwrap();
+        let y1 = st.step(0.0, 800.0, t0 + Duration::from_millis(16)).unwrap();
         // Reverse wheel mid-flight
         assert!(st.push_wheel_delta(240.0, y1, 800.0, t0 + Duration::from_millis(20)));
-        let y2 = st
-            .step(y1, 800.0, t0 + Duration::from_millis(36))
-            .unwrap();
-        assert!(y2 > y1, "reversed wheel should immediately pull back toward 0");
+        let y2 = st.step(y1, 800.0, t0 + Duration::from_millis(36)).unwrap();
+        assert!(
+            y2 > y1,
+            "reversed wheel should immediately pull back toward 0"
+        );
     }
 }

@@ -109,7 +109,7 @@ pub(super) fn settings_dropdown<T: Into<SharedString>>(
         None
     };
 
-    let trigger_w = (width - 32.0).max(168.0);
+    let trigger_w = width.max(168.0);
 
     div()
         .relative()

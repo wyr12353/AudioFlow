@@ -267,6 +267,9 @@ impl AppState {
             .collect::<Vec<_>>();
         let (soft_eq_store, soft_eq_warning) = soft_eq::load_store_with_recovery();
         startup_notices.extend(soft_eq_warning);
+        // Legacy host cleanup can wait on a process handle; keep it off the
+        // startup path so a stale host cannot delay the first frame.
+        std::thread::spawn(crate::native_apo::disable_legacy_background_host);
         if let Err(error) = crate::native_apo::publish_store(&soft_eq_store) {
             startup_notices.push(format!(
                 "Native APO configuration bridge is unavailable: {error}"
@@ -332,26 +335,58 @@ impl AppState {
         if !volume.is_finite() {
             return Err("Invalid non-finite volume value".to_string());
         }
-        let (is_hardware_dac, current_volume, current_muted) = lock_unpoison(&self.devices)
-            .iter()
-            .find(|device| device.endpoint_id == endpoint_id)
-            .map(|device| (device.is_hardware_dac(), device.volume, device.muted))
-            .ok_or_else(|| "Device not found".to_string())?;
+        let (is_hardware_dac, current_volume, current_volume_known, current_muted) =
+            lock_unpoison(&self.devices)
+                .iter()
+                .find(|device| device.endpoint_id == endpoint_id)
+                .map(|device| {
+                    (
+                        device.is_hardware_dac(),
+                        device.volume,
+                        device.volume_known,
+                        device.muted,
+                    )
+                })
+                .ok_or_else(|| "Device not found".to_string())?;
         let target_volume =
             effective_system_volume(volume, is_hardware_dac, &lock_unpoison(&self.settings));
-        let mut changed = false;
+        let volume_changed = (current_volume - target_volume).abs() >= 0.0001;
+        let mute_changed = current_muted != muted;
 
-        if (current_volume - target_volume).abs() >= 0.0001 {
+        // Apply mute and volume in an order that never leaves the device loud
+        // and muted while the caller believes the whole operation failed.
+        if volume_changed && mute_changed && muted {
+            audio_win::set_endpoint_mute(endpoint_id, true)?;
+            if let Err(error) = audio_win::set_endpoint_volume(endpoint_id, target_volume) {
+                let _ = audio_win::set_endpoint_mute(endpoint_id, current_muted);
+                return Err(error);
+            }
+        } else if volume_changed {
             audio_win::set_endpoint_volume(endpoint_id, target_volume)?;
-            self.mutate_device(endpoint_id, |device| device.volume = target_volume);
-            changed = true;
-        }
-        if current_muted != muted {
+            if mute_changed {
+                if let Err(error) = audio_win::set_endpoint_mute(endpoint_id, muted) {
+                    // Only restore a volume we actually observed. Otherwise the
+                    // 1.0 fallback would turn a failed mute write into 100%.
+                    if current_volume_known {
+                        let _ = audio_win::set_endpoint_volume(endpoint_id, current_volume);
+                    }
+                    return Err(error);
+                }
+            }
+        } else if mute_changed {
             audio_win::set_endpoint_mute(endpoint_id, muted)?;
-            self.mutate_device(endpoint_id, |device| device.muted = muted);
-            changed = true;
         }
-        if changed {
+
+        if volume_changed {
+            self.mutate_device(endpoint_id, |device| {
+                device.volume = target_volume;
+                device.volume_known = true;
+            });
+        }
+        if mute_changed {
+            self.mutate_device(endpoint_id, |device| device.muted = muted);
+        }
+        if volume_changed || mute_changed {
             self.mark_manual_device_change(endpoint_id);
         }
         Ok((target_volume, muted))

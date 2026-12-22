@@ -258,7 +258,7 @@ pub fn render_soft_eq_card(
                     }),
                 ),
             );
-        } else {
+        } else if status.endpoint_enabled {
             actions = actions
                 .child(
                     action_btn("repair-soft-eq", t(lang, "softEqRepairDevice"), true, pal)
@@ -270,8 +270,27 @@ pub fn render_soft_eq_card(
                     action_btn("remove-soft-eq", t(lang, "softEqRemoveDevice"), false, pal)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.remove_soft_eq_device(cx);
-                })),
-            );
+                        })),
+                );
+        } else {
+            actions = actions
+                .child(
+                    action_btn("install-soft-eq", t(lang, "softEqInstallBtn"), true, pal).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.install_soft_eq(cx);
+                        }),
+                    ),
+                )
+                .child(
+                    danger_btn(
+                        "remove-soft-eq-engine",
+                        t(lang, "softEqUninstallEngine"),
+                        pal,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.uninstall_soft_eq_engine(cx);
+                    })),
+                );
         }
         actions = actions.child(
             action_btn("recheck-soft-eq", t(lang, "softEqRecheckBtn"), false, pal).on_click(

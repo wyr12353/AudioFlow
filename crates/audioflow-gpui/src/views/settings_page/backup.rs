@@ -17,14 +17,14 @@ pub(super) fn collect_backup_groups(
     let import_btn = if app.data_operation_busy {
         action_btn("bk-import", t(lang, "backupImportingBtn"), false, pal).opacity(0.42)
     } else {
-        action_btn("bk-import", t(lang, "importBackupBtn"), false, pal).on_click(
-            cx.listener(|_this, _, _, cx| {
+        action_btn("bk-import", t(lang, "importBackupBtn"), false, pal).on_click(cx.listener(
+            |_this, _, _, cx| {
                 let dialog = rfd::FileDialog::new().add_filter("JSON Backup", &["json"]);
                 file_dialog::pick_file(cx, dialog, |this, p, cx| {
                     this.open_modal(ActiveModal::ConfirmImportBackup { path: p }, cx);
                 });
-            }),
-        )
+            },
+        ))
     };
     let reset_btn = if app.data_operation_busy {
         danger_btn("bk-reset", t(lang, "resetSettingsBtn"), pal).opacity(0.42)
@@ -61,9 +61,7 @@ pub(super) fn collect_backup_groups(
                             })
                             .await;
                         let _ = this.update(cx, |this, cx| match res {
-                            Ok(()) => {
-                                this.notify(t(this.lang(), "toastBackupExported"), false, cx)
-                            }
+                            Ok(()) => this.notify(t(this.lang(), "toastBackupExported"), false, cx),
                             Err(e) => this.notify(e, true, cx),
                         });
                     })
@@ -134,211 +132,205 @@ fn render_profiles_manager(
     pal: &AppPalette,
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
-            let mut prof_list = div().flex().flex_col().gap(px(8.0));
-            if app.profiles.is_empty() {
-                prof_list = prof_list.child(
-                    div()
-                        .py(px(12.0))
-                        .text_size(px(FONT_SUB))
-                        .text_color(pal.text_muted)
-                        .child(t(lang, "noProfilesYet")),
-                );
-            } else {
-                let total_profiles = app.profiles.len();
-                let profiles_locked = app.data_operation_busy;
-                for (p_idx, p) in app.profiles.iter().enumerate() {
-                    let p_edit = p.clone();
-                    let pid_del = p.id.clone();
-                    let pid_up = p.id.clone();
-                    let pid_dn = p.id.clone();
-                    let pname_del = p.name.clone();
-                    let can_up = p_idx > 0;
-                    let can_dn = p_idx + 1 < total_profiles;
-                    let dev_badge = p
-                        .device_key
-                        .as_deref()
-                        .map(|dk| {
-                            app.devices
-                                .iter()
-                                .find(|d| d.device_key == dk)
-                                .map(|d| app.device_display_name(d))
-                                .unwrap_or_else(|| dk.to_string())
-                        })
-                        .unwrap_or_else(|| t(lang, "profileGlobalDevice"));
-                    let summary = format_profile_summary(p, lang);
-                    prof_list = prof_list.child(
+    let mut prof_list = div().flex().flex_col().gap(px(8.0));
+    if app.profiles.is_empty() {
+        prof_list = prof_list.child(
+            div()
+                .py(px(12.0))
+                .text_size(px(FONT_SUB))
+                .text_color(pal.text_muted)
+                .child(t(lang, "noProfilesYet")),
+        );
+    } else {
+        let total_profiles = app.profiles.len();
+        let profiles_locked = app.data_operation_busy;
+        for (p_idx, p) in app.profiles.iter().enumerate() {
+            let p_edit = p.clone();
+            let pid_del = p.id.clone();
+            let pid_up = p.id.clone();
+            let pid_dn = p.id.clone();
+            let pname_del = p.name.clone();
+            let can_up = p_idx > 0;
+            let can_dn = p_idx + 1 < total_profiles;
+            let dev_badge = p
+                .device_key
+                .as_deref()
+                .map(|dk| {
+                    app.devices
+                        .iter()
+                        .find(|d| d.device_key == dk)
+                        .map(|d| app.device_display_name(d))
+                        .unwrap_or_else(|| dk.to_string())
+                })
+                .unwrap_or_else(|| t(lang, "profileGlobalDevice"));
+            let summary = format_profile_summary(p, lang);
+            prof_list = prof_list.child(
+                div()
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .rounded(px(12.0))
+                    .bg(pal.bg_canvas)
+                    .border_1()
+                    .border_color(pal.border_subtle)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
                         div()
-                            .px(px(14.0))
-                            .py(px(10.0))
-                            .rounded(px(12.0))
-                            .bg(pal.bg_canvas)
-                            .border_1()
-                            .border_color(pal.border_subtle)
+                            .flex_1()
+                            .min_w(px(0.0))
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(4.0))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_wrap()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .child(
-                                                div()
-                                                    .text_size(px(FONT_BODY))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(pal.text_primary)
-                                                    .child(p.name.clone()),
-                                            )
-                                            .child(pill(
-                                                dev_badge,
-                                                pal.bg_elevated,
-                                                pal.text_secondary,
-                                            ))
-                                            .when(p.auto_apply_on_connect, |el| {
-                                                el.child(pill(
-                                                    t(lang, "profileAutoTag"),
-                                                    pal.ok_soft,
-                                                    pal.ok,
-                                                ))
-                                            })
-                                            .when(p.trigger_foreground_only, |el| {
-                                                el.child(pill(
-                                                    t(lang, "profileFocusTag"),
-                                                    pal.accent_soft,
-                                                    pal.accent,
-                                                ))
-                                            })
-                                            .when_some(p.hotkey.as_ref(), |el, hk| {
-                                                el.child(pill(
-                                                    hk.display.clone(),
-                                                    pal.bg_elevated,
-                                                    pal.text_secondary,
-                                                ))
-                                            }),
-                                    )
-                                    .when(!summary.is_empty(), |el| {
-                                        el.child(
-                                            div()
-                                                .text_size(px(FONT_CAPTION))
-                                                .text_color(pal.text_muted)
-                                                .truncate()
-                                                .child(summary),
-                                        )
-                                    }),
-                            )
+                            .flex_col()
+                            .gap(px(4.0))
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap(px(6.0))
-                                    .flex_shrink_0()
-                                    .when(total_profiles > 1, |el| {
-                                        el.child(
-                                            action_btn(
-                                                SharedString::from(format!("set-prof-up-{}", p.id)),
-                                                "↑",
-                                                false,
-                                                pal,
-                                            )
-                                            .when(!can_up || profiles_locked, |b| b.opacity(0.35))
-                                            .when(can_up && !profiles_locked, |b| {
-                                                b.on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.move_profile_priority(
-                                                        pid_up.clone(),
-                                                        -1,
-                                                        cx,
-                                                    );
-                                                }))
-                                            }),
-                                        )
-                                        .child(
-                                            action_btn(
-                                                SharedString::from(format!("set-prof-dn-{}", p.id)),
-                                                "↓",
-                                                false,
-                                                pal,
-                                            )
-                                            .when(!can_dn || profiles_locked, |b| b.opacity(0.35))
-                                            .when(can_dn && !profiles_locked, |b| {
-                                                b.on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.move_profile_priority(
-                                                        pid_dn.clone(),
-                                                        1,
-                                                        cx,
-                                                    );
-                                                }))
-                                            }),
-                                        )
-                                    })
                                     .child(
-                                        action_btn(
-                                            SharedString::from(format!("set-prof-edit-{}", p.id)),
-                                            t(lang, "edit"),
-                                            false,
-                                            pal,
-                                        )
-                                        .when(!profiles_locked, |b| b.on_click(
-                                            cx.listener(move |this, _, window, cx| {
-                                                this.open_profile_modal(Some(&p_edit), window, cx);
-                                            }),
-                                        ))
-                                        .when(profiles_locked, |b| b.opacity(0.35)),
+                                        div()
+                                            .text_size(px(FONT_BODY))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_primary)
+                                            .child(p.name.clone()),
                                     )
-                                    .child(
-                                        danger_btn(
-                                            SharedString::from(format!("set-prof-del-{}", p.id)),
-                                            t(lang, "delete"),
-                                            pal,
-                                        )
-                                        .when(!profiles_locked, |b| b.on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.open_modal(
-                                                    ActiveModal::ConfirmDeleteProfile {
-                                                        id: pid_del.clone(),
-                                                        name: pname_del.clone(),
-                                                    },
-                                                    cx,
-                                                );
-                                            }),
+                                    .child(pill(dev_badge, pal.bg_elevated, pal.text_secondary))
+                                    .when(p.auto_apply_on_connect, |el| {
+                                        el.child(pill(
+                                            t(lang, "profileAutoTag"),
+                                            pal.ok_soft,
+                                            pal.ok,
                                         ))
-                                        .when(profiles_locked, |b| b.opacity(0.35)),
+                                    })
+                                    .when(p.trigger_foreground_only, |el| {
+                                        el.child(pill(
+                                            t(lang, "profileFocusTag"),
+                                            pal.accent_soft,
+                                            pal.accent,
+                                        ))
+                                    })
+                                    .when_some(p.hotkey.as_ref(), |el, hk| {
+                                        el.child(pill(
+                                            hk.display.clone(),
+                                            pal.bg_elevated,
+                                            pal.text_secondary,
+                                        ))
+                                    }),
+                            )
+                            .when(!summary.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .text_size(px(FONT_CAPTION))
+                                        .text_color(pal.text_muted)
+                                        .truncate()
+                                        .child(summary),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .flex_shrink_0()
+                            .when(total_profiles > 1, |el| {
+                                el.child(
+                                    action_btn(
+                                        SharedString::from(format!("set-prof-up-{}", p.id)),
+                                        "↑",
+                                        false,
+                                        pal,
+                                    )
+                                    .when(!can_up || profiles_locked, |b| b.opacity(0.35))
+                                    .when(
+                                        can_up && !profiles_locked,
+                                        |b| {
+                                            b.on_click(cx.listener(move |this, _, _, cx| {
+                                                this.move_profile_priority(pid_up.clone(), -1, cx);
+                                            }))
+                                        },
                                     ),
+                                )
+                                .child(
+                                    action_btn(
+                                        SharedString::from(format!("set-prof-dn-{}", p.id)),
+                                        "↓",
+                                        false,
+                                        pal,
+                                    )
+                                    .when(!can_dn || profiles_locked, |b| b.opacity(0.35))
+                                    .when(
+                                        can_dn && !profiles_locked,
+                                        |b| {
+                                            b.on_click(cx.listener(move |this, _, _, cx| {
+                                                this.move_profile_priority(pid_dn.clone(), 1, cx);
+                                            }))
+                                        },
+                                    ),
+                                )
+                            })
+                            .child(
+                                action_btn(
+                                    SharedString::from(format!("set-prof-edit-{}", p.id)),
+                                    t(lang, "edit"),
+                                    false,
+                                    pal,
+                                )
+                                .when(!profiles_locked, |b| {
+                                    b.on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_profile_modal(Some(&p_edit), window, cx);
+                                    }))
+                                })
+                                .when(profiles_locked, |b| b.opacity(0.35)),
+                            )
+                            .child(
+                                danger_btn(
+                                    SharedString::from(format!("set-prof-del-{}", p.id)),
+                                    t(lang, "delete"),
+                                    pal,
+                                )
+                                .when(!profiles_locked, |b| {
+                                    b.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_modal(
+                                            ActiveModal::ConfirmDeleteProfile {
+                                                id: pid_del.clone(),
+                                                name: pname_del.clone(),
+                                            },
+                                            cx,
+                                        );
+                                    }))
+                                })
+                                .when(profiles_locked, |b| b.opacity(0.35)),
                             ),
-                    );
-                }
-            }
+                    ),
+            );
+        }
+    }
 
-            card_box_plain(pal)
+    card_box_plain(pal)
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(
+            div()
                 .flex()
-                .flex_col()
-                .gap(px(12.0))
+                .items_center()
+                .justify_between()
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(pal.text_secondary)
-                                .child(t(lang, "groupProfilesMgr")),
-                        )
-                        .child(pill(
-                            format!("{}", app.profiles.len()),
-                            pal.bg_elevated,
-                            pal.text_muted,
-                        )),
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_secondary)
+                        .child(t(lang, "groupProfilesMgr")),
                 )
-                .child(prof_list)
-                .into_any_element()
+                .child(pill(
+                    format!("{}", app.profiles.len()),
+                    pal.bg_elevated,
+                    pal.text_muted,
+                )),
+        )
+        .child(prof_list)
+        .into_any_element()
 }

@@ -90,6 +90,9 @@ impl AudioMeterEngine {
     }
 
     pub fn snapshot(&self) -> MeterSnapshot {
+        if self.worker.as_ref().is_some_and(|worker| worker.is_finished()) {
+            return MeterSnapshot::default();
+        }
         lock_unpoison(&self.shared.snapshot).clone()
     }
 
@@ -307,20 +310,27 @@ mod win_loopback {
         }
     }
 
+    fn reset_snapshot(shared: &SharedMeter) {
+        *lock_unpoison(&shared.snapshot) = super::MeterSnapshot::default();
+    }
+
     pub fn run_capture(endpoint_id: &str, stop: &AtomicBool, shared: &SharedMeter) {
         let Ok(_com) = ComGuard::init() else {
+            reset_snapshot(shared);
             return;
         };
 
         // Reconnect automatically if the endpoint is invalidated (e.g. sample rate / bit depth change).
         while !stop.load(Ordering::Acquire) {
             if !run_capture_session(endpoint_id, stop, shared) {
+                reset_snapshot(shared);
                 return;
             }
             if !stop.load(Ordering::Acquire) {
                 thread::sleep(Duration::from_millis(120));
             }
         }
+        reset_snapshot(shared);
     }
 
     /// Runs a single WASAPI loopback session. Returns `true` if invalidated and worth retrying.

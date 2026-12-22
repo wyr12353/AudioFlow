@@ -48,7 +48,11 @@ pub fn record(level: &str, scope: &str, message: &str) {
         if let Ok(meta) = fs::metadata(&path) {
             if meta.len() >= MAX_LOG_FILE_BYTES {
                 let rotated = storage::app_data_dir().join("audioflow.log.old");
-                let _ = fs::rename(&path, &rotated);
+                if fs::rename(&path, &rotated).is_err() {
+                    // Another process/editor may hold the old file open. Truncate
+                    // the active log instead of letting it grow without bound.
+                    let _ = OpenOptions::new().write(true).truncate(true).open(&path);
+                }
             }
         }
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {

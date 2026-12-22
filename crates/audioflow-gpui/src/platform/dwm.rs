@@ -92,7 +92,9 @@ pub fn sync_native_menu_theme(theme: &str) {
         let p135 = GetProcAddress(uxtheme, PCSTR::from_raw(135usize as *const u8))?;
         let p136 = GetProcAddress(uxtheme, PCSTR::from_raw(136usize as *const u8))?;
         Some((
-            std::mem::transmute::<unsafe extern "system" fn() -> isize, SetPreferredAppModeFn>(p135),
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, SetPreferredAppModeFn>(
+                p135,
+            ),
             std::mem::transmute::<unsafe extern "system" fn() -> isize, FlushMenuThemesFn>(p136),
         ))
     });
@@ -180,12 +182,9 @@ fn pick_ico_entry(ico: &[u8], target_px: u32) -> Option<(&[u8], u32, u32)> {
             0 => 256u32,
             v => v as u32,
         };
-        let size = u32::from_le_bytes([
-            ico[base + 8],
-            ico[base + 9],
-            ico[base + 10],
-            ico[base + 11],
-        ]) as usize;
+        let size =
+            u32::from_le_bytes([ico[base + 8], ico[base + 9], ico[base + 10], ico[base + 11]])
+                as usize;
         let offset = u32::from_le_bytes([
             ico[base + 12],
             ico[base + 13],
@@ -469,7 +468,11 @@ fn windows_build_number() -> u32 {
 #[cfg(windows)]
 fn dwm_composition_enabled() -> bool {
     use windows::Win32::Graphics::Dwm::DwmIsCompositionEnabled;
-    unsafe { DwmIsCompositionEnabled().map(|b| b.as_bool()).unwrap_or(false) }
+    unsafe {
+        DwmIsCompositionEnabled()
+            .map(|b| b.as_bool())
+            .unwrap_or(false)
+    }
 }
 
 #[cfg(windows)]
@@ -534,9 +537,8 @@ pub fn set_always_on_top(_hwnd_raw: isize, _on_top: bool) {}
 pub fn attach_owned_popup(popup_hwnd: isize, owner_hwnd: isize) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWLP_HWNDPARENT,
-        HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST,
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWLP_HWNDPARENT, GWL_EXSTYLE, HWND_TOP,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     };
 
     if popup_hwnd == 0 || owner_hwnd == 0 {

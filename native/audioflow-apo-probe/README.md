@@ -61,7 +61,12 @@ endpoint whose driver uses an OHUB legacy GFX APO:
   an `audiodg` restart or crash.
 - `Restore` returned the endpoint to the original OHUB CLSID, removed the
   global APO registration and restored the -30.00 dB baseline.
-- No `DisableProtectedAudioDG` value was present for the successful ATL run.
+- The endpoint manager enables `DisableProtectedAudioDG=1` when the unsigned APO
+  has to load into a protected `audiodg`. It records the original state under
+  `HKLM\SOFTWARE\AudioFlow\ApoProbe\ProtectedAudioDg` and restores it when the
+  last endpoint is restored or the engine is uninstalled. This compatibility
+  switch is a test-only mechanism; production distribution still requires a
+  signed (WHQL) APO.
 
 The Realtek S/PDIF endpoint was also tested through the modern MFX path. Its
 driver-protected `FxProperties` key only grants `SetValue`, so the manager uses
@@ -106,33 +111,19 @@ The APO control worker prepares a new processor off the audio thread, swaps it
 at a block boundary and crossfades the old/new results over 15 ms. Retired
 processors are reaped by the control thread outside the real-time path.
 
-## Persistent per-user host
+## On-demand helper
 
-`crates/audioflow-apo-host` is a lightweight per-user background process. It
-reads committed and preview snapshots from:
+The main application writes committed and live-preview snapshots directly and
+atomically. No persistent host process or `Run` entry is required.
 
-```text
-C:\Users\Public\Documents\AudioFlow\Apo\profiles.json
-C:\Users\Public\Documents\AudioFlow\Apo\live.json
-```
-
-The host owns the atomic snapshot files after the settings process exits.
-`profiles.json` is the committed fallback; `live.json` carries slider updates
-without changing the committed store. When preview data is removed or becomes
-unreadable, the host republishes the committed profile.
-
-Install a current-user `Run` entry and start the single-instance host:
+`crates/audioflow-apo-host` remains available as an on-demand diagnostic and
+endpoint-probe executable:
 
 ```powershell
-audioflow-apo-host.exe --install-startup
+audioflow-apo-host.exe --probe-endpoint <endpoint-id>
+audioflow-apo-host.exe --hold-endpoint <endpoint-id> 5000
+audioflow-apo-host.exe --dump <endpoint-guid>
 ```
 
-Remove the startup entry and stop the running host:
-
-```powershell
-audioflow-apo-host.exe --uninstall-startup
-```
-
-The host is per-user because configuration belongs to the signed-in user,
-while the file format and audio-service reader no longer depend on that
-session. It uses directory notifications instead of continuous polling.
+`--install-startup` and `--uninstall-startup` are retained only to clean up
+legacy installations that used the previous background-host architecture.

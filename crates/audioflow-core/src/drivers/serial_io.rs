@@ -74,6 +74,22 @@ pub fn strip_com_suffix(friendly: &str) -> String {
     trimmed.to_string()
 }
 
+/// Decode a Windows registry string value. BTHPORT stores the paired device
+/// `Name` as `REG_BINARY` containing UTF-16LE, not UTF-8; decoding it as UTF-8
+/// truncates ASCII names at the second byte (the high zero byte).
+fn decode_utf16_reg_value(bytes: &[u8]) -> Option<String> {
+    let even_len = bytes.len() & !1;
+    let wide: Vec<u16> = bytes[..even_len]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|chunk| u16::from_le_bytes(*chunk))
+        .take_while(|&unit| unit != 0)
+        .collect();
+    let text = String::from_utf16_lossy(&wide).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
 // ── Win32 Implementation ──────────────────────────────────────────────────────
 
 #[cfg(windows)]
@@ -237,13 +253,7 @@ mod win_impl {
             return None;
         }
         let slice = &buf[..(len as usize).min(buf.len())];
-        let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-        let name = String::from_utf8_lossy(&slice[..end]).trim().to_string();
-        if name.is_empty() {
-            None
-        } else {
-            Some(name)
-        }
+        decode_utf16_reg_value(slice)
     }
 
     #[derive(Debug, Clone)]
@@ -629,5 +639,25 @@ mod tests {
     fn strip_com_suffix_cleans_friendly_names() {
         assert_eq!(strip_com_suffix("JDS Labs Element IV (COM7)"), "JDS Labs Element IV");
         assert_eq!(strip_com_suffix("Plain Name"), "Plain Name");
+    }
+
+    #[test]
+    fn bthport_name_decodes_utf16le_binary() {
+        let bytes: Vec<u8> = "Tanchjim Rita"
+            .encode_utf16()
+            .flat_map(|unit| unit.to_le_bytes())
+            .collect();
+        assert_eq!(
+            decode_utf16_reg_value(&bytes).as_deref(),
+            Some("Tanchjim Rita")
+        );
+        assert_eq!(decode_utf16_reg_value(&[0, 0]).as_deref(), None);
+
+        let mut odd = bytes;
+        odd.push(0xFF);
+        assert_eq!(
+            decode_utf16_reg_value(&odd).as_deref(),
+            Some("Tanchjim Rita")
+        );
     }
 }

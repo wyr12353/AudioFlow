@@ -116,50 +116,6 @@ fn read_bounded_image(src_path: &Path, max_bytes: usize) -> Result<Vec<u8>, Stri
     Ok(bytes)
 }
 
-fn find_custom_image(key: &str) -> Option<PathBuf> {
-    let dir = custom_dir();
-    for ext in EXTENSIONS {
-        let path = dir.join(format!("{key}.{ext}"));
-        if path.is_file() && valid_image_with_limit(&path, MAX_IMAGE_BYTES) {
-            return Some(path);
-        }
-    }
-    None
-}
-
-pub fn resolve_device_image_with_fallback(
-    vid: Option<u16>,
-    pid: Option<u16>,
-    device_name: &str,
-    legacy_name: Option<&str>,
-) -> DeviceImageResult {
-    let key = device_image_key(vid, pid, device_name);
-
-    if let Some(path) = find_custom_image(&key) {
-        return DeviceImageResult {
-            path: Some(path.display().to_string()),
-            source: "custom".to_string(),
-        };
-    }
-
-    if let Some(legacy) = legacy_name {
-        let legacy_key = device_image_key(vid, pid, legacy);
-        if legacy_key != key {
-            if let Some(path) = find_custom_image(&legacy_key) {
-                return DeviceImageResult {
-                    path: Some(path.display().to_string()),
-                    source: "custom".to_string(),
-                };
-            }
-        }
-    }
-
-    DeviceImageResult {
-        path: None,
-        source: "fallback".to_string(),
-    }
-}
-
 pub fn save_custom_device_image(
     vid: Option<u16>,
     pid: Option<u16>,
@@ -620,6 +576,7 @@ mod tests {
             is_default: false,
             volume: 0.5,
             muted: false,
+            volume_known: true,
             current_format: None,
             supported_formats: Vec::new(),
             vid: Some(0x1234),

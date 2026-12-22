@@ -243,8 +243,8 @@ impl AudioFlowApp {
                                     | audioflow_core::model::FilterType::HP
                             ) {
                                 b.enabled = true;
-                                b.gain = (((b.gain + delta) * 10.0).round() / 10.0)
-                                    .clamp(gmin, gmax);
+                                b.gain =
+                                    (((b.gain + delta) * 10.0).round() / 10.0).clamp(gmin, gmax);
                                 self.update_peq_bands(next, None, true, cx);
                             }
                         }

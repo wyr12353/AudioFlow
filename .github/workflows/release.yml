@@ -91,6 +91,21 @@ jobs:
       - name: Build Distribution Binary (Fat LTO)
         run: cargo build --profile dist -p audioflow-gpui
 
+      - name: Build native APO and host assets
+        shell: pwsh
+        run: |
+          ./native/audioflow-apo/build-release.ps1
+          $required = @(
+            "target\dist\AudioFlowApo.dll",
+            "target\dist\audioflow-apo-host.exe",
+            "target\dist\native\endpoint-manager.ps1"
+          )
+          foreach ($file in $required) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+              throw "Missing native release asset: $file"
+            }
+          }
+
       - name: Show sccache stats
         if: always()
         run: sccache --show-stats

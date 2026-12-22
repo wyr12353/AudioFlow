@@ -60,6 +60,7 @@ impl AudioFlowApp {
                 {
                     dev.volume = volume;
                     dev.muted = muted;
+                    dev.volume_known = true;
                 }
             }
             CoreEvent::HardwareSynced {
@@ -256,6 +257,21 @@ impl AudioFlowApp {
             if let Some(draft) = self.draft_hw.as_mut() {
                 sync_hw_non_peq_fields(draft, &hw);
             }
+        }
+        if self.active_page == ActivePage::Peq
+            && (self.selected_endpoint_id.is_none()
+                || self
+                    .active_device()
+                    .and_then(|device| device.capabilities.as_ref())
+                    .is_none()
+                || self.draft_hw.is_none())
+        {
+            // The PEQ editor has no renderable content without a device, its
+            // capabilities and a draft. Returning to the device page is better
+            // than leaving the user on a blank page after an unplug.
+            self.active_page = ActivePage::Device;
+            self.audio_meter.stop();
+            self.meter_snapshot = MeterSnapshot::default();
         }
         self.refresh_all_device_images_silent();
         self.soft_eq_status = audioflow_core::native_apo::engine_status();

@@ -68,18 +68,25 @@ pub(super) fn render_test_tone_panel(
                                     playing,
                                     pal,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.test_tone.is_playing() {
-                                        this.test_tone.stop();
-                                    } else if let Err(e) = this.test_tone.start(
-                                        this.test_tone_mode,
-                                        this.test_tone_freq,
-                                        this.test_tone_level_db,
-                                    ) {
-                                        this.notify(e, true, cx);
-                                    }
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        if this.test_tone.is_playing() {
+                                            this.test_tone.stop();
+                                        } else {
+                                            let output_name =
+                                                this.active_device().map(|device| device.name.clone());
+                                            this.test_tone.set_output_device(output_name);
+                                            if let Err(e) = this.test_tone.start(
+                                                this.test_tone_mode,
+                                                this.test_tone_freq,
+                                                this.test_tone_level_db,
+                                            ) {
+                                                this.notify(e, true, cx);
+                                            }
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
                             )
                             .child(mode_seg),
                     )
@@ -111,10 +118,7 @@ pub(super) fn render_test_tone_panel(
                                         .w(px(64.0))
                                         .text_xs()
                                         .text_color(pal.text_secondary)
-                                        .child(format!(
-                                            "{} Hz",
-                                            app.test_tone_freq.round() as u32
-                                        )),
+                                        .child(format!("{} Hz", app.test_tone_freq.round() as u32)),
                                 )
                                 .child(div().flex_1().child(interactive_slider_opts(
                                     "tone-freq-slider",

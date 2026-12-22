@@ -9,6 +9,9 @@ pub struct WinAudioEndpoint {
     pub is_default: bool,
     pub volume: f32,
     pub muted: bool,
+    /// False when `IAudioEndpointVolume` could not be activated/read during this
+    /// poll. Callers must not interpret the fallback value as a real level.
+    pub volume_known: bool,
     pub current_format: Option<AudioFormat>,
     pub supported_formats: Vec<AudioFormat>,
 }
@@ -359,15 +362,15 @@ mod win_impl {
                 .and_then(|s| prop_u32(s, &PKEY_AUDIO_ENDPOINT_FORM_FACTOR));
             let mut current_format = store.as_ref().and_then(|s| prop_device_format(s));
 
-            let (volume, muted) = dev
+            let (volume, muted, volume_known) = dev
                 .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
                 .ok()
-                .map(|v| {
-                    let vol = v.GetMasterVolumeLevelScalar().unwrap_or(1.0);
+                .and_then(|v| {
+                    let vol = v.GetMasterVolumeLevelScalar().ok()?;
                     let mute = v.GetMute().map(|b| b.as_bool()).unwrap_or(false);
-                    (vol, mute)
+                    Some((vol, mute, true))
                 })
-                .unwrap_or((1.0, false));
+                .unwrap_or((1.0, false, false));
 
             let mut supported_formats = Vec::new();
             let cached_fmts = current_format.and_then(|cf| {
@@ -437,6 +440,7 @@ mod win_impl {
                 form_factor,
                 volume,
                 muted,
+                volume_known,
                 current_format,
                 supported_formats,
             }
@@ -445,7 +449,8 @@ mod win_impl {
 
     /// Fast ~2ms lookup of active render endpoints' PnP ContainerIds so HID enumeration
     /// can skip unrelated USB mice/keyboards/RGB controllers before opening device handles.
-    /// Returns `None` if any active audio endpoint lacks a ContainerId (preserving fallback matching).
+    /// Returns `None` only when endpoint enumeration itself fails; individual endpoints
+    /// without a readable ContainerId are skipped instead of disabling the filter.
     pub fn enumerate_render_endpoint_containers() -> Option<std::collections::HashSet<String>> {
         let _com = ComGuard::init().ok()?;
         let mut containers = std::collections::HashSet::new();
@@ -460,9 +465,13 @@ mod win_impl {
                 let Ok(dev) = collection.Item(i) else {
                     continue;
                 };
-                let store = dev.OpenPropertyStore(STGM_READ).ok()?;
-                let cid = prop_string(&store, &PKEY_DEVICE_CONTAINER_ID)?.to_ascii_lowercase();
-                containers.insert(cid);
+                let Ok(store) = dev.OpenPropertyStore(STGM_READ) else {
+                    continue;
+                };
+                let Some(cid) = prop_string(&store, &PKEY_DEVICE_CONTAINER_ID) else {
+                    continue;
+                };
+                containers.insert(cid.to_ascii_lowercase());
             }
         }
         Some(containers)

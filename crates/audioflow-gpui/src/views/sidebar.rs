@@ -1,5 +1,5 @@
-use gpui_kit::assets::IconName;
 use crate::smooth_scroll::SmoothScrollableElement;
+use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -26,10 +26,7 @@ pub fn render(
     let show_labels = label_opacity > 0.02;
     let dot_opacity = (1.0 - label_opacity).clamp(0.0, 1.0);
     let visible = app.visible_devices();
-    let hidden_non_hw = app
-        .devices
-        .len()
-        .saturating_sub(visible.len());
+    let hidden_non_hw = app.devices.len().saturating_sub(visible.len());
     let has_update = app.latest_update.as_ref().is_some_and(|u| u.has_update);
 
     let badge_sys_bg: Hsla = if pal.dark {
@@ -228,72 +225,69 @@ pub fn render(
         }
     }
 
-    let footer_row = |id: &'static str,
-                      icon_el: AnyElement,
-                      label: String,
-                      active: bool,
-                      show_dot: bool| {
-        let hover_bg = pal.bg_active_rail;
-        let base_bg = if active {
-            pal.bg_active_rail
-        } else {
-            transparent_black()
-        };
-        div()
-            .id(id)
-            .cursor_pointer()
-            .w_full()
-            .h(px(42.0))
-            .rounded(px(RADIUS_INNER))
-            .bg(base_bg)
-            .border_1()
-            .border_color(transparent_black())
-            .hover(move |s| s.bg(hover_bg))
-            .flex()
-            .items_center()
-            .overflow_hidden()
-            .child(
-                div()
-                    .relative()
-                    .w(px(40.0))
-                    .h(px(40.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon_el)
-                    .when(show_dot, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .top(px(5.0))
-                                .right(px(5.0))
-                                .w(px(7.0))
-                                .h(px(7.0))
-                                .rounded(px(999.0))
-                                .bg(pal.accent),
-                        )
-                    }),
-            )
-            .when(show_labels, |el| {
-                el.child(
+    let footer_row =
+        |id: &'static str, icon_el: AnyElement, label: String, active: bool, show_dot: bool| {
+            let hover_bg = pal.bg_active_rail;
+            let base_bg = if active {
+                pal.bg_active_rail
+            } else {
+                transparent_black()
+            };
+            div()
+                .id(id)
+                .cursor_pointer()
+                .w_full()
+                .h(px(42.0))
+                .rounded(px(RADIUS_INNER))
+                .bg(base_bg)
+                .border_1()
+                .border_color(transparent_black())
+                .hover(move |s| s.bg(hover_bg))
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .child(
                     div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .pr(px(12.0))
-                        .opacity(label_opacity)
-                        .text_size(px(FONT_BODY))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if active {
-                            pal.text_primary
-                        } else {
-                            pal.text_secondary
-                        })
-                        .truncate()
-                        .child(label),
+                        .relative()
+                        .w(px(40.0))
+                        .h(px(40.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon_el)
+                        .when(show_dot, |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .top(px(5.0))
+                                    .right(px(5.0))
+                                    .w(px(7.0))
+                                    .h(px(7.0))
+                                    .rounded(px(999.0))
+                                    .bg(pal.accent),
+                            )
+                        }),
                 )
-            })
-    };
+                .when(show_labels, |el| {
+                    el.child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .pr(px(12.0))
+                            .opacity(label_opacity)
+                            .text_size(px(FONT_BODY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if active {
+                                pal.text_primary
+                            } else {
+                                pal.text_secondary
+                            })
+                            .truncate()
+                            .child(label),
+                    )
+                })
+        };
 
     let spin_angle = app.anim.refresh_spin_angle("sidebar", app.busy);
     let refresh_active = app.busy || spin_angle.is_some();
@@ -380,38 +374,44 @@ pub fn render(
         .flex_col()
         .overflow_hidden()
         .child(
-            div().mb(px(8.0)).pr(px(5.0)).flex().items_center().flex_shrink_0().child(
-                div()
-                    .id("sidebar-toggle-btn")
-                    .cursor_pointer()
-                    .w(px(42.0))
-                    .h(px(42.0))
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(transparent_black())
-                    .hover({
-                        let h = pal.bg_active_rail;
-                        move |s| s.bg(h)
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .tooltip(text_tooltip(if collapsed {
-                        t(lang, "expandSidebar")
-                    } else {
-                        t(lang, "collapseSidebar")
-                    }))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let next = !this.sidebar_collapsed;
-                        this.sidebar_collapsed = next;
-                        this.update_settings_with(
-                            |c| c.sidebar_collapsed_default = next,
-                            window,
-                            cx,
-                        );
-                    }))
-                    .child(lucide_icon(IconName::PanelLeft, 19.0, pal.text_secondary)),
-            ),
+            div()
+                .mb(px(8.0))
+                .pr(px(5.0))
+                .flex()
+                .items_center()
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .id("sidebar-toggle-btn")
+                        .cursor_pointer()
+                        .w(px(42.0))
+                        .h(px(42.0))
+                        .rounded(px(12.0))
+                        .border_1()
+                        .border_color(transparent_black())
+                        .hover({
+                            let h = pal.bg_active_rail;
+                            move |s| s.bg(h)
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .tooltip(text_tooltip(if collapsed {
+                            t(lang, "expandSidebar")
+                        } else {
+                            t(lang, "collapseSidebar")
+                        }))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let next = !this.sidebar_collapsed;
+                            this.sidebar_collapsed = next;
+                            this.update_settings_with(
+                                |c| c.sidebar_collapsed_default = next,
+                                window,
+                                cx,
+                            );
+                        }))
+                        .child(lucide_icon(IconName::PanelLeft, 19.0, pal.text_secondary)),
+                ),
         )
         .child(
             div()

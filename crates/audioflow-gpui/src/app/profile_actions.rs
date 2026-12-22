@@ -136,7 +136,6 @@ impl AudioFlowApp {
         true
     }
 
-
     pub fn open_device_alias_modal(
         &mut self,
         device_key: String,
@@ -222,11 +221,7 @@ impl AudioFlowApp {
         .detach();
     }
 
-    pub fn add_profile_process_from_input(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn add_profile_process_from_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.profile_proc_input.read(cx).value().to_string();
         if let Some(val) = process_watcher::normalize_process_name(&raw) {
             if !self.profile_processes.contains(&val) {
@@ -418,15 +413,12 @@ impl AudioFlowApp {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    storage::read_text_file_bounded(
-                        &path.display().to_string(),
-                        512 * 1024 * 1024,
-                    )
-                    .and_then(|txt| storage::parse_backup_json(&txt))
-                    .and_then(|mut backup| {
-                        storage::restore_backup_images(&mut backup)?;
-                        state.import_backup(backup)
-                    })
+                    storage::read_text_file_bounded(&path.display().to_string(), 512 * 1024 * 1024)
+                        .and_then(|txt| storage::parse_backup_json(&txt))
+                        .and_then(|mut backup| {
+                            storage::restore_backup_images(&mut backup)?;
+                            state.import_backup(backup)
+                        })
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -455,8 +447,7 @@ impl AudioFlowApp {
                             &this.settings.chrome_material,
                             cx,
                         );
-                        this.share_card_dark =
-                            Self::is_dark_mode(&this.settings.theme);
+                        this.share_card_dark = Self::is_dark_mode(&this.settings.theme);
                         this.reload_theme_images_cache();
                         this.refresh_all_device_images_silent();
                         this.enforce_safe_volume_limit(cx);
@@ -482,7 +473,9 @@ impl AudioFlowApp {
             return;
         }
         let dev = self.active_device().cloned();
-        let effective_target_id = editing_id.clone().or_else(|| self.profile_overwrite_id.clone());
+        let effective_target_id = editing_id
+            .clone()
+            .or_else(|| self.profile_overwrite_id.clone());
         let existing = effective_target_id
             .as_deref()
             .and_then(|id| self.profiles.iter().find(|p| p.id == id).cloned());
@@ -634,11 +627,7 @@ impl AudioFlowApp {
     ) {
         if self.busy {
             self.pending_profile_apply = Some((profile_id, device_key));
-            self.notify(
-                t(self.lang(), "toastProfileQueuedBusy"),
-                false,
-                cx,
-            );
+            self.notify(t(self.lang(), "toastProfileQueuedBusy"), false, cx);
             return;
         }
         if self.profile_applying {
@@ -881,7 +870,6 @@ impl AudioFlowApp {
         });
     }
 
-
     pub fn set_update_channel(
         &mut self,
         channel: &str,
@@ -915,10 +903,7 @@ impl AudioFlowApp {
 
         let state = Arc::clone(&self.state);
         let channel = self.settings.update_channel.clone();
-        let channel_revision = state
-            .update_channel_revision
-            .fetch_add(1, Ordering::AcqRel)
-            + 1;
+        let channel_revision = state.update_channel_revision.fetch_add(1, Ordering::AcqRel) + 1;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let result = updater::check_for_updates(audioflow_core::APP_VERSION, &channel);
@@ -1036,7 +1021,7 @@ impl AudioFlowApp {
                                 message: msg,
                             }));
                     };
-                    let res = (|| -> Result<PathBuf, String> {
+                    let res = (|| -> Result<(PathBuf, String), String> {
                         let dest = updater::update_temp_path(&asset);
                         emit("downloading", 0, 0, None);
                         let mut last_emit = std::time::Instant::now()
@@ -1061,14 +1046,14 @@ impl AudioFlowApp {
                             },
                         )?;
                         emit("verifying", last_dl, last_total, None);
-                        updater::verify_update_checksum(
+                        let verified_sha256 = updater::verify_update_checksum(
                             &dest,
                             &asset,
                             sha_url.as_deref(),
                             audioflow_core::APP_VERSION,
                         )?;
                         emit("launching", last_dl, last_total, None);
-                        Ok(dest)
+                        Ok((dest, verified_sha256))
                     })();
                     if let Err(ref error) = res {
                         emit("error", 0, 0, Some(error.clone()));
@@ -1076,8 +1061,8 @@ impl AudioFlowApp {
                     res
                 })
                 .await;
-            let installer_path = match res {
-                Ok(path) => path,
+            let (installer_path, verified_sha256) = match res {
+                Ok(result) => result,
                 Err(error) => {
                     let _ = this.update(cx, |this, cx| {
                         this.state.app_updating.store(false, Ordering::SeqCst);
@@ -1122,7 +1107,7 @@ impl AudioFlowApp {
             let launch_result = cx
                 .background_executor()
                 .spawn(async move {
-                    updater::launch_update_helper(&installer_path, &version)
+                    updater::launch_update_helper(&installer_path, &version, &verified_sha256)
                 })
                 .await;
             match launch_result {

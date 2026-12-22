@@ -286,20 +286,16 @@ impl DacDriver for FosiDriver {
                 .unwrap_or((true, None))
         };
 
-        // Preserve hardware's current custom slot instead of forcing Custom 1 on connect
+        // read_state must stay side-effect free: never switch the active preset
+        // while polling. A built-in (non-custom) preset stays selected; readback
+        // uses the cached custom slot until the user explicitly picks a slot.
         let active_slot = if let Some(mode) =
             reported_mode.filter(|&m| is_fosi_custom_mode(m, mode_count))
         {
             lock_unpoison(&self.slots).insert(path.to_ascii_lowercase(), mode);
             mode
         } else {
-            let slot = self.slot_for(path);
-            let mut sel = [0u8; 63];
-            sel[0] = HEADER;
-            sel[1] = CMD_SET_EQ_MODE;
-            sel[2] = slot;
-            let _ = ch.set_feature_payload(REPORT_ID, &sel);
-            slot
+            self.slot_for(path)
         };
 
         let band_count = fosi_eq_band_count(active_slot, mode_count, firmware_version.as_deref());

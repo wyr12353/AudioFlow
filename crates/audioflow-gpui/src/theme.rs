@@ -66,6 +66,8 @@ pub struct AppPalette {
     pub accent_hover: Hsla,
     pub accent_soft: Hsla,
     pub accent_contrast: Hsla,
+    /// Right-channel curve color; kept distinct from accent and warning hues.
+    pub channel_right: Hsla,
     pub ok: Hsla,
     pub ok_soft: Hsla,
     pub led_green: Hsla,
@@ -181,10 +183,26 @@ impl AppPalette {
             _ => storage::is_windows_dark_theme(),
         };
         let (accent, accent_hover, accent_soft, active_rail) = accent_tokens(accent_color, dark);
-        let accent_contrast: Hsla = if accent_color == "slate" && dark {
-            rgb(0x0f172a).into()
-        } else {
-            rgb(0xffffff).into()
+        // Pick a readable foreground for text/icons drawn on the accent color.
+        // A fixed white glyph fails contrast on amber/emerald (and on the light
+        // slate accent), so derive it from the accent's relative luminance.
+        let accent_contrast: Hsla = {
+            let rgb_accent = accent.to_rgb();
+            let linear = |channel: f32| {
+                if channel <= 0.03928 {
+                    channel / 12.92
+                } else {
+                    ((channel + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            let luminance = 0.2126 * linear(rgb_accent.r)
+                + 0.7152 * linear(rgb_accent.g)
+                + 0.0722 * linear(rgb_accent.b);
+            if luminance > 0.18 {
+                rgb(0x0f172a).into()
+            } else {
+                rgb(0xffffff).into()
+            }
         };
         // Only expose transparent chrome when the OS backdrop is actually active;
         // if DWM/transparency is unavailable, fall back cleanly to solid chrome.
@@ -239,6 +257,7 @@ impl AppPalette {
                 accent_hover,
                 accent_soft,
                 accent_contrast,
+                channel_right: rgb(0x22d3ee).into(),
                 ok: rgb(0x4ade80).into(),
                 ok_soft: rgba(0x4ade8026).into(),
                 led_green: rgb(0x4ade80).into(),
@@ -294,6 +313,7 @@ impl AppPalette {
                 accent_hover,
                 accent_soft,
                 accent_contrast,
+                channel_right: rgb(0x0e7490).into(),
                 ok: rgb(0x16a34a).into(),
                 ok_soft: rgba(0x16a34a1f).into(),
                 led_green: rgb(0x16a34a).into(),

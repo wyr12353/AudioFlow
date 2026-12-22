@@ -126,6 +126,7 @@ impl AudioFlowApp {
                         {
                             device.volume = volume;
                             device.muted = muted;
+                            device.volume_known = true;
                         }
                     }
                 }
@@ -207,6 +208,7 @@ impl AudioFlowApp {
         {
             device.volume = volume;
             device.muted = muted;
+            device.volume_known = true;
         }
         let (_, spawn_worker) = self.volume_queue.schedule(&endpoint_id, volume, muted);
         cx.notify();
@@ -257,6 +259,7 @@ impl AudioFlowApp {
                                 {
                                     device.volume = volume;
                                     device.muted = muted;
+                                    device.volume_known = true;
                                 }
                             }
                             Err(error) => {
@@ -279,7 +282,7 @@ impl AudioFlowApp {
         let candidates: Vec<(String, f32, bool)> = self
             .devices
             .iter()
-            .filter(|device| device.is_hardware_dac())
+            .filter(|device| device.is_hardware_dac() && device.volume_known)
             .filter_map(|device| {
                 let limited = effective_system_volume(device.volume, true, &self.settings);
                 ((device.volume - limited).abs() >= 0.0001)
@@ -350,100 +353,109 @@ impl AudioFlowApp {
         let hw_queue = Arc::clone(&self.hw_queue);
         let state = Arc::clone(&self.state);
         cx.spawn(async move |this, cx| loop {
-                let Some(should_debounce) = hw_queue.peek_debounce(&ep_id) else {
-                    if !hw_queue.keep_worker_alive(&ep_id) {
-                        break;
-                    }
-                    cx.background_executor()
-                        .timer(Duration::from_millis(1))
-                        .await;
-                    continue;
-                };
-                if should_debounce {
-                    cx.background_executor().timer(HW_SLIDER_DEBOUNCE).await;
-                }
-                let Some(next) = hw_queue.try_take_next(&ep_id) else {
-                    if !hw_queue.keep_worker_alive(&ep_id) {
-                        break;
-                    }
-                    continue;
-                };
-                let _ = this.update(cx, |this, cx| {
-                    this.hw_saving = true;
-                    cx.notify();
-                });
-                let st = Arc::clone(&state);
-                let item = next.clone();
-                let res = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let hw = st.apply_hardware_patch(&item.endpoint_id, &item.patch)?;
-                        st.events.emit(CoreEvent::TrayMenuChanged);
-                        Ok::<HardwareState, String>(hw)
-                    })
-                    .await;
-                let (still_current, has_more) = hw_queue.finish(&ep_id, next.generation());
-                let _ = this.update(cx, |this, cx| {
-                    if !has_more {
-                        this.hw_saving = false;
-                    }
-                    if still_current {
-                        match res {
-                            Ok(hw) => {
-                                if this.selected_endpoint_id.as_deref()
-                                    == Some(next.endpoint_id.as_str())
-                                {
-                                    if next.reloads_all {
-                                        this.reset_peq_session_for_hw(Some(hw));
-                                    } else {
-                                        this.committed_hw = Some(hw.clone());
-                                        if let Some(draft) = this.draft_hw.as_mut() {
-                                            sync_hw_non_peq_fields(draft, &hw);
-                                        }
-                                    }
-                                }
-                                if next.led_turned_on {
-                                    let hint = t(this.lang(), "toastLedEnabledHint");
-                                    this.notify(hint, false, cx);
-                                }
-                                this.sync_from_core();
-                            }
-                            Err(e) => {
-                                if this.selected_endpoint_id.as_deref()
-                                    == Some(next.endpoint_id.as_str())
-                                {
-                                    let actual = this
-                                        .active_device()
-                                        .and_then(|device| device.hardware.clone());
-                                    if let Some(actual) = actual {
-                                        if let Some(hw) = this.committed_hw.as_mut() {
-                                            revert_hw_patch_fields(hw, &next.patch, &actual);
-                                        }
-                                        if let Some(hw) = this.draft_hw.as_mut() {
-                                            revert_hw_patch_fields(hw, &next.patch, &actual);
-                                        }
-                                    }
-                                }
-                                this.sync_from_core();
-                                this.notify(e, true, cx);
-                            }
-                        }
-                    }
-                    cx.notify();
-                });
+            let Some(should_debounce) = hw_queue.peek_debounce(&ep_id) else {
                 if !hw_queue.keep_worker_alive(&ep_id) {
                     break;
                 }
+                cx.background_executor()
+                    .timer(Duration::from_millis(1))
+                    .await;
+                continue;
+            };
+            if should_debounce {
+                cx.background_executor().timer(HW_SLIDER_DEBOUNCE).await;
+            }
+            let Some(next) = hw_queue.try_take_next(&ep_id) else {
+                if !hw_queue.keep_worker_alive(&ep_id) {
+                    break;
+                }
+                continue;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.hw_saving = true;
+                cx.notify();
+            });
+            let st = Arc::clone(&state);
+            let item = next.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let hw = st.apply_hardware_patch(&item.endpoint_id, &item.patch)?;
+                    st.events.emit(CoreEvent::TrayMenuChanged);
+                    Ok::<HardwareState, String>(hw)
+                })
+                .await;
+            let (still_current, has_more) = hw_queue.finish(&ep_id, next.generation());
+            let _ = this.update(cx, |this, cx| {
+                if !has_more {
+                    this.hw_saving = false;
+                }
+                if still_current {
+                    match res {
+                        Ok(hw) => {
+                            if this.selected_endpoint_id.as_deref()
+                                == Some(next.endpoint_id.as_str())
+                            {
+                                if next.reloads_all {
+                                    this.reset_peq_session_for_hw(Some(hw));
+                                } else {
+                                    this.committed_hw = Some(hw.clone());
+                                    if let Some(draft) = this.draft_hw.as_mut() {
+                                        sync_hw_non_peq_fields(draft, &hw);
+                                    }
+                                }
+                            }
+                            if next.led_turned_on {
+                                let hint = t(this.lang(), "toastLedEnabledHint");
+                                this.notify(hint, false, cx);
+                            }
+                            this.sync_from_core();
+                        }
+                        Err(e) => {
+                            if this.selected_endpoint_id.as_deref()
+                                == Some(next.endpoint_id.as_str())
+                            {
+                                let actual = this
+                                    .active_device()
+                                    .and_then(|device| device.hardware.clone());
+                                if let Some(actual) = actual {
+                                    if let Some(hw) = this.committed_hw.as_mut() {
+                                        revert_hw_patch_fields(hw, &next.patch, &actual);
+                                    }
+                                    if let Some(hw) = this.draft_hw.as_mut() {
+                                        revert_hw_patch_fields(hw, &next.patch, &actual);
+                                    }
+                                }
+                            }
+                            this.sync_from_core();
+                            this.notify(e, true, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+            if !hw_queue.keep_worker_alive(&ep_id) {
+                break;
+            }
         })
         .detach();
     }
 
     pub fn install_soft_eq(&mut self, cx: &mut Context<Self>) {
         self.run_native_apo_action("Install", cx);
-            }
+    }
 
     pub fn remove_soft_eq_device(&mut self, cx: &mut Context<Self>) {
         self.run_native_apo_action("Restore", cx);
+    }
+
+    pub fn uninstall_soft_eq_engine(&mut self, cx: &mut Context<Self>) {
+        self.active_modal = ActiveModal::ConfirmUninstallSoftEqEngine;
+        cx.notify();
+    }
+
+    pub fn perform_uninstall_soft_eq_engine(&mut self, cx: &mut Context<Self>) {
+        self.run_native_apo_task(audioflow_core::native_apo::uninstall_engine, cx);
     }
 
     pub fn disable_original_apo(&mut self, cx: &mut Context<Self>) {
@@ -451,49 +463,51 @@ impl AudioFlowApp {
     }
 
     fn run_native_apo_action(&mut self, action: &str, cx: &mut Context<Self>) {
+        let Some(endpoint_id) = self.selected_endpoint_id.clone() else {
+            self.notify(t(self.lang(), "softEqSelectDevice"), true, cx);
+            return;
+        };
+        let action = action.to_string();
+        self.run_native_apo_task(
+            move || audioflow_core::native_apo::manage_endpoint(&endpoint_id, &action),
+            cx,
+        );
+    }
+
+    fn run_native_apo_task<F>(&mut self, task: F, cx: &mut Context<Self>)
+    where
+        F: FnOnce() -> Result<(), String> + Send + 'static,
+    {
         if self.state.soft_eq_installing.swap(true, Ordering::SeqCst) {
             self.notify(t(self.lang(), "softEqBusy"), true, cx);
             return;
         }
-        let Some(endpoint_id) = self.selected_endpoint_id.clone() else {
-            self.state.soft_eq_installing.store(false, Ordering::SeqCst);
-            self.notify(t(self.lang(), "softEqSelectDevice"), true, cx);
-            return;
-        };
         let state = Arc::clone(&self.state);
-                state
-                    .events
-                    .emit(CoreEvent::SoftEqProgress(SoftEqInstallProgress {
+        state
+            .events
+            .emit(CoreEvent::SoftEqProgress(SoftEqInstallProgress {
                 stage: "installing".into(),
-                        downloaded_bytes: 0,
-                        total_bytes: 0,
-                        percent: None,
+                downloaded_bytes: 0,
+                total_bytes: 0,
+                percent: None,
                 message: None,
-                    }));
-        let action = action.to_string();
+            }));
         std::thread::spawn(move || {
-            let res = audioflow_core::native_apo::manage_endpoint(&endpoint_id, &action);
+            let res = task();
             state.soft_eq_installing.store(false, Ordering::SeqCst);
-            match res {
-                Ok(()) => state
-                    .events
-                    .emit(CoreEvent::SoftEqProgress(SoftEqInstallProgress {
-                        stage: "done".into(),
-                        downloaded_bytes: 0,
-                        total_bytes: 0,
-                        percent: None,
-                        message: None,
-                    })),
-                Err(error) => state
-                    .events
-                    .emit(CoreEvent::SoftEqProgress(SoftEqInstallProgress {
-                        stage: "error".into(),
-                        downloaded_bytes: 0,
-                        total_bytes: 0,
-                        percent: None,
-                        message: Some(error),
-                    })),
-            }
+            let (stage, message) = match res {
+                Ok(()) => ("done", None),
+                Err(error) => ("error", Some(error)),
+            };
+            state
+                .events
+                .emit(CoreEvent::SoftEqProgress(SoftEqInstallProgress {
+                    stage: stage.into(),
+                    downloaded_bytes: 0,
+                    total_bytes: 0,
+                    percent: None,
+                    message,
+                }));
         });
         cx.notify();
     }
@@ -503,6 +517,16 @@ impl AudioFlowApp {
     }
 
     pub fn uninstall_builtin_libusb0_driver(&mut self, vid: u16, pid: u16, cx: &mut Context<Self>) {
+        self.active_modal = ActiveModal::ConfirmUninstallLibusb0 { vid, pid };
+        cx.notify();
+    }
+
+    pub fn perform_uninstall_builtin_libusb0_driver(
+        &mut self,
+        vid: u16,
+        pid: u16,
+        cx: &mut Context<Self>,
+    ) {
         self.run_builtin_libusb0_driver_action(false, vid, pid, cx);
     }
 

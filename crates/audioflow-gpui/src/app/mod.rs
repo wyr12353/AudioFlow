@@ -103,11 +103,11 @@ impl SettingsSection {
                 )
             }
             Self::Backup => (
-                "secBackup",
+                "secData",
                 "backup export import restore data folder reset settings json 备份 导出 导入 恢复 数据 文件夹 重置",
             ),
             Self::Updates => (
-                "secUpdates",
+                "secAbout",
                 "updates update check channel prerelease stable install version 更新 检查 安装 版本",
             ),
             Self::Diagnostics => (
@@ -186,6 +186,11 @@ pub enum ActiveModal {
         name: String,
     },
     ConfirmResetSettings,
+    ConfirmUninstallSoftEqEngine,
+    ConfirmUninstallLibusb0 {
+        vid: u16,
+        pid: u16,
+    },
     ConfirmSwitchDevice {
         endpoint_id: String,
     },
@@ -1097,27 +1102,10 @@ impl AudioFlowApp {
     }
 
     pub fn set_settings_query(&mut self, query: String, cx: &mut Context<Self>) {
+        // Keep the user's current section while searching; the settings page
+        // renders a unified cross-section result list, so silently switching
+        // the selected section on every keystroke is unnecessary and jarring.
         self.settings_query = query;
-        let normalized = self.settings_query.trim().to_lowercase();
-        let lang = self.settings.language.clone();
-        if !normalized.is_empty() && !self.settings_section.matches_query(&normalized, &lang) {
-            if let Some(section) = [
-                SettingsSection::Appearance,
-                SettingsSection::Tray,
-                SettingsSection::Audio,
-                SettingsSection::Backup,
-                SettingsSection::Updates,
-                SettingsSection::Diagnostics,
-            ]
-            .into_iter()
-            .find(|section| section.matches_query(&normalized, &lang))
-            {
-                self.settings_section = section;
-                if section == SettingsSection::Diagnostics {
-                    self.refresh_diagnostics(cx);
-                }
-            }
-        }
         cx.notify();
     }
 
@@ -1411,15 +1399,13 @@ impl Render for AudioFlowApp {
 
         let modal_open = !matches!(self.active_modal, ActiveModal::None) && !self.modal_closing;
         let modal_presence = Presence::new("modal-presence", modal_open)
-            .transition(Transition::new(Duration::from_millis(
-                if reduce_motion {
-                    0
-                } else if modal_open {
-                    200
-                } else {
-                    180
-                },
-            )))
+            .transition(Transition::new(Duration::from_millis(if reduce_motion {
+                0
+            } else if modal_open {
+                200
+            } else {
+                180
+            })))
             .sample(window, cx);
         self.modal_progress = modal_presence.progress;
         if !modal_presence.should_render() && self.modal_closing {
@@ -1446,15 +1432,13 @@ impl Render for AudioFlowApp {
             ElementId::from(("popover-presence", self.popover_gen as usize)),
             current_popover.is_some(),
         )
-        .transition(Transition::new(Duration::from_millis(
-            if reduce_motion {
-                0
-            } else if current_popover.is_some() {
-                180
-            } else {
-                150
-            },
-        )))
+        .transition(Transition::new(Duration::from_millis(if reduce_motion {
+            0
+        } else if current_popover.is_some() {
+            180
+        } else {
+            150
+        })))
         .sample(window, cx);
         self.popover_progress = popover_presence.progress;
         if !popover_presence.should_render() && current_popover.is_none() {
@@ -1464,15 +1448,13 @@ impl Render for AudioFlowApp {
 
         let toast_visible = self.toast.as_ref().is_some_and(|t| !t.dismissing);
         let toast_presence = Presence::new("toast-presence", toast_visible)
-            .transition(Transition::new(Duration::from_millis(
-                if reduce_motion {
-                    0
-                } else if toast_visible {
-                    240
-                } else {
-                    200
-                },
-            )))
+            .transition(Transition::new(Duration::from_millis(if reduce_motion {
+                0
+            } else if toast_visible {
+                240
+            } else {
+                200
+            })))
             .sample(window, cx);
         if !toast_presence.should_render() && !toast_visible {
             self.toast = None;

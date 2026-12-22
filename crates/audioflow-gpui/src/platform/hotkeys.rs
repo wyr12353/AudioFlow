@@ -152,8 +152,8 @@ mod win_impl {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostMessageW,
-        RegisterClassW, TranslateMessage, HWND_MESSAGE, MSG, WM_APP, WM_HOTKEY, WNDCLASSW,
-        WINDOW_EX_STYLE, WINDOW_STYLE,
+        RegisterClassW, TranslateMessage, HWND_MESSAGE, MSG, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+        WM_HOTKEY, WNDCLASSW,
     };
 
     use super::{MOD_ALT_BIT, MOD_CTRL_BIT, MOD_SHIFT_BIT, MOD_WIN_BIT};
@@ -261,7 +261,8 @@ mod win_impl {
             }
             let id = next_id;
             next_id += 1;
-            let res = unsafe { RegisterHotKey(hwnd, id, to_win_mods(binding.modifiers), binding.vk) };
+            let res =
+                unsafe { RegisterHotKey(hwnd, id, to_win_mods(binding.modifiers), binding.vk) };
             match res {
                 Ok(()) => {
                     rt.registered.insert(id, action);
@@ -285,247 +286,259 @@ mod win_impl {
     }
 
     fn execute_action(state: &AppState, action: HotkeyAction) {
-            let settings_snap = lock_unpoison(&state.settings).clone();
-            let lang = settings_snap.language.clone();
-            let display_name = |dev: &audioflow_core::model::UnifiedDevice| -> String {
-                settings_snap
-                    .device_aliases
-                    .get(&dev.device_key)
-                    .filter(|s| !s.trim().is_empty())
-                    .cloned()
-                    .unwrap_or_else(|| dev.name.clone())
-            };
-            match action {
-                HotkeyAction::ToggleWindow => {}
-                HotkeyAction::CycleDefaultOutput => {
-                    let hide_non_hw = settings_snap.hide_non_hardware_devices;
-                    let devs = lock_unpoison(&state.devices).clone();
-                    let visible: Vec<_> = devs
+        let settings_snap = lock_unpoison(&state.settings).clone();
+        let lang = settings_snap.language.clone();
+        let display_name = |dev: &audioflow_core::model::UnifiedDevice| -> String {
+            settings_snap
+                .device_aliases
+                .get(&dev.device_key)
+                .filter(|s| !s.trim().is_empty())
+                .cloned()
+                .unwrap_or_else(|| dev.name.clone())
+        };
+        match action {
+            HotkeyAction::ToggleWindow => {}
+            HotkeyAction::CycleDefaultOutput => {
+                let hide_non_hw = settings_snap.hide_non_hardware_devices;
+                let devs = lock_unpoison(&state.devices).clone();
+                let visible: Vec<_> = devs
+                    .iter()
+                    .filter(|d| {
+                        d.is_default || !settings_snap.hidden_device_keys.contains(&d.device_key)
+                    })
+                    .collect();
+                let candidates: Vec<_> = if hide_non_hw {
+                    let hw: Vec<_> = visible
                         .iter()
-                        .filter(|d| {
-                            d.is_default || !settings_snap.hidden_device_keys.contains(&d.device_key)
-                        })
+                        .copied()
+                        .filter(|d| d.is_hardware_dac())
                         .collect();
-                    let candidates: Vec<_> = if hide_non_hw {
-                        let hw: Vec<_> = visible.iter().copied().filter(|d| d.is_hardware_dac()).collect();
-                        if hw.len() >= 2 { hw } else { visible }
+                    if hw.len() >= 2 {
+                        hw
                     } else {
                         visible
-                    };
-                    if candidates.len() < 2 {
-                        return;
                     }
-                    let cur_idx = candidates.iter().position(|d| d.is_default).unwrap_or(0);
-                    let next = candidates[(cur_idx + 1) % candidates.len()];
-                    if state.set_default_output(&next.endpoint_id).is_ok() {
-                        *lock_unpoison(&state.selected_endpoint) = Some(next.endpoint_id.clone());
-                        state.events.emit(CoreEvent::DevicesChanged);
-                        state.events.emit(CoreEvent::TrayMenuChanged);
-                        state.events.emit(CoreEvent::HudNotice {
-                            title: display_name(next),
-                            subtitle: t(&lang, "toastDefaultSet"),
-                            badge: Some("OUTPUT".to_string()),
-                            kind: HudNoticeKind::Output,
-                            is_auto: false,
-                        });
-                    }
+                } else {
+                    visible
+                };
+                if candidates.len() < 2 {
+                    return;
                 }
-                HotkeyAction::TogglePeq => {
-                    let devs = lock_unpoison(&state.devices).clone();
-                    let sel = lock_unpoison(&state.selected_endpoint).clone();
-                    let target = sel
-                        .as_deref()
-                        .and_then(|id| devs.iter().find(|d| d.endpoint_id == id))
-                        .filter(|d| d.capabilities.as_ref().is_some_and(|c| c.has_peq_toggle))
-                        .or_else(|| {
-                            devs.iter().find(|d| {
-                                d.is_default
-                                    && d.capabilities.as_ref().is_some_and(|c| c.has_peq_toggle)
-                            })
-                        })
-                        .or_else(|| {
-                            devs.iter()
-                                .find(|d| d.capabilities.as_ref().is_some_and(|c| c.has_peq_toggle))
-                        });
-                    let Some(dev) = target else {
-                        return;
-                    };
-                    let cur_enabled = dev.hardware.as_ref().map(|h| h.peq_enabled).unwrap_or(false);
-                    let next_enabled = !cur_enabled;
-                    if state.set_peq_enabled(&dev.endpoint_id, next_enabled).is_ok() {
-                        if let Some(hw) = lock_unpoison(&state.devices)
-                            .iter()
-                            .find(|d| d.endpoint_id == dev.endpoint_id)
-                            .and_then(|d| d.hardware.clone())
-                        {
-                            state.events.emit(CoreEvent::HardwareSynced {
-                                endpoint_id: dev.endpoint_id.clone(),
-                                hardware: hw,
-                                full: true,
-                            });
-                        }
-                        state.events.emit(CoreEvent::DevicesChanged);
-                        state.events.emit(CoreEvent::HudNotice {
-                            title: display_name(dev),
-                            subtitle: t(
-                                &lang,
-                                if next_enabled { "peqOn" } else { "peqOff" },
-                            ),
-                            badge: Some(if next_enabled { "PEQ ON" } else { "PEQ OFF" }.into()),
-                            kind: if next_enabled {
-                                HudNoticeKind::PeqOn
-                            } else {
-                                HudNoticeKind::PeqOff
-                            },
-                            is_auto: false,
-                        });
-                    }
-                }
-                HotkeyAction::CycleGainMode => {
-                    let devs = lock_unpoison(&state.devices).clone();
-                    let sel = lock_unpoison(&state.selected_endpoint).clone();
-                    let target = sel
-                        .as_deref()
-                        .and_then(|id| devs.iter().find(|d| d.endpoint_id == id))
-                        .filter(|d| d.capabilities.as_ref().is_some_and(|c| c.has_gain_mode))
-                        .or_else(|| {
-                            devs.iter()
-                                .find(|d| d.capabilities.as_ref().is_some_and(|c| c.has_gain_mode))
-                        });
-                    let Some(dev) = target else {
-                        return;
-                    };
-                    let has_med = dev
-                        .capabilities
-                        .as_ref()
-                        .is_some_and(|c| c.has_medium_gain);
-                    let cur = dev
-                        .hardware
-                        .as_ref()
-                        .and_then(|h| h.gain_mode)
-                        .unwrap_or(GainMode::Low);
-                    let next = match (cur, has_med) {
-                        (GainMode::Low, true) => GainMode::Medium,
-                        (GainMode::Low, false) => GainMode::High,
-                        (GainMode::Medium, _) => GainMode::High,
-                        (GainMode::High, _) => GainMode::Low,
-                    };
-                    if state.set_gain_mode_internal(&dev.endpoint_id, next).is_ok() {
-                        if let Some(hw) = lock_unpoison(&state.devices)
-                            .iter()
-                            .find(|d| d.endpoint_id == dev.endpoint_id)
-                            .and_then(|d| d.hardware.clone())
-                        {
-                            state.events.emit(CoreEvent::HardwareSynced {
-                                endpoint_id: dev.endpoint_id.clone(),
-                                hardware: hw,
-                                full: false,
-                            });
-                        }
-                        let badge = match next {
-                            GainMode::Low => t(&lang, "lowGain"),
-                            GainMode::Medium => t(&lang, "mediumGain"),
-                            GainMode::High => t(&lang, "highGain"),
-                        };
-                        state.events.emit(CoreEvent::DevicesChanged);
-                        state.events.emit(CoreEvent::TrayMenuChanged);
-                        state.events.emit(CoreEvent::HudNotice {
-                            title: display_name(dev),
-                            subtitle: t(&lang, "gainMode"),
-                            badge: Some(badge),
-                            kind: HudNoticeKind::Gain,
-                            is_auto: false,
-                        });
-                    }
-                }
-                HotkeyAction::ToggleMute => {
-                    let devs = lock_unpoison(&state.devices).clone();
-                    let sel = lock_unpoison(&state.selected_endpoint).clone();
-                    let target = devs
-                        .iter()
-                        .find(|d| d.is_default)
-                        .or_else(|| {
-                            sel.as_deref()
-                                .and_then(|id| devs.iter().find(|d| d.endpoint_id == id))
-                        })
-                        .or_else(|| devs.first());
-                    let Some(dev) = target else {
-                        return;
-                    };
-                    let next_muted = !dev.muted;
-                    if let Ok((vol, muted)) =
-                        state.set_endpoint_audio_state(&dev.endpoint_id, dev.volume, next_muted)
-                    {
-                        state.events.emit(CoreEvent::VolumeChanged {
-                            endpoint_id: dev.endpoint_id.clone(),
-                            volume: vol,
-                            muted,
-                        });
-                        state.events.emit(CoreEvent::HudNotice {
-                            title: display_name(dev),
-                            subtitle: format!("{}%", (vol * 100.0).round() as u32),
-                            badge: Some(
-                                if muted {
-                                    t(&lang, "mute")
-                                } else {
-                                    t(&lang, "unmute")
-                                },
-                            ),
-                            kind: if muted {
-                                HudNoticeKind::Muted
-                            } else {
-                                HudNoticeKind::Volume
-                            },
-                            is_auto: false,
-                        });
-                    }
-                }
-                HotkeyAction::VolumeUp | HotkeyAction::VolumeDown => {
-                    let devs = lock_unpoison(&state.devices).clone();
-                    let sel = lock_unpoison(&state.selected_endpoint).clone();
-                    let target = devs
-                        .iter()
-                        .find(|d| d.is_default)
-                        .or_else(|| {
-                            sel.as_deref()
-                                .and_then(|id| devs.iter().find(|d| d.endpoint_id == id))
-                        })
-                        .or_else(|| devs.first());
-                    let Some(dev) = target else {
-                        return;
-                    };
-                    let step = (settings_snap.volume_step_percent.clamp(1, 10) as f32) / 100.0;
-                    let raw = if matches!(action, HotkeyAction::VolumeUp) {
-                        (dev.volume + step).clamp(0.0, 1.0)
-                    } else {
-                        (dev.volume - step).clamp(0.0, 1.0)
-                    };
-                    let next_vol =
-                        effective_system_volume(raw, dev.is_hardware_dac(), &settings_snap);
-                    if let Ok((vol, muted)) =
-                        state.set_endpoint_audio_state(&dev.endpoint_id, next_vol, false)
-                    {
-                        state.events.emit(CoreEvent::VolumeChanged {
-                            endpoint_id: dev.endpoint_id.clone(),
-                            volume: vol,
-                            muted,
-                        });
-                        state.events.emit(CoreEvent::HudNotice {
-                            title: display_name(dev),
-                            subtitle: format!("{}%", (vol * 100.0).round() as u32),
-                            badge: Some("VOL".to_string()),
-                            kind: HudNoticeKind::Volume,
-                            is_auto: false,
-                        });
-                    }
-                }
-                HotkeyAction::ApplyProfile(profile_id) => {
-                    state.events.emit(CoreEvent::ProfileApplyRequested {
-                        profile_id,
-                        device_key: None,
+                let cur_idx = candidates.iter().position(|d| d.is_default).unwrap_or(0);
+                let next = candidates[(cur_idx + 1) % candidates.len()];
+                if state.set_default_output(&next.endpoint_id).is_ok() {
+                    *lock_unpoison(&state.selected_endpoint) = Some(next.endpoint_id.clone());
+                    state.events.emit(CoreEvent::DevicesChanged);
+                    state.events.emit(CoreEvent::TrayMenuChanged);
+                    state.events.emit(CoreEvent::HudNotice {
+                        title: display_name(next),
+                        subtitle: t(&lang, "toastDefaultSet"),
+                        badge: Some("OUTPUT".to_string()),
+                        kind: HudNoticeKind::Output,
+                        is_auto: false,
                     });
                 }
             }
+            HotkeyAction::TogglePeq => {
+                let devs = lock_unpoison(&state.devices).clone();
+                let sel = lock_unpoison(&state.selected_endpoint).clone();
+                let target = sel
+                    .as_deref()
+                    .and_then(|id| devs.iter().find(|d| d.endpoint_id == id))
+                    .filter(|d| d.capabilities.as_ref().is_some_and(|c| c.has_peq_toggle))
+                    .or_else(|| {
+                        devs.iter().find(|d| {
+                            d.is_default
+                                && d.capabilities.as_ref().is_some_and(|c| c.has_peq_toggle)
+                        })
+                    })
+                    .or_else(|| {
+                        devs.iter()
+                            .find(|d| d.capabilities.as_ref().is_some_and(|c| c.has_peq_toggle))
+                    });
+                let Some(dev) = target else {
+                    return;
+                };
+                let cur_enabled = dev
+                    .hardware
+                    .as_ref()
+                    .map(|h| h.peq_enabled)
+                    .unwrap_or(false);
+                let next_enabled = !cur_enabled;
+                if state
+                    .set_peq_enabled(&dev.endpoint_id, next_enabled)
+                    .is_ok()
+                {
+                    if let Some(hw) = lock_unpoison(&state.devices)
+                        .iter()
+                        .find(|d| d.endpoint_id == dev.endpoint_id)
+                        .and_then(|d| d.hardware.clone())
+                    {
+                        state.events.emit(CoreEvent::HardwareSynced {
+                            endpoint_id: dev.endpoint_id.clone(),
+                            hardware: hw,
+                            full: true,
+                        });
+                    }
+                    state.events.emit(CoreEvent::DevicesChanged);
+                    state.events.emit(CoreEvent::HudNotice {
+                        title: display_name(dev),
+                        subtitle: t(&lang, if next_enabled { "peqOn" } else { "peqOff" }),
+                        badge: Some(if next_enabled { "PEQ ON" } else { "PEQ OFF" }.into()),
+                        kind: if next_enabled {
+                            HudNoticeKind::PeqOn
+                        } else {
+                            HudNoticeKind::PeqOff
+                        },
+                        is_auto: false,
+                    });
+                }
+            }
+            HotkeyAction::CycleGainMode => {
+                let devs = lock_unpoison(&state.devices).clone();
+                let sel = lock_unpoison(&state.selected_endpoint).clone();
+                let target = sel
+                    .as_deref()
+                    .and_then(|id| devs.iter().find(|d| d.endpoint_id == id))
+                    .filter(|d| d.capabilities.as_ref().is_some_and(|c| c.has_gain_mode))
+                    .or_else(|| {
+                        devs.iter()
+                            .find(|d| d.capabilities.as_ref().is_some_and(|c| c.has_gain_mode))
+                    });
+                let Some(dev) = target else {
+                    return;
+                };
+                let has_med = dev.capabilities.as_ref().is_some_and(|c| c.has_medium_gain);
+                let cur = dev
+                    .hardware
+                    .as_ref()
+                    .and_then(|h| h.gain_mode)
+                    .unwrap_or(GainMode::Low);
+                let next = match (cur, has_med) {
+                    (GainMode::Low, true) => GainMode::Medium,
+                    (GainMode::Low, false) => GainMode::High,
+                    (GainMode::Medium, _) => GainMode::High,
+                    (GainMode::High, _) => GainMode::Low,
+                };
+                if state.set_gain_mode_internal(&dev.endpoint_id, next).is_ok() {
+                    if let Some(hw) = lock_unpoison(&state.devices)
+                        .iter()
+                        .find(|d| d.endpoint_id == dev.endpoint_id)
+                        .and_then(|d| d.hardware.clone())
+                    {
+                        state.events.emit(CoreEvent::HardwareSynced {
+                            endpoint_id: dev.endpoint_id.clone(),
+                            hardware: hw,
+                            full: false,
+                        });
+                    }
+                    let badge = match next {
+                        GainMode::Low => t(&lang, "lowGain"),
+                        GainMode::Medium => t(&lang, "mediumGain"),
+                        GainMode::High => t(&lang, "highGain"),
+                    };
+                    state.events.emit(CoreEvent::DevicesChanged);
+                    state.events.emit(CoreEvent::TrayMenuChanged);
+                    state.events.emit(CoreEvent::HudNotice {
+                        title: display_name(dev),
+                        subtitle: t(&lang, "gainMode"),
+                        badge: Some(badge),
+                        kind: HudNoticeKind::Gain,
+                        is_auto: false,
+                    });
+                }
+            }
+            HotkeyAction::ToggleMute => {
+                let devs = lock_unpoison(&state.devices).clone();
+                let sel = lock_unpoison(&state.selected_endpoint).clone();
+                let target = devs
+                    .iter()
+                    .find(|d| d.is_default)
+                    .or_else(|| {
+                        sel.as_deref()
+                            .and_then(|id| devs.iter().find(|d| d.endpoint_id == id))
+                    })
+                    .or_else(|| devs.first());
+                let Some(dev) = target else {
+                    return;
+                };
+                if !dev.volume_known {
+                    return;
+                }
+                let next_muted = !dev.muted;
+                if let Ok((vol, muted)) =
+                    state.set_endpoint_audio_state(&dev.endpoint_id, dev.volume, next_muted)
+                {
+                    state.events.emit(CoreEvent::VolumeChanged {
+                        endpoint_id: dev.endpoint_id.clone(),
+                        volume: vol,
+                        muted,
+                    });
+                    state.events.emit(CoreEvent::HudNotice {
+                        title: display_name(dev),
+                        subtitle: format!("{}%", (vol * 100.0).round() as u32),
+                        badge: Some(if muted {
+                            t(&lang, "mute")
+                        } else {
+                            t(&lang, "unmute")
+                        }),
+                        kind: if muted {
+                            HudNoticeKind::Muted
+                        } else {
+                            HudNoticeKind::Volume
+                        },
+                        is_auto: false,
+                    });
+                }
+            }
+            HotkeyAction::VolumeUp | HotkeyAction::VolumeDown => {
+                let devs = lock_unpoison(&state.devices).clone();
+                let sel = lock_unpoison(&state.selected_endpoint).clone();
+                let target = devs
+                    .iter()
+                    .find(|d| d.is_default)
+                    .or_else(|| {
+                        sel.as_deref()
+                            .and_then(|id| devs.iter().find(|d| d.endpoint_id == id))
+                    })
+                    .or_else(|| devs.first());
+                let Some(dev) = target else {
+                    return;
+                };
+                if !dev.volume_known {
+                    return;
+                }
+                let step = (settings_snap.volume_step_percent.clamp(1, 10) as f32) / 100.0;
+                let raw = if matches!(action, HotkeyAction::VolumeUp) {
+                    (dev.volume + step).clamp(0.0, 1.0)
+                } else {
+                    (dev.volume - step).clamp(0.0, 1.0)
+                };
+                let next_vol = effective_system_volume(raw, dev.is_hardware_dac(), &settings_snap);
+                if let Ok((vol, muted)) =
+                    state.set_endpoint_audio_state(&dev.endpoint_id, next_vol, false)
+                {
+                    state.events.emit(CoreEvent::VolumeChanged {
+                        endpoint_id: dev.endpoint_id.clone(),
+                        volume: vol,
+                        muted,
+                    });
+                    state.events.emit(CoreEvent::HudNotice {
+                        title: display_name(dev),
+                        subtitle: format!("{}%", (vol * 100.0).round() as u32),
+                        badge: Some("VOL".to_string()),
+                        kind: HudNoticeKind::Volume,
+                        is_auto: false,
+                    });
+                }
+            }
+            HotkeyAction::ApplyProfile(profile_id) => {
+                state.events.emit(CoreEvent::ProfileApplyRequested {
+                    profile_id,
+                    device_key: None,
+                });
+            }
+        }
     }
 
     unsafe extern "system" fn hk_wnd_proc(
@@ -632,9 +645,7 @@ mod win_impl {
         });
 
         std::thread::spawn(move || {
-            let raw_hwnd = hwnd_rx
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap_or(0);
+            let raw_hwnd = hwnd_rx.recv_timeout(Duration::from_secs(5)).unwrap_or(0);
             if raw_hwnd == 0 {
                 return;
             }

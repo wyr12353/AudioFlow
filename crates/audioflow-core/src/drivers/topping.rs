@@ -520,8 +520,13 @@ impl DacDriver for ToppingDriver {
             }
             if frame.total_len == 2 {
                 if frame.cur_frame == 0 {
+                    let Some(profile_count) = valid_profile_count(frame.data) else {
+                        // A malformed upload header cannot be completed; stop
+                        // immediately instead of waiting for the 5.5 s deadline.
+                        break;
+                    };
                     header_seen = true;
-                    expected_profiles = (frame.data as u32) as usize;
+                    expected_profiles = profile_count;
                     configs.clear();
                     current.clear();
                 }
@@ -828,6 +833,15 @@ pub fn parse_topping_frame(buf: &[u8]) -> Option<ToppingFrame> {
     })
 }
 
+/// The upload header carries the profile count in a signed 32-bit field. A
+/// negative or absurd value must not be converted to a huge `usize`, which
+/// would make the read loop wait for the full deadline on every poll.
+fn valid_profile_count(value: i32) -> Option<usize> {
+    usize::try_from(value)
+        .ok()
+        .filter(|count| (1..=32).contains(count))
+}
+
 pub fn encode_topping_preamp(db: f32) -> i32 {
     let g = db.clamp(-12.0, 12.0) as f64;
     (33_554_432.0 * 10.0_f64.powf(g / 20.0)).round() as i32
@@ -924,6 +938,15 @@ mod tests {
             input_report_ids: vec![0],
             output_report_ids: vec![0],
         }
+    }
+
+    #[test]
+    fn profile_count_rejects_negative_and_oversized_values() {
+        assert_eq!(valid_profile_count(1), Some(1));
+        assert_eq!(valid_profile_count(3), Some(3));
+        assert_eq!(valid_profile_count(0), None);
+        assert_eq!(valid_profile_count(-1), None);
+        assert_eq!(valid_profile_count(33), None);
     }
 
     #[test]
