@@ -432,21 +432,41 @@ fn blur_underlay(backdrop: Option<BlurBackdrop>, radius: f32, glaze: Hsla) -> Op
     )
 }
 
-/// Standard compact badge shared by headers, cards, and settings.
-pub fn pill(text: impl Into<SharedString>, bg: Hsla, fg: Hsla) -> Div {
-    div()
+fn pill_frame(bg: Hsla, fg: Hsla, backdrop: Option<BlurBackdrop>) -> Div {
+    let underlay = blur_underlay(backdrop, RADIUS_PILL, bg);
+    let has_underlay = underlay.is_some();
+    let mut frame = div()
+        .relative()
         .h(px(26.0))
         .px(px(10.0))
         .rounded(px(RADIUS_PILL))
-        .bg(bg)
+        .when(!has_underlay, |el| el.bg(bg))
         .text_color(fg)
         .text_size(px(FONT_MICRO))
         .line_height(px(LINE_CAPTION))
         .font_weight(FontWeight::MEDIUM)
         .flex()
         .items_center()
+        .gap(px(5.0));
+    if let Some(underlay) = underlay {
+        frame = frame.child(underlay);
+    }
+    frame
+}
+
+fn pill_content(icon: Option<IconName>, text: SharedString, fg: Hsla) -> Div {
+    div()
+        .relative()
+        .flex()
+        .items_center()
         .gap(px(5.0))
-        .child(text.into())
+        .when_some(icon, |el, icon| el.child(lucide_icon(icon, 12.5, fg)))
+        .child(text)
+}
+
+/// Standard compact badge shared by headers, cards, and settings.
+pub fn pill(text: impl Into<SharedString>, bg: Hsla, fg: Hsla) -> Div {
+    pill_frame(bg, fg, None).child(pill_content(None, text.into(), fg))
 }
 
 pub fn frosted_pill(
@@ -455,42 +475,11 @@ pub fn frosted_pill(
     fg: Hsla,
     backdrop: Option<BlurBackdrop>,
 ) -> Div {
-    let underlay = blur_underlay(backdrop, RADIUS_PILL, bg);
-    let mut pill = div()
-        .relative()
-        .h(px(26.0))
-        .px(px(10.0))
-        .rounded(px(RADIUS_PILL))
-        .text_color(fg)
-        .text_size(px(FONT_MICRO))
-        .line_height(px(LINE_CAPTION))
-        .font_weight(FontWeight::MEDIUM)
-        .flex()
-        .items_center()
-        .gap(px(5.0));
-    pill = if let Some(underlay) = underlay {
-        pill.child(underlay)
-    } else {
-        pill.bg(bg)
-    };
-    pill.child(div().relative().child(text.into()))
+    pill_frame(bg, fg, backdrop).child(pill_content(None, text.into(), fg))
 }
 
 pub fn pill_with_icon(icon: IconName, text: impl Into<SharedString>, bg: Hsla, fg: Hsla) -> Div {
-    div()
-        .h(px(26.0))
-        .px(px(10.0))
-        .rounded(px(RADIUS_PILL))
-        .bg(bg)
-        .text_color(fg)
-        .text_size(px(FONT_MICRO))
-        .line_height(px(LINE_CAPTION))
-        .font_weight(FontWeight::MEDIUM)
-        .flex()
-        .items_center()
-        .gap(px(5.0))
-        .child(lucide_icon(icon, 12.5, fg))
-        .child(text.into())
+    pill_frame(bg, fg, None).child(pill_content(Some(icon), text.into(), fg))
 }
 
 pub fn frosted_pill_with_icon(
@@ -500,33 +489,7 @@ pub fn frosted_pill_with_icon(
     fg: Hsla,
     backdrop: Option<BlurBackdrop>,
 ) -> Div {
-    let underlay = blur_underlay(backdrop, RADIUS_PILL, bg);
-    let mut pill = div()
-        .relative()
-        .h(px(26.0))
-        .px(px(10.0))
-        .rounded(px(RADIUS_PILL))
-        .text_color(fg)
-        .text_size(px(FONT_MICRO))
-        .line_height(px(LINE_CAPTION))
-        .font_weight(FontWeight::MEDIUM)
-        .flex()
-        .items_center()
-        .gap(px(5.0));
-    pill = if let Some(underlay) = underlay {
-        pill.child(underlay)
-    } else {
-        pill.bg(bg)
-    };
-    pill.child(
-        div()
-            .relative()
-            .flex()
-            .items_center()
-            .gap(px(5.0))
-            .child(lucide_icon(icon, 12.5, fg))
-            .child(text.into()),
-    )
+    pill_frame(bg, fg, backdrop).child(pill_content(Some(icon), text.into(), fg))
 }
 
 /// Standard `.btn.btn-sm` (height 36px, padding 0 14px, radius 10px, font-size 14px).
