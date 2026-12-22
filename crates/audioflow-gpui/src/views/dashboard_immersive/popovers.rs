@@ -62,23 +62,18 @@ pub fn render_profiles_popover_floating(
             let is_active = app.active_profile_id.as_deref() == Some(p.id.as_str());
             let summary = format_profile_summary(&p, lang);
 
-            let mut title_row = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_size(px(14.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if is_active {
-                            pal.accent
-                        } else {
-                            pal.text_primary
-                        })
-                        .truncate()
-                        .child(p.name.clone()),
-                );
+            let mut title_row = div().flex().flex_wrap().items_center().gap(px(6.0)).child(
+                div()
+                    .text_size(px(14.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if is_active {
+                        pal.accent
+                    } else {
+                        pal.text_primary
+                    })
+                    .truncate()
+                    .child(p.name.clone()),
+            );
             if is_active {
                 title_row = title_row.child(
                     div()
@@ -322,14 +317,7 @@ pub fn render_profiles_popover_floating(
             .when(!align_right, |el| el.left_0())
             .w(px(0.0))
             .h(px(0.0))
-            .child(anchored_popover_shell(
-                pal,
-                app.overlay_blur_snapshot.clone(),
-                anchor,
-                0.0,
-                p_anim,
-                content,
-            ))
+            .child(anchored_popover_shell(pal, anchor, 0.0, p_anim, content))
             .into_any_element(),
     )
 }
@@ -400,11 +388,7 @@ pub fn render_format_popover_floating(
                 } else {
                     FontWeight::MEDIUM
                 })
-                .text_color(if active {
-                    pal.accent
-                } else {
-                    pal.text_primary
-                })
+                .text_color(if active { pal.accent } else { pal.text_primary })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.format_menu_open = false;
                     this.set_audio_format(ep_f.clone(), f, cx);
@@ -432,7 +416,6 @@ pub fn render_format_popover_floating(
             .h(px(0.0))
             .child(anchored_popover_shell(
                 pal,
-                app.overlay_blur_snapshot.clone(),
                 Anchor::TopLeft,
                 0.0,
                 p_anim,
@@ -442,4 +425,7 @@ pub fn render_format_popover_floating(
     )
 }
 
-pub type GlassBackdrop = (Rc<Cell<Bounds<Pixels>>>, Option<std::sync::Arc<RenderImage>>);
+pub type GlassBackdrop = (
+    Rc<Cell<Bounds<Pixels>>>,
+    Option<std::sync::Arc<RenderImage>>,
+);

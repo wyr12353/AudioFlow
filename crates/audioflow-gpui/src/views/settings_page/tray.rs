@@ -234,12 +234,16 @@ pub(super) fn collect_tray_groups(
                 recording,
                 pal,
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.recording_hotkey = if this.recording_hotkey == Some(target) {
-                    None
-                } else {
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let starting = this.recording_hotkey != Some(target);
+                this.recording_hotkey = if starting {
                     Some(target)
+                } else {
+                    None
                 };
+                if starting {
+                    this.root_focus.focus(window, cx);
+                }
                 cx.notify();
             })),
         );

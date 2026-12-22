@@ -52,9 +52,7 @@ use crate::theme::AppPalette;
 use crate::views::widgets::{device_matches_profile, is_peq_dirty};
 use crate::views::{
     dashboard_bento, dashboard_immersive, modals, peq_editor, settings_page, sidebar, title_bar,
-    toast_window,
 };
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActivePage {
@@ -230,6 +228,7 @@ pub struct ToastBanner {
 
 pub struct AudioFlowApp {
     pub state: Arc<AppState>,
+    pub(crate) root_focus: FocusHandle,
     allow_quit: Arc<AtomicBool>,
     pub devices: Vec<UnifiedDevice>,
     pub selected_endpoint_id: Option<String>,
@@ -261,8 +260,6 @@ pub struct AudioFlowApp {
     pub hero_media_hovered: bool,
     pub pinned_on_top: bool,
     pub backdrop_active: bool,
-    pub overlay_blur_snapshot: Option<Arc<RenderImage>>,
-    overlay_blur_attempted: bool,
     pub busy: bool,
     pub data_operation_busy: bool,
     profile_applying: bool,
@@ -292,8 +289,6 @@ pub struct AudioFlowApp {
     deferred_external_volume: Option<(String, f32, bool)>,
     pub toast: Option<ToastBanner>,
     toast_seq: u64,
-    toast_window: Option<AnyWindowHandle>,
-    main_window: Option<AnyWindowHandle>,
     pub anim: AnimState,
 
     // PEQ working state
@@ -474,6 +469,7 @@ impl AudioFlowApp {
             .as_deref()
             .and_then(|id| devices.iter().find(|d| d.endpoint_id == id))
             .and_then(|d| d.hardware.clone());
+        let root_focus = cx.focus_handle();
 
         let lang = settings.language.clone();
         let autoeq_search_input = cx
@@ -657,6 +653,7 @@ impl AudioFlowApp {
 
         let mut app = Self {
             state: Arc::clone(&state),
+            root_focus,
             allow_quit,
             devices,
             selected_endpoint_id,
@@ -687,8 +684,6 @@ impl AudioFlowApp {
             hero_media_hovered: false,
             pinned_on_top,
             backdrop_active,
-            overlay_blur_snapshot: None,
-            overlay_blur_attempted: false,
             busy: false,
             data_operation_busy: false,
             profile_applying: false,
@@ -718,8 +713,6 @@ impl AudioFlowApp {
             deferred_external_volume: None,
             toast: None,
             toast_seq: 0,
-            toast_window: None,
-            main_window: None,
             anim: AnimState::new(),
             committed_hw: initial_hw.clone(),
             draft_hw: initial_hw.clone(),
@@ -848,6 +841,7 @@ impl AudioFlowApp {
             })
             .detach();
         }
+        app.root_focus.focus(window, cx);
         app
     }
 
@@ -1171,109 +1165,15 @@ impl AudioFlowApp {
                 .timer(Duration::from_millis(3800))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.toast.as_ref().is_some_and(|banner| banner.seq == seq) {
-                    this.close_toast_window(cx);
-                    this.toast = None;
-                    cx.notify();
+                if let Some(banner) = &mut this.toast {
+                    if banner.seq == seq && !banner.dismissing {
+                        banner.dismissing = true;
+                        cx.notify();
+                    }
                 }
             });
         })
         .detach();
-    }
-
-    fn close_toast_window(&mut self, cx: &mut Context<Self>) {
-        if let Some(window) = self.toast_window.take() {
-            let _ = window.update(cx, |_, window, _| window.remove_window());
-        }
-    }
-
-    #[allow(dead_code)]
-    fn open_toast_window(
-        &mut self,
-        text: String,
-        is_error: bool,
-        seq: u64,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(main_window) = self.main_window.or_else(|| cx.active_window()) else {
-            return;
-        };
-        let Ok(Some((bounds, scale))) = main_window.update(cx, |_, window, _| {
-            Some((window.bounds(), window.scale_factor()))
-        }) else {
-            return;
-        };
-        let palette = self.palette();
-        let (logical_width, logical_height) = toast_window::window_size(&text);
-        let width = logical_width * scale;
-        let height = logical_height * scale;
-        let x = f32::from(bounds.origin.x) + f32::from(bounds.size.width)
-            - width
-            - 22.0 * scale;
-        let y = f32::from(bounds.origin.y) + f32::from(bounds.size.height)
-            - height
-            - 18.0 * scale;
-        audioflow_core::logger::record(
-            "INFO",
-            "toast",
-            &format!(
-                "native acrylic geometry origin=({:.1},{:.1}) size={:.1}x{:.1} scale={:.2}",
-                x, y, width, height, scale
-            ),
-        );
-        let theme = if palette.dark { "dark" } else { "light" };
-        let material = "none";
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                point(px(x), px(y)),
-                size(px(width), px(height)),
-            ))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("AudioFlow Toast".into()),
-                appears_transparent: true,
-                traffic_light_position: None,
-            }),
-            focus: false,
-            show: true,
-            kind: WindowKind::Normal,
-            is_movable: false,
-            is_resizable: false,
-            is_minimizable: false,
-            app_id: Some("com.audioflow.toast".into()),
-            window_background: dwm::initial_background_for_material(material),
-            ..Default::default()
-        };
-        let task = gpui_kit::open_window(options, cx, move |window, cx| {
-            let view = cx.new(|_| toast_window::ToastWindow::new(text, is_error, palette));
-            let _ = dwm::apply_window_material(window, theme, material, cx);
-            view
-        });
-        cx.spawn(async move |this, cx| {
-            match task.await {
-                Ok((handle, _view)) => {
-                    let _ = this.update(cx, |this, cx| {
-                        if this.toast_seq == seq {
-                            this.toast_window = Some(handle);
-                            cx.notify();
-                        } else {
-                            let _ = handle.update(cx, |_, window, _| window.remove_window());
-                        }
-                    });
-                }
-                Err(error) => {
-                    audioflow_core::logger::record(
-                        "WARN",
-                        "toast",
-                        &format!("native acrylic toast window failed: {error}"),
-                    );
-                }
-            }
-        })
-        .detach();
-    }
-
-    pub fn bind_main_window(&mut self, window: AnyWindowHandle) {
-        self.main_window = Some(window);
     }
 
     pub fn open_popover_slot(&self) -> Option<PopoverSlot> {
@@ -1517,19 +1417,11 @@ impl Render for AudioFlowApp {
                 200
             })))
             .sample(window, cx);
+        if !toast_presence.should_render() && !toast_visible {
+            self.toast = None;
+        }
 
         let pal = self.palette();
-        let overlay_open = self.any_popover_open()
-            || self.rendered_popover.is_some()
-            || !matches!(self.active_modal, ActiveModal::None);
-        if overlay_open && !self.overlay_blur_attempted {
-            self.overlay_blur_attempted = true;
-            self.overlay_blur_snapshot =
-                backdrop_blur::capture_window_client_blur(window, pal.dark, cx);
-        } else if !overlay_open && (self.overlay_blur_snapshot.is_some() || self.overlay_blur_attempted) {
-            self.overlay_blur_snapshot = None;
-            self.overlay_blur_attempted = false;
-        }
         let body = match self.active_page {
             ActivePage::Settings => settings_page::render(self, &pal, window, cx),
             ActivePage::Peq => peq_editor::render(self, &pal, window, cx),
@@ -1544,6 +1436,7 @@ impl Render for AudioFlowApp {
 
         let mut root = div()
             .relative()
+            .track_focus(&self.root_focus)
             .flex()
             .flex_col()
             .size_full()
@@ -1623,50 +1516,42 @@ impl Render for AudioFlowApp {
             root = root.child(modal_el);
         }
 
-        if self.toast_window.is_none() {
-            if let Some(toast) = &self.toast {
-                let tp = toast_presence.progress.clamp(0.0, 1.0);
-                if toast_presence.should_render() && tp > 0.005 {
+        if let Some(toast) = &self.toast {
+            let tp = toast_presence.progress.clamp(0.0, 1.0);
+            if toast_presence.should_render() && tp > 0.005 {
                 let offset_y = (1.0 - tp) * 14.0;
-                let (fallback_bg, border, fg) = if toast.is_error {
-                    let err_fallback: Hsla = if pal.dark {
-                        rgb(0x2d1519).into()
+                let (glaze, border, fg) = if toast.is_error {
+                    let glaze: Hsla = if pal.dark {
+                        rgba(0x2d1519c4).into()
                     } else {
-                        rgb(0xfff1f2).into()
+                        rgba(0xfff1f2d6).into()
                     };
-                    (err_fallback, pal.danger, pal.danger)
+                    (glaze, pal.danger, pal.danger)
                 } else {
-                    let solid_fallback: Hsla = if pal.dark {
-                        rgb(0x1d212b).into()
-                    } else {
-                        rgb(0xffffff).into()
-                    };
-                    (solid_fallback, pal.border_strong, pal.text_primary)
+                    (pal.popover_bg, pal.border_strong, pal.text_primary)
                 };
-                let toast_el = div()
-                    .absolute()
-                    .bottom(px(18.0 - offset_y))
-                    .right(px(22.0))
-                    .max_w(px(440.0))
-                    .rounded(px(crate::theme::RADIUS_POPOVER))
-                    .overflow_hidden()
-                    .bg(fallback_bg)
-                    .border_1()
-                    .border_color(border)
-                    .shadow_lg()
-                    .when(tp < 0.999, |el| el.opacity(tp))
-                    .child(
-                        div()
-                            .relative()
-                            .px(px(16.0))
-                            .py(px(12.0))
-                            .text_color(fg)
-                            .text_size(px(crate::theme::FONT_BODY))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(toast.text.clone()),
-                    );
-                    root = root.child(deferred(toast_el).with_priority(20));
-                }
+                let toast_el = crate::views::widgets::frosted_surface_box(
+                    &pal,
+                    crate::theme::RADIUS_POPOVER,
+                    glaze,
+                    border,
+                )
+                .absolute()
+                .bottom(px(18.0 - offset_y))
+                .right(px(22.0))
+                .max_w(px(440.0))
+                .when(tp < 0.999, |el| el.opacity(tp))
+                .child(
+                    div()
+                        .relative()
+                        .px(px(16.0))
+                        .py(px(12.0))
+                        .text_color(fg)
+                        .text_size(px(crate::theme::FONT_BODY))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(toast.text.clone()),
+                );
+                root = root.child(deferred(toast_el).with_priority(20));
             }
         }
 

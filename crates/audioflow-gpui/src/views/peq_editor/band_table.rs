@@ -98,57 +98,63 @@ pub(super) fn render_band_table(
              on_minus: BandStepFn,
              on_plus: BandStepFn,
              cx: &mut Context<AudioFlowApp>| {
-                div().flex_1().flex().justify_end().child(if editing && editable {
-                    div()
-                        .w(px(114.0))
-                        .h(px(36.0))
-                        .rounded(px(10.0))
-                        .border_1()
-                        .border_color(pal.accent)
-                        .overflow_hidden()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(Input::new(&app.band_cell_input))
-                        .into_any_element()
-                } else {
-                    div()
-                        .id(SharedString::from(box_id))
-                        .font_family(FONT_MONO)
-                        .text_size(px(FONT_SUB))
-                        .w(px(114.0))
-                        .h(px(36.0))
-                        .px(px(6.0))
-                        .rounded(px(10.0))
-                        .bg(pal.bg_canvas)
-                        .border_1()
-                        .border_color(pal.border_subtle)
-                        .hover({
-                            let b = pal.border_strong;
-                            move |s| s.border_color(b)
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(mini_step(minus_id, "−").on_click(cx.listener(on_minus)))
-                        .child(
-                            div()
-                                .id(SharedString::from(val_id))
-                                .when(editable, |el| el.cursor_text())
-                                .flex_1()
-                                .text_center()
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(val_color)
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if editable {
-                                        this.start_band_cell_edit(idx, field, window, cx);
-                                    }
-                                }))
-                                .child(display_val),
-                        )
-                        .child(mini_step(plus_id, "+").on_click(cx.listener(on_plus)))
-                        .into_any_element()
-                })
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_end()
+                    .child(if editing && editable {
+                        div()
+                            .w(px(114.0))
+                            .h(px(36.0))
+                            .rounded(px(10.0))
+                            .border_1()
+                            .border_color(pal.accent)
+                            .overflow_hidden()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(Input::new(&app.band_cell_input))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id(SharedString::from(box_id))
+                            .font_family(FONT_MONO)
+                            .text_size(px(FONT_SUB))
+                            .w(px(114.0))
+                            .h(px(36.0))
+                            .px(px(6.0))
+                            .rounded(px(10.0))
+                            .bg(pal.bg_canvas)
+                            .border_1()
+                            .border_color(pal.border_subtle)
+                            .hover({
+                                let b = pal.border_strong;
+                                move |s| s.border_color(b)
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(mini_step(minus_id, "−").on_click(cx.listener(on_minus)))
+                            .child(
+                                div()
+                                    .id(SharedString::from(val_id))
+                                    .when(editable, |el| el.cursor_text())
+                                    .flex_1()
+                                    .text_center()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(val_color)
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if editable {
+                                            this.start_band_cell_edit(idx, field, window, cx);
+                                        }
+                                    }))
+                                    .child(display_val),
+                            )
+                            .child(mini_step(plus_id, "+").on_click(cx.listener(on_plus)))
+                            .into_any_element()
+                    })
             };
 
         let row_bg = if is_sel {
@@ -213,18 +219,20 @@ pub(super) fn render_band_table(
                     ),
                 )
                 // Blue checkbox (20x20px `.af-checkbox`)
-                .child(div().w(px(64.0)).flex().justify_center().child(
-                    check_box(SharedString::from(format!("b-en-{idx}")), cur_en, pal)
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(mut next) = this.active_peq_bands_cloned() {
-                                if let Some(band) = next.get_mut(idx) {
-                                    band.enabled = !band.enabled;
-                                    this.update_peq_bands(next, None, true, cx);
+                .child(
+                    div().w(px(64.0)).flex().justify_center().child(
+                        check_box(SharedString::from(format!("b-en-{idx}")), cur_en, pal)
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(mut next) = this.active_peq_bands_cloned() {
+                                    if let Some(band) = next.get_mut(idx) {
+                                        band.enabled = !band.enabled;
+                                        this.update_peq_bands(next, None, true, cx);
+                                    }
                                 }
-                            }
-                        })),
-                ))
+                            })),
+                    ),
+                )
                 // Filter Type pill dropdown (90x36px `.af-select-compact`) with floating popover
                 .child({
                     let ft_popover = if app.rendered_popover == Some(PopoverSlot::BandType(idx)) {
@@ -279,7 +287,6 @@ pub(super) fn render_band_table(
                         }
                         Some(anchored_popover_shell(
                             pal,
-                            app.overlay_blur_snapshot.clone(),
                             Anchor::TopLeft,
                             0.0,
                             p_anim,
@@ -432,7 +439,8 @@ pub(super) fn render_band_table(
                     Box::new(move |this, _, _, cx| {
                         if let Some(mut next) = this.active_peq_bands_cloned() {
                             if let Some(band) = next.get_mut(idx) {
-                                band.q = (((band.q - 0.1) * 100.0).round() / 100.0).clamp(0.1, q_max);
+                                band.q =
+                                    (((band.q - 0.1) * 100.0).round() / 100.0).clamp(0.1, q_max);
                                 this.update_peq_bands(next, None, true, cx);
                             }
                         }
@@ -440,7 +448,8 @@ pub(super) fn render_band_table(
                     Box::new(move |this, _, _, cx| {
                         if let Some(mut next) = this.active_peq_bands_cloned() {
                             if let Some(band) = next.get_mut(idx) {
-                                band.q = (((band.q + 0.1) * 100.0).round() / 100.0).clamp(0.1, q_max);
+                                band.q =
+                                    (((band.q + 0.1) * 100.0).round() / 100.0).clamp(0.1, q_max);
                                 this.update_peq_bands(next, None, true, cx);
                             }
                         }

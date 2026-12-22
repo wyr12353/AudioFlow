@@ -31,47 +31,44 @@ pub fn render(
     let hide_key = device.device_key.clone();
     let is_default = device.is_default;
 
-    let menu_item = |id: &'static str,
-                     label: String,
-                     selected: bool,
-                     danger: bool,
-                     pal: &AppPalette| {
-        div()
-            .id(id)
-            .cursor_pointer()
-            .h(px(38.0))
-            .px(px(10.0))
-            .rounded(px(RADIUS_INNER))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(10.0))
-            .text_size(px(FONT_SUB))
-            .font_weight(if selected {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            })
-            .text_color(if danger {
-                pal.danger
-            } else if selected {
-                pal.accent
-            } else {
-                pal.text_primary
-            })
-            .hover({
-                let hover = if danger {
-                    pal.danger_soft
+    let menu_item =
+        |id: &'static str, label: String, selected: bool, danger: bool, pal: &AppPalette| {
+            div()
+                .id(id)
+                .cursor_pointer()
+                .h(px(38.0))
+                .px(px(10.0))
+                .rounded(px(RADIUS_INNER))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .text_size(px(FONT_SUB))
+                .font_weight(if selected {
+                    FontWeight::SEMIBOLD
                 } else {
-                    pal.bg_elevated
-                };
-                move |style| style.bg(hover)
-            })
-            .child(div().flex_1().min_w(px(0.0)).truncate().child(label))
-            .when(selected, |row| {
-                row.child(lucide_icon(IconName::Check, 14.0, pal.accent))
-            })
-    };
+                    FontWeight::MEDIUM
+                })
+                .text_color(if danger {
+                    pal.danger
+                } else if selected {
+                    pal.accent
+                } else {
+                    pal.text_primary
+                })
+                .hover({
+                    let hover = if danger {
+                        pal.danger_soft
+                    } else {
+                        pal.bg_elevated
+                    };
+                    move |style| style.bg(hover)
+                })
+                .child(div().flex_1().min_w(px(0.0)).truncate().child(label))
+                .when(selected, |row| {
+                    row.child(lucide_icon(IconName::Check, 14.0, pal.accent))
+                })
+        };
 
     let content = div()
         .p(px(6.0))
@@ -89,7 +86,13 @@ pub fn render(
                 .truncate()
                 .child(display_name),
         )
-        .child(div().h(px(1.0)).mx(px(6.0)).mb(px(4.0)).bg(pal.border_subtle))
+        .child(
+            div()
+                .h(px(1.0))
+                .mx(px(6.0))
+                .mb(px(4.0))
+                .bg(pal.border_subtle),
+        )
         .child(
             menu_item(
                 "device-menu-select",
@@ -128,12 +131,7 @@ pub fn render(
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.close_all_popovers(cx);
-                this.open_device_alias_modal(
-                    alias_key.clone(),
-                    alias_name.clone(),
-                    window,
-                    cx,
-                );
+                this.open_device_alias_modal(alias_key.clone(), alias_name.clone(), window, cx);
             })),
         )
         .child(
@@ -149,7 +147,13 @@ pub fn render(
                 this.toggle_device_hidden(hide_key.clone(), window, cx);
             })),
         )
-        .child(div().h(px(1.0)).mx(px(6.0)).my(px(3.0)).bg(pal.border_subtle))
+        .child(
+            div()
+                .h(px(1.0))
+                .mx(px(6.0))
+                .my(px(3.0))
+                .bg(pal.border_subtle),
+        )
         .child(
             menu_item(
                 "device-menu-refresh",
@@ -172,7 +176,7 @@ pub fn render(
                 .left(px(menu.x))
                 .top(px(menu.y + (1.0 - animation) * 4.0))
                 .child(
-                    frosted_popover_box(pal, app.overlay_blur_snapshot.clone())
+                    frosted_popover_box(pal)
                         .w(px(224.0))
                         .occlude()
                         .opacity(animation)

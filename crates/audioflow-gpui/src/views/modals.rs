@@ -1,8 +1,8 @@
+use crate::smooth_scroll::SmoothScrollableElement;
 use audioflow_core::model::{DacWorkMode, FilterType};
 use audioflow_core::storage;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
-use crate::smooth_scroll::SmoothScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -31,26 +31,20 @@ fn modal_frame(
 ) -> AnyElement {
     let p = app.modal_progress.clamp(0.0, 1.0);
     let slide_y = (1.0 - p) * 10.0;
-    let card = frosted_surface_box(
-        pal,
-        app.overlay_blur_snapshot.clone(),
-        RADIUS_CARD,
-        pal.modal_bg,
-        pal.border_strong,
-    )
-    .id("modal-card")
-    .w(px(width))
-    .max_w_full()
-    .when_some(max_h, |el, mh| el.max_h(px(mh)))
-    .mt(px(slide_y))
-    .when(p < 0.999, |el| el.opacity(p))
-    .flex()
-    .flex_col()
-    .overflow_hidden()
-    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-        cx.stop_propagation();
-    })
-    .child(card_inner);
+    let card = frosted_surface_box(pal, RADIUS_CARD, pal.modal_bg, pal.border_strong)
+        .id("modal-card")
+        .w(px(width))
+        .max_w_full()
+        .when_some(max_h, |el, mh| el.max_h(px(mh)))
+        .mt(px(slide_y))
+        .when(p < 0.999, |el| el.opacity(p))
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .child(card_inner);
 
     deferred(
         div()
@@ -76,15 +70,12 @@ fn modal_frame(
             })
             .child(card)
             .when(app.modal_closing, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        }),
-                )
+                el.child(div().absolute().inset_0().occlude().on_mouse_down(
+                    MouseButton::Left,
+                    |_, _, cx| {
+                        cx.stop_propagation();
+                    },
+                ))
             }),
     )
     .with_priority(10)
@@ -209,7 +200,8 @@ fn confirm_modal_shell(
     confirm_label: impl Into<SharedString>,
     app: &AudioFlowApp,
     pal: &AppPalette,
-    on_confirm: impl Fn(&mut AudioFlowApp, &ClickEvent, &mut Window, &mut Context<AudioFlowApp>) + 'static,
+    on_confirm: impl Fn(&mut AudioFlowApp, &ClickEvent, &mut Window, &mut Context<AudioFlowApp>)
+        + 'static,
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
     let lang = app.lang();
@@ -323,8 +315,10 @@ fn unsaved_peq_action_modal_shell(
     primary_label: impl Into<SharedString>,
     app: &AudioFlowApp,
     pal: &AppPalette,
-    on_discard: impl Fn(&mut AudioFlowApp, &ClickEvent, &mut Window, &mut Context<AudioFlowApp>) + 'static,
-    on_primary: impl Fn(&mut AudioFlowApp, &ClickEvent, &mut Window, &mut Context<AudioFlowApp>) + 'static,
+    on_discard: impl Fn(&mut AudioFlowApp, &ClickEvent, &mut Window, &mut Context<AudioFlowApp>)
+        + 'static,
+    on_primary: impl Fn(&mut AudioFlowApp, &ClickEvent, &mut Window, &mut Context<AudioFlowApp>)
+        + 'static,
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
     let lang = app.lang();
@@ -351,11 +345,7 @@ fn unsaved_peq_action_modal_shell(
                         .items_center()
                         .justify_center()
                         .flex_shrink_0()
-                        .child(lucide_icon(
-                            IconName::TriangleAlert,
-                            14.5,
-                            pal.danger,
-                        )),
+                        .child(lucide_icon(IconName::TriangleAlert, 14.5, pal.danger)),
                 )
                 .child(
                     div()
@@ -382,26 +372,13 @@ fn unsaved_peq_action_modal_shell(
                 .justify_end()
                 .gap(px(8.0))
                 .child(
-                    action_btn("quit-cancel", t(lang, "cancel"), false, pal).on_click(
-                        cx.listener(|this, _, _, cx| this.close_modal(cx)),
-                    ),
+                    action_btn("quit-cancel", t(lang, "cancel"), false, pal)
+                        .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
                 )
+                .child(danger_btn(discard_id, discard_label, pal).on_click(cx.listener(on_discard)))
                 .child(
-                    danger_btn(
-                        discard_id,
-                        discard_label,
-                        pal,
-                    )
-                    .on_click(cx.listener(on_discard)),
-                )
-                .child(
-                    action_btn(
-                        primary_id,
-                        primary_label,
-                        true,
-                        pal,
-                    )
-                    .on_click(cx.listener(on_primary)),
+                    action_btn(primary_id, primary_label, true, pal)
+                        .on_click(cx.listener(on_primary)),
                 ),
         );
 
@@ -682,9 +659,13 @@ pub fn render_active_modal(
     match &app.active_modal {
         ActiveModal::None => None,
         ActiveModal::AutoEq(mode) => Some(render_autoeq_modal(app, *mode, max_h, pal, cx)),
-        ActiveModal::Profile { editing_id } => {
-            Some(render_profile_modal(app, editing_id.clone(), max_h, pal, cx))
-        }
+        ActiveModal::Profile { editing_id } => Some(render_profile_modal(
+            app,
+            editing_id.clone(),
+            max_h,
+            pal,
+            cx,
+        )),
         ActiveModal::ShareCard => Some(render_share_card_modal(app, max_h, pal, cx)),
         ActiveModal::ConfirmDeleteProfile { id, name } => {
             let id = id.clone();
@@ -706,7 +687,11 @@ pub fn render_active_modal(
             let id = id.clone();
             Some(confirm_modal_shell(
                 t(lang, "confirmDeleteThemeImageTitle"),
-                format!("{} \"{name}\"? {}", t(lang, "delete"), t(lang, "confirmDeleteThemeImageMsg")),
+                format!(
+                    "{} \"{name}\"? {}",
+                    t(lang, "delete"),
+                    t(lang, "confirmDeleteThemeImageMsg")
+                ),
                 IconName::TriangleAlert,
                 true,
                 "theme-img-del-cancel",
@@ -823,27 +808,25 @@ pub fn render_active_modal(
                 cx,
             ))
         }
-        ActiveModal::ConfirmQuitUnsavedPeq => {
-            Some(unsaved_peq_action_modal_shell(
-                t(lang, "confirmQuitPeqTitle"),
-                t(lang, "confirmQuitPeqMsg"),
-                "quit-discard",
-                t(lang, "discardAndQuit"),
-                "quit-save",
-                t(lang, "saveAndQuit"),
-                app,
-                pal,
-                |this, _, _, cx| {
-                    this.close_modal(cx);
-                    this.discard_peq_and_quit(cx);
-                },
-                |this, _, _, cx| {
-                    this.close_modal(cx);
-                    this.save_peq_and_quit(cx);
-                },
-                cx,
-            ))
-        }
+        ActiveModal::ConfirmQuitUnsavedPeq => Some(unsaved_peq_action_modal_shell(
+            t(lang, "confirmQuitPeqTitle"),
+            t(lang, "confirmQuitPeqMsg"),
+            "quit-discard",
+            t(lang, "discardAndQuit"),
+            "quit-save",
+            t(lang, "saveAndQuit"),
+            app,
+            pal,
+            |this, _, _, cx| {
+                this.close_modal(cx);
+                this.discard_peq_and_quit(cx);
+            },
+            |this, _, _, cx| {
+                this.close_modal(cx);
+                this.save_peq_and_quit(cx);
+            },
+            cx,
+        )),
         ActiveModal::ConfirmApplyProfileWithUnsavedPeq {
             profile_id,
             device_key,
@@ -1316,8 +1299,8 @@ fn render_autoeq_modal(
                 .child(
                     action_btn("aeq-pick-file", t(lang, "chooseTxtFile"), false, pal).on_click(
                         cx.listener(|_this, _, _, cx| {
-                            let dialog = rfd::FileDialog::new()
-                                .add_filter("AutoEQ / APO", &["txt"]);
+                            let dialog =
+                                rfd::FileDialog::new().add_filter("AutoEQ / APO", &["txt"]);
                             file_dialog::pick_file(cx, dialog, |this, p, cx| {
                                 match storage::read_text_file_bounded(
                                     &p.display().to_string(),
@@ -1579,34 +1562,43 @@ fn render_autoeq_modal(
                                     false,
                                     pal,
                                 )
-                                .on_click(cx.listener(|_this, _, window, cx| {
-                                    let dialog = rfd::FileDialog::new()
-                                        .add_filter("Target CSV/TXT", &["csv", "txt", "tsv", "frd"]);
-                                    file_dialog::pick_file_in_window(
-                                        window,
-                                        cx,
-                                        dialog,
-                                        |this, p, window, cx| match storage::read_text_file_bounded(
-                                            &p.display().to_string(),
-                                            2 * 1024 * 1024,
-                                        ) {
-                                            Ok(txt) => {
-                                                this.fit_target_label = p
-                                                    .file_name()
-                                                    .and_then(|n| n.to_str())
-                                                    .unwrap_or("target.csv")
-                                                    .to_string();
-                                                this.fit_target_csv = txt.clone();
-                                                this.fit_target_input.update(cx, |s, cx| {
-                                                    s.set_value(txt, window, cx);
-                                                });
-                                                this.fit_result = None;
-                                                cx.notify();
-                                            }
-                                            Err(e) => this.notify(e, true, cx),
-                                        },
-                                    );
-                                })),
+                                .on_click(cx.listener(
+                                    |_this, _, window, cx| {
+                                        let dialog = rfd::FileDialog::new().add_filter(
+                                            "Target CSV/TXT",
+                                            &["csv", "txt", "tsv", "frd"],
+                                        );
+                                        file_dialog::pick_file_in_window(
+                                            window,
+                                            cx,
+                                            dialog,
+                                            |this, p, window, cx| {
+                                                match storage::read_text_file_bounded(
+                                                    &p.display().to_string(),
+                                                    2 * 1024 * 1024,
+                                                ) {
+                                                    Ok(txt) => {
+                                                        this.fit_target_label = p
+                                                            .file_name()
+                                                            .and_then(|n| n.to_str())
+                                                            .unwrap_or("target.csv")
+                                                            .to_string();
+                                                        this.fit_target_csv = txt.clone();
+                                                        this.fit_target_input.update(
+                                                            cx,
+                                                            |s, cx| {
+                                                                s.set_value(txt, window, cx);
+                                                            },
+                                                        );
+                                                        this.fit_result = None;
+                                                        cx.notify();
+                                                    }
+                                                    Err(e) => this.notify(e, true, cx),
+                                                }
+                                            },
+                                        );
+                                    },
+                                )),
                             )
                             .child(
                                 div()
@@ -1629,9 +1621,11 @@ fn render_autoeq_modal(
                                         false,
                                         pal,
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_current_custom_target(cx);
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.save_current_custom_target(cx);
+                                        },
+                                    )),
                                 )
                             }),
                     )
@@ -1643,9 +1637,7 @@ fn render_autoeq_modal(
                             .border_1()
                             .border_color(pal.border_subtle)
                             .p(px(6.0))
-                            .child(gpui_kit::base::input::Textarea::new(
-                                &app.fit_target_input,
-                            )),
+                            .child(gpui_kit::base::input::Textarea::new(&app.fit_target_input)),
                     );
             }
 
@@ -1747,7 +1739,10 @@ fn render_autoeq_modal(
                                             Some(m) if !m.is_empty() => {
                                                 format!("{m} → {}", fitted.overlay.target_label)
                                             }
-                                            _ => format!("Auto-Fit → {}", fitted.overlay.target_label),
+                                            _ => format!(
+                                                "Auto-Fit → {}",
+                                                fitted.overlay.target_label
+                                            ),
                                         };
                                         this.share_curve_label = Some(label);
                                         this.overlay = Some(fitted.overlay.clone());
@@ -1759,7 +1754,11 @@ fn render_autoeq_modal(
                                             cx,
                                         );
                                         this.close_modal(cx);
-                                        this.notify(t(this.lang(), "toastAutoFitApplied"), false, cx);
+                                        this.notify(
+                                            t(this.lang(), "toastAutoFitApplied"),
+                                            false,
+                                            cx,
+                                        );
                                     })),
                             )
                         }),
@@ -2028,11 +2027,7 @@ fn render_profile_modal(
                     .items_center()
                     .justify_between()
                     .text_size(px(FONT_SUB))
-                    .text_color(if active {
-                        pal.accent
-                    } else {
-                        pal.text_primary
-                    })
+                    .text_color(if active { pal.accent } else { pal.text_primary })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.select_profile_overwrite_target(Some(pid.clone()), window, cx);
                     }))
@@ -2188,12 +2183,15 @@ fn render_profile_modal(
 
     body_col = body_col
         .child(
-            check_row("prof-auto-app", app.profile_auto_apply, t(lang, "bindAutoApply")).on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.profile_auto_apply = !this.profile_auto_apply;
-                    cx.notify();
-                }),
-            ),
+            check_row(
+                "prof-auto-app",
+                app.profile_auto_apply,
+                t(lang, "bindAutoApply"),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.profile_auto_apply = !this.profile_auto_apply;
+                cx.notify();
+            })),
         )
         .child(
             div()
@@ -2275,7 +2273,8 @@ fn render_profile_modal(
                 ),
         )
         .child({
-            let recording = app.recording_hotkey == Some(crate::app::HotkeyRecordTarget::ProfileDraft);
+            let recording =
+                app.recording_hotkey == Some(crate::app::HotkeyRecordTarget::ProfileDraft);
             let label = if recording {
                 t(lang, "hotkeyRecordingHint")
             } else if let Some(ref b) = app.profile_hotkey {
@@ -2305,20 +2304,21 @@ fn render_profile_modal(
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .child(
-                            action_btn("prof-hk-rec", label, recording, pal).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.recording_hotkey = if this.recording_hotkey
-                                        == Some(crate::app::HotkeyRecordTarget::ProfileDraft)
-                                    {
-                                        None
-                                    } else {
-                                        Some(crate::app::HotkeyRecordTarget::ProfileDraft)
-                                    };
-                                    cx.notify();
-                                }),
-                            ),
-                        )
+                        .child(action_btn("prof-hk-rec", label, recording, pal).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                let starting = this.recording_hotkey
+                                    != Some(crate::app::HotkeyRecordTarget::ProfileDraft);
+                                this.recording_hotkey = if starting {
+                                    Some(crate::app::HotkeyRecordTarget::ProfileDraft)
+                                } else {
+                                    None
+                                };
+                                if starting {
+                                    this.root_focus.focus(window, cx);
+                                }
+                                cx.notify();
+                            }),
+                        ))
                         .when(app.profile_hotkey.is_some(), |el| {
                             el.child(
                                 action_btn("prof-hk-clr", t(lang, "hotkeyClear"), false, pal)
@@ -2386,7 +2386,10 @@ fn render_share_card_modal(
 ) -> AnyElement {
     let lang = app.lang();
     let theme_opts = vec![
-        ("sc-dark".to_string(), SharedString::from(t(lang, "themeDark"))),
+        (
+            "sc-dark".to_string(),
+            SharedString::from(t(lang, "themeDark")),
+        ),
         (
             "sc-light".to_string(),
             SharedString::from(t(lang, "themeLight")),
@@ -2427,7 +2430,14 @@ fn render_share_card_modal(
                 let dx = f32::from(bounds.origin.x) + (bw - dw) * 0.5;
                 let dy = f32::from(bounds.origin.y) + (bh - dh) * 0.5;
                 let dst = Bounds::new(point(px(dx), px(dy)), size(px(dw), px(dh)));
-                let _ = window.paint_image(dst, dst, Corners::all(px(10.0)), img_data.clone(), 0, false);
+                let _ = window.paint_image(
+                    dst,
+                    dst,
+                    Corners::all(px(10.0)),
+                    img_data.clone(),
+                    0,
+                    false,
+                );
             },
         )
         .size_full()
@@ -2655,30 +2665,28 @@ fn render_edit_device_alias(
         .flex()
         .items_center()
         .justify_between()
-        .child(
-            div().when(has_alias, |el| {
-                el.child(
-                    action_btn("alias-reset", t(lang, "deviceAliasClearBtn"), false, pal).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.device_alias_input
-                                .update(cx, |s, cx| s.set_value("", window, cx));
-                            this.save_device_alias(dk_clear.clone(), window, cx);
-                        }),
-                    ),
-                )
-            }),
-        )
+        .child(div().when(has_alias, |el| {
+            el.child(
+                action_btn("alias-reset", t(lang, "deviceAliasClearBtn"), false, pal).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.device_alias_input
+                            .update(cx, |s, cx| s.set_value("", window, cx));
+                        this.save_device_alias(dk_clear.clone(), window, cx);
+                    }),
+                ),
+            )
+        }))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(10.0))
                 .child(
-                    action_btn("alias-cancel", t(lang, "cancel"), false, pal).on_click(cx.listener(
-                        |this, _, _, cx| {
+                    action_btn("alias-cancel", t(lang, "cancel"), false, pal).on_click(
+                        cx.listener(|this, _, _, cx| {
                             this.close_modal(cx);
-                        },
-                    )),
+                        }),
+                    ),
                 )
                 .child(
                     action_btn("alias-save", t(lang, "save"), true, pal).on_click(cx.listener(

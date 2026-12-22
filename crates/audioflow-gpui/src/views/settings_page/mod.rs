@@ -6,11 +6,11 @@ mod helpers;
 mod tray;
 mod updates;
 
+use crate::smooth_scroll::SmoothScrollableElement;
 use audioflow_core::updater;
 use audioflow_core::{lock_unpoison, storage};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
-use crate::smooth_scroll::SmoothScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -29,7 +29,6 @@ use crate::views::widgets::{
     format_audio_format, format_profile_summary, interactive_slider, lucide_icon, pill,
     refresh_icon_canvas,
 };
-
 
 pub fn render(
     app: &AudioFlowApp,
@@ -95,15 +94,8 @@ pub fn render(
             sections_with_results.push(SettingsSection::Tray);
             search_results.extend(groups);
         }
-        let groups = tray::collect_tray_groups(
-            app,
-            s,
-            lang,
-            &query,
-            pal,
-            SettingsSection::Controls,
-            cx,
-        );
+        let groups =
+            tray::collect_tray_groups(app, s, lang, &query, pal, SettingsSection::Controls, cx);
         if !groups.is_empty() {
             sections_with_results.push(SettingsSection::Controls);
             search_results.extend(groups);
@@ -130,9 +122,7 @@ pub fn render(
     }
     let visible_nav: Vec<_> = nav_items
         .iter()
-        .filter(|(section, _, _)| {
-            !is_searching || sections_with_results.contains(section)
-        })
+        .filter(|(section, _, _)| !is_searching || sections_with_results.contains(section))
         .cloned()
         .collect();
 
@@ -261,20 +251,17 @@ pub fn render(
                 .child(t(lang, "settingsBack")),
         )
         .child(
-            div()
-                .w_full()
-                .flex_shrink_0()
-                .child(
-                    Input::new(&app.settings_search_input)
-                        .prefix(lucide_icon(IconName::Search, 14.0, pal.text_muted))
-                        .cleanable(true)
-                        .bg(if pal.dark {
-                            Hsla::from(rgba(0x0d101678))
-                        } else {
-                            pal.bg_surface
-                        })
-                        .rounded(px(crate::theme::RADIUS_CONTROL)),
-                ),
+            div().w_full().flex_shrink_0().child(
+                Input::new(&app.settings_search_input)
+                    .prefix(lucide_icon(IconName::Search, 14.0, pal.text_muted))
+                    .cleanable(true)
+                    .bg(if pal.dark {
+                        Hsla::from(rgba(0x0d101678))
+                    } else {
+                        pal.bg_surface
+                    })
+                    .rounded(px(crate::theme::RADIUS_CONTROL)),
+            ),
         )
         .child(
             div()
@@ -336,34 +323,29 @@ pub fn render(
         active_title
     };
 
-    let settings_content = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .child(
-            div()
-                .w_full()
-                .max_w(px(820.0))
-                .min_w(px(0.0))
-                .px(px(SPACE_6))
-                .pt(px(SPACE_6))
-                .pb(px(SPACE_8))
-                .flex()
-                .flex_col()
-                .gap(px(SPACE_4))
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .text_size(px(FONT_PAGE))
-                        .line_height(px(LINE_PAGE))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(pal.text_primary)
-                        .truncate()
-                        .child(page_title),
-                )
-                .child(section_body),
-        );
+    let settings_content = div().w_full().flex().flex_col().items_center().child(
+        div()
+            .w_full()
+            .max_w(px(820.0))
+            .min_w(px(0.0))
+            .px(px(SPACE_6))
+            .pt(px(SPACE_6))
+            .pb(px(SPACE_8))
+            .flex()
+            .flex_col()
+            .gap(px(SPACE_4))
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .text_size(px(FONT_PAGE))
+                    .line_height(px(LINE_PAGE))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(pal.text_primary)
+                    .truncate()
+                    .child(page_title),
+            )
+            .child(section_body),
+    );
 
     let settings_main = div()
         .flex_1()

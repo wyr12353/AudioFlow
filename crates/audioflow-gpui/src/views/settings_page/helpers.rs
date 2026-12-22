@@ -104,7 +104,6 @@ pub(super) fn settings_dropdown<T: Into<SharedString>>(
                 .h(px(0.0))
                 .child(anchored_popover_shell(
                     pal,
-                    app.overlay_blur_snapshot.clone(),
                     Anchor::TopRight,
                     0.0,
                     p_anim,

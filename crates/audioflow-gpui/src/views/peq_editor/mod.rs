@@ -455,7 +455,7 @@ pub fn render(
                                     .offset(point(px(0.0), px(6.0 + slide_y)))
                                     .snap_to_window_with_margin(Edges::all(px(12.0)))
                                     .child(
-                                        frosted_popover_box(pal, app.overlay_blur_snapshot.clone())
+                                        frosted_popover_box(pal)
                                             .w(px(268.0))
                                             .pl(px(6.0))
                                             .py(px(6.0))
@@ -1295,15 +1295,14 @@ pub fn render(
                         }
                         Some(anchored_popover_shell(
                             pal,
-                            app.overlay_blur_snapshot.clone(),
                             Anchor::TopLeft,
                             0.0,
                             p_anim,
                             div().w(px(214.0)).p(px(5.0)).child(
-                                    list.id("peq-target-pop-list")
-                                        .max_h(px((vp_h - 140.0).clamp(160.0, 320.0)))
-                                        .overflow_y_smooth_scrollbar(),
-                                ),
+                                list.id("peq-target-pop-list")
+                                    .max_h(px((vp_h - 140.0).clamp(160.0, 320.0)))
+                                    .overflow_y_smooth_scrollbar(),
+                            ),
                         ))
                     } else {
                         None

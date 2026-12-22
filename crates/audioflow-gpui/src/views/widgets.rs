@@ -323,64 +323,43 @@ pub fn immersive_glass_box_blurred(
     }
 }
 
-/// Shared frosted floating surface (popovers & modals) that clips and paints a real
-/// Gaussian-blurred slice of AudioFlow's own viewport snapshot underneath.
-pub fn frosted_surface_box(
-    pal: &AppPalette,
-    blur_snapshot: Option<Arc<RenderImage>>,
-    radius_px: f32,
-    glaze: Hsla,
-    border: Hsla,
-) -> Div {
-    let fallback_solid: Hsla = if pal.dark {
-        rgb(0x1d212b).into()
-    } else {
-        rgb(0xffffff).into()
-    };
+/// Shared frosted floating surface for popovers and modals. The blur is sampled
+/// directly from the current GPU render target.
+pub fn frosted_surface_box(pal: &AppPalette, radius_px: f32, glaze: Hsla, border: Hsla) -> Div {
+    let saturation = if pal.dark { 1.25 } else { 1.18 };
+    let bg_layer = canvas(
+        |bounds, _, _| bounds,
+        move |box_bounds, _, window, _| {
+            window.paint_backdrop_blur(
+                box_bounds,
+                Corners::all(px(radius_px)),
+                px(20.0),
+                glaze,
+                saturation,
+                1.0,
+            );
+        },
+    )
+    .size_full();
 
-    if let Some(snapshot) = blur_snapshot {
-        let bg_layer = canvas(
-            |bounds, _, _| bounds,
-            move |box_bounds, _, window, _| {
-                let radii = Corners::all(px(radius_px));
-                let viewport = Bounds::new(Point::default(), window.viewport_size());
-                let img_bounds = backdrop_blur::padded_image_bounds(viewport, &snapshot);
-                let _ = window.paint_image(box_bounds, img_bounds, radii, snapshot.clone(), 0, false);
-                window.paint_quad(fill(box_bounds, glaze).corner_radii(px(radius_px)));
-            },
-        )
-        .size_full();
-
-        div()
-            .relative()
-            .rounded(px(radius_px))
-            .border_1()
-            .border_color(border)
-            .shadow_lg()
-            .child(div().absolute().inset_0().child(bg_layer))
-    } else {
-        div()
-            .rounded(px(radius_px))
-            .bg(fallback_solid)
-            .border_1()
-            .border_color(border)
-            .shadow_lg()
-    }
+    div()
+        .relative()
+        .rounded(px(radius_px))
+        .border_1()
+        .border_color(border)
+        .shadow_lg()
+        .child(div().absolute().inset_0().child(bg_layer))
 }
 
 /// Frosted floating popover container (`RADIUS_POPOVER = 14px`).
-pub fn frosted_popover_box(
-    pal: &AppPalette,
-    blur_snapshot: Option<Arc<RenderImage>>,
-) -> Div {
-    frosted_surface_box(pal, blur_snapshot, RADIUS_POPOVER, pal.popover_bg, pal.border_strong)
+pub fn frosted_popover_box(pal: &AppPalette) -> Div {
+    frosted_surface_box(pal, RADIUS_POPOVER, pal.popover_bg, pal.border_strong)
 }
 
 /// Deferred, window-edge-snapping frosted popover anchored 6px below its trigger.
 /// Mount inside a zero-height sibling `div().relative().h(px(0.0))` directly after the trigger.
 pub fn anchored_popover_shell(
     pal: &AppPalette,
-    blur_snapshot: Option<Arc<RenderImage>>,
     anchor: Anchor,
     offset_x: f32,
     p_anim: f32,
@@ -394,7 +373,7 @@ pub fn anchored_popover_shell(
             .offset(point(px(offset_x), px(6.0 + slide_y)))
             .snap_to_window_with_margin(Edges::all(px(12.0)))
             .child(
-                frosted_popover_box(pal, blur_snapshot)
+                frosted_popover_box(pal)
                     .occlude()
                     .when(p_anim < 0.999, |el| el.opacity(p_anim))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -411,11 +390,7 @@ pub fn anchored_popover_shell(
 
 pub type BlurBackdrop = (Rc<Cell<Bounds<Pixels>>>, Option<Arc<RenderImage>>);
 
-fn blur_underlay(
-    backdrop: Option<BlurBackdrop>,
-    radius: f32,
-    glaze: Hsla,
-) -> Option<AnyElement> {
+fn blur_underlay(backdrop: Option<BlurBackdrop>, radius: f32, glaze: Hsla) -> Option<AnyElement> {
     let (backdrop_bounds, blurred) = backdrop?;
     let blurred = blurred?;
     Some(

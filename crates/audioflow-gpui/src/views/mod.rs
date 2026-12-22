@@ -6,5 +6,4 @@ pub mod peq_editor;
 pub mod settings_page;
 pub mod sidebar;
 pub mod title_bar;
-pub mod toast_window;
 pub mod widgets;

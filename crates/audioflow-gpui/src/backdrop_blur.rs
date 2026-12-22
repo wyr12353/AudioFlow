@@ -5,9 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use gpui_kit::{App, Image, ImageFormat, RenderImage, Window};
-
-use crate::platform::dwm;
+use gpui_kit::{App, Image, ImageFormat, RenderImage};
 
 const BACKDROP_W: u32 = 128;
 const BACKDROP_H: u32 = 80;
@@ -65,8 +63,7 @@ fn request_photo_preload(path: &Path) {
         let mut state = photo_preload_state()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.target.as_deref() == Some(path)
-            && !matches!(state.prepared, PreparedPhoto::Failed)
+        if state.target.as_deref() == Some(path) && !matches!(state.prepared, PreparedPhoto::Failed)
         {
             return;
         }
@@ -82,14 +79,9 @@ fn request_photo_preload(path: &Path) {
                 .ok()
                 .and_then(|bytes| image::load_from_memory(&bytes).ok())
                 .and_then(|image| {
-                    let image = image.thumbnail(
-                        PHOTO_PRELOAD_MAX_WIDTH,
-                        PHOTO_PRELOAD_MAX_HEIGHT,
-                    );
+                    let image = image.thumbnail(PHOTO_PRELOAD_MAX_WIDTH, PHOTO_PRELOAD_MAX_HEIGHT);
                     let mut encoded = Cursor::new(Vec::new());
-                    image
-                        .write_to(&mut encoded, image::ImageFormat::Bmp)
-                        .ok()?;
+                    image.write_to(&mut encoded, image::ImageFormat::Bmp).ok()?;
                     Some(Arc::new(encoded.into_inner()))
                 });
             let mut state = photo_preload_state()
@@ -236,140 +228,6 @@ pub fn immersive_textures(
     Some(base)
 }
 
-/// Captures the live AudioFlow window's client area right before a popover or modal
-/// opens, downscales it 8x via fast `COLORONCOLOR` blit (~160x110), and runs a
-/// 2-pass separable Gaussian blur (~22px CSS `backdrop-filter: blur()` when GPU
-/// bilinearly upscaled) using zero-compression BMP transfer (<2ms total).
-#[cfg(windows)]
-pub fn capture_window_client_blur(
-    window: &Window,
-    dark: bool,
-    cx: &App,
-) -> Option<Arc<RenderImage>> {
-    use windows::Win32::Foundation::{HWND, POINT, RECT};
-    use windows::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-        SelectObject, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-        COLORONCOLOR, DIB_RGB_COLORS, SRCCOPY,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
-
-    let hwnd_raw = dwm::window_hwnd_raw(window)?;
-    if hwnd_raw == 0 {
-        return None;
-    }
-    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
-
-    let (dst_w, dst_h, bgra_bytes) = unsafe {
-        let mut rect = RECT::default();
-        if GetClientRect(hwnd, &mut rect).is_err() {
-            return None;
-        }
-        let src_w = rect.right - rect.left;
-        let src_h = rect.bottom - rect.top;
-        if src_w < 32 || src_h < 32 {
-            return None;
-        }
-
-        let mut origin = POINT { x: 0, y: 0 };
-        if !windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut origin).as_bool() {
-            return None;
-        }
-
-        // 8x downscale (~160x110): 8x fewer pixels to blur + silky GPU bilinear upscale
-        let dst_w = ((src_w as u32) / 8).clamp(64, 180);
-        let dst_h = ((src_h as u32) / 8).clamp(48, 130);
-
-        let screen_dc = GetDC(None);
-        if screen_dc.is_invalid() {
-            return None;
-        }
-        let mem_dc = CreateCompatibleDC(screen_dc);
-        if mem_dc.is_invalid() {
-            let _ = ReleaseDC(None, screen_dc);
-            return None;
-        }
-
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: dst_w as i32,
-                biHeight: -(dst_h as i32), // top-down DIB
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-
-        let mut bits_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
-        let hbm = match CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0) {
-            Ok(h) if !h.is_invalid() && !bits_ptr.is_null() => h,
-            _ => {
-                let _ = DeleteDC(mem_dc);
-                let _ = ReleaseDC(None, screen_dc);
-                return None;
-            }
-        };
-
-        let prev = SelectObject(mem_dc, hbm);
-        let _ = SetStretchBltMode(mem_dc, COLORONCOLOR);
-        let blit_ok = StretchBlt(
-            mem_dc,
-            0,
-            0,
-            dst_w as i32,
-            dst_h as i32,
-            screen_dc,
-            origin.x,
-            origin.y,
-            src_w,
-            src_h,
-            SRCCOPY,
-        )
-        .as_bool();
-
-        let captured = if blit_ok {
-            let len = (dst_w as usize) * (dst_h as usize) * 4;
-            let slice = std::slice::from_raw_parts(bits_ptr as *const u8, len);
-            Some(slice.to_vec())
-        } else {
-            None
-        };
-
-        SelectObject(mem_dc, prev);
-        let _ = DeleteObject(hbm);
-        let _ = DeleteDC(mem_dc);
-        let _ = ReleaseDC(None, screen_dc);
-
-        (dst_w, dst_h, captured?)
-    };
-
-    // Convert captured BGRA (opaque desktop pixels) -> RGBA
-    let mut rgba = vec![0u8; bgra_bytes.len()];
-    let (src_px, _) = bgra_bytes.as_chunks::<4>();
-    let (dst_px, _) = rgba.as_chunks_mut::<4>();
-    for (src, dst) in src_px.iter().zip(dst_px.iter_mut()) {
-        dst[0] = src[2];
-        dst[1] = src[1];
-        dst[2] = src[0];
-        dst[3] = 255;
-    }
-
-    let blurred = build_frosted_blur_from_rgba(&rgba, dst_w, dst_h, dark, 4, 2);
-    rgba_to_padded_render_image(&blurred, dst_w, dst_h, cx)
-}
-
-#[cfg(not(windows))]
-pub fn capture_window_client_blur(
-    _window: &Window,
-    _dark: bool,
-    _cx: &App,
-) -> Option<Arc<RenderImage>> {
-    None
-}
-
 /// Returns cached hi-DPI AudioFlow application icon (`128x128@2x.png`) for the About page.
 pub fn app_icon_image(cx: &App) -> Option<Arc<RenderImage>> {
     CACHE.with(|cell| {
@@ -405,13 +263,7 @@ pub fn photo_render_image(path: &Path, cx: &App) -> Option<Arc<RenderImage>> {
     let prepared = match prepared_photo(path) {
         PreparedLookup::Ready(bytes) => bytes,
         PreparedLookup::Pending => {
-            return CACHE.with(|cell| {
-                cell.borrow()
-                    .sharp_photos
-                    .values()
-                    .next()
-                    .cloned()
-            });
+            return CACHE.with(|cell| cell.borrow().sharp_photos.values().next().cloned());
         }
         PreparedLookup::Failed => return None,
     };
@@ -454,9 +306,7 @@ fn build_blurred_photo_texture(path: &Path, dark: bool, cx: &App) -> Option<Arc<
     }
 
     // Cover-crop & bilinear downsample into BACKDROP_W x BACKDROP_H RGBA
-    let photo_h = (BACKDROP_H as f32
-        * IMMERSIVE_PHOTO_LAYER_HEIGHT
-        / IMMERSIVE_BACKDROP_HEIGHT)
+    let photo_h = (BACKDROP_H as f32 * IMMERSIVE_PHOTO_LAYER_HEIGHT / IMMERSIVE_BACKDROP_HEIGHT)
         .round()
         .max(1.0) as u32;
     let photo = downsample_bgra_cover_to_rgba(
@@ -469,8 +319,7 @@ fn build_blurred_photo_texture(path: &Path, dark: bool, cx: &App) -> Option<Arc<
     );
     let mut backdrop_input = vec![0u8; (BACKDROP_W * BACKDROP_H * 4) as usize];
     backdrop_input[..photo.len()].copy_from_slice(&photo);
-    let composed =
-        compose_photo_display_gradients(&backdrop_input, BACKDROP_W, BACKDROP_H, dark);
+    let composed = compose_photo_display_gradients(&backdrop_input, BACKDROP_W, BACKDROP_H, dark);
     let blurred = build_frosted_blur_from_rgba(&composed, BACKDROP_W, BACKDROP_H, dark, 7, 2);
     rgba_to_padded_render_image(&blurred, BACKDROP_W, BACKDROP_H, cx)
 }
@@ -602,11 +451,7 @@ fn compose_photo_display_gradients(rgba: &[u8], w: u32, h: u32, dark: bool) -> V
             let nx = (x as f32 + 0.5) / w as f32;
             let side_a = strong_alpha * (1.0 - (nx / 0.74).clamp(0.0, 1.0));
             let idx = ((y * w + x) * 4) as usize;
-            let mut rgb = [
-                rgba[idx] as f32,
-                rgba[idx + 1] as f32,
-                rgba[idx + 2] as f32,
-            ];
+            let mut rgb = [rgba[idx] as f32, rgba[idx + 1] as f32, rgba[idx + 2] as f32];
             for channel in 0..3 {
                 rgb[channel] += (shade[channel] - rgb[channel]) * side_a;
                 rgb[channel] += (top_shade[channel] - rgb[channel]) * top_a;
@@ -963,12 +808,7 @@ pub fn padded_image_bounds(
     )
 }
 
-fn rgba_to_padded_render_image(
-    rgba: &[u8],
-    w: u32,
-    h: u32,
-    cx: &App,
-) -> Option<Arc<RenderImage>> {
+fn rgba_to_padded_render_image(rgba: &[u8], w: u32, h: u32, cx: &App) -> Option<Arc<RenderImage>> {
     let (padded, pw, ph) = pad_rgba_border(rgba, w, h, TEXTURE_PAD);
     let bmp_bytes = encode_rgba_to_bmp32(&padded, pw, ph);
     Image::from_bytes(ImageFormat::Bmp, bmp_bytes)

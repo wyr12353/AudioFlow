@@ -89,10 +89,7 @@ fn persist_window_bounds(state: &AppState, window: &Window, cx: &App) {
             &format!("failed to save window bounds: {error}"),
         );
     } else {
-        let revision = state
-            .settings_revision
-            .fetch_add(1, Ordering::AcqRel)
-            + 1;
+        let revision = state.settings_revision.fetch_add(1, Ordering::AcqRel) + 1;
         state
             .settings_saved_revision
             .store(revision, Ordering::Release);
@@ -195,11 +192,7 @@ fn main() {
     }));
 
     let cli_args_os: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    if cli_args_os
-        .get(1)
-        .and_then(|arg| arg.to_str())
-        == Some("--update-helper")
-    {
+    if cli_args_os.get(1).and_then(|arg| arg.to_str()) == Some("--update-helper") {
         match update_helper::parse_args(&cli_args_os) {
             Some(helper_args) => update_helper::run(helper_args),
             None => {
@@ -362,10 +355,9 @@ fn main() {
                         })
                     })
                 });
-                let Ok((win_handle, view)) = open_task.await else {
+                let Ok((win_handle, _view)) = open_task.await else {
                     return;
                 };
-                view.update(cx, |app, _| app.bind_main_window(win_handle));
 
                 loop {
                     while let Ok(cmd) = shell_rx.try_recv() {
