@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_MAGIC: u32 = 0x5145_4641;
-pub const PROTOCOL_VERSION: u32 = 2;
-pub const MAX_BANDS: usize = 10;
+pub const PROTOCOL_VERSION: u32 = 3;
+pub const MAX_BANDS: usize = 32;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -57,7 +57,7 @@ pub struct SharedEqSnapshot {
 impl SharedEqSnapshot {
     pub const BYTES: usize = std::mem::size_of::<Self>();
 
-    const _LAYOUT: () = assert!(Self::BYTES == 680);
+    const _LAYOUT: () = assert!(Self::BYTES == 2088);
 
     pub fn new(generation: u64, data: SharedEqData) -> Self {
         Self {
@@ -121,8 +121,7 @@ mod tests {
     #[test]
     fn snapshot_round_trips_generation_and_data() {
         let snapshot = SharedEqSnapshot::new(42, sample_data(-4.5));
-        let decoded =
-            SharedEqSnapshot::from_bytes(&snapshot.as_bytes()).expect("decoded snapshot");
+        let decoded = SharedEqSnapshot::from_bytes(&snapshot.as_bytes()).expect("decoded snapshot");
         assert_eq!(decoded.generation, 42);
         assert_eq!(decoded.data.left[0].gain_db, -4.5);
         assert_eq!(decoded.data.right, [SharedBand::default(); MAX_BANDS]);

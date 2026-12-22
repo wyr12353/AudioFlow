@@ -161,9 +161,9 @@ pub fn build_diagnostics(state: &AppState) -> AppDiagnostics {
         DriverBrandInfo {
             id: "audioflow_apo".into(),
             name: "AudioFlow DSP (Soft EQ)".into(),
-            brands_zh: "所有无硬件 EQ 的 Windows 播放设备（自研 AudioFlow APO、10 段 PEQ、实时平滑切换）".into(),
-            brands_en: "Windows playback endpoints without hardware EQ (native AudioFlow APO, 10-band PEQ, smoothed live updates)".into(),
-            protocol: "AudioFlow APO · 10B PEQ (Shared Mode)".into(),
+            brands_zh: "所有无硬件 EQ 的 Windows 播放设备（自研 AudioFlow APO、默认 10 段/最高 32 段 PEQ、实时平滑切换）".into(),
+            brands_en: "Windows playback endpoints without hardware EQ (native AudioFlow APO, 10–32-band PEQ, smoothed live updates)".into(),
+            protocol: "AudioFlow APO · 10–32B PEQ (Shared Mode)".into(),
         },
     ];
 

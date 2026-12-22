@@ -367,7 +367,10 @@ mod win_impl {
                         state.events.emit(CoreEvent::DevicesChanged);
                         state.events.emit(CoreEvent::HudNotice {
                             title: display_name(dev),
-                            subtitle: t(&lang, "peqEnabled"),
+                            subtitle: t(
+                                &lang,
+                                if next_enabled { "peqOn" } else { "peqOff" },
+                            ),
                             badge: Some(if next_enabled { "PEQ ON" } else { "PEQ OFF" }.into()),
                             kind: if next_enabled {
                                 HudNoticeKind::PeqOn

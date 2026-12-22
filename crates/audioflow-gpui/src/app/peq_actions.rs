@@ -170,6 +170,71 @@ impl AudioFlowApp {
         cx.notify();
     }
 
+    pub fn add_soft_eq_band(&mut self, cx: &mut Context<Self>) {
+        let supports_custom_bands = self
+            .active_device()
+            .and_then(|device| device.capabilities.as_ref())
+            .is_some_and(|caps| caps.is_software_eq);
+        if !supports_custom_bands
+            || self.is_peq_locked()
+            || self.peq_saving
+            || self.switching_slot
+            || self.peq_toggling_enabled
+        {
+            return;
+        }
+        let Some(mut bands) = self.active_peq_bands_cloned() else {
+            return;
+        };
+        let Some(index) = audioflow_core::soft_eq::append_soft_eq_band(&mut bands) else {
+            return;
+        };
+        self.selected_band_idx = index;
+        self.solo_band_idx = None;
+        self.band_type_menu_idx = None;
+        self.editing_band_cell = None;
+        self.update_peq_bands(bands, None, true, cx);
+    }
+
+    pub fn remove_soft_eq_band(&mut self, index: usize, cx: &mut Context<Self>) {
+        let supports_custom_bands = self
+            .active_device()
+            .and_then(|device| device.capabilities.as_ref())
+            .is_some_and(|caps| caps.is_software_eq);
+        if !supports_custom_bands
+            || self.is_peq_locked()
+            || self.peq_saving
+            || self.switching_slot
+            || self.peq_toggling_enabled
+        {
+            return;
+        }
+        let Some(mut bands) = self.active_peq_bands_cloned() else {
+            return;
+        };
+        if !audioflow_core::soft_eq::remove_soft_eq_band(&mut bands, index) {
+            return;
+        }
+        let len = bands.len();
+        let remap_surviving = |current: usize| {
+            if current == index {
+                None
+            } else if current > index {
+                Some(current - 1)
+            } else {
+                Some(current)
+            }
+        };
+        self.selected_band_idx =
+            remap_surviving(self.selected_band_idx).unwrap_or(index.min(len - 1));
+        self.solo_band_idx = self.solo_band_idx.and_then(remap_surviving);
+        self.band_type_menu_idx = self.band_type_menu_idx.and_then(remap_surviving);
+        self.editing_band_cell = self
+            .editing_band_cell
+            .and_then(|(band_index, field)| remap_surviving(band_index).map(|next| (next, field)));
+        self.update_peq_bands(bands, None, true, cx);
+    }
+
     pub fn toggle_auto_preamp(&mut self, next_auto: bool, cx: &mut Context<Self>) {
         self.auto_preamp = next_auto;
         if next_auto {
@@ -296,13 +361,7 @@ impl AudioFlowApp {
                 let res = cx
                     .background_executor()
                     .spawn(async move {
-                        st.apply_peq_ram_dual(
-                            &ep,
-                            gain,
-                            &bands,
-                            bands_right.as_deref(),
-                            Some(gen),
-                        )
+                        st.apply_peq_ram_dual(&ep, gain, &bands, bands_right.as_deref(), Some(gen))
                     })
                     .await;
                 let (still_current, _) = coord.finish(&ep_id, gen, next.epoch);
@@ -400,7 +459,7 @@ impl AudioFlowApp {
             cx.notify();
             return;
         };
-        let q_max = caps.peq_q_max.unwrap_or(16.0);
+        let q_max = caps.q_max();
         let editable_gain = !matches!(band.filter_type, FilterType::LP | FilterType::HP);
         let (minimum, maximum) = match field {
             BandCellField::Freq => (20.0, 20_000.0),
@@ -511,8 +570,7 @@ impl AudioFlowApp {
                 }
                 match res {
                     Ok(()) => {
-                        if this.selected_endpoint_id.as_deref()
-                            == Some(saved_endpoint_id.as_str())
+                        if this.selected_endpoint_id.as_deref() == Some(saved_endpoint_id.as_str())
                         {
                             this.committed_hw = Some(saved_snapshot);
                         }
@@ -559,10 +617,7 @@ impl AudioFlowApp {
     }
 
     pub fn request_quit(&mut self, cx: &mut Context<Self>) {
-        if self.is_peq_dirty()
-            || self.solo_band_idx.is_some()
-            || self.quit_after_peq_save
-        {
+        if self.is_peq_dirty() || self.solo_band_idx.is_some() || self.quit_after_peq_save {
             self.open_modal(ActiveModal::ConfirmQuitUnsavedPeq, cx);
             return;
         }
@@ -662,9 +717,7 @@ impl AudioFlowApp {
         let Some(device) = self.active_device().cloned() else {
             if quit_after {
                 self.finalize_quit(cx);
-            } else if let Some((profile_id, device_key)) =
-                self.profile_after_ram_restore.take()
-            {
+            } else if let Some((profile_id, device_key)) = self.profile_after_ram_restore.take() {
                 self.apply_profile_now(profile_id, device_key, cx);
             }
             return;
@@ -672,9 +725,7 @@ impl AudioFlowApp {
         let Some(committed) = self.committed_hw.clone() else {
             if quit_after {
                 self.finalize_quit(cx);
-            } else if let Some((profile_id, device_key)) =
-                self.profile_after_ram_restore.take()
-            {
+            } else if let Some((profile_id, device_key)) = self.profile_after_ram_restore.take() {
                 self.apply_profile_now(profile_id, device_key, cx);
             }
             return;
@@ -776,11 +827,8 @@ impl AudioFlowApp {
                         let right = (committed.dual_channel_peq
                             && !committed.bands_right.is_empty())
                         .then(|| committed.bands_right.clone());
-                        restore_ram_payload = Some((
-                            committed.global_gain_db,
-                            committed.bands.clone(),
-                            right,
-                        ));
+                        restore_ram_payload =
+                            Some((committed.global_gain_db, committed.bands.clone(), right));
                     }
                     self.reset_peq_session_for_hw(Some(committed));
                 }
@@ -823,8 +871,7 @@ impl AudioFlowApp {
                     }
                     Err(e) => {
                         this.sync_from_core();
-                        if this.selected_endpoint_id.as_deref()
-                            == Some(target_endpoint_id.as_str())
+                        if this.selected_endpoint_id.as_deref() == Some(target_endpoint_id.as_str())
                         {
                             let actual = this
                                 .active_device()
@@ -894,8 +941,7 @@ impl AudioFlowApp {
                 this.switching_slot = false;
                 match res {
                     Ok(hw) => {
-                        if this.selected_endpoint_id.as_deref()
-                            == Some(target_endpoint_id.as_str())
+                        if this.selected_endpoint_id.as_deref() == Some(target_endpoint_id.as_str())
                         {
                             this.reset_peq_session_for_hw(Some(hw));
                             this.active_profile_id = None;
@@ -904,8 +950,7 @@ impl AudioFlowApp {
                         this.notify(t(this.lang(), "toastSlotSwitched"), false, cx);
                     }
                     Err(e) => {
-                        if this.selected_endpoint_id.as_deref()
-                            == Some(target_endpoint_id.as_str())
+                        if this.selected_endpoint_id.as_deref() == Some(target_endpoint_id.as_str())
                         {
                             this.reset_peq_draft_from_active();
                         }
@@ -987,11 +1032,8 @@ impl AudioFlowApp {
             .filter(|&n| n > 0)
             .or_else(|| caps.as_ref().map(|c| c.peq_bands as usize))
             .unwrap_or(10);
-        let bands = audioflow_core::eq_presets::build_bands_for_device(
-            preset,
-            band_count,
-            caps.as_ref(),
-        );
+        let bands =
+            audioflow_core::eq_presets::build_bands_for_device(preset, band_count, caps.as_ref());
         let name = t(self.lang(), preset.name_key);
         self.share_curve_label = Some(name.clone());
         self.update_peq_bands(bands, None, true, cx);
@@ -1251,7 +1293,6 @@ impl AudioFlowApp {
         }
     }
 
-
     pub fn open_autoeq_modal(
         &mut self,
         mode: AutoEqModalMode,
@@ -1355,7 +1396,7 @@ impl AudioFlowApp {
         let band_count = self
             .draft_hw
             .as_ref()
-            .map(|h| h.bands.len())
+            .map(|h| self.active_peq_bands(h).len())
             .filter(|&n| n > 0)
             .or_else(|| dev.capabilities.as_ref().map(|c| c.peq_bands as usize))
             .unwrap_or(10);
@@ -1388,8 +1429,7 @@ impl AudioFlowApp {
                 this.autoeq_applying_path = None;
                 match res {
                     Ok(parsed) => {
-                        if this.selected_endpoint_id.as_deref()
-                            == Some(target_endpoint_id.as_str())
+                        if this.selected_endpoint_id.as_deref() == Some(target_endpoint_id.as_str())
                             && !this.is_peq_locked()
                         {
                             this.share_curve_label = Some(format!("AutoEQ · {name}"));
@@ -1419,7 +1459,7 @@ impl AudioFlowApp {
         let band_count = self
             .draft_hw
             .as_ref()
-            .map(|h| h.bands.len())
+            .map(|h| self.active_peq_bands(h).len())
             .filter(|&n| n > 0)
             .or_else(|| caps.as_ref().map(|c| c.peq_bands as usize))
             .unwrap_or(10);
@@ -1462,13 +1502,13 @@ impl AudioFlowApp {
         let band_count = self
             .draft_hw
             .as_ref()
-            .map(|h| h.bands.len())
+            .map(|h| self.active_peq_bands(h).len())
             .filter(|&n| n > 0)
             .or_else(|| caps.as_ref().map(|c| c.peq_bands as usize))
             .unwrap_or(10);
         let gain_min = caps.as_ref().map(|c| c.peq_gain_min).unwrap_or(-12.0);
         let gain_max = caps.as_ref().map(|c| c.peq_gain_max).unwrap_or(12.0);
-        let q_max = caps.as_ref().and_then(|c| c.peq_q_max).unwrap_or(10.0);
+        let q_max = caps.as_ref().map_or(16.0, |c| c.q_max());
         let allow_shelves = caps.as_ref().is_some_and(|c| {
             c.filter_types.contains(&FilterType::LSQ) || c.filter_types.contains(&FilterType::HSQ)
         });
@@ -1515,5 +1555,4 @@ impl AudioFlowApp {
         })
         .detach();
     }
-
 }

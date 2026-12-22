@@ -1,16 +1,31 @@
-//! Offscreen premultiplied-BGRA minimalist floating HUD renderer powered by `tiny-skia` + `cosmic-text`.
+//! Offscreen premultiplied-BGRA frosted capsule HUD renderer powered by `tiny-skia` + `cosmic-text`.
 //!
-//! Flat, crisp, zero-shadow, zero-gradient per-pixel transparent bar ready for Win32
-//! `UpdateLayeredWindow`, with cached font loading and exact CJK/Latin measurement.
+//! The capsule has a fixed logical size and transparent outer margin for a blurred desktop
+//! backdrop. Output is ready for Win32 `UpdateLayeredWindow`, with cached font loading and exact
+//! CJK/Latin measurement.
 
 use std::sync::{Mutex, OnceLock};
 
 use cosmic_text::{
     Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
 };
-use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, Pixmap, PremultipliedColorU8, Stroke, Transform};
+use tiny_skia::{
+    Color, FillRule, Paint, Path, PathBuilder, Pixmap, PremultipliedColorU8, Stroke, Transform,
+};
 
 use crate::events::HudNoticeKind;
+
+pub const HUD_CAPSULE_WIDTH_DP: f32 = 352.0;
+pub const HUD_CAPSULE_HEIGHT_DP: f32 = 56.0;
+const HUD_BACKDROP_PAD_DP: f32 = 18.0;
+
+pub fn hud_bitmap_dimensions(dpi_scale: f32) -> (u32, u32, u32) {
+    let scale = dpi_scale.clamp(1.0, 2.5);
+    let pad = (HUD_BACKDROP_PAD_DP * scale).ceil();
+    let width = (HUD_CAPSULE_WIDTH_DP * scale + pad * 2.0).ceil() as u32;
+    let height = (HUD_CAPSULE_HEIGHT_DP * scale + pad * 2.0).ceil() as u32;
+    (width, height, pad as u32)
+}
 
 #[derive(Debug, Clone)]
 pub struct HudRenderOptions {
@@ -23,15 +38,23 @@ pub struct HudRenderOptions {
     pub accent_color: String,
 }
 
+/// A straight-alpha BGRA snapshot of the desktop behind the HUD.
+#[derive(Debug, Clone)]
+pub struct HudBackdrop {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
 #[derive(Debug, Clone)]
 pub struct HudBitmap {
     pub width: u32,
     pub height: u32,
-    /// Horizontal transparent anti-alias padding on each side of the visual bar (in physical px).
+    /// Horizontal transparent backdrop-sampling margin around the capsule (in physical px).
     pub pad_x: u32,
-    /// Top transparent anti-alias padding above the visual bar (in physical px).
+    /// Top transparent backdrop-sampling margin above the capsule (in physical px).
     pub pad_top: u32,
-    /// Bottom transparent anti-alias padding below the visual bar (in physical px).
+    /// Bottom transparent backdrop-sampling margin below the capsule (in physical px).
     pub pad_bottom: u32,
     /// Premultiplied BGRA bytes (4 bytes per pixel, top-down) suitable for Win32 DIB / `UpdateLayeredWindow`.
     pub bgra: Vec<u8>,
@@ -55,7 +78,6 @@ fn text_engine() -> &'static Mutex<HudTextEngine> {
 #[derive(Debug, Clone, Copy)]
 struct FlatPalette {
     accent_rgb: (u8, u8, u8),
-    badge_bg: Color,
     badge_text: TextColor,
 }
 
@@ -140,7 +162,6 @@ fn resolve_flat_palette(kind: HudNoticeKind, accent_name: &str, dark: bool) -> F
 
     FlatPalette {
         accent_rgb: base_rgb,
-        badge_bg: Color::from_rgba8(r, g, b, if dark { 34 } else { 24 }),
         badge_text: TextColor::rgba(text_rgb.0, text_rgb.1, text_rgb.2, 255),
     }
 }
@@ -181,6 +202,183 @@ fn stroke_path(pixmap: &mut Pixmap, path: &Path, color: Color, width: f32) {
         ..Stroke::default()
     };
     pixmap.stroke_path(path, &paint, &stroke, Transform::identity(), None);
+}
+
+fn downsample_backdrop(backdrop: &HudBackdrop, out_w: u32, out_h: u32) -> Vec<[u8; 3]> {
+    let mut out = vec![[0u8; 3]; (out_w * out_h) as usize];
+    if backdrop.width == 0 || backdrop.height == 0 || out_w == 0 || out_h == 0 {
+        return out;
+    }
+
+    for oy in 0..out_h {
+        let sy0 = (oy * backdrop.height / out_h) as usize;
+        let sy1 = (((oy + 1) * backdrop.height).div_ceil(out_h))
+            .max((sy0 + 1) as u32)
+            .min(backdrop.height) as usize;
+        for ox in 0..out_w {
+            let sx0 = (ox * backdrop.width / out_w) as usize;
+            let sx1 = (((ox + 1) * backdrop.width).div_ceil(out_w))
+                .max((sx0 + 1) as u32)
+                .min(backdrop.width) as usize;
+            let mut sum = [0u32; 3];
+            for sy in sy0..sy1 {
+                let row = sy * backdrop.width as usize;
+                for sx in sx0..sx1 {
+                    let idx = (row + sx) * 4;
+                    sum[0] += backdrop.bgra[idx + 2] as u32;
+                    sum[1] += backdrop.bgra[idx + 1] as u32;
+                    sum[2] += backdrop.bgra[idx] as u32;
+                }
+            }
+            let count = ((sx1 - sx0) * (sy1 - sy0)) as u32;
+            out[(oy * out_w + ox) as usize] = [
+                (sum[0] / count) as u8,
+                (sum[1] / count) as u8,
+                (sum[2] / count) as u8,
+            ];
+        }
+    }
+    out
+}
+
+fn box_blur_rgb(src: &[[u8; 3]], width: usize, height: usize, radius: usize) -> Vec<[u8; 3]> {
+    if radius == 0 || width == 0 || height == 0 {
+        return src.to_vec();
+    }
+
+    let mut horizontal = vec![[0u8; 3]; src.len()];
+    for y in 0..height {
+        let row = y * width;
+        for x in 0..width {
+            let mut sum = [0u32; 3];
+            let start = x.saturating_sub(radius);
+            let end = (x + radius + 1).min(width);
+            for sx in start..end {
+                let px = src[row + sx];
+                sum[0] += px[0] as u32;
+                sum[1] += px[1] as u32;
+                sum[2] += px[2] as u32;
+            }
+            let count = (end - start) as u32;
+            horizontal[row + x] = [
+                (sum[0] / count) as u8,
+                (sum[1] / count) as u8,
+                (sum[2] / count) as u8,
+            ];
+        }
+    }
+
+    let mut out = vec![[0u8; 3]; src.len()];
+    for y in 0..height {
+        let start = y.saturating_sub(radius);
+        let end = (y + radius + 1).min(height);
+        for x in 0..width {
+            let mut sum = [0u32; 3];
+            for sy in start..end {
+                let px = horizontal[sy * width + x];
+                sum[0] += px[0] as u32;
+                sum[1] += px[1] as u32;
+                sum[2] += px[2] as u32;
+            }
+            let count = (end - start) as u32;
+            out[y * width + x] = [
+                (sum[0] / count) as u8,
+                (sum[1] / count) as u8,
+                (sum[2] / count) as u8,
+            ];
+        }
+    }
+    out
+}
+
+fn sample_bilinear_rgb(
+    src: &[[u8; 3]],
+    src_width: u32,
+    src_height: u32,
+    out_width: u32,
+    out_height: u32,
+    x: u32,
+    y: u32,
+) -> [u8; 3] {
+    if src_width == 0 || src_height == 0 || out_width == 0 || out_height == 0 {
+        return [0; 3];
+    }
+    let fx = ((x as f32 + 0.5) * src_width as f32 / out_width as f32 - 0.5)
+        .clamp(0.0, src_width.saturating_sub(1) as f32);
+    let fy = ((y as f32 + 0.5) * src_height as f32 / out_height as f32 - 0.5)
+        .clamp(0.0, src_height.saturating_sub(1) as f32);
+    let x0 = fx.floor() as u32;
+    let y0 = fy.floor() as u32;
+    let x1 = (x0 + 1).min(src_width - 1);
+    let y1 = (y0 + 1).min(src_height - 1);
+    let wx = fx - x0 as f32;
+    let wy = fy - y0 as f32;
+
+    let p00 = src[(y0 * src_width + x0) as usize];
+    let p10 = src[(y0 * src_width + x1) as usize];
+    let p01 = src[(y1 * src_width + x0) as usize];
+    let p11 = src[(y1 * src_width + x1) as usize];
+    let mut out = [0u8; 3];
+    for channel in 0..3 {
+        let top = p00[channel] as f32 + (p10[channel] as f32 - p00[channel] as f32) * wx;
+        let bottom = p01[channel] as f32 + (p11[channel] as f32 - p01[channel] as f32) * wx;
+        out[channel] = (top + (bottom - top) * wy).round().clamp(0.0, 255.0) as u8;
+    }
+    out
+}
+
+fn paint_frosted_capsule(
+    pixmap: &mut Pixmap,
+    mask: &Pixmap,
+    backdrop: &HudBackdrop,
+    dpi_scale: f32,
+    dark: bool,
+    tint: (u8, u8, u8),
+) {
+    let width = pixmap.width();
+    let height = pixmap.height();
+    let sample_step = (4.0 * dpi_scale).round().clamp(4.0, 10.0) as u32;
+    let sample_w = (width / sample_step).max(1);
+    let sample_h = (height / sample_step).max(1);
+    let mut blurred = downsample_backdrop(backdrop, sample_w, sample_h);
+    let radius = ((12.0 * dpi_scale) / sample_step as f32)
+        .round()
+        .clamp(2.0, 7.0) as usize;
+    for _ in 0..3 {
+        blurred = box_blur_rgb(&blurred, sample_w as usize, sample_h as usize, radius);
+    }
+
+    let tint_alpha = if dark { 0.38 } else { 0.44 };
+    let pixels = pixmap.pixels_mut();
+    let mask_pixels = mask.pixels();
+    for y in 0..height {
+        for x in 0..width {
+            let idx = (y * width + x) as usize;
+            let alpha = mask_pixels[idx].alpha();
+            if alpha == 0 {
+                continue;
+            }
+            let sampled = sample_bilinear_rgb(&blurred, sample_w, sample_h, width, height, x, y);
+            let mixed = [
+                (sampled[0] as f32 * (1.0 - tint_alpha) + tint.0 as f32 * tint_alpha)
+                    .round()
+                    .clamp(0.0, 255.0) as u8,
+                (sampled[1] as f32 * (1.0 - tint_alpha) + tint.1 as f32 * tint_alpha)
+                    .round()
+                    .clamp(0.0, 255.0) as u8,
+                (sampled[2] as f32 * (1.0 - tint_alpha) + tint.2 as f32 * tint_alpha)
+                    .round()
+                    .clamp(0.0, 255.0) as u8,
+            ];
+            let scale = alpha as f32 / 255.0;
+            let r = (mixed[0] as f32 * scale).round() as u8;
+            let g = (mixed[1] as f32 * scale).round() as u8;
+            let b = (mixed[2] as f32 * scale).round() as u8;
+            if let Some(px) = PremultipliedColorU8::from_rgba(r, g, b, alpha) {
+                pixels[idx] = px;
+            }
+        }
+    }
 }
 
 fn measure_single_line(
@@ -330,8 +528,10 @@ fn draw_single_line_text(
     });
 }
 
-/// Renders a clean, flat, minimalist floating HUD bar into a premultiplied BGRA bitmap.
-pub fn render_hud_bitmap(opts: &HudRenderOptions) -> Option<HudBitmap> {
+fn render_hud_bitmap_inner(
+    opts: &HudRenderOptions,
+    backdrop: Option<&HudBackdrop>,
+) -> Option<HudBitmap> {
     let scale = opts.dpi_scale.clamp(1.0, 2.5);
     let title_text = opts.title.trim();
     let sub_text = opts.subtitle.trim();
@@ -347,112 +547,87 @@ pub fn render_hud_bitmap(opts: &HudRenderOptions) -> Option<HudBitmap> {
     let has_subtitle = !sub_text.is_empty();
     let pal = resolve_flat_palette(kind, &opts.accent_color, opts.dark);
 
-    let title_font = 13.5 * scale;
-    let sub_font = 11.5 * scale;
-    let badge_font = 11.0 * scale;
+    let title_font = 13.0 * scale;
+    let sub_font = 10.5 * scale;
+    let badge_font = 10.5 * scale;
 
-    let mut engine = text_engine()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut engine = text_engine().lock().unwrap_or_else(|e| e.into_inner());
     let engine = &mut *engine;
 
-    // 1. Measure badge width accurately (handles both CJK and ASCII)
-    let (badge_fit, badge_text_w, pill_w) = if let Some(b) = badge_text {
-        let max_badge_text_w = 96.0 * scale;
-        let (fit, tw) = truncate_to_width(
+    let (badge_fit, badge_text_w) = if let Some(b) = badge_text {
+        let (fit, width) = truncate_to_width(
             &mut engine.font_system,
             b,
-            max_badge_text_w,
+            84.0 * scale,
             badge_font,
             Weight::SEMIBOLD,
         );
-        let pw = (tw + 16.0 * scale).max(40.0 * scale);
-        (Some(fit), tw, pw)
+        (Some(fit), width)
     } else {
-        (None, 0.0, 0.0)
+        (None, 0.0)
     };
 
-    // 2. Compute compact dynamic bar dimensions
-    let raw_title_w =
-        measure_single_line(&mut engine.font_system, title_text, title_font, Weight::SEMIBOLD);
-    let raw_sub_w = if has_vol_bar {
-        let pct_w =
-            measure_single_line(&mut engine.font_system, sub_text, sub_font, Weight::SEMIBOLD);
-        120.0 * scale + 8.0 * scale + pct_w
-    } else if has_subtitle {
-        measure_single_line(&mut engine.font_system, sub_text, sub_font, Weight::NORMAL)
+    let card_w = HUD_CAPSULE_WIDTH_DP * scale;
+    let card_h = HUD_CAPSULE_HEIGHT_DP * scale;
+    let card_r = card_h * 0.5;
+    let (width, height, pad_u32) = hud_bitmap_dimensions(scale);
+    let pad = pad_u32 as f32;
+    let mut pixmap = Pixmap::new(width, height)?;
+    let card_x = pad;
+    let card_y = pad;
+
+    let card = round_rect_path(card_x, card_y, card_w, card_h, card_r)?;
+    let mut mask = Pixmap::new(width, height)?;
+    fill_path(&mut mask, &card, Color::from_rgba8(255, 255, 255, 255));
+
+    let tint = if opts.dark {
+        (18, 20, 25)
+    } else {
+        (248, 249, 251)
+    };
+    if let Some(backdrop) = backdrop.filter(|b| {
+        b.width > 0 && b.height > 0 && b.bgra.len() >= (b.width as usize * b.height as usize * 4)
+    }) {
+        paint_frosted_capsule(&mut pixmap, &mask, backdrop, scale, opts.dark, tint);
+    } else {
+        let (r, g, b, a) = if opts.dark {
+            (tint.0, tint.1, tint.2, 238)
+        } else {
+            (tint.0, tint.1, tint.2, 246)
+        };
+        fill_path(&mut pixmap, &card, Color::from_rgba8(r, g, b, a));
+    }
+
+    let border_col = if opts.dark {
+        Color::from_rgba8(255, 255, 255, 42)
+    } else {
+        Color::from_rgba8(15, 23, 42, 24)
+    };
+    stroke_path(&mut pixmap, &card, border_col, 1.0 * scale);
+
+    let left_pad = 17.0 * scale;
+    let dot_d = 6.0 * scale;
+    let dot_gap = 10.0 * scale;
+    let right_pad = 17.0 * scale;
+    let badge_gap = if badge_fit.is_some() {
+        12.0 * scale
     } else {
         0.0
     };
 
-    let left_pad = 14.0 * scale;
-    let dot_d = 6.0 * scale;
-    let dot_gap = 10.0 * scale;
-    let right_pad = 12.0 * scale;
-    let badge_gap = if badge_fit.is_some() { 14.0 * scale } else { 0.0 };
-
-    let content_desired_w = raw_title_w.max(raw_sub_w);
-    let min_card_w = if has_vol_bar { 268.0 * scale } else { 216.0 * scale };
-    let max_card_w = 384.0 * scale;
-    let card_w = (left_pad + dot_d + dot_gap + content_desired_w + badge_gap + pill_w + right_pad)
-        .clamp(min_card_w, max_card_w);
-    let card_h = if has_subtitle || has_vol_bar {
-        52.0 * scale
-    } else {
-        42.0 * scale
-    };
-    let card_r = 12.0 * scale;
-
-    // Minimal 2px margin strictly for clean 1px anti-aliased border (no drop shadow)
-    let pad = (2.0 * scale).ceil();
-    let width = (card_w + pad * 2.0).ceil() as u32;
-    let height = (card_h + pad * 2.0).ceil() as u32;
-    let mut pixmap = Pixmap::new(width, height)?;
-
-    let card_x = pad;
-    let card_y = pad;
-
-    // 3. Flat surface + crisp 1px hairline border (no gradient, no shadow)
-    let (bg_col, border_col) = if opts.dark {
-        (
-            Color::from_rgba8(24, 26, 32, 242),
-            Color::from_rgba8(255, 255, 255, 28),
-        )
-    } else {
-        (
-            Color::from_rgba8(255, 255, 255, 246),
-            Color::from_rgba8(15, 23, 42, 24),
-        )
-    };
-    if let Some(card) = round_rect_path(card_x, card_y, card_w, card_h, card_r) {
-        fill_path(&mut pixmap, &card, bg_col);
-        stroke_path(&mut pixmap, &card, border_col, 1.0 * scale);
-    }
-
-    // 4. Minimal flat status dot on the left
-    let (ar, ag, ab) = pal.accent_rgb;
-    let dot_x = card_x + left_pad;
-    let dot_y = card_y + (card_h - dot_d) * 0.5;
-    if let Some(dot) = round_rect_path(dot_x, dot_y, dot_d, dot_d, dot_d * 0.5) {
-        fill_path(&mut pixmap, &dot, Color::from_rgba8(ar, ag, ab, 255));
-    }
-
-    // 5. Title + subtitle / flat inline volume bar
-    let text_x = dot_x + dot_d + dot_gap;
-    let text_max_w = (card_w - left_pad - dot_d - dot_gap - badge_gap - pill_w - right_pad)
-        .max(72.0 * scale);
-
+    let text_x = card_x + left_pad + dot_d + dot_gap;
+    let text_max_w = (card_w - left_pad - dot_d - dot_gap - badge_gap - badge_text_w - right_pad)
+        .max(96.0 * scale);
     let title_col = if opts.dark {
-        TextColor::rgba(242, 244, 248, 255)
+        TextColor::rgba(246, 247, 250, 255)
     } else {
-        TextColor::rgba(15, 23, 42, 255)
+        TextColor::rgba(14, 18, 26, 255)
     };
     let sub_col = if opts.dark {
-        TextColor::rgba(148, 158, 174, 255)
+        TextColor::rgba(166, 173, 185, 255)
     } else {
-        TextColor::rgba(100, 116, 139, 255)
+        TextColor::rgba(84, 94, 110, 255)
     };
-
     let (title_fit, _) = truncate_to_width(
         &mut engine.font_system,
         title_text,
@@ -461,11 +636,21 @@ pub fn render_hud_bitmap(opts: &HudRenderOptions) -> Option<HudBitmap> {
         Weight::SEMIBOLD,
     );
 
+    let title_cy = if has_subtitle || has_vol_bar {
+        card_y + card_h * 0.34
+    } else {
+        card_y + card_h * 0.5
+    };
+    let dot_x = card_x + left_pad;
+    let dot_y = title_cy - dot_d * 0.5;
+    let (ar, ag, ab) = pal.accent_rgb;
+    if let Some(dot) = round_rect_path(dot_x, dot_y, dot_d, dot_d, dot_d * 0.5) {
+        fill_path(&mut pixmap, &dot, Color::from_rgba8(ar, ag, ab, 255));
+    }
+
     if has_vol_bar {
         let ratio = vol_ratio.unwrap_or(0.0).clamp(0.0, 1.0);
-        let title_cy = card_y + card_h * 0.33;
-        let bar_cy = card_y + card_h * 0.70;
-
+        let bar_cy = card_y + card_h * 0.69;
         draw_single_line_text(
             &mut pixmap,
             &mut engine.font_system,
@@ -478,14 +663,18 @@ pub fn render_hud_bitmap(opts: &HudRenderOptions) -> Option<HudBitmap> {
             title_col,
         );
 
-        let pct_w =
-            measure_single_line(&mut engine.font_system, sub_text, sub_font, Weight::SEMIBOLD);
+        let pct_w = measure_single_line(
+            &mut engine.font_system,
+            sub_text,
+            sub_font,
+            Weight::SEMIBOLD,
+        );
         let pct_gap = 8.0 * scale;
-        let track_w = (text_max_w - pct_w - pct_gap).max(48.0 * scale);
-        let track_h = 3.5 * scale;
+        let track_w = (text_max_w - pct_w - pct_gap).max(56.0 * scale);
+        let track_h = 2.5 * scale;
         let track_y = bar_cy - track_h * 0.5;
         let track_bg = if opts.dark {
-            Color::from_rgba8(255, 255, 255, 26)
+            Color::from_rgba8(255, 255, 255, 24)
         } else {
             Color::from_rgba8(15, 23, 42, 20)
         };
@@ -494,7 +683,16 @@ pub fn render_hud_bitmap(opts: &HudRenderOptions) -> Option<HudBitmap> {
         }
         let fill_w = (track_w * ratio).max(if ratio > 0.0 { track_h } else { 0.0 });
         if fill_w > 0.5 {
-            let fill_col = Color::from_rgba8(ar, ag, ab, if kind == HudNoticeKind::Muted { 160 } else { 255 });
+            let fill_col = Color::from_rgba8(
+                ar,
+                ag,
+                ab,
+                if kind == HudNoticeKind::Muted {
+                    160
+                } else {
+                    255
+                },
+            );
             if let Some(fill) = round_rect_path(text_x, track_y, fill_w, track_h, track_h * 0.5) {
                 fill_path(&mut pixmap, &fill, fill_col);
             }
@@ -508,11 +706,14 @@ pub fn render_hud_bitmap(opts: &HudRenderOptions) -> Option<HudBitmap> {
             bar_cy,
             sub_font,
             Weight::SEMIBOLD,
-            if kind == HudNoticeKind::Muted { pal.badge_text } else { sub_col },
+            if kind == HudNoticeKind::Muted {
+                pal.badge_text
+            } else {
+                sub_col
+            },
         );
     } else if has_subtitle {
-        let title_cy = card_y + card_h * 0.34;
-        let sub_cy = card_y + card_h * 0.70;
+        let sub_cy = card_y + card_h * 0.69;
         let (sub_fit, _) = truncate_to_width(
             &mut engine.font_system,
             sub_text,
@@ -549,37 +750,28 @@ pub fn render_hud_bitmap(opts: &HudRenderOptions) -> Option<HudBitmap> {
             &mut engine.swash_cache,
             &title_fit,
             text_x,
-            card_y + card_h * 0.5,
+            title_cy,
             title_font,
             Weight::SEMIBOLD,
             title_col,
         );
     }
 
-    // 6. Flat right status tag (no border, centered text)
     if let Some(ref b_fit) = badge_fit {
-        let pill_h = 22.0 * scale;
-        let pill_x = card_x + card_w - pill_w - right_pad;
-        let pill_y = card_y + (card_h - pill_h) * 0.5;
-        if let Some(pill) = round_rect_path(pill_x, pill_y, pill_w, pill_h, 6.0 * scale) {
-            fill_path(&mut pixmap, &pill, pal.badge_bg);
-        }
-        let bx = pill_x + (pill_w - badge_text_w) * 0.5;
-        let by = pill_y + pill_h * 0.5;
+        let bx = card_x + card_w - right_pad - badge_text_w;
         draw_single_line_text(
             &mut pixmap,
             &mut engine.font_system,
             &mut engine.swash_cache,
             b_fit,
             bx,
-            by,
+            card_y + card_h * 0.5,
             badge_font,
             Weight::SEMIBOLD,
             pal.badge_text,
         );
     }
 
-    // Convert tiny-skia premultiplied RGBA -> Win32 premultiplied BGRA
     let mut bgra = Vec::with_capacity((width * height * 4) as usize);
     for px in pixmap.pixels() {
         bgra.push(px.blue());
@@ -591,11 +783,24 @@ pub fn render_hud_bitmap(opts: &HudRenderOptions) -> Option<HudBitmap> {
     Some(HudBitmap {
         width,
         height,
-        pad_x: pad as u32,
-        pad_top: pad as u32,
-        pad_bottom: pad as u32,
+        pad_x: pad_u32,
+        pad_top: pad_u32,
+        pad_bottom: pad_u32,
         bgra,
     })
+}
+
+/// Renders the fixed-size frosted capsule with a solid fallback surface.
+pub fn render_hud_bitmap(opts: &HudRenderOptions) -> Option<HudBitmap> {
+    render_hud_bitmap_inner(opts, None)
+}
+
+/// Renders the fixed-size frosted capsule using the supplied desktop snapshot.
+pub fn render_hud_bitmap_with_backdrop(
+    opts: &HudRenderOptions,
+    backdrop: Option<&HudBackdrop>,
+) -> Option<HudBitmap> {
+    render_hud_bitmap_inner(opts, backdrop)
 }
 
 #[cfg(test)]
@@ -614,7 +819,12 @@ mod tests {
             accent_color: "blue".into(),
         })
         .expect("HUD bitmap should render");
-        assert!(bmp.width >= 216 && bmp.height >= 52);
+        let pad = HUD_BACKDROP_PAD_DP.ceil();
+        assert_eq!(bmp.width, (HUD_CAPSULE_WIDTH_DP + pad * 2.0).ceil() as u32);
+        assert_eq!(
+            bmp.height,
+            (HUD_CAPSULE_HEIGHT_DP + pad * 2.0).ceil() as u32
+        );
         assert_eq!(bmp.bgra.len(), (bmp.width * bmp.height * 4) as usize);
         for chunk in bmp.bgra.as_chunks::<4>().0 {
             assert!(chunk[0] <= chunk[3] && chunk[1] <= chunk[3] && chunk[2] <= chunk[3]);
@@ -646,5 +856,78 @@ mod tests {
         assert_eq!(parse_volume_percent("0%"), Some(0.0));
         assert_eq!(parse_volume_percent("100%"), Some(1.0));
         assert_eq!(parse_volume_percent("PEQ Enabled"), None);
+    }
+
+    #[test]
+    fn capsule_size_is_stable_across_content() {
+        let short = render_hud_bitmap(&HudRenderOptions {
+            title: "PEQ".into(),
+            subtitle: String::new(),
+            badge: None,
+            kind: HudNoticeKind::PeqOn,
+            dark: true,
+            dpi_scale: 1.25,
+            accent_color: "blue".into(),
+        })
+        .unwrap();
+        let long = render_hud_bitmap(&HudRenderOptions {
+            title: "Tanchjim LUNA AT with an intentionally long device name".into(),
+            subtitle: "68%".into(),
+            badge: Some("AUTO".into()),
+            kind: HudNoticeKind::Volume,
+            dark: false,
+            dpi_scale: 1.25,
+            accent_color: "emerald".into(),
+        })
+        .unwrap();
+
+        assert_eq!((short.width, short.height), (long.width, long.height));
+        let pad = (HUD_BACKDROP_PAD_DP * 1.25).ceil();
+        assert_eq!(
+            short.width,
+            (HUD_CAPSULE_WIDTH_DP * 1.25 + pad * 2.0).ceil() as u32
+        );
+        assert_eq!(
+            short.height,
+            (HUD_CAPSULE_HEIGHT_DP * 1.25 + pad * 2.0).ceil() as u32
+        );
+    }
+
+    #[test]
+    fn frosted_backdrop_render_is_deterministic_and_clipped() {
+        let opts = HudRenderOptions {
+            title: "AudioFlow".into(),
+            subtitle: "Volume 42%".into(),
+            badge: Some("INFO".into()),
+            kind: HudNoticeKind::Info,
+            dark: true,
+            dpi_scale: 1.0,
+            accent_color: "violet".into(),
+        };
+        let size = render_hud_bitmap(&opts).unwrap();
+        let mut bgra = Vec::with_capacity(size.bgra.len());
+        for y in 0..size.height {
+            for x in 0..size.width {
+                bgra.extend_from_slice(&[
+                    (x % 251) as u8,
+                    (y % 241) as u8,
+                    ((x + y) % 239) as u8,
+                    255,
+                ]);
+            }
+        }
+        let backdrop = HudBackdrop {
+            width: size.width,
+            height: size.height,
+            bgra,
+        };
+
+        let first = render_hud_bitmap_with_backdrop(&opts, Some(&backdrop)).unwrap();
+        let second = render_hud_bitmap_with_backdrop(&opts, Some(&backdrop)).unwrap();
+        assert_eq!(first.bgra, second.bgra);
+        assert_eq!((first.width, first.height), (size.width, size.height));
+        assert_eq!(first.bgra[3], 0);
+        let center = (((first.height / 2) * first.width + first.width / 2) * 4) as usize;
+        assert_eq!(first.bgra[center + 3], 255);
     }
 }

@@ -169,7 +169,7 @@ pub fn build_bands_for_device(
     let target_len = band_count.max(1);
     let gain_min = caps.map(|c| c.peq_gain_min).unwrap_or(-12.0);
     let gain_max = caps.map(|c| c.peq_gain_max).unwrap_or(12.0);
-    let q_max = caps.and_then(|c| c.peq_q_max).unwrap_or(16.0);
+    let q_max = caps.map_or(16.0, |c| c.q_max());
     let supports_ft = |ft: FilterType| -> bool {
         caps.map(|c| c.filter_types.is_empty() || c.filter_types.contains(&ft))
             .unwrap_or(true)

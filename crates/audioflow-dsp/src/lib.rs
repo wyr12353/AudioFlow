@@ -1,6 +1,6 @@
 use std::f64::consts::TAU;
 
-pub const MAX_BANDS: usize = 10;
+pub const MAX_BANDS: usize = 32;
 pub const MIN_SAMPLE_RATE: f64 = 8_000.0;
 pub const MAX_SAMPLE_RATE: f64 = 768_000.0;
 pub const MAX_CHANNELS: u32 = 32;

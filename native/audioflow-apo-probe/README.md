@@ -81,13 +81,14 @@ multi-channel and broader OEM APO coverage.
 
 ## Dynamic configuration protocol
 
-`crates/audioflow-apo-protocol` defines the fixed 680-byte snapshot used across
+`crates/audioflow-apo-protocol` defines the fixed 2088-byte snapshot used across
 the interactive user session and the LocalService audio graph:
 
 - Path:
   `C:\Users\Public\Documents\AudioFlow\Apo\snapshots\<32 lowercase endpoint hex>.bin`.
 - Payload: protocol magic/version, generation, global gain, enabled/dual flags
-  and ten left plus ten right bands.
+  and up to 32 left plus 32 right bands. Disabled trailing slots preserve the
+  user-selected band count without changing the fixed ABI.
 - Synchronization: the host writes a complete versioned snapshot to a unique
   temporary file and atomically replaces the destination. The APO watches the
   directory and only opens complete snapshots.

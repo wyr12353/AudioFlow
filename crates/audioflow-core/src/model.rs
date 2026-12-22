@@ -289,6 +289,11 @@ impl DriverCapabilities {
     pub fn supports_dual_channel_peq(&self) -> bool {
         matches!(self.driver_id.as_str(), "audioflow_apo" | "rme" | "minidsp")
     }
+
+    /// Q is the only numeric PEQ limit without a universal hardware range.
+    pub fn q_max(&self) -> f32 {
+        self.peq_q_max.unwrap_or(16.0).max(0.1)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -200,7 +200,11 @@ impl AppState {
                     },
                     bands: soft_eq::normalize_bands(&cur_bands),
                     dual_channel_peq: cur_dual,
-                    bands_right: soft_eq::normalize_bands(&cur_right),
+                    bands_right: if cur_dual {
+                        soft_eq::normalize_bands(&cur_right)
+                    } else {
+                        Vec::new()
+                    },
                 });
             entry.device_name = device_name;
             entry.enabled = enabled;
@@ -645,8 +649,8 @@ impl AppState {
         self.peq_epochs.invalidate_endpoint(endpoint_id);
         if let Err(error) =
             resolved
-            .driver
-            .set_peq_enabled(&resolved.hid_path, resolved.peq_slot, enabled)
+                .driver
+                .set_peq_enabled(&resolved.hid_path, resolved.peq_slot, enabled)
         {
             self.reconcile_failed_hardware_write(endpoint_id, &resolved);
             return Err(error);

@@ -4,9 +4,11 @@
 //! with `UpdateLayeredWindow` (`WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW`)
 //! so fullscreen borderless games and active text inputs never lose focus.
 //!
-//! Avoids Win32 DWM Acrylic (`SetWindowCompositionAttribute`) on layered windows because Acrylic
-//! clips to the rectangular window bounds and flickers during `SourceConstantAlpha` fades; instead
-//! composites a flat, zero-shadow per-pixel alpha bar drawn by `tiny-skia`.
+//! Uses a short-lived desktop snapshot, blurred offscreen, so the fixed capsule keeps real frosted
+//! depth without the rectangular clipping and fade flicker of Acrylic on layered windows.
+//!
+//! True D3D exclusive fullscreen cannot be safely overlaid by a normal Win32 window. In that mode
+//! notifications are deferred briefly instead of forcing a topmost window over the game.
 
 use std::sync::Arc;
 
@@ -21,40 +23,42 @@ pub fn spawn_hud_thread(state: Arc<AppState>) {
 
 #[cfg(windows)]
 mod win_impl {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::ffi::c_void;
     use std::ptr::null_mut;
     use std::sync::{mpsc, Arc};
     use std::time::{Duration, Instant};
 
     use audioflow_core::events::{CoreEvent, HudNoticeKind};
-    use audioflow_core::hud_render::{render_hud_bitmap, HudBitmap, HudRenderOptions};
+    use audioflow_core::hud_render::{
+        hud_bitmap_dimensions, render_hud_bitmap_with_backdrop, HudBackdrop, HudBitmap,
+        HudRenderOptions,
+    };
     use audioflow_core::{lock_unpoison, logger, AppState};
     use windows::core::{w, HRESULT, PCSTR, PCWSTR};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
-        DWMWCP_DONOTROUND,
+        DwmFlush, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
     };
     use windows::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetDeviceCaps,
-        GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ReleaseDC, SelectObject,
-        AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
-        DIB_RGB_COLORS, HBITMAP, HMONITOR, LOGPIXELSX, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
-        MONITOR_DEFAULTTONEAREST,
+        BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC,
+        GetDeviceCaps, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ReleaseDC,
+        SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+        BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HMONITOR, LOGPIXELSX, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, SRCCOPY,
     };
-    use windows::Win32::System::LibraryLoader::{
-        GetModuleHandleW, GetProcAddress, LoadLibraryA,
-    };
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryA};
+    use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetForegroundWindow,
         GetMessageW, GetSystemMetrics, KillTimer, PostMessageW, RegisterClassW, SetTimer,
         SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, UpdateLayeredWindow,
-        HWND_TOPMOST, MSG, SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION,
+        HWND_TOPMOST, MA_NOACTIVATE, MSG, SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION,
         SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
-        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, WM_APP, WM_TIMER, WNDCLASSW,
-        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-        WS_POPUP,
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, WM_APP, WM_MOUSEACTIVATE, WM_TIMER,
+        WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_EX_TRANSPARENT, WS_POPUP,
     };
 
     use crate::app::AudioFlowApp;
@@ -62,10 +66,11 @@ mod win_impl {
 
     const WM_HUD_WAKE: u32 = WM_APP + 11;
     const HUD_TIMER_ID: usize = 0xAF01;
+    const HUD_FULLSCREEN_TIMER_ID: usize = 0xAF02;
+    const FULLSCREEN_POLL_MS: u32 = 250;
+    const DEFERRED_HUD_TTL_MS: u128 = 5_000;
     const FADE_IN_MS: f32 = 120.0;
     const FADE_OUT_MS: f32 = 180.0;
-    const SLIDE_IN_DP: f32 = 4.0;
-    const SLIDE_OUT_DP: f32 = 0.0;
 
     struct HudMessage {
         title: String,
@@ -88,12 +93,11 @@ mod win_impl {
     struct ActiveHud {
         bitmap: HudBitmap,
         dib: HBITMAP,
+        backdrop: Option<HudBackdrop>,
         phase: HudPhase,
         phase_started: Instant,
         start_alpha: f32,
-        start_slide: f32,
         current_alpha: f32,
-        current_slide: f32,
         hold_ms: f32,
         dpi_scale: f32,
         position_bottom: bool,
@@ -101,7 +105,20 @@ mod win_impl {
         base_y: i32,
         reduce_motion: bool,
         last_drawn_alpha: Option<u8>,
-        last_drawn_y: Option<i32>,
+    }
+
+    struct PreviousHud {
+        alpha: f32,
+        backdrop: Option<HudBackdrop>,
+        dpi_scale: f32,
+        position_bottom: bool,
+        base_x: i32,
+        base_y: i32,
+    }
+
+    struct DeferredHud {
+        message: HudMessage,
+        queued_at: Instant,
     }
 
     impl Drop for ActiveHud {
@@ -117,6 +134,8 @@ mod win_impl {
     thread_local! {
         static HUD_RX: RefCell<Option<mpsc::Receiver<HudMessage>>> = const { RefCell::new(None) };
         static HUD_ACTIVE: RefCell<Option<ActiveHud>> = const { RefCell::new(None) };
+        static HUD_DEFERRED: RefCell<Option<DeferredHud>> = const { RefCell::new(None) };
+        static HUD_FULLSCREEN_LOGGED: Cell<bool> = const { Cell::new(false) };
     }
 
     fn create_dib_from_bitmap(bmp: &HudBitmap) -> Option<HBITMAP> {
@@ -150,6 +169,88 @@ mod win_impl {
             }
             std::ptr::copy_nonoverlapping(bmp.bgra.as_ptr(), bits as *mut u8, expected_len);
             Some(hbm)
+        }
+    }
+
+    fn capture_hud_backdrop(x: i32, y: i32, width: u32, height: u32) -> Option<HudBackdrop> {
+        let expected_len = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)?;
+        if expected_len == 0 {
+            return None;
+        }
+
+        unsafe {
+            let screen_dc = GetDC(HWND(null_mut()));
+            if screen_dc.0.is_null() {
+                return None;
+            }
+            let mem_dc = CreateCompatibleDC(screen_dc);
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width as i32,
+                    biHeight: -(height as i32),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut c_void = null_mut();
+            let dib = CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0);
+            let hbm = match dib {
+                Ok(hbm) if !bits.is_null() => hbm,
+                Ok(hbm) => {
+                    let _ = DeleteObject(hbm);
+                    let _ = DeleteDC(mem_dc);
+                    ReleaseDC(HWND(null_mut()), screen_dc);
+                    return None;
+                }
+                Err(_) => {
+                    let _ = DeleteDC(mem_dc);
+                    ReleaseDC(HWND(null_mut()), screen_dc);
+                    return None;
+                }
+            };
+
+            let old_obj = SelectObject(mem_dc, hbm);
+            let copied = BitBlt(
+                mem_dc,
+                0,
+                0,
+                width as i32,
+                height as i32,
+                screen_dc,
+                x,
+                y,
+                SRCCOPY,
+            )
+            .is_ok();
+            let _ = GdiFlush();
+            SelectObject(mem_dc, old_obj);
+
+            let mut bgra = if copied {
+                std::slice::from_raw_parts(bits as *const u8, expected_len).to_vec()
+            } else {
+                Vec::new()
+            };
+            let _ = DeleteObject(hbm);
+            let _ = DeleteDC(mem_dc);
+            ReleaseDC(HWND(null_mut()), screen_dc);
+
+            if bgra.is_empty() {
+                return None;
+            }
+            for pixel in bgra.as_chunks_mut::<4>().0 {
+                pixel[3] = 255;
+            }
+            Some(HudBackdrop {
+                width,
+                height,
+                bgra,
+            })
         }
     }
 
@@ -187,7 +288,8 @@ mod win_impl {
                 static GET_DPI_FOR_MONITOR: std::sync::OnceLock<Option<GetDpiForMonitorFn>> =
                     std::sync::OnceLock::new();
                 let fn_opt = *GET_DPI_FOR_MONITOR.get_or_init(|| {
-                    let shcore = LoadLibraryA(PCSTR::from_raw(c"shcore.dll".as_ptr().cast())).ok()?;
+                    let shcore =
+                        LoadLibraryA(PCSTR::from_raw(c"shcore.dll".as_ptr().cast())).ok()?;
                     let proc = GetProcAddress(
                         shcore,
                         PCSTR::from_raw(c"GetDpiForMonitor".as_ptr().cast()),
@@ -236,6 +338,102 @@ mod win_impl {
         animations_enabled == 0
     }
 
+    fn exclusive_fullscreen_active() -> bool {
+        unsafe {
+            SHQueryUserNotificationState()
+                .map(|state| state == QUNS_RUNNING_D3D_FULL_SCREEN)
+                .unwrap_or(false)
+        }
+    }
+
+    fn hide_active_hud(hwnd: HWND) {
+        HUD_ACTIVE.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
+        unsafe {
+            let _ = KillTimer(hwnd, HUD_TIMER_ID);
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+
+    fn cancel_deferred_hud(hwnd: HWND) {
+        let had_deferred = HUD_DEFERRED.with(|cell| cell.borrow_mut().take().is_some());
+        if had_deferred {
+            unsafe {
+                let _ = KillTimer(hwnd, HUD_FULLSCREEN_TIMER_ID);
+            }
+        }
+        HUD_FULLSCREEN_LOGGED.with(|logged| logged.set(false));
+    }
+
+    fn defer_hud(hwnd: HWND, message: HudMessage) {
+        hide_active_hud(hwnd);
+        HUD_DEFERRED.with(|cell| {
+            *cell.borrow_mut() = Some(DeferredHud {
+                message,
+                queued_at: Instant::now(),
+            });
+        });
+        if !HUD_FULLSCREEN_LOGGED.with(|logged| logged.replace(true)) {
+            logger::info(
+                "hud",
+                "D3D exclusive fullscreen detected; HUD notifications deferred",
+            );
+        }
+        unsafe {
+            let _ = SetTimer(hwnd, HUD_FULLSCREEN_TIMER_ID, FULLSCREEN_POLL_MS, None);
+        }
+    }
+
+    fn show_or_defer_hud(hwnd: HWND, message: HudMessage) {
+        if exclusive_fullscreen_active() {
+            defer_hud(hwnd, message);
+        } else {
+            cancel_deferred_hud(hwnd);
+            show_next_hud(hwnd, message);
+        }
+    }
+
+    fn poll_deferred_hud(hwnd: HWND) {
+        if exclusive_fullscreen_active() {
+            if HUD_ACTIVE.with(|cell| cell.borrow().is_some()) {
+                hide_active_hud(hwnd);
+                logger::info("hud", "hid active HUD after exclusive fullscreen began");
+            }
+            let has_deferred = HUD_DEFERRED.with(|cell| cell.borrow().is_some());
+            if !has_deferred {
+                unsafe {
+                    let _ = KillTimer(hwnd, HUD_FULLSCREEN_TIMER_ID);
+                }
+            }
+            return;
+        }
+        let Some(deferred) = HUD_DEFERRED.with(|cell| cell.borrow_mut().take()) else {
+            if HUD_ACTIVE.with(|cell| cell.borrow().is_none()) {
+                unsafe {
+                    let _ = KillTimer(hwnd, HUD_FULLSCREEN_TIMER_ID);
+                }
+            }
+            return;
+        };
+        unsafe {
+            let _ = KillTimer(hwnd, HUD_FULLSCREEN_TIMER_ID);
+        }
+        HUD_FULLSCREEN_LOGGED.with(|logged| logged.set(false));
+        if deferred.queued_at.elapsed().as_millis() > DEFERRED_HUD_TTL_MS {
+            logger::info(
+                "hud",
+                "discarded stale HUD notification after exclusive fullscreen",
+            );
+            return;
+        }
+        logger::info(
+            "hud",
+            "exclusive fullscreen ended; showing deferred HUD notification",
+        );
+        show_next_hud(hwnd, deferred.message);
+    }
+
     fn disable_dwm_frame_artifacts(hwnd: HWND) {
         unsafe {
             let color = DWMWA_COLOR_NONE;
@@ -255,8 +453,8 @@ mod win_impl {
         }
     }
 
-    fn composite_hud(hwnd: HWND, hud: &mut ActiveHud, y_pos: i32, alpha: u8, force: bool) {
-        if !force && hud.last_drawn_alpha == Some(alpha) && hud.last_drawn_y == Some(y_pos) {
+    fn composite_hud(hwnd: HWND, hud: &mut ActiveHud, alpha: u8, force: bool) {
+        if !force && hud.last_drawn_alpha == Some(alpha) {
             return;
         }
         unsafe {
@@ -267,7 +465,7 @@ mod win_impl {
             let pt_src = POINT { x: 0, y: 0 };
             let pt_dst = POINT {
                 x: hud.base_x,
-                y: y_pos,
+                y: hud.base_y,
             };
             let sz = SIZE {
                 cx: hud.bitmap.width as i32,
@@ -295,12 +493,36 @@ mod win_impl {
             ReleaseDC(HWND(null_mut()), screen_dc);
         }
         hud.last_drawn_alpha = Some(alpha);
-        hud.last_drawn_y = Some(y_pos);
     }
 
     fn show_next_hud(hwnd: HWND, msg: HudMessage) {
-        let (work, dpi_scale) = query_active_monitor_work_and_dpi();
-        let Some(bitmap) = render_hud_bitmap(&HudRenderOptions {
+        let mut previous = HUD_ACTIVE.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            slot.as_mut().map(|prev| PreviousHud {
+                alpha: prev.current_alpha,
+                backdrop: prev.backdrop.take(),
+                dpi_scale: prev.dpi_scale,
+                position_bottom: prev.position_bottom,
+                base_x: prev.base_x,
+                base_y: prev.base_y,
+            })
+        });
+        let was_visible = previous.is_some();
+        let can_reuse = previous
+            .as_ref()
+            .is_some_and(|prev| prev.position_bottom == msg.position_bottom);
+
+        let monitor = if can_reuse {
+            None
+        } else {
+            Some(query_active_monitor_work_and_dpi())
+        };
+        let dpi_scale = if can_reuse {
+            previous.as_ref().map(|prev| prev.dpi_scale).unwrap_or(1.0)
+        } else {
+            monitor.as_ref().map(|(_, dpi)| *dpi).unwrap_or(1.0)
+        };
+        let options = HudRenderOptions {
             title: msg.title,
             subtitle: msg.subtitle,
             badge: msg.badge,
@@ -308,67 +530,67 @@ mod win_impl {
             dark: msg.dark,
             dpi_scale,
             accent_color: msg.accent_color,
-        }) else {
+        };
+        let (bitmap_width, bitmap_height, pad) = hud_bitmap_dimensions(dpi_scale);
+
+        let mut hidden_for_capture = false;
+        let (base_x, base_y, captured_backdrop) = if can_reuse {
+            let prev = previous.as_ref().expect("reuse requires an active HUD");
+            (prev.base_x, prev.base_y, None)
+        } else {
+            if was_visible {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                    let _ = DwmFlush();
+                }
+                hidden_for_capture = true;
+            }
+            let (work, _) = monitor.as_ref().expect("queried for a new anchor");
+            let work_w = (work.right - work.left).max(320);
+            let visual_w = bitmap_width as i32 - (pad as i32 * 2);
+            let visual_h = bitmap_height as i32 - (pad as i32 * 2);
+            let margin = (32.0 * dpi_scale).round() as i32;
+            let x = work.left + (work_w - visual_w) / 2 - pad as i32;
+            let y = if msg.position_bottom {
+                work.bottom - visual_h - margin - pad as i32
+            } else {
+                work.top + margin - pad as i32
+            };
+            let captured = capture_hud_backdrop(x, y, bitmap_width, bitmap_height);
+            (x, y, captured)
+        };
+        let backdrop = if can_reuse {
+            previous.as_mut().and_then(|prev| prev.backdrop.take())
+        } else {
+            captured_backdrop
+        };
+        let Some(bitmap) = render_hud_bitmap_with_backdrop(&options, backdrop.as_ref()) else {
             return;
         };
         let Some(dib) = create_dib_from_bitmap(&bitmap) else {
             return;
         };
 
-        let work_w = (work.right - work.left).max(320);
-        let visual_w = bitmap.width as i32 - (bitmap.pad_x as i32 * 2);
-        let visual_h = bitmap.height as i32 - bitmap.pad_top as i32 - bitmap.pad_bottom as i32;
-        let margin = (36.0 * dpi_scale).round() as i32;
-
-        let base_x = work.left + (work_w - visual_w) / 2 - bitmap.pad_x as i32;
-        let base_y = if msg.position_bottom {
-            work.bottom - visual_h - margin - bitmap.pad_top as i32
-        } else {
-            work.top + margin - bitmap.pad_top as i32
-        };
-
-        // Check if HUD is already visible to prevent flicker on rapid updates (e.g. volume steps)
-        let prev_state = HUD_ACTIVE.with(|cell| {
-            cell.borrow().as_ref().map(|prev| {
-                (
-                    prev.current_alpha,
-                    prev.current_slide,
-                    prev.position_bottom == msg.position_bottom,
-                )
-            })
-        });
-
-        let was_visible = prev_state.is_some();
         let reduce_motion = system_reduce_motion();
-        let entry_slide = if reduce_motion {
-            0.0
-        } else if msg.position_bottom {
-            SLIDE_IN_DP * dpi_scale
-        } else {
-            -SLIDE_IN_DP * dpi_scale
-        };
-
-        let (phase, start_alpha, start_slide) = match prev_state {
-            Some((prev_a, _prev_s, true)) if prev_a >= 0.92 => (HudPhase::Hold, 1.0, 0.0),
-            Some((prev_a, prev_s, true)) => (HudPhase::FadeIn, prev_a.clamp(0.05, 0.95), prev_s),
-            _ => (HudPhase::FadeIn, 0.04, entry_slide),
-        };
         let (phase, start_alpha) = if reduce_motion {
             (HudPhase::Hold, 1.0)
+        } else if can_reuse {
+            match previous.as_ref().map(|prev| prev.alpha).unwrap_or(0.04) {
+                alpha if alpha >= 0.92 => (HudPhase::Hold, 1.0),
+                alpha => (HudPhase::FadeIn, alpha.clamp(0.05, 0.95)),
+            }
         } else {
-            (phase, start_alpha)
+            (HudPhase::FadeIn, 0.04)
         };
-        let start_slide = if reduce_motion { 0.0 } else { start_slide };
 
         let mut active = ActiveHud {
             bitmap,
             dib,
+            backdrop,
             phase,
             phase_started: Instant::now(),
             start_alpha,
-            start_slide,
             current_alpha: start_alpha,
-            current_slide: start_slide,
             hold_ms: msg.hold_ms.clamp(600.0, 5000.0),
             dpi_scale,
             position_bottom: msg.position_bottom,
@@ -376,15 +598,13 @@ mod win_impl {
             base_y,
             reduce_motion,
             last_drawn_alpha: None,
-            last_drawn_y: None,
         };
 
         let init_alpha = (start_alpha * 255.0).round().clamp(1.0, 255.0) as u8;
-        let init_y = base_y + start_slide.round() as i32;
-        composite_hud(hwnd, &mut active, init_y, init_alpha, true);
+        composite_hud(hwnd, &mut active, init_alpha, true);
 
         unsafe {
-            if !was_visible {
+            if !was_visible || hidden_for_capture {
                 let _ = SetWindowPos(
                     hwnd,
                     HWND_TOPMOST,
@@ -396,6 +616,7 @@ mod win_impl {
                 );
             }
             let _ = SetTimer(hwnd, HUD_TIMER_ID, 16, None);
+            let _ = SetTimer(hwnd, HUD_FULLSCREEN_TIMER_ID, FULLSCREEN_POLL_MS, None);
         }
         HUD_ACTIVE.with(|cell| {
             *cell.borrow_mut() = Some(active);
@@ -416,16 +637,13 @@ mod win_impl {
                     let t = (elapsed / FADE_IN_MS).clamp(0.0, 1.0);
                     let ease = 1.0 - (1.0 - t).powi(3);
                     hud.current_alpha = hud.start_alpha + (1.0 - hud.start_alpha) * ease;
-                    hud.current_slide = hud.start_slide * (1.0 - ease);
-                    let y = hud.base_y + hud.current_slide.round() as i32;
                     let a = (hud.current_alpha * 255.0).round().clamp(1.0, 255.0) as u8;
-                    composite_hud(hwnd, hud, y, a, false);
+                    composite_hud(hwnd, hud, a, false);
                     if t >= 1.0 {
                         hud.phase = HudPhase::Hold;
                         hud.phase_started = Instant::now();
                         hud.current_alpha = 1.0;
-                        hud.current_slide = 0.0;
-                        composite_hud(hwnd, hud, hud.base_y, 255, false);
+                        composite_hud(hwnd, hud, 255, false);
                     }
                 }
                 HudPhase::Hold => {
@@ -447,22 +665,16 @@ mod win_impl {
                         return;
                     }
                     let ease_in = t.powi(3);
-                    let exit_slide = if hud.position_bottom {
-                        SLIDE_OUT_DP * hud.dpi_scale
-                    } else {
-                        -SLIDE_OUT_DP * hud.dpi_scale
-                    };
                     hud.current_alpha = 1.0 - ease_in;
-                    hud.current_slide = exit_slide * ease_in;
-                    let y = hud.base_y + hud.current_slide.round() as i32;
                     let a = (hud.current_alpha * 255.0).round().clamp(1.0, 255.0) as u8;
-                    composite_hud(hwnd, hud, y, a, false);
+                    composite_hud(hwnd, hud, a, false);
                 }
             }
         });
         if hide {
             unsafe {
                 let _ = KillTimer(hwnd, HUD_TIMER_ID);
+                let _ = KillTimer(hwnd, HUD_FULLSCREEN_TIMER_ID);
                 let _ = ShowWindow(hwnd, SW_HIDE);
             }
         }
@@ -485,7 +697,7 @@ mod win_impl {
                     }
                 });
                 if let Some(m) = latest {
-                    show_next_hud(hwnd, m);
+                    show_or_defer_hud(hwnd, m);
                 }
                 LRESULT(0)
             }
@@ -493,6 +705,11 @@ mod win_impl {
                 tick_hud(hwnd);
                 LRESULT(0)
             }
+            WM_TIMER if wparam.0 == HUD_FULLSCREEN_TIMER_ID => {
+                poll_deferred_hud(hwnd);
+                LRESULT(0)
+            }
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
     }
@@ -534,7 +751,11 @@ mod win_impl {
             ) {
                 Ok(h) => h,
                 Err(err) => {
-                    logger::record("WARN", "hud", &format!("failed to create HUD window: {err}"));
+                    logger::record(
+                        "WARN",
+                        "hud",
+                        &format!("failed to create HUD window: {err}"),
+                    );
                     let _ = hwnd_tx.send(0);
                     return;
                 }
@@ -551,9 +772,7 @@ mod win_impl {
 
         // Bridge CoreEvents -> HUD overlay
         std::thread::spawn(move || {
-            let raw_hwnd = hwnd_rx
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap_or(0);
+            let raw_hwnd = hwnd_rx.recv_timeout(Duration::from_secs(5)).unwrap_or(0);
             if raw_hwnd == 0 {
                 return;
             }

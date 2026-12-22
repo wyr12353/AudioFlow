@@ -37,8 +37,8 @@ constexpr GUID kAudioFlowApoClsid{
     {0xa0, 0x5a, 0x40, 0x73, 0x2c, 0xb1, 0x89, 0x8f}};
 
 constexpr uint32_t kProtocolMagic = 0x51454641;
-constexpr uint32_t kProtocolVersion = 2;
-constexpr size_t kMaxBands = 10;
+constexpr uint32_t kProtocolVersion = 3;
+constexpr size_t kMaxBands = 32;
 constexpr uintptr_t kBypassTokenValue = 1;
 
 struct SharedBand {
@@ -66,13 +66,15 @@ struct SharedEqSnapshot {
 };
 
 static_assert(sizeof(SharedBand) == 32);
-static_assert(sizeof(SharedEqData) == 664);
-static_assert(sizeof(SharedEqSnapshot) == 680);
+static_assert(sizeof(SharedEqData) == 2072);
+static_assert(sizeof(SharedEqSnapshot) == 2088);
 static_assert(sizeof(APOInitSystemEffects3) <= 128);
 
 std::atomic<LONG> g_activeObjects{0};
 std::atomic<LONG> g_serverLocks{0};
 HMODULE g_module{nullptr};
+std::once_flag g_sharedSnapshotsDirectoryOnce;
+wchar_t g_sharedSnapshotsDirectory[32768]{};
 
 class AudioFlowModule : public ATL::CAtlDllModuleT<AudioFlowModule> {};
 AudioFlowModule g_atlModule;
@@ -180,6 +182,28 @@ void WriteEndpointChildState(const wchar_t *endpointGuid, bool ok) {
         sizeof(state));
 }
 
+const wchar_t* SharedSnapshotsDirectory() {
+    std::call_once(g_sharedSnapshotsDirectoryOnce, [] {
+        wchar_t publicRoot[32768]{};
+        const DWORD length = GetEnvironmentVariableW(
+            L"PUBLIC",
+            publicRoot,
+            static_cast<DWORD>(std::size(publicRoot)));
+        if (length == 0 || length >= std::size(publicRoot)) {
+            StringCchCopyW(
+                publicRoot,
+                std::size(publicRoot),
+                L"C:\\Users\\Public");
+        }
+        StringCchPrintfW(
+            g_sharedSnapshotsDirectory,
+            std::size(g_sharedSnapshotsDirectory),
+            L"%ls\\Documents\\AudioFlow\\Apo\\snapshots",
+            publicRoot);
+    });
+    return g_sharedSnapshotsDirectory;
+}
+
 bool ReadEndpointGuid(
     IPropertyStore *endpointProperties,
     wchar_t *endpointGuid,
@@ -278,11 +302,15 @@ bool TryReadSharedConfig(
         }
         return false;
     }
-    wchar_t path[320];
+    wchar_t path[32768];
     if (swprintf_s(
             path,
-            L"C:\\Users\\Public\\Documents\\AudioFlow\\Apo\\snapshots\\%ls.bin",
+            L"%ls\\%ls.bin",
+            SharedSnapshotsDirectory(),
             compact) < 0) {
+        if (errorOut != nullptr) {
+            *errorOut = ERROR_BUFFER_OVERFLOW;
+        }
         return false;
     }
     HANDLE file = CreateFileW(
@@ -836,7 +864,7 @@ private:
             return;
         }
         sharedConfigWatch_ = FindFirstChangeNotificationW(
-            L"C:\\Users\\Public\\Documents\\AudioFlow\\Apo\\snapshots",
+            SharedSnapshotsDirectory(),
             FALSE,
             FILE_NOTIFY_CHANGE_FILE_NAME |
                 FILE_NOTIFY_CHANGE_LAST_WRITE |

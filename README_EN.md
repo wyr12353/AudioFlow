@@ -95,7 +95,7 @@ Portable dongles, desktop DAC/amps, and DSP IEMs each come with fragmented tools
 - **Dynamic Hardware Controls**: 2/3-step gain, DAC digital filters, amp/work modes (Class AB / Class H / Tube / Solid-State / Boost / Single-Dual DAC), channel balance, mic gain & ENC, LED switch, DRE, DEPOP, RME Crossfeed & Loudness, HPF, S/PDIF output, display brightness, and auto-standby.
 - **Built-In WHQL-Signed `libusb-win32` Filter Driver**: One-click install & uninstall directly inside AudioFlow for Tanchjim (LUNA AT / LUNA / SPACE) and Shanling / ONIX / EarFun A-Gen dongles. The main app stays non-elevated; only the single-shot driver helper requests UAC and strictly enforces an allowlist of verified DAC `VID:PID`s.
 - **Adaptive Live Hardware Sync**: Automatically reflects physical DAC button/knob changes while pausing when hidden, backing off when idle, and boosting briefly after external changes (can also be toggled off in Settings).
-- **Native AudioFlow DSP System EQ**: Unlocks 10-band dual-channel PEQ, live parameter changes and a 15 ms smoothed transition for pure DACs, dongles, onboard audio and Bluetooth headphones.
+- **Native AudioFlow DSP System EQ**: Unlocks customizable dual-channel PEQ (10 bands by default, up to 32 with per-band add/remove), live parameter changes and a 15 ms smoothed transition for pure DACs, dongles, onboard audio and Bluetooth headphones.
 
 ### ⚡ Global Hotkeys, Floating HUD & Automation
 - **Global Hotkeys (7 System Actions + Per-Profile Hotkeys)**: Bind Cycle Output, Toggle PEQ, Cycle Gain, Toggle Mute, Volume Up / Down (custom `1% / 2% / 5%` step), Show / Hide Main Window, and any scene profile — with live system conflict detection.
@@ -131,7 +131,7 @@ Portable dongles, desktop DAC/amps, and DSP IEMs each come with fragmented tools
 1. Download the latest Windows x64 installer (`AudioFlow_x.x.x_x64-setup.exe`, with SHA-256 verified auto-updates) from [GitHub Releases](https://github.com/wyr12353/AudioFlow/releases/latest).
 2. Plug in your USB DAC / dongle or connect your Bluetooth headphones — AudioFlow automatically detects the device and reads its current hardware state.
 3. For Tanchjim LUNA AT / LUNA / SPACE or Shanling A-Gen devices, click **Install Built-in Driver** on the device card to unlock hardware control in one click.
-4. For devices without built-in hardware EQ, install **AudioFlow DSP** on the current output from the device card to unlock the 10-band dual-channel PEQ studio.
+4. For devices without built-in hardware EQ, install **AudioFlow DSP** on the current output from the device card to unlock the dual-channel PEQ studio with 10 bands by default and up to 32 adjustable bands.
 
 ---
 

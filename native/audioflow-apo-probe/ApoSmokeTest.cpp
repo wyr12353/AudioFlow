@@ -14,6 +14,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -41,8 +43,8 @@ struct SharedEqData {
     uint32_t dualChannel;
     uint32_t reserved[2];
     double globalGainDb;
-    SharedBand left[10];
-    SharedBand right[10];
+    SharedBand left[32];
+    SharedBand right[32];
 };
 
 struct SharedEqSnapshot {
@@ -124,22 +126,39 @@ private:
 class SharedConfigTestMapping {
 public:
     SharedConfigTestMapping() {
-        CreateDirectoryW(L"C:\\Users\\Public\\Documents\\AudioFlow", nullptr);
-        CreateDirectoryW(L"C:\\Users\\Public\\Documents\\AudioFlow\\Apo", nullptr);
-        CreateDirectoryW(
-            L"C:\\Users\\Public\\Documents\\AudioFlow\\Apo\\snapshots",
-            nullptr);
+        wchar_t publicRoot[32768]{};
+        const DWORD length = GetEnvironmentVariableW(
+            L"PUBLIC",
+            publicRoot,
+            static_cast<DWORD>(std::size(publicRoot)));
+        if (length == 0 || length >= std::size(publicRoot)) {
+            wcscpy_s(
+                publicRoot,
+                std::size(publicRoot),
+                L"C:\\Users\\Public");
+        }
+        const std::wstring stateRoot =
+            std::wstring(publicRoot) + L"\\Documents\\AudioFlow";
+        const std::wstring apoRoot = stateRoot + L"\\Apo";
+        const std::wstring snapshotsRoot = apoRoot + L"\\snapshots";
+        CreateDirectoryW(stateRoot.c_str(), nullptr);
+        CreateDirectoryW(apoRoot.c_str(), nullptr);
+        CreateDirectoryW(snapshotsRoot.c_str(), nullptr);
+        path_ = snapshotsRoot +
+                L"\\aaaaaaaabbbbccccddddeeeeeeeeeeee.bin";
         snapshot_.magic = 0x51454641;
-        snapshot_.version = 2;
+        snapshot_.version = 3;
         snapshot_.generation = 1;
         snapshot_.data.enabled = 1;
+        snapshot_.data.dualChannel = 1;
         snapshot_.data.globalGainDb = 0.0;
-        snapshot_.data.left[0] = {0, 1, 1000.0, 0.0, 1.41};
+        snapshot_.data.left[31] = {0, 1, 1000.0, 0.0, 1.41};
+        snapshot_.data.right[31] = snapshot_.data.left[31];
         valid_ = write();
     }
 
     ~SharedConfigTestMapping() {
-        DeleteFileW(path_);
+        DeleteFileW(path_.c_str());
     }
 
     bool valid() const {
@@ -147,7 +166,8 @@ public:
     }
 
     void publishGain(double gainDb) {
-        snapshot_.data.left[0].gainDb = gainDb;
+        snapshot_.data.left[31].gainDb = gainDb;
+        snapshot_.data.right[31].gainDb = gainDb;
         ++snapshot_.generation;
         valid_ = write() && valid_;
     }
@@ -155,7 +175,7 @@ public:
 private:
     bool write() {
         HANDLE file = CreateFileW(
-            path_,
+            path_.c_str(),
             GENERIC_WRITE,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             nullptr,
@@ -176,9 +196,7 @@ private:
         return success && written == sizeof(snapshot_);
     }
 
-    const wchar_t *path_ =
-        L"C:\\Users\\Public\\Documents\\AudioFlow\\Apo\\snapshots\\"
-        L"aaaaaaaabbbbccccddddeeeeeeeeeeee.bin";
+    std::wstring path_;
     SharedEqSnapshot snapshot_{};
     bool valid_ = false;
 };

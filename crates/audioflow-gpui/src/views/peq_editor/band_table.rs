@@ -8,7 +8,11 @@ pub(super) fn render_band_table(
     pal: &AppPalette,
     cx: &mut Context<AudioFlowApp>,
 ) -> Div {
-    // Precision band table (exact `.peq-bands-table`: 64px / 64px / 112px / right-aligned num inputs / 72px)
+    let active_bands = app.active_peq_bands(draft);
+    let supports_custom_bands = caps.is_software_eq;
+    let action_col_w = if supports_custom_bands { 122.0 } else { 98.0 };
+
+    // Precision band table (exact `.peq-bands-table`: 64px / 64px / 112px / right-aligned num inputs / actions)
     let mut table = div().flex().flex_col();
     table = table.child(
         div()
@@ -49,7 +53,7 @@ pub(super) fn render_band_table(
                     .justify_end()
                     .child(t(lang, "qFactor")),
             )
-            .child(div().w(px(98.0))),
+            .child(div().w(px(action_col_w))),
     );
 
     let supported_fts = if caps.filter_types.is_empty() {
@@ -59,9 +63,8 @@ pub(super) fn render_band_table(
     };
     let gain_min = caps.peq_gain_min;
     let gain_max = caps.peq_gain_max;
-    let q_max = caps.peq_q_max.unwrap_or(10.0);
+    let q_max = caps.q_max();
 
-    let active_bands = app.active_peq_bands(draft);
     for (idx, b) in active_bands.iter().enumerate() {
         let is_sel = idx == app.selected_band_idx;
         let is_solo = app.solo_band_idx == Some(idx);
@@ -459,7 +462,7 @@ pub(super) fn render_band_table(
                 // Ghost solo, reset & copy icons
                 .child(
                     div()
-                        .w(px(98.0))
+                        .w(px(action_col_w))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -577,11 +580,85 @@ pub(super) fn render_band_table(
                                     }
                                 }))
                                 .child(lucide_icon(IconName::Copy, 12.0, pal.text_muted)),
+                        )
+                        .when(
+                            supports_custom_bands
+                                && active_bands.len()
+                                    > audioflow_core::soft_eq::MIN_SOFT_EQ_BAND_COUNT,
+                            |el| {
+                                el.child(
+                                    div()
+                                        .id(SharedString::from(format!("b-del-{idx}")))
+                                        .cursor_pointer()
+                                        .w(px(24.0))
+                                        .h(px(24.0))
+                                        .rounded(px(5.0))
+                                        .hover({
+                                            let hover = pal.danger_soft;
+                                            move |s| s.bg(hover)
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .tooltip(text_tooltip(t(lang, "removeBand")))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.remove_soft_eq_band(idx, cx);
+                                        }))
+                                        .child(lucide_icon(IconName::Trash, 12.0, pal.danger)),
+                                )
+                            },
                         ),
                 ),
         );
 
         table = table.child(row_wrap);
+    }
+
+    if supports_custom_bands {
+        let count = active_bands.len();
+        let can_add = count < audioflow_core::soft_eq::MAX_SOFT_EQ_BAND_COUNT;
+        table = table.child(
+            div()
+                .px(px(12.0))
+                .py(px(9.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_size(px(13.0))
+                        .text_color(pal.text_muted)
+                        .child(lucide_icon(IconName::SlidersVertical, 13.0, pal.text_muted))
+                        .child(format!(
+                            "{} / {} {}",
+                            count,
+                            audioflow_core::soft_eq::MAX_SOFT_EQ_BAND_COUNT,
+                            t(lang, "band")
+                        )),
+                )
+                .child(
+                    subtle_tool_btn(
+                        "soft-eq-add-band",
+                        Some(IconName::Plus),
+                        t(lang, "addBand").into(),
+                        false,
+                        pal,
+                    )
+                    .when(!can_add, |el| el.opacity(0.4).cursor_default())
+                    .when(can_add, |el| {
+                        el.on_click(cx.listener(|this, _, _, cx| {
+                            this.add_soft_eq_band(cx);
+                        }))
+                    }),
+                ),
+        );
     }
 
     table
