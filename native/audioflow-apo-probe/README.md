@@ -125,5 +125,5 @@ audioflow-apo-host.exe --hold-endpoint <endpoint-id> 5000
 audioflow-apo-host.exe --dump <endpoint-guid>
 ```
 
-`--install-startup` and `--uninstall-startup` are retained only to clean up
-legacy installations that used the previous background-host architecture.
+`--uninstall-startup` is retained only to remove the `Run` entry left by
+installations that used the previous background-host architecture.
