@@ -47,6 +47,18 @@ jobs:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           cache-on-failure: false
 
+      - name: Verify vendored GPUI patch
+        shell: pwsh
+        run: |
+          $gpui = cargo tree -p audioflow-gpui -i gpui --depth 0 --prefix none
+          if ($gpui -notmatch 'vendor[\\/]gpui') {
+            throw "gpui is not pinned to vendor/gpui: $gpui"
+          }
+          $renderer = cargo tree -p audioflow-gpui -i gpui_renderer_d3d11 --depth 0 --prefix none
+          if ($renderer -notmatch 'vendor[\\/]gpui_renderer_d3d11') {
+            throw "gpui_renderer_d3d11 is not pinned to vendor/gpui_renderer_d3d11: $renderer"
+          }
+
       - name: Rust clippy (-D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
