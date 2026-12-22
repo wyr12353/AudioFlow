@@ -242,6 +242,9 @@ pub struct AppState {
     pub(super) full_live_sync_last: Mutex<HashMap<String, Instant>>,
     pub(super) live_sync_idle: Mutex<HashMap<String, u8>>,
     pub(super) live_sync_boost_until: Mutex<HashMap<String, Instant>>,
+    /// Earliest retry after a failed read, so failures back off instead of
+    /// hammering every 250 ms but still recover before the 60 s idle interval.
+    pub(super) live_sync_retry_at: Mutex<HashMap<String, Instant>>,
     pub(super) live_sync_window_visible: AtomicBool,
     pub process_switch: Mutex<crate::process_watcher::ProcessAutoSwitchState>,
     pub start_minimized: bool,
@@ -299,6 +302,7 @@ impl AppState {
             full_live_sync_last: Mutex::new(HashMap::new()),
             live_sync_idle: Mutex::new(HashMap::new()),
             live_sync_boost_until: Mutex::new(HashMap::new()),
+            live_sync_retry_at: Mutex::new(HashMap::new()),
             live_sync_window_visible: AtomicBool::new(!start_minimized),
             process_switch: Mutex::new(crate::process_watcher::ProcessAutoSwitchState::default()),
             start_minimized,

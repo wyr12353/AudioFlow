@@ -3,6 +3,10 @@ use std::time::{Duration, Instant};
 
 use super::{hardware_states_match_for_sync, lock_unpoison, AppState};
 
+/// Failed reads retry sooner than the adaptive idle interval (which can reach
+/// 60 s) but never every 250 ms tick.
+const LIVE_SYNC_FAILURE_RETRY: Duration = Duration::from_secs(5);
+
 impl AppState {
     pub fn set_live_sync_window_visible(&self, visible: bool) {
         let was_visible = self
@@ -11,7 +15,13 @@ impl AppState {
         if visible && !was_visible {
             lock_unpoison(&self.live_sync_last).clear();
             lock_unpoison(&self.full_live_sync_last).clear();
+            lock_unpoison(&self.live_sync_retry_at).clear();
         }
+    }
+
+    fn record_live_sync_failure(&self, endpoint_id: &str, now: Instant) {
+        lock_unpoison(&self.live_sync_retry_at)
+            .insert(endpoint_id.to_string(), now + LIVE_SYNC_FAILURE_RETRY);
     }
 
     fn record_live_sync_result(&self, endpoint_id: &str, changed: bool, now: Instant) {
@@ -84,6 +94,8 @@ impl AppState {
             lock_unpoison(&self.live_sync_idle).retain(|id, _| active.contains(id.as_str()));
             lock_unpoison(&self.live_sync_boost_until)
                 .retain(|id, _| active.contains(id.as_str()));
+            lock_unpoison(&self.live_sync_retry_at)
+                .retain(|id, _| active.contains(id.as_str()));
         }
 
         let mut changed_count = 0;
@@ -92,6 +104,12 @@ impl AppState {
                 continue;
             };
             let now = Instant::now();
+            if lock_unpoison(&self.live_sync_retry_at)
+                .get(&endpoint_id)
+                .is_some_and(|until| *until > now)
+            {
+                continue;
+            }
             let selected = selected_endpoint.as_deref() == Some(endpoint_id.as_str());
             let idle_polls = lock_unpoison(&self.live_sync_idle)
                 .get(&endpoint_id)
@@ -127,50 +145,51 @@ impl AppState {
                 Err(std::sync::TryLockError::WouldBlock) => continue,
                 Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             };
-            lock_unpoison(&self.live_sync_last).insert(endpoint_id.clone(), now);
             if full_due {
-                lock_unpoison(&self.full_live_sync_last).insert(endpoint_id.clone(), now);
-            }
-
-            if full_due {
-                if let Ok(actual) = resolved.driver.read_state(&resolved.hid_path, &resolved.caps)
-                {
-                    let changed = {
-                        let mut devices = lock_unpoison(&self.devices);
-                        let Some(hardware) = devices
-                            .iter_mut()
-                            .find(|device| device.endpoint_id == endpoint_id)
-                            .and_then(|device| device.hardware.as_mut())
-                        else {
-                            continue;
-                        };
-                        if hardware_states_match_for_sync(hardware, &actual) {
-                            false
-                        } else {
-                            *hardware = actual.clone();
-                            true
-                        }
-                    };
-                    if changed {
-                        changed_count += 1;
-                        self.record_live_sync_result(&endpoint_id, true, now);
-                        self.events.emit(crate::events::CoreEvent::HardwareSynced {
-                            endpoint_id,
-                            hardware: actual,
-                            full: true,
-                        });
-                    } else {
-                        self.record_live_sync_result(&endpoint_id, false, now);
-                    }
+                let Ok(actual) = resolved.driver.read_state(&resolved.hid_path, &resolved.caps)
+                else {
+                    self.record_live_sync_failure(&endpoint_id, now);
                     continue;
+                };
+                lock_unpoison(&self.live_sync_last).insert(endpoint_id.clone(), now);
+                lock_unpoison(&self.full_live_sync_last).insert(endpoint_id.clone(), now);
+                lock_unpoison(&self.live_sync_retry_at).remove(&endpoint_id);
+                let changed = {
+                    let mut devices = lock_unpoison(&self.devices);
+                    let Some(hardware) = devices
+                        .iter_mut()
+                        .find(|device| device.endpoint_id == endpoint_id)
+                        .and_then(|device| device.hardware.as_mut())
+                    else {
+                        self.record_live_sync_failure(&endpoint_id, now);
+                        continue;
+                    };
+                    if hardware_states_match_for_sync(hardware, &actual) {
+                        false
+                    } else {
+                        *hardware = actual.clone();
+                        true
+                    }
+                };
+                if changed {
+                    changed_count += 1;
+                    self.record_live_sync_result(&endpoint_id, true, now);
+                    self.events.emit(crate::events::CoreEvent::HardwareSynced {
+                        endpoint_id,
+                        hardware: actual,
+                        full: true,
+                    });
+                } else {
+                    self.record_live_sync_result(&endpoint_id, false, now);
                 }
+                continue;
             }
 
             let Some(patch) = resolved
                 .driver
                 .read_live_controls_snapshot(&resolved.hid_path, &resolved.caps)
             else {
-                self.record_live_sync_result(&endpoint_id, false, now);
+                self.record_live_sync_failure(&endpoint_id, now);
                 continue;
             };
             let merged = {
@@ -180,6 +199,7 @@ impl AppState {
                     .find(|device| device.endpoint_id == endpoint_id)
                     .and_then(|device| device.hardware.as_mut())
                 else {
+                    self.record_live_sync_failure(&endpoint_id, now);
                     continue;
                 };
                 let mut merged = hardware.clone();
@@ -217,6 +237,8 @@ impl AppState {
                     Some(merged)
                 }
             };
+            lock_unpoison(&self.live_sync_last).insert(endpoint_id.clone(), now);
+            lock_unpoison(&self.live_sync_retry_at).remove(&endpoint_id);
             if let Some(hardware) = merged {
                 changed_count += 1;
                 self.record_live_sync_result(&endpoint_id, true, now);

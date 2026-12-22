@@ -1,4 +1,5 @@
 use crate::audio_win;
+use crate::logger;
 use crate::model::{
     effective_system_volume, AudioFormat, ConfigBackup, HardwareControlsPatch, HardwareSnapshot,
     HardwareState, PeqBand, ProfileApplyResult, SceneProfile,
@@ -413,14 +414,27 @@ impl AppState {
             return Err(err);
         }
 
-        // 3. If the profile raises system volume, apply it AFTER hardware/PEQ succeeds
+        // 3. If the profile raises system volume, apply it AFTER hardware/PEQ succeeds.
+        // A failure here must not report the whole apply as failed: format and PEQ
+        // are already committed and cannot be cheaply rolled back.
         if let Some(vol) = target_volume {
             if !volume_changed && (vol - prev_volume).abs() >= 0.002 {
-                audio_win::set_endpoint_volume(&target_endpoint_id, vol)?;
-                self.mutate_device(&target_endpoint_id, |d| {
-                    d.volume = vol;
-                    d.volume_known = true;
-                });
+                match audio_win::set_endpoint_volume(&target_endpoint_id, vol) {
+                    Ok(()) => {
+                        self.mutate_device(&target_endpoint_id, |d| {
+                            d.volume = vol;
+                            d.volume_known = true;
+                        });
+                    }
+                    Err(error) => {
+                        logger::record(
+                            "WARN",
+                            "profiles",
+                            &format!("volume raise after profile apply failed: {error}"),
+                        );
+                        skipped_parts.push("volume".to_string());
+                    }
+                }
             }
         }
 
