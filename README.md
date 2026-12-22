@@ -82,7 +82,7 @@
 ## ✨ 核心功能一览
 
 ### 🎛️ 交互式硬件 PEQ 调音台
-- **所见即所得频响编辑**：对数频响曲线支持拖拽频点与增益、滚轮微调 Q 值、双击归零、单段 **Solo 独奏试听**、表格内联数字编辑，覆盖 `PK / LSQ / HSQ / LP / HP` 五种滤波器。
+- **所见即所得频响编辑**：对数频响曲线支持拖拽频点与增益、滚轮微调 Q 值、双击归零、单段 **Solo 独奏试听**、表格内联数字编辑，覆盖 `PK / LSQ / HSQ / LP / HP` 五种滤波器；频点默认全部启用，并支持一键全选 / 全停用。
 - **左右独立双声道 PEQ**：在 RME ADI-2 与 AudioFlow DSP 等支持的设备上可一键切换联动 / 左声道 / 右声道独立调校，并支持左右曲线互拷。
 - **实时频谱（RTA）与峰值电平表**：基于 Windows WASAPI 回环实时叠加频谱响应与电平监控，可在设置中开启「进入 PEQ 默认启用 RTA」。
 - **专业调音辅助**：支持 **撤销 / 重做（`Ctrl+Z` / `Ctrl+Y`）**、一键按频点排序、单段归零、自动防削波前级（Auto Preamp）、**RAM 实时预览 + Flash 持久化写入**以及机身多槽位切换（FiiO `USER 1~3`、Topping `Profile 1~3`、Airoha `Custom 1~4`、iBasso Family A 等）。
@@ -136,10 +136,10 @@
 
 ## 📦 安装与快速上手
 
-1. 前往 [GitHub Releases](https://github.com/wyr12353/AudioFlow/releases/latest) 下载最新的 Windows x64 安装包（`AudioFlow_x.x.x_x64-setup.exe`），内置自动更新与 `SHA256SUMS.txt` 完整性校验。安装包为当前用户安装到 `%LOCALAPPDATA%\AudioFlow`，安装、更新与日常运行都不需要管理员权限;只有启用软 EQ或安装内置兼容性驱动时才会请求一次 UAC。
+1. 前往 [GitHub Releases](https://github.com/wyr12353/AudioFlow/releases/latest) 下载最新的 Windows x64 安装包（`AudioFlow_x.x.x_x64-setup.exe`），内置自动更新与 `SHA256SUMS.txt` 完整性校验。安装包为当前用户安装到 `%LOCALAPPDATA%\AudioFlow`，安装、更新与日常运行都不需要管理员权限；只有启用/停用软 EQ 或安装内置兼容性驱动时才会请求一次 UAC。
 2. 插入 USB 解码耳放 / 小尾巴或连接蓝牙耳机，启动 AudioFlow 即可自动识别设备并读取当前硬件状态。
 3. 若使用天使吉米 LUNA AT / LUNA / SPACE 或山灵 A 代设备，点击控制台卡片内的「**一键安装内置驱动**」即可直接解锁硬件控制。
-4. 若设备无内置硬件 EQ（纯解码、板载声卡、普通蓝牙耳机），可在设备卡片内为当前输出安装 **AudioFlow DSP（实验性）**，启用默认 10 段、最高 32 段的双声道 PEQ，并按需增减频段。APO 签名完成前，请将其视为实验功能；该系统需要预先安装 Microsoft Visual C++ 2015–2022 Redistributable (x64)。
+4. 若设备无内置硬件 EQ（纯解码、板载声卡、普通蓝牙耳机），可在设备卡片内为当前输出安装 **AudioFlow DSP（实验性）**，启用默认 10 段、最高 32 段的双声道 PEQ，并按需增减频段。APO 签名完成前，请将其视为实验功能；系统需预先安装 Microsoft Visual C++ 2015–2022 Redistributable (x64)。
 
 ---
 
@@ -171,8 +171,12 @@ iscc /DAPP_VERSION="0.6.6" installer\audioflow.iss
 ```text
 AudioFlow/
 ├── crates/
-│   ├── audioflow-core/   # 多品牌驱动协议、USB/BLE/MIDI/串口传输、Windows 音频控制、PEQ DSP、RTA、场景与持久化
-│   └── audioflow-gpui/   # GPUI 原生界面、主题材质、全局热键、悬浮 HUD、系统托盘与后台调度器
+│   ├── audioflow-core/       # 多品牌驱动协议、传输层、Windows 音频控制、PEQ 算法、RTA、场景与持久化
+│   ├── audioflow-gpui/       # GPUI 原生界面、主题材质、全局热键、悬浮 HUD、系统托盘与后台调度器
+│   ├── audioflow-apo-protocol/ # APO 与主程序共享的快照协议
+│   ├── audioflow-dsp/        # 实时 PEQ 处理核心（供 APO 调用）
+│   └── audioflow-apo-host/   # APO 端点诊断与探针工具
+├── native/               # APO DLL、端点管理脚本与构建脚本
 ├── device-db/            # 300+ 设备型号识别规则与能力元数据
 ├── installer/            # Windows Inno Setup 安装脚本与语言文件
 └── docs/                 # 多语言文档、协议说明与界面截图

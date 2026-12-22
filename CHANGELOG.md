@@ -2,46 +2,78 @@
 
 All notable changes to AudioFlow are documented here. / 本项目的重要变更记录于此文件。
 
-## [Unreleased]
+## [0.6.6] - 2026-12-23
 
-### 🔒 安全、安装与驱动
+### 🎛️ AudioFlow DSP 与 PEQ
 
-- **主程序恢复标准用户运行**：移除每次启动的全局管理员提权；安装、更新与日常运行均不提权，只有启用/卸载软 EQ 与安装内置驱动时按需请求 UAC。
-- **保持 per-user 安装**：安装到 `%LOCALAPPDATA%\AudioFlow`，安装、更新与日常运行均不请求管理员权限；只有启用软 EQ、卸载 DSP 或安装内置兼容性驱动时才按需 UAC。APO 组件仍位于用户目录，属于已知取舍。
-- **AudioFlow DSP 标注为实验性**：安装前检查 VC++ 运行库；记录 `DisableProtectedAudioDG` 原始值，并在最后一个端点还原或卸载时恢复；旧版本遗留的无备份值会警告并保留。
-- **更新器**：使用校验时得到的 SHA-256 启动助手，避免校验后文件被替换；安装路径改为优先读取当前用户的 HKCU InstallDir。
-- **驱动修复**：BTHPORT 蓝牙名称按 UTF-16LE 解码；Topping 异常 profile 计数快速失败；Fosi 回读不再强制切换硬件预设。
-- **状态与恢复**：音量读取失败不再被当成 100%（避免热插拔安全音量反而抬高音量）；静音/音量写入失败会回滚；进程触发应用失败会解除锁存并在下一轮重试；软件 EQ 发布失败会重新发布已提交配置；电平线程退出会清空过期峰值；备份导入限制图片数量与解码前大小；诊断日志对已拔设备路径/GUID/用户名做模式化脱敏；日志轮转失败时截断原文件。
-- **界面一致性**：卸载 DSP 引擎/内置驱动保留单次确认；强调色勾选/频点文字改用自动对比色；危险按钮悬停可读性修正；玻璃按钮不再叠加双重心色；设置搜索不再强制切换分区；下拉宽度参数生效；PEQ 页设备消失时自动返回设备页。
+- **原生 AudioFlow DSP 系统软 EQ（实验性）**：为没有硬件 PEQ 的纯解码、板载声卡与蓝牙耳机提供默认 10 段、最高 32 段的可增减双声道 PEQ，参数实时生效并带 15 ms 平滑过渡；支持 RAM 预览、保存到端点、左右声道独立调校与引擎一键卸载。APO 尚未签名，启用时需一次 UAC；在受保护音频环境中会启用可回滚的 `DisableProtectedAudioDG` 兼容开关，还原设备或卸载时恢复原值。
+- **DSP 安装与升级更稳**：安装器按版本化文件名安装引擎 DLL（`AudioFlowApo-<version>.dll`），应用更新不再覆盖正在使用的文件；应用自动选择并注册最新引擎，卸载时清理所有旧版本。
+- **重启后的安装闭环**：首次开启兼容开关且当前会话无法验证时，标记“安装未完成”；重启后设备卡片提示该状态，点击修复会自动测试 SFX/MFX/GFX/LFX/EFX 并选出可用槽位（存在原厂 APO 时自动包装）。
+- **PEQ 编辑体验**：频点默认启用，工具栏新增“全部启用 / 全部停用”；PEQ 关闭时整页保持锁定；鼠标悬停卡片不再让边缘高亮。
 
-### English
+### 🔒 安装、安全与更新
 
-- **Standard-user runtime**: removed the per-launch administrator elevation; install, updates and normal use require no UAC. UAC is requested only for enabling/removing soft EQ and installing the built-in driver.
-- **Per-user install retained**: `%LOCALAPPDATA%\AudioFlow`; install, updates and normal use require no administrator rights. UAC is requested only to enable/remove soft EQ or install the built-in compatibility driver. Keeping APO assets under the user profile is an accepted trade-off.
-- **AudioFlow DSP marked experimental**: preflight the VC++ runtime, back up and restore `DisableProtectedAudioDG` with the last endpoint/uninstall, and warn about legacy values without a backup.
-- **Updater**: pass the already verified SHA-256 to the helper instead of re-hashing the path; prefer the current user's HKCU InstallDir.
-- **Driver fixes**: decode BTHPORT names as UTF-16LE, fail fast on invalid Topping profile counts, and keep Fosi readback side-effect free.
-- **State and recovery**: unknown volume is no longer treated as 100%, mute/volume writes roll back on failure, failed process-trigger applies are retried, soft-EQ publish failures republish the committed store, meter workers clear stale peaks, backup imports cap image count/decoded size, diagnostics redact device paths/GUIDs/user names, and log rotation falls back to truncation.
-- **UI consistency**: single confirmation for DSP engine/driver uninstall, automatic accent-contrast glyphs, readable danger-button hover, single-layer glass buttons, stable settings search section, working dropdown widths, and automatic return from the PEQ page when its device disappears.
+- **主程序恢复标准用户运行**：移除每次启动的管理员提权；安装、更新与日常运行均为 per-user（`%LOCALAPPDATA%\AudioFlow`），更新不再请求 UAC，仅启用/停用软 EQ、安装内置驱动时按需请求。
+- **更新器**：校验通过后把 SHA-256 交给自绘安装助手，避免校验后被替换；支持 GitHub 直连与镜像回退，优先读取当前用户 InstallDir。
+- **安装器迁移到 Inno Setup**：升级/卸载更可靠；安装失败不再预删主程序；APO 组件仅在端点已还原且 APO 注销后才删除。
+- **安全与恢复**：诊断日志模式化脱敏设备路径/GUID/用户名；备份导入限制图片数量与解码前大小；未知音量不再当作 100%，写入失败会回滚；日志轮转失败时截断兜底。
 
-## [0.6.6] - 2026-12-20
+### 🎨 界面与交互
 
-### 🐛 修复与优化
+- **HUD 重绘**：扁平化悬浮 HUD、语义化通知类型与更稳的自动隐藏。
+- **GPU 背景模糊**：自绘高斯模糊气泡与内联提示，随窗口与主题实时采样。
+- **动效与控件**：可拖拽开关、弹簧过渡、平滑滚动与更克制的强调色对比。
+- **侧边栏与托盘**：设备快捷操作、托盘菜单重新分组、设置搜索与下拉宽度修正。
+- **主题与预设**：自定义主题图片库、常用 EQ 曲线（音乐/游戏）、PNG 分享卡片与 A/B 等响度对比。
 
-- **修复 WalkPlay / TP35 Pro 遗留前级衰减**：旧版旁路缓存会在平坦 PEQ 曲线旁保留 `-12 dB` 等陈旧 Preamp，导致每次启动都被识别为 PEQ 开启、声音变小且反复污染缓存。新版增加带版本的数据迁移和纯读取状态合并，同时保留用户在新格式中主动设置的平直前级。
-- **加固旁路与硬件回读**：硬件回读不再自动写增益、应用寄存器或提交 Flash，避免打开应用时改变正在播放的音量；读取不完整时也不会修改缓存，损坏的缓存文件不再被空数据覆盖。
-- **补全 TP35 Pro 官方功能**：仅针对 `3302:43E6` 开放官方驱动支持的 `LP/HP` 滤波器，并新增带二次确认的恢复出厂设置流程。
+### 🐛 驱动与状态修复
+
+- **WalkPlay / TP35 Pro**：修复平坦曲线残留 `-12 dB` 前级导致的音量异常；补齐官方 `LP/HP` 支持与带确认的恢复出厂。
+- **读取健壮性**：HID 查询在正常读超时后继续轮询；串口配置失败立即报错避免阻塞；Moondrop 不完整回读不再合成平直曲线；Topping/Fosi/KTMicro 回读更严格。
+- **蓝牙与设备识别**：BTHPORT 名称按 UTF-16LE 解码；Topping 异常 profile 数快速失败；设备库匹配规则预归一化，刷新更快。
+- **状态一致性**：进程自动切预设失败会重试；live-sync 失败 5 秒后重试；实时预览与已提交曲线正确合并。
+
+### ⚡ 精简与性能
+
+- 移除旧 APO 后台 Host 管线（约 500 行）与无用设备图片 API；合并重复的 pill/fnv1a 实现；把阻塞 IO 移出 UI 线程。
 
 ### 📦 安装包与校验
 
 - **Windows x64 安装包**：`AudioFlow_0.6.6_x64-setup.exe`
 - **SHA-256 校验文件**：`SHA256SUMS.txt`
 
-### 🐛 Fixes & Improvements (English)
+### 🎛️ AudioFlow DSP & PEQ (English)
 
-- **Fixed stale WalkPlay / TP35 Pro preamp attenuation**: legacy bypass caches could retain a stale preamp such as `-12 dB` beside flat PEQ bands, causing startup readback to report EQ enabled, lower playback volume and recontaminate the cache. Added versioned migration and pure readback reconciliation while preserving explicit preamp values stored in the new format.
-- **Hardened bypass and hardware readback**: hardware reads no longer write gain, apply registers or commit Flash, so opening the app cannot alter active playback volume. Incomplete reads no longer modify cache state, and malformed cache files are not replaced with empty data.
-- **Completed TP35 Pro official capabilities**: enabled the officially supported `LP/HP` filters only for `3302:43E6` and added a confirmed factory-reset flow.
+- **Native AudioFlow DSP System EQ (experimental)**: Adds an adjustable 10–32 band dual-channel PEQ to pure DACs, onboard audio and Bluetooth headphones, with live parameter updates and a 15 ms smoothed transition, RAM preview, per-endpoint save, independent L/R tuning and one-click engine uninstall. The APO is unsigned, so enabling it needs one UAC prompt; on protected systems it enables a reversible `DisableProtectedAudioDG` compatibility switch that is restored when the endpoint is restored or AudioFlow is uninstalled.
+- **Safer DSP install/upgrade**: the installer now ships the engine as a versioned DLL (`AudioFlowApo-<version>.dll`), so app updates never overwrite a file audiodg is using. The app picks and registers the newest engine automatically, and uninstall cleans up every old version.
+- **Post-reboot setup completion**: when the compatibility switch was just enabled and activation cannot be verified, the endpoint is marked "Setup pending". After a restart the device card shows that state and Repair tests SFX/MFX/GFX/LFX/EFX to pick a working slot (wrapping an original vendor APO when present).
+- **PEQ editing**: bands start enabled and the toolbar adds Enable all / Disable all; the page stays locked while the PEQ toggle is off; hovering a card no longer brightens its border.
+
+### 🔒 Install, Security & Updates (English)
+
+- **Standard-user runtime restored**: removed per-launch elevation; install, updates and normal use are per-user (`%LOCALAPPDATA%\AudioFlow`). Updates no longer request UAC; only enabling/disabling soft EQ or installing the built-in driver does.
+- **Updater**: hands the verified SHA-256 to the self-drawn install helper so the file cannot be swapped after verification; supports direct GitHub plus mirror fallbacks and prefers the current user's InstallDir.
+- **Inno Setup installer**: more reliable upgrades/uninstalls; a failed install no longer pre-deletes the app; APO assets are removed only after every endpoint is restored and the engine is unregistered.
+- **Security and recovery**: diagnostics redact device paths/GUIDs/user names; backup imports cap image count and decoded size; unknown volume is no longer treated as 100% and failed writes roll back; log rotation falls back to truncation.
+
+### 🎨 UI & Interaction (English)
+
+- **HUD refresh**: flatter floating HUD, semantic notice kinds and more stable auto-hide.
+- **GPU backdrop blur**: self-drawn Gaussian blur for popovers and inline toasts, sampled live from the window and theme.
+- **Motion and controls**: draggable switches, spring transitions, smooth scrolling and more restrained accent contrast.
+- **Sidebar and tray**: quick device actions, regrouped tray menu, settings search and dropdown width fixes.
+- **Themes and presets**: custom theme image library, curated music/gaming EQ curves, PNG share cards and loudness-matched A/B comparison.
+
+### 🐛 Driver & State Fixes (English)
+
+- **WalkPlay / TP35 Pro**: fixed stale `-12 dB` preamp on flat curves; added official `LP/HP` support and a confirmed factory reset.
+- **Read robustness**: HID queries keep polling after a normal read timeout; serial setup fails fast instead of blocking; incomplete Moondrop readback no longer synthesizes a flat curve; Topping/Fosi/KTMicro readback is stricter.
+- **Bluetooth and identification**: BTHPORT names decode as UTF-16LE; invalid Topping profile counts fail fast; device-db match rules are pre-normalized for faster refreshes.
+- **State consistency**: failed process-trigger applies retry; live-sync retries after 5 seconds; live preview and committed curves merge correctly.
+
+### ⚡ Simplification & Performance (English)
+
+- Removed the dead APO background-host pipeline (~500 lines) and unused device-image APIs; merged duplicate pill/fnv1a helpers; moved blocking I/O off the UI thread.
 
 ### 📦 Installer & Verification (English)
 

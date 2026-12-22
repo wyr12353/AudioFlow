@@ -72,7 +72,7 @@
 
 - **互動式硬體 PEQ 調音台（支援左右雙聲道獨立 EQ）**：拖曳調頻點與增益、滾輪微調 Q 值、單段 Solo 獨奏、表格內聯編輯、WASAPI 即時頻譜（RTA）、復原/重做、Auto Preamp、RAM 即時預覽 + Flash 寫入、機身多槽位切換、A/B 等響度盲測、內建聲學試聽訊號、8,850+ AutoEQ 曲庫與 PNG 分享卡片。
 - **多品牌硬體控制 & 內建 WHQL 簽章 `libusb-win32` 一鍵驅動**：原生支援 USB HID、USB-MIDI（RME ADI-2）、USB 序列埠、藍牙 SPP、Windows WinRT BLE GATT 與 EP0；天使吉米（LUNA AT / LUNA / SPACE）與山靈 / ONIX / EarFun A 代支援應用內一鍵安裝/移除過濾驅動，日常保持標準使用者權限並嚴格檢驗 `VID:PID` 白名單。
-- **全域快捷鍵、無焦點懸浮 HUD 與自動化**：7 組全域快捷鍵（輸出切換、PEQ 開關、增益、靜音、音量增減與自訂步進、顯示/隱藏主視窗）+ 預設專屬熱鍵；原生 Win32 分層懸浮 HUD 不搶遊戲焦點；支援前景/背景程式自動切換場景預設、插拔自動化、DAC 專屬安全音量上限與 AudioFlow DSP 系統軟 EQ。
+- **全域快捷鍵、無焦點懸浮 HUD 與自動化**：7 組全域快捷鍵（輸出切換、PEQ 開關、增益、靜音、音量增減與自訂步進、顯示/隱藏主視窗）+ 預設專屬熱鍵；原生 Win32 分層懸浮 HUD 不搶遊戲焦點；支援前景/背景程式自動切換場景預設、插拔自動化、DAC 專屬安全音量上限與 AudioFlow DSP 系統軟 EQ（實驗性、未簽章；首次需管理員授權，並使用可還原的相容開關）。
 - **深度個人化與 8 種介面語言**：6 套主題強調色、Windows 11 Mica/Acrylic 材質、自訂裝置別名與單裝置隱藏/恢復、記憶側邊欄摺疊與跳過啟動動畫、JSON 備份還原與 SHA-256 驗證自動更新。
 
 ---
@@ -86,7 +86,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release -p audioflow-gpui
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.6.5" installer\audioflow.iss
+iscc /DAPP_VERSION="0.6.6" installer\audioflow.iss
 ```
 
 ---

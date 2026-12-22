@@ -82,7 +82,7 @@ Portable dongles, desktop DAC/amps, and DSP IEMs each come with fragmented tools
 ## ✨ Key Features
 
 ### 🎛️ Interactive Hardware PEQ Studio
-- **Direct-Manipulation Frequency Graph**: Drag nodes for frequency and gain, scroll wheel for Q, double-click to reset, per-band **Solo audition**, inline table editing, and `PK / LSQ / HSQ / LP / HP` filters.
+- **Direct-Manipulation Frequency Graph**: Drag nodes for frequency and gain, scroll wheel for Q, double-click to reset, per-band **Solo audition**, inline table editing, and `PK / LSQ / HSQ / LP / HP` filters. Bands start enabled, with one-click select-all / clear.
 - **Independent Dual-Channel (L/R) PEQ**: Switch between Linked, Left, and Right channels with one-click L↔R copy on supported devices (such as RME ADI-2 and AudioFlow DSP).
 - **Live Spectrum (RTA) & Peak Meter**: Real-time WASAPI loopback FFT spectrum overlay and peak meter, with an option to enable RTA by default when entering PEQ Studio.
 - **Studio Workflow**: **Undo / Redo (`Ctrl+Z` / `Ctrl+Y`)**, frequency sorting, Auto Preamp anti-clipping, **Live RAM Preview + Flash Commit**, and hardware multi-slot switching (FiiO `USER 1–3`, Topping `Profile 1–3`, Airoha `Custom 1–4`, iBasso Family A).
@@ -155,7 +155,7 @@ cargo build --release -p audioflow-gpui
 
 # Optional: build Inno Setup installer (uses the Fat LTO dist binary)
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.6.5" installer\audioflow.iss
+iscc /DAPP_VERSION="0.6.6" installer\audioflow.iss
 ```
 
 ### Workspace Layout
@@ -163,8 +163,12 @@ iscc /DAPP_VERSION="0.6.5" installer\audioflow.iss
 ```text
 AudioFlow/
 ├── crates/
-│   ├── audioflow-core/   # Hardware drivers, USB/BLE/MIDI/Serial transports, Windows Core Audio, PEQ DSP, RTA & storage
-│   └── audioflow-gpui/   # Native GPUI UI, theming, global hotkeys, floating HUD, tray & async write coordinators
+│   ├── audioflow-core/         # Hardware drivers, transports, Windows Core Audio, PEQ algorithms, RTA & storage
+│   ├── audioflow-gpui/         # Native GPUI UI, theming, global hotkeys, floating HUD, tray & async coordinators
+│   ├── audioflow-apo-protocol/ # Snapshot protocol shared by the app and the APO
+│   ├── audioflow-dsp/          # Real-time PEQ core loaded by the APO
+│   └── audioflow-apo-host/     # APO endpoint diagnostics and probe CLI
+├── native/               # APO DLL, endpoint manager script and build scripts
 ├── device-db/            # 300+ device matching rules & capability specs
 ├── installer/            # Windows Inno Setup installer script & language files
 └── docs/                 # Localized READMEs, protocol notes & screenshots
