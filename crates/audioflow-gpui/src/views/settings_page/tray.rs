@@ -329,6 +329,7 @@ pub(super) fn collect_tray_groups(
                             title: "AudioFlow HUD".to_string(),
                             subtitle: t(lang, "hudTestSample"),
                             badge: Some("PEQ ON".to_string()),
+                            kind: audioflow_core::events::HudNoticeKind::PeqOn,
                             is_auto: false,
                         });
                 }),

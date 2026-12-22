@@ -3,7 +3,7 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::events::CoreEvent;
+use crate::events::{CoreEvent, HudNoticeKind};
 use crate::model::effective_system_volume;
 use crate::state::{lock_unpoison, AppState};
 
@@ -131,6 +131,7 @@ pub fn start_device_watcher(state: Arc<AppState>) {
                                 title: dev.name.clone(),
                                 subtitle: "Default Output".to_string(),
                                 badge: Some("DAC".to_string()),
+                                kind: HudNoticeKind::Output,
                                 is_auto: true,
                             });
                         }
@@ -180,6 +181,7 @@ pub fn start_device_watcher(state: Arc<AppState>) {
                                     title: profile.name.clone(),
                                     subtitle: dev.name.clone(),
                                     badge: Some("AUTO".to_string()),
+                                    kind: HudNoticeKind::Auto,
                                     is_auto: true,
                                 });
                             }
@@ -261,6 +263,7 @@ pub fn start_device_watcher(state: Arc<AppState>) {
                                                 title: target.name.clone(),
                                                 subtitle: "Fallback Output".to_string(),
                                                 badge: Some("AUTO".to_string()),
+                                                kind: HudNoticeKind::Auto,
                                                 is_auto: true,
                                             });
                                         }

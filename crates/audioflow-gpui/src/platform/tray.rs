@@ -4,7 +4,7 @@ use std::sync::{mpsc, Arc};
 use audioflow_core::events::CoreEvent;
 use audioflow_core::model::{AppSettings, AudioFormat, GainMode, SceneProfile, UnifiedDevice};
 use audioflow_core::{lock_unpoison, AppState};
-use tray_icon::menu::{CheckMenuItem, ContextMenu, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::platform::ShellCommand;
@@ -244,25 +244,6 @@ fn truncate_menu_text(text: &str, max_units: usize) -> String {
     out
 }
 
-#[cfg(windows)]
-fn remove_menu_check_gutter(hmenu: isize) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SetMenuInfo, HMENU, MENUINFO, MIM_STYLE, MNS_NOCHECK,
-    };
-    if hmenu == 0 {
-        return;
-    }
-    let info = MENUINFO {
-        cbSize: std::mem::size_of::<MENUINFO>() as u32,
-        fMask: MIM_STYLE,
-        dwStyle: MNS_NOCHECK,
-        ..Default::default()
-    };
-    unsafe {
-        let _ = SetMenuInfo(HMENU(hmenu as *mut std::ffi::c_void), &info);
-    }
-}
-
 fn decode_tray_icon() -> Option<Icon> {
     let decoder = png::Decoder::new(Cursor::new(TRAY_PNG));
     let mut reader = decoder.read_info().ok()?;
@@ -295,9 +276,6 @@ fn build_menu(state: &AppState) -> (Menu, String) {
         .or_else(|| devices.first());
 
     let menu = Menu::new();
-    #[cfg(windows)]
-    remove_menu_check_gutter(menu.hpopupmenu());
-
     let header_text = if let Some(dev) = active_dev {
         let name = settings
             .device_aliases
@@ -345,8 +323,6 @@ fn build_menu(state: &AppState) -> (Menu, String) {
 
     if settings.tray_show_profiles && !profiles.is_empty() {
         let sub = Submenu::new(l.profiles, true);
-        #[cfg(windows)]
-        remove_menu_check_gutter(sub.hpopupmenu());
         for p in &profiles {
             let label = truncate_menu_text(&p.name, 24);
             let _ = sub.append(&MenuItem::with_id(

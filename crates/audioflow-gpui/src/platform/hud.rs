@@ -3,6 +3,10 @@
 //! Renders offscreen premultiplied BGRA pills via `audioflow_core::hud_render` and composites them
 //! with `UpdateLayeredWindow` (`WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW`)
 //! so fullscreen borderless games and active text inputs never lose focus.
+//!
+//! Avoids Win32 DWM Acrylic (`SetWindowCompositionAttribute`) on layered windows because Acrylic
+//! clips to the rectangular window bounds and flickers during `SourceConstantAlpha` fades; instead
+//! composites a flat, zero-shadow per-pixel alpha bar drawn by `tiny-skia`.
 
 use std::sync::Arc;
 
@@ -23,22 +27,31 @@ mod win_impl {
     use std::sync::{mpsc, Arc};
     use std::time::{Duration, Instant};
 
-    use audioflow_core::events::CoreEvent;
+    use audioflow_core::events::{CoreEvent, HudNoticeKind};
     use audioflow_core::hud_render::{render_hud_bitmap, HudBitmap, HudRenderOptions};
     use audioflow_core::{lock_unpoison, logger, AppState};
-    use windows::core::{w, PCWSTR};
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
-    use windows::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-        GetDeviceCaps, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER,
-        BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, LOGPIXELSX,
+    use windows::core::{w, HRESULT, PCSTR, PCWSTR};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_DONOTROUND,
     };
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetDeviceCaps,
+        GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ReleaseDC, SelectObject,
+        AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
+        DIB_RGB_COLORS, HBITMAP, HMONITOR, LOGPIXELSX, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+        MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::System::LibraryLoader::{
+        GetModuleHandleW, GetProcAddress, LoadLibraryA,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetSystemMetrics,
-        KillTimer, PostMessageW, RegisterClassW, SetTimer, ShowWindow, TranslateMessage,
-        UpdateLayeredWindow, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
-        WM_APP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetForegroundWindow,
+        GetMessageW, GetSystemMetrics, KillTimer, PostMessageW, RegisterClassW, SetTimer,
+        SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, MSG,
+        SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
+        ULW_ALPHA, WM_APP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
         WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
@@ -47,25 +60,45 @@ mod win_impl {
 
     const WM_HUD_WAKE: u32 = WM_APP + 11;
     const HUD_TIMER_ID: usize = 0xAF01;
-    const FADE_IN_MS: f32 = 130.0;
-    const FADE_OUT_MS: f32 = 260.0;
+    const FADE_IN_MS: f32 = 120.0;
+    const FADE_OUT_MS: f32 = 180.0;
+    const SLIDE_IN_DP: f32 = 4.0;
+    const SLIDE_OUT_DP: f32 = 0.0;
 
     struct HudMessage {
         title: String,
         subtitle: String,
         badge: Option<String>,
+        kind: HudNoticeKind,
         dark: bool,
+        accent_color: String,
         position_bottom: bool,
         hold_ms: f32,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum HudPhase {
+        FadeIn,
+        Hold,
+        FadeOut,
     }
 
     struct ActiveHud {
         bitmap: HudBitmap,
         dib: HBITMAP,
-        started: Instant,
+        phase: HudPhase,
+        phase_started: Instant,
+        start_alpha: f32,
+        start_slide: f32,
+        current_alpha: f32,
+        current_slide: f32,
         hold_ms: f32,
-        x: i32,
-        y: i32,
+        dpi_scale: f32,
+        position_bottom: bool,
+        base_x: i32,
+        base_y: i32,
+        last_drawn_alpha: Option<u8>,
+        last_drawn_y: Option<i32>,
     }
 
     impl Drop for ActiveHud {
@@ -117,14 +150,108 @@ mod win_impl {
         }
     }
 
-    fn composite_hud(hwnd: HWND, hud: &ActiveHud, alpha: u8) {
+    fn query_active_monitor_work_and_dpi() -> (RECT, f32) {
+        unsafe {
+            let fg = GetForegroundWindow();
+            let hmon: HMONITOR = if !fg.0.is_null() {
+                MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST)
+            } else {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY)
+            };
+
+            let mut work = RECT {
+                left: 0,
+                top: 0,
+                right: GetSystemMetrics(SM_CXSCREEN).max(800),
+                bottom: GetSystemMetrics(SM_CYSCREEN).max(600),
+            };
+            if !hmon.is_invalid() {
+                let mut mi = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                    work = mi.rcWork;
+                }
+            }
+
+            let mut dpi_x: u32 = 0;
+            if !hmon.is_invalid() {
+                type GetDpiForMonitorFn =
+                    unsafe extern "system" fn(HMONITOR, i32, *mut u32, *mut u32) -> HRESULT;
+                static GET_DPI_FOR_MONITOR: std::sync::OnceLock<Option<GetDpiForMonitorFn>> =
+                    std::sync::OnceLock::new();
+                let fn_opt = *GET_DPI_FOR_MONITOR.get_or_init(|| {
+                    let shcore = LoadLibraryA(PCSTR::from_raw(c"shcore.dll".as_ptr().cast())).ok()?;
+                    let proc = GetProcAddress(
+                        shcore,
+                        PCSTR::from_raw(c"GetDpiForMonitor".as_ptr().cast()),
+                    )?;
+                    Some(std::mem::transmute::<
+                        unsafe extern "system" fn() -> isize,
+                        GetDpiForMonitorFn,
+                    >(proc))
+                });
+                if let Some(get_dpi) = fn_opt {
+                    let mut dx = 0u32;
+                    let mut dy = 0u32;
+                    if get_dpi(hmon, 0, &mut dx, &mut dy).is_ok() && dx >= 96 {
+                        dpi_x = dx;
+                    }
+                }
+            }
+            if dpi_x < 96 {
+                let screen_dc = GetDC(HWND(null_mut()));
+                let fallback = if screen_dc.0.is_null() {
+                    96
+                } else {
+                    GetDeviceCaps(screen_dc, LOGPIXELSX).max(96) as u32
+                };
+                if !screen_dc.0.is_null() {
+                    ReleaseDC(HWND(null_mut()), screen_dc);
+                }
+                dpi_x = fallback;
+            }
+            let dpi_scale = (dpi_x as f32 / 96.0).clamp(1.0, 2.5);
+            (work, dpi_scale)
+        }
+    }
+
+    fn disable_dwm_frame_artifacts(hwnd: HWND) {
+        unsafe {
+            let color = DWMWA_COLOR_NONE;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                (&color as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+            let corner: i32 = DWMWCP_DONOTROUND.0;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&corner as *const i32).cast(),
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+    }
+
+    fn composite_hud(hwnd: HWND, hud: &mut ActiveHud, y_pos: i32, alpha: u8, force: bool) {
+        if !force && hud.last_drawn_alpha == Some(alpha) && hud.last_drawn_y == Some(y_pos) {
+            return;
+        }
         unsafe {
             let screen_dc = GetDC(HWND(null_mut()));
             let mem_dc = CreateCompatibleDC(screen_dc);
             let old_obj = SelectObject(mem_dc, hud.dib);
 
             let pt_src = POINT { x: 0, y: 0 };
-            let pt_dst = POINT { x: hud.x, y: hud.y };
+            let pt_dst = POINT {
+                x: hud.base_x,
+                y: y_pos,
+            };
             let sz = SIZE {
                 cx: hud.bitmap.width as i32,
                 cy: hud.bitmap.height as i32,
@@ -150,57 +277,97 @@ mod win_impl {
             let _ = DeleteDC(mem_dc);
             ReleaseDC(HWND(null_mut()), screen_dc);
         }
+        hud.last_drawn_alpha = Some(alpha);
+        hud.last_drawn_y = Some(y_pos);
     }
 
     fn show_next_hud(hwnd: HWND, msg: HudMessage) {
-        let (dpi_scale, screen_width, screen_height) = unsafe {
-            let screen_dc = GetDC(HWND(null_mut()));
-            let dpi = if screen_dc.0.is_null() {
-                96
-            } else {
-                GetDeviceCaps(screen_dc, LOGPIXELSX)
-            };
-            if !screen_dc.0.is_null() {
-                ReleaseDC(HWND(null_mut()), screen_dc);
-            }
-            (
-                (dpi.max(96) as f32 / 96.0).clamp(1.0, 2.5),
-                GetSystemMetrics(SM_CXSCREEN).max(800),
-                GetSystemMetrics(SM_CYSCREEN).max(600),
-            )
-        };
+        let (work, dpi_scale) = query_active_monitor_work_and_dpi();
         let Some(bitmap) = render_hud_bitmap(&HudRenderOptions {
             title: msg.title,
             subtitle: msg.subtitle,
             badge: msg.badge,
+            kind: msg.kind,
             dark: msg.dark,
             dpi_scale,
+            accent_color: msg.accent_color,
         }) else {
             return;
         };
         let Some(dib) = create_dib_from_bitmap(&bitmap) else {
             return;
         };
-        let (x, y) = {
-            let x = (screen_width - bitmap.width as i32) / 2;
-            let y = if msg.position_bottom {
-                screen_height - bitmap.height as i32 - (84.0 * dpi_scale).round() as i32
-            } else {
-                (44.0 * dpi_scale).round() as i32
-            };
-            (x, y)
+
+        let work_w = (work.right - work.left).max(320);
+        let visual_w = bitmap.width as i32 - (bitmap.pad_x as i32 * 2);
+        let visual_h = bitmap.height as i32 - bitmap.pad_top as i32 - bitmap.pad_bottom as i32;
+        let margin = (36.0 * dpi_scale).round() as i32;
+
+        let base_x = work.left + (work_w - visual_w) / 2 - bitmap.pad_x as i32;
+        let base_y = if msg.position_bottom {
+            work.bottom - visual_h - margin - bitmap.pad_top as i32
+        } else {
+            work.top + margin - bitmap.pad_top as i32
         };
-        let active = ActiveHud {
+
+        // Check if HUD is already visible to prevent flicker on rapid updates (e.g. volume steps)
+        let prev_state = HUD_ACTIVE.with(|cell| {
+            cell.borrow().as_ref().map(|prev| {
+                (
+                    prev.current_alpha,
+                    prev.current_slide,
+                    prev.position_bottom == msg.position_bottom,
+                )
+            })
+        });
+
+        let was_visible = prev_state.is_some();
+        let entry_slide = if msg.position_bottom {
+            SLIDE_IN_DP * dpi_scale
+        } else {
+            -SLIDE_IN_DP * dpi_scale
+        };
+
+        let (phase, start_alpha, start_slide) = match prev_state {
+            Some((prev_a, _prev_s, true)) if prev_a >= 0.92 => (HudPhase::Hold, 1.0, 0.0),
+            Some((prev_a, prev_s, true)) => (HudPhase::FadeIn, prev_a.clamp(0.05, 0.95), prev_s),
+            _ => (HudPhase::FadeIn, 0.04, entry_slide),
+        };
+
+        let mut active = ActiveHud {
             bitmap,
             dib,
-            started: Instant::now(),
+            phase,
+            phase_started: Instant::now(),
+            start_alpha,
+            start_slide,
+            current_alpha: start_alpha,
+            current_slide: start_slide,
             hold_ms: msg.hold_ms.clamp(600.0, 5000.0),
-            x,
-            y,
+            dpi_scale,
+            position_bottom: msg.position_bottom,
+            base_x,
+            base_y,
+            last_drawn_alpha: None,
+            last_drawn_y: None,
         };
-        composite_hud(hwnd, &active, 16);
+
+        let init_alpha = (start_alpha * 255.0).round().clamp(1.0, 255.0) as u8;
+        let init_y = base_y + start_slide.round() as i32;
+        composite_hud(hwnd, &mut active, init_y, init_alpha, true);
+
         unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            if !was_visible {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                );
+            }
             let _ = SetTimer(hwnd, HUD_TIMER_ID, 16, None);
         }
         HUD_ACTIVE.with(|cell| {
@@ -216,25 +383,50 @@ mod win_impl {
                 hide = true;
                 return;
             };
-            let elapsed = hud.started.elapsed().as_secs_f32() * 1000.0;
-            let hold_ms = hud.hold_ms;
-            let total = FADE_IN_MS + hold_ms + FADE_OUT_MS;
-            if elapsed >= total {
-                hide = true;
-                *slot = None;
-                return;
+            let elapsed = hud.phase_started.elapsed().as_secs_f32() * 1000.0;
+            match hud.phase {
+                HudPhase::FadeIn => {
+                    let t = (elapsed / FADE_IN_MS).clamp(0.0, 1.0);
+                    let ease = 1.0 - (1.0 - t).powi(3);
+                    hud.current_alpha = hud.start_alpha + (1.0 - hud.start_alpha) * ease;
+                    hud.current_slide = hud.start_slide * (1.0 - ease);
+                    let y = hud.base_y + hud.current_slide.round() as i32;
+                    let a = (hud.current_alpha * 255.0).round().clamp(1.0, 255.0) as u8;
+                    composite_hud(hwnd, hud, y, a, false);
+                    if t >= 1.0 {
+                        hud.phase = HudPhase::Hold;
+                        hud.phase_started = Instant::now();
+                        hud.current_alpha = 1.0;
+                        hud.current_slide = 0.0;
+                        composite_hud(hwnd, hud, hud.base_y, 255, false);
+                    }
+                }
+                HudPhase::Hold => {
+                    if elapsed >= hud.hold_ms {
+                        hud.phase = HudPhase::FadeOut;
+                        hud.phase_started = Instant::now();
+                    }
+                }
+                HudPhase::FadeOut => {
+                    let t = (elapsed / FADE_OUT_MS).clamp(0.0, 1.0);
+                    if t >= 1.0 {
+                        hide = true;
+                        *slot = None;
+                        return;
+                    }
+                    let ease_in = t.powi(3);
+                    let exit_slide = if hud.position_bottom {
+                        SLIDE_OUT_DP * hud.dpi_scale
+                    } else {
+                        -SLIDE_OUT_DP * hud.dpi_scale
+                    };
+                    hud.current_alpha = 1.0 - ease_in;
+                    hud.current_slide = exit_slide * ease_in;
+                    let y = hud.base_y + hud.current_slide.round() as i32;
+                    let a = (hud.current_alpha * 255.0).round().clamp(1.0, 255.0) as u8;
+                    composite_hud(hwnd, hud, y, a, false);
+                }
             }
-            let alpha_f = if elapsed < FADE_IN_MS {
-                let t = (elapsed / FADE_IN_MS).clamp(0.0, 1.0);
-                1.0 - (1.0 - t) * (1.0 - t)
-            } else if elapsed < FADE_IN_MS + hold_ms {
-                1.0
-            } else {
-                let t = ((elapsed - FADE_IN_MS - hold_ms) / FADE_OUT_MS).clamp(0.0, 1.0);
-                1.0 - t * t
-            };
-            let alpha = (alpha_f * 255.0).round().clamp(1.0, 255.0) as u8;
-            composite_hud(hwnd, hud, alpha);
         });
         if hide {
             unsafe {
@@ -315,6 +507,7 @@ mod win_impl {
                     return;
                 }
             };
+            disable_dwm_frame_artifacts(hwnd);
             let _ = hwnd_tx.send(hwnd.0 as isize);
 
             let mut msg = MSG::default();
@@ -340,6 +533,7 @@ mod win_impl {
                     continue;
                 }
                 let dark = AudioFlowApp::is_dark_mode(&cfg.theme);
+                let accent_color = cfg.accent_color.clone();
                 let position_bottom = cfg.hud_position == "bottom";
                 let hold_ms = cfg.hud_duration_ms.clamp(800, 5000) as f32;
                 let payload = match ev {
@@ -347,6 +541,7 @@ mod win_impl {
                         title,
                         subtitle,
                         badge,
+                        kind,
                         is_auto,
                     } => {
                         if is_auto && !cfg.hud_on_auto_switch {
@@ -356,7 +551,9 @@ mod win_impl {
                                 title,
                                 subtitle,
                                 badge,
+                                kind,
                                 dark,
+                                accent_color,
                                 position_bottom,
                                 hold_ms,
                             })
@@ -387,7 +584,9 @@ mod win_impl {
                                 title,
                                 subtitle: sw.process_name,
                                 badge,
+                                kind: HudNoticeKind::Auto,
                                 dark,
+                                accent_color,
                                 position_bottom,
                                 hold_ms,
                             })

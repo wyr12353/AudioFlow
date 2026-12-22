@@ -140,7 +140,7 @@ mod win_impl {
     use std::sync::{mpsc, Arc};
     use std::time::Duration;
 
-    use audioflow_core::events::CoreEvent;
+    use audioflow_core::events::{CoreEvent, HudNoticeKind};
     use audioflow_core::model::{effective_system_volume, GainMode, HotkeyBinding};
     use audioflow_core::{lock_unpoison, logger, AppState};
     use windows::core::{w, PCWSTR};
@@ -325,6 +325,7 @@ mod win_impl {
                             title: display_name(next),
                             subtitle: t(&lang, "toastDefaultSet"),
                             badge: Some("OUTPUT".to_string()),
+                            kind: HudNoticeKind::Output,
                             is_auto: false,
                         });
                     }
@@ -368,6 +369,11 @@ mod win_impl {
                             title: display_name(dev),
                             subtitle: t(&lang, "peqEnabled"),
                             badge: Some(if next_enabled { "PEQ ON" } else { "PEQ OFF" }.into()),
+                            kind: if next_enabled {
+                                HudNoticeKind::PeqOn
+                            } else {
+                                HudNoticeKind::PeqOff
+                            },
                             is_auto: false,
                         });
                     }
@@ -424,6 +430,7 @@ mod win_impl {
                             title: display_name(dev),
                             subtitle: t(&lang, "gainMode"),
                             badge: Some(badge),
+                            kind: HudNoticeKind::Gain,
                             is_auto: false,
                         });
                     }
@@ -461,6 +468,11 @@ mod win_impl {
                                     t(&lang, "unmute")
                                 },
                             ),
+                            kind: if muted {
+                                HudNoticeKind::Muted
+                            } else {
+                                HudNoticeKind::Volume
+                            },
                             is_auto: false,
                         });
                     }
@@ -499,6 +511,7 @@ mod win_impl {
                             title: display_name(dev),
                             subtitle: format!("{}%", (vol * 100.0).round() as u32),
                             badge: Some("VOL".to_string()),
+                            kind: HudNoticeKind::Volume,
                             is_auto: false,
                         });
                     }

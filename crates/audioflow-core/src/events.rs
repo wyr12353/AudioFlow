@@ -5,6 +5,21 @@ use crate::model::{
 };
 use crate::state::lock_unpoison;
 
+/// Semantic intent of a floating HUD notice. The producer decides the meaning;
+/// the HUD renderer only maps it to colors and layout, so localized badge text
+/// can never change how a notice is styled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HudNoticeKind {
+    Volume,
+    Muted,
+    PeqOn,
+    PeqOff,
+    Gain,
+    Output,
+    Auto,
+    Info,
+}
+
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
     DevicesChanged,
@@ -34,6 +49,7 @@ pub enum CoreEvent {
         title: String,
         subtitle: String,
         badge: Option<String>,
+        kind: HudNoticeKind,
         is_auto: bool,
     },
 }
