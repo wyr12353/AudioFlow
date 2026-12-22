@@ -1,4 +1,7 @@
 /target/
+/vendor/*/target/
+/vendor/*/Cargo.lock
+/FosiAudioUsbAudio_*/
 /native/audioflow-apo-probe/build/
 installer/out/
 *.log

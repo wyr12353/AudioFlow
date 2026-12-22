@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["vendor/gpui", "vendor/gpui_renderer_d3d11"]
 members = [
     "crates/audioflow-apo-protocol",
     "crates/audioflow-apo-host",
@@ -41,3 +42,7 @@ strip = true
 inherits = "release"
 codegen-units = 1
 lto = "fat"
+
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
