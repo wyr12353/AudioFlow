@@ -51,7 +51,7 @@
 
 - **Interaktives PEQ-Studio (Dual-Channel L/R)**: Logarithmischer Kurveneditor mit Drag & Mausrad-Q, Band-Solo, WASAPI Live-Spektrum (RTA), Undo/Redo, Auto-Preamp, RAM-Live-Vorschau + Flash-Speicherung, Hardware-Slot-Wechsel, Lautheits-abgeglichener A/B-Vergleich, integrierte Testtöne, 8.850+ AutoEQ-Bibliothek, FR-Auto-Fit & PNG-Share-Cards.
 - **Multi-Brand-Steuerung & integrierter WHQL-`libusb-win32`-Treiber**: Nativ über USB HID, USB-MIDI (RME ADI-2), USB Serial, Bluetooth SPP, WinRT BLE & EP0. Ein-Klick-Installation/-Deinstallation des Filtertreibers für Tanchjim (LUNA AT / LUNA / SPACE) und Shanling / ONIX / EarFun A-Gen — ohne Administratorrechte im Normalbetrieb und mit strikter `VID:PID`-Allowlist.
-- **Globale Hotkeys, fokusfreies HUD & Automatisierung**: 7 globale Hotkeys (Ausgang wechseln, PEQ, Gain, Mute, Lautstärke +/- mit Schrittweite, Hauptfenster ein-/ausblenden) + Profil-Hotkeys, natives Win32-Layered-HUD, App-/Vordergrund-Auto-Profilwechsel, DAC-Lautstärkelimit und Equalizer-APO-Integration.
+- **Globale Hotkeys, fokusfreies HUD & Automatisierung**: 7 globale Hotkeys (Ausgang wechseln, PEQ, Gain, Mute, Lautstärke +/- mit Schrittweite, Hauptfenster ein-/ausblenden) + Profil-Hotkeys, natives Win32-Layered-HUD, App-/Vordergrund-Auto-Profilwechsel, DAC-Lautstärkelimit und AudioFlow-DSP-System-EQ (experimentell, unsigniert; einmalige Admin-Bestätigung und umkehrbarer Kompatibilitätsschalter).
 - **Personalisierung & 8 Sprachen**: 6 Akzentfarben, Windows-11-Mica/Acrylic-Materialien, Geräte-Aliase & Ausblenden einzelner Geräte, eingeklappte Seitenleiste merken, Startanimation überspringen, JSON-Backup und SHA-256-verifizierte Updates.
 
 ---
