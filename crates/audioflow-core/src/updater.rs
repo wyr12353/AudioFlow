@@ -338,11 +338,6 @@ fn canonical_release_url(url: &str) -> Option<&str> {
     url.starts_with(&repo_base).then_some(url)
 }
 
-/// The official GitHub release URL is the only download candidate.
-fn release_url_candidates(url: &str) -> Vec<String> {
-    vec![url.to_string()]
-}
-
 fn source_label(url: &str) -> String {
     if url.starts_with(&format!("{GITHUB_REPO_URL}/")) {
         return "GitHub".to_string();
@@ -483,12 +478,8 @@ where
     if !is_trusted_release_url(url) {
         return Err("Update URL is outside the trusted GitHub release origin".to_string());
     }
-    let candidate = release_url_candidates(url)
-        .into_iter()
-        .next()
-        .ok_or_else(|| "No official GitHub download URL was provided".to_string())?;
     download_https_pe_installer_with_timeouts(
-        &candidate,
+        url,
         dest,
         current_version,
         None,
@@ -1523,13 +1514,6 @@ mod tests {
         fs::write(&path, bytes).unwrap();
         assert!(validate_pe_executable(&path).is_ok());
         let _ = fs::remove_file(path);
-    }
-
-    #[test]
-    fn release_url_candidates_use_official_github_only() {
-        let canonical = "https://github.com/wyr12353/AudioFlow/releases/download/v0.6.5/AudioFlow_0.6.5_x64-setup.exe";
-        let candidates = release_url_candidates(canonical);
-        assert_eq!(candidates, vec![canonical.to_string()]);
     }
 
     #[test]

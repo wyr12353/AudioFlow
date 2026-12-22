@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::storage;
+use crate::storage::{self, fnv1a_hex};
 use crate::updater;
 
 const AUTOEQ_HOST: &str = "raw.githubusercontent.com";
@@ -61,15 +61,6 @@ fn index_cache_path() -> PathBuf {
 
 fn profile_cache_dir() -> PathBuf {
     storage::app_data_dir().join("autoeq_cache")
-}
-
-fn fnv1a_hex(input: &str) -> String {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for b in input.as_bytes() {
-        hash ^= *b as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("{hash:016x}")
 }
 
 fn infer_form_factor(rel_path: &str) -> &'static str {

@@ -12,34 +12,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use serde::{Deserialize, Serialize};
-
 use crate::model::{SavedThemeImage, UnifiedDevice};
-use crate::storage;
+use crate::storage::{self, fnv1a_hex};
 
-const MAX_IMAGE_BYTES: usize = 6 * 1024 * 1024;
 const MAX_THEME_IMAGE_BYTES: usize = 12 * 1024 * 1024;
 const MAX_THEME_IMAGES: usize = 24;
 const EXTENSIONS: &[&str] = &["png", "jpg", "webp"];
 static THEME_LIBRARY_LOCK: Mutex<()> = Mutex::new(());
 static NEXT_THEME_IMG_ID: AtomicU64 = AtomicU64::new(1);
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeviceImageResult {
-    pub path: Option<String>,
-    /// `"custom"` | `"fallback"`
-    pub source: String,
-}
-
-fn fnv1a_hex(input: &str) -> String {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for b in input.as_bytes() {
-        hash ^= *b as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("{hash:016x}")
-}
 
 pub fn device_image_key(vid: Option<u16>, pid: Option<u16>, device_name: &str) -> String {
     match (vid, pid) {
@@ -114,57 +94,6 @@ fn read_bounded_image(src_path: &Path, max_bytes: usize) -> Result<Vec<u8>, Stri
         ));
     }
     Ok(bytes)
-}
-
-pub fn save_custom_device_image(
-    vid: Option<u16>,
-    pid: Option<u16>,
-    device_name: &str,
-    src_path: &Path,
-) -> Result<DeviceImageResult, String> {
-    let bytes = read_bounded_image(src_path, MAX_IMAGE_BYTES)?;
-    let (_, ext) = detect_image_mime(&bytes)
-        .ok_or_else(|| "Unsupported image format (use PNG, JPG, or WebP)".to_string())?;
-
-    let key = device_image_key(vid, pid, device_name);
-    let dir = custom_dir();
-    let dest = dir.join(format!("{key}.{ext}"));
-    storage::write_bytes_atomic(&dest, &bytes)
-        .map_err(|e| format!("Failed to save custom image: {e}"))?;
-
-    for old_ext in EXTENSIONS {
-        if *old_ext == ext {
-            continue;
-        }
-        let old = dir.join(format!("{key}.{old_ext}"));
-        if old.is_file() {
-            let _ = fs::remove_file(old);
-        }
-    }
-
-    Ok(DeviceImageResult {
-        path: Some(dest.display().to_string()),
-        source: "custom".to_string(),
-    })
-}
-
-pub fn clear_custom_device_image(
-    vid: Option<u16>,
-    pid: Option<u16>,
-    device_name: &str,
-) -> DeviceImageResult {
-    let key = device_image_key(vid, pid, device_name);
-    let dir = custom_dir();
-    for ext in EXTENSIONS {
-        let p = dir.join(format!("{key}.{ext}"));
-        if p.is_file() {
-            let _ = fs::remove_file(p);
-        }
-    }
-    DeviceImageResult {
-        path: None,
-        source: "fallback".to_string(),
-    }
 }
 
 pub fn legacy_custom_device_images() -> Vec<(String, PathBuf)> {

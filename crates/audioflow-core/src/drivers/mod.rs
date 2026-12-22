@@ -974,6 +974,31 @@ pub mod win_hid {
             Ok(rx)
         }
 
+        /// Like `read_report`, but a normal no-data timeout is `Ok(None)` so
+        /// query loops keep polling until their own deadline instead of
+        /// failing on the first silent interval.
+        pub fn read_report_until(
+            &self,
+            buf: &mut [u8],
+            timeout_ms: u32,
+        ) -> Result<Option<usize>, String> {
+            match self.read_report(buf, timeout_ms) {
+                Ok(got) => Ok(Some(got)),
+                Err(error) if error.ends_with("timed out") => Ok(None),
+                Err(error) => Err(error),
+            }
+        }
+
+        /// Vec variant of `read_report_until`.
+        pub fn read_input_until(&self, timeout_ms: u32) -> Result<Option<Vec<u8>>, String> {
+            let mut rx = vec![0u8; self.input_len.max(64)];
+            let Some(got) = self.read_report_until(&mut rx, timeout_ms)? else {
+                return Ok(None);
+            };
+            rx.truncate(got);
+            Ok(Some(rx))
+        }
+
         pub fn set_feature_payload(&self, report_id: u8, payload: &[u8]) -> Result<(), String> {
             let len = self.feature_len.max(payload.len() + 1);
             let mut buf = vec![0u8; len];

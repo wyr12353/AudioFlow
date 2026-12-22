@@ -262,7 +262,9 @@ impl KtMicroDriver {
                 .saturating_duration_since(Instant::now())
                 .as_millis()
                 .max(1) as u32;
-            let rx = ch.read_input_vec(rem)?;
+            let Some(rx) = ch.read_input_until(rem)? else {
+                continue;
+            };
             let body = if rx.first() == Some(&REPORT_ID) {
                 &rx[1..]
             } else {

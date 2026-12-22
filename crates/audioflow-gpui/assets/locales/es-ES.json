@@ -144,6 +144,7 @@
   "peqInvalidNumber": "Introduce un número válido.",
   "peqValueRange": "Introduce un valor entre {min} y {max}.",
   "toastSavePeqBeforeUpdate": "Guarda o descarta los cambios de PEQ sin guardar antes de instalar la actualización.",
+  "toastSavePeqBeforeSlot": "Guarda o descarta los cambios de PEQ sin guardar antes de cambiar de ranura.",
   "defaultPresetPrefix": "Perfil ",
   "dragHint": "Arrastra nodos para frecuencia y ganancia · Doble clic para poner a 0",
   "dreSwitch": "Mejora dinámica DRE",

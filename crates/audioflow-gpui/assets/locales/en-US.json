@@ -144,6 +144,7 @@
   "peqInvalidNumber": "Enter a valid number.",
   "peqValueRange": "Enter a value between {min} and {max}.",
   "toastSavePeqBeforeUpdate": "Save or discard the unsaved PEQ changes before installing the update.",
+  "toastSavePeqBeforeSlot": "Save or discard the unsaved PEQ changes before switching slots.",
   "defaultPresetPrefix": "Preset ",
   "dragHint": "Drag nodes for Freq & Gain · Double-click to zero",
   "dreSwitch": "DRE Enhancement",

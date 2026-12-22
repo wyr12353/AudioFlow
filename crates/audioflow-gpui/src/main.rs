@@ -387,6 +387,9 @@ fn main() {
                             ShellCommand::QuitApp => {
                                 let quit_state = Arc::clone(&state_shell);
                                 let _ = cx.update_window(win_handle, |_, window, cx| {
+                                    // The tray/update quit path bypasses the
+                                    // window-close handler, so save geometry here too.
+                                    persist_window_bounds(&quit_state, window, cx);
                                     if let Some(hwnd) = dwm::window_hwnd_raw(window) {
                                         dwm::show_and_focus_window(hwnd);
                                     }

@@ -926,6 +926,12 @@ impl AudioFlowApp {
         {
             return;
         }
+        if self.is_peq_dirty() || self.solo_band_idx.is_some() {
+            // Switching resets the draft, undo stack and solo state; make the
+            // user save or discard explicitly instead of losing edits silently.
+            self.notify(t(self.lang(), "toastSavePeqBeforeSlot"), true, cx);
+            return;
+        }
         self.peq_ram.invalidate(&ep_id, Some(&self.state));
         self.switching_slot = true;
         cx.notify();

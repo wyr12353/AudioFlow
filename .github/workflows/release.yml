@@ -140,7 +140,8 @@ jobs:
       - name: Build Inno Setup Installer
         shell: pwsh
         run: |
-          & ISCC.exe "/DAPP_VERSION=${{ steps.meta.outputs.version }}" "installer\audioflow.iss"
+          $version = "${{ steps.meta.outputs.version }}"
+          & ISCC.exe "/DAPP_VERSION=$version" "/DAPP_VERSION_QUAD=$($version.Split('-')[0])" "installer\audioflow.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
       - name: Generate SHA256SUMS.txt

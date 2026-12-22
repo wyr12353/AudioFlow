@@ -450,7 +450,9 @@ impl WalkPlayDriver {
                 .as_millis()
                 .max(1) as u32;
             let mut rx = [0u8; 64];
-            let got = ch.read_report(&mut rx, rem)?;
+            let Some(got) = ch.read_report_until(&mut rx, rem)? else {
+                continue;
+            };
             if got > 3 && rx[0] == REPORT_ID && rx[1] == READ && rx[2] == expect_cmd {
                 return Ok(rx);
             }
@@ -496,7 +498,9 @@ impl WalkPlayDriver {
                 .as_millis()
                 .max(1) as u32;
             let mut rx = [0u8; 64];
-            let got = ch.read_report(&mut rx, rem)?;
+            let Some(got) = ch.read_report_until(&mut rx, rem)? else {
+                continue;
+            };
             if got > 8 && rx[0] == REPORT_ID && rx[5] == section {
                 return Ok(rx);
             }

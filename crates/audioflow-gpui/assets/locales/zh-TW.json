@@ -144,6 +144,7 @@
   "peqInvalidNumber": "請輸入有效的數字。",
   "peqValueRange": "請輸入 {min} 到 {max} 之間的數值。",
   "toastSavePeqBeforeUpdate": "請先儲存或放棄未儲存的 PEQ 變更，再安裝更新。",
+  "toastSavePeqBeforeSlot": "請先儲存或放棄未儲存的 PEQ 變更，再切換槽位。",
   "defaultPresetPrefix": "預設",
   "dragHint": "拖曳節點調整頻率與增益 · 雙擊歸零",
   "dreSwitch": "DRE 動態範圍增強",

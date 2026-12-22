@@ -8,6 +8,16 @@ use crate::model::{
 };
 use crate::process_watcher::sanitize_trigger_processes;
 
+/// Stable FNV-1a hash used for cache file names and non-VID/PID device keys.
+pub(crate) fn fnv1a_hex(input: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in input.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
 pub fn app_data_dir() -> PathBuf {
     if let Ok(appdata) = std::env::var("APPDATA") {
         let p = PathBuf::from(appdata).join("AudioFlow");

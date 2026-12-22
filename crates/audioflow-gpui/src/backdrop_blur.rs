@@ -262,9 +262,8 @@ pub fn bento_spotlight_texture(dark: bool, cx: &App) -> Option<Arc<RenderImage>>
 pub fn photo_render_image(path: &Path, cx: &App) -> Option<Arc<RenderImage>> {
     let prepared = match prepared_photo(path) {
         PreparedLookup::Ready(bytes) => bytes,
-        PreparedLookup::Pending => {
-            return CACHE.with(|cell| cell.borrow().sharp_photos.values().next().cloned());
-        }
+        // Never paint another device's cached photo while this one decodes.
+        PreparedLookup::Pending => return None,
         PreparedLookup::Failed => return None,
     };
     CACHE.with(|cell| {

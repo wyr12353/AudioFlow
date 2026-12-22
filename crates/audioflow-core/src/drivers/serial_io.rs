@@ -496,14 +496,22 @@ mod win_impl {
                 ..Default::default()
             };
             unsafe {
-                if GetCommState(handle, &mut dcb).is_ok() {
-                    dcb.BaudRate = baud_rate;
-                    dcb.ByteSize = 8;
-                    dcb.Parity = NOPARITY;
-                    dcb.StopBits = ONESTOPBIT;
-                    // Binary mode (bit 0), DTR_CONTROL_ENABLE (bit 4), RTS_CONTROL_ENABLE (bit 12)
-                    dcb._bitfield = (dcb._bitfield & !0x3030) | 0x0001 | 0x0010 | 0x1000;
-                    let _ = SetCommState(handle, &dcb);
+                // A failed timeout setup leaves ReadFile with zero timeouts,
+                // which blocks forever while holding the device lock; fail the
+                // open instead of hanging the live-sync thread.
+                if let Err(error) = GetCommState(handle, &mut dcb) {
+                    let _ = CloseHandle(handle);
+                    return Err(format!("GetCommState failed for {com_port}: {error}"));
+                }
+                dcb.BaudRate = baud_rate;
+                dcb.ByteSize = 8;
+                dcb.Parity = NOPARITY;
+                dcb.StopBits = ONESTOPBIT;
+                // Binary mode (bit 0), DTR_CONTROL_ENABLE (bit 4), RTS_CONTROL_ENABLE (bit 12)
+                dcb._bitfield = (dcb._bitfield & !0x3030) | 0x0001 | 0x0010 | 0x1000;
+                if let Err(error) = SetCommState(handle, &dcb) {
+                    let _ = CloseHandle(handle);
+                    return Err(format!("SetCommState failed for {com_port}: {error}"));
                 }
                 let timeouts = COMMTIMEOUTS {
                     ReadIntervalTimeout: 40,
@@ -512,7 +520,10 @@ mod win_impl {
                     WriteTotalTimeoutMultiplier: 0,
                     WriteTotalTimeoutConstant: 500,
                 };
-                let _ = SetCommTimeouts(handle, &timeouts);
+                if let Err(error) = SetCommTimeouts(handle, &timeouts) {
+                    let _ = CloseHandle(handle);
+                    return Err(format!("SetCommTimeouts failed for {com_port}: {error}"));
+                }
                 let _ = PurgeComm(
                     handle,
                     PURGE_RXCLEAR | PURGE_TXCLEAR | PURGE_RXABORT | PURGE_TXABORT,

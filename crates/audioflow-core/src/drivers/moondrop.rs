@@ -357,7 +357,9 @@ impl MoondropDriver {
                 .as_millis()
                 .max(1) as u32;
             let mut rx = [0u8; 64];
-            let got = ch.read_report(&mut rx, rem)?;
+            let Some(got) = ch.read_report_until(&mut rx, rem)? else {
+                continue;
+            };
             if got > 3 && rx[0] == MD_REPORT_ID && rx[1] == MD_READ && rx[2] == expect_cmd {
                 return Ok(rx);
             }
@@ -563,6 +565,7 @@ impl DacDriver for MoondropDriver {
 
                 let count = band_count.min(caps.peq_bands);
                 let mut bands = Vec::with_capacity(count as usize);
+                let mut incomplete = false;
                 for i in 0..count {
                     let fallback = default_band_freq(i as usize, count as usize);
                     match Self::query_4b(
@@ -574,8 +577,16 @@ impl DacDriver for MoondropDriver {
                         Ok(rx) => {
                             bands.push(parse_moondrop_plain_band(i, &rx, payload_offset, fallback))
                         }
-                        Err(_) => bands.push(default_peq_band(i, fallback)),
+                        Err(_) => {
+                            incomplete = true;
+                            bands.push(default_peq_band(i, fallback));
+                        }
                     }
+                }
+                if incomplete {
+                    // Returning a synthetic flat curve would overwrite the
+                    // user's real EQ on the next save.
+                    return Err("Moondrop PEQ readback was incomplete".to_string());
                 }
 
                 Ok(HardwareState {

@@ -144,6 +144,7 @@
   "peqInvalidNumber": "有効な数値を入力してください。",
   "peqValueRange": "{min} から {max} の範囲で入力してください。",
   "toastSavePeqBeforeUpdate": "更新をインストールする前に、保存されていない PEQ の変更を保存または破棄してください。",
+  "toastSavePeqBeforeSlot": "スロットを切り替える前に、保存されていない PEQ の変更を保存または破棄してください。",
   "defaultPresetPrefix": "プリセット",
   "dragHint": "ノードをドラッグで周波数/ゲイン調整 · ダブルクリックで 0 に戻す",
   "dreSwitch": "DRE ダイナミックレンジ拡張",

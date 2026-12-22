@@ -4,6 +4,11 @@
 #ifndef APP_VERSION
   #define APP_VERSION "0.6.6"
 #endif
+; Numeric quad for VersionInfoVersion; pre-release tags ("0.7.0-rc1") must
+; still pass a numeric value here.
+#ifndef APP_VERSION_QUAD
+  #define APP_VERSION_QUAD APP_VERSION
+#endif
 
 #define AppName "AudioFlow"
 #define AppExeName "audioflow.exe"
@@ -16,7 +21,7 @@ AppName={#AppName}
 AppVersion={#APP_VERSION}
 AppVerName={#AppName} {#APP_VERSION}
 AppPublisher={#AppPublisher}
-VersionInfoVersion={#APP_VERSION}.0
+VersionInfoVersion={#APP_VERSION_QUAD}.0
 DefaultDirName={localappdata}\AudioFlow
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
@@ -53,8 +58,6 @@ Type: files; Name: "{app}\uninstall.exe"
 Type: files; Name: "{localappdata}\AudioFlow\audioflow.exe"
 Type: files; Name: "{localappdata}\AudioFlow\audioflow-apo-host.exe"
 Type: files; Name: "{localappdata}\AudioFlow\native\endpoint-manager.ps1"
-Type: files; Name: "{localappdata}\AudioFlow\unins000.exe"
-Type: files; Name: "{localappdata}\AudioFlow\unins000.dat"
 
 [Files]
 Source: "..\target\dist\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion

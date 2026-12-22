@@ -212,7 +212,9 @@ impl ToppingDriver {
                 .saturating_duration_since(Instant::now())
                 .as_millis()
                 .max(1) as u32;
-            let rx = ch.read_input_vec(rem)?;
+            let Some(rx) = ch.read_input_until(rem)? else {
+                continue;
+            };
             let body = if rx.len() >= 16 && rx[0] == REPORT_ID && rx[1] == 0x22 && rx[2] == 0x33 {
                 &rx[1..]
             } else {
@@ -247,10 +249,8 @@ impl ToppingDriver {
                 .saturating_duration_since(Instant::now())
                 .as_millis()
                 .max(1) as u32;
-            let rx = match ch.read_input_vec(rem) {
-                Ok(rx) => rx,
-                Err(err) if err.contains("timed out") => continue,
-                Err(err) => return Err(err),
+            let Some(rx) = ch.read_input_until(rem)? else {
+                continue;
             };
             let body = if rx.len() >= 16 && rx[0] == REPORT_ID && rx[1] == 0x22 && rx[2] == 0x33 {
                 &rx[1..]

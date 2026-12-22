@@ -461,7 +461,9 @@ impl FiioDriver {
                 .saturating_duration_since(Instant::now())
                 .as_millis()
                 .max(1) as u32;
-            let rx = ch.read_input_vec(rem)?;
+            let Some(rx) = ch.read_input_until(rem)? else {
+                continue;
+            };
             // Win32 input report starts with report_id at rx[0], protocol header at rx[1..]
             let body = if rx.first() == Some(&report_id) {
                 &rx[1..]

@@ -719,14 +719,30 @@ impl AudioFlowApp {
     }
 
     pub fn move_profile_priority(&mut self, id: String, delta: isize, cx: &mut Context<Self>) {
-        match self.state.move_profile(&id, delta) {
-            Ok(profiles) => {
-                self.profiles = profiles;
-                self.state.events.emit(CoreEvent::TrayMenuChanged);
-            }
-            Err(e) => self.notify(e, true, cx),
+        if self.profile_io_busy {
+            return;
         }
+        self.profile_io_busy = true;
         cx.notify();
+        let state = Arc::clone(&self.state);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { state.move_profile(&id, delta) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.profile_io_busy = false;
+                match result {
+                    Ok(profiles) => {
+                        this.profiles = profiles;
+                        this.state.events.emit(CoreEvent::TrayMenuChanged);
+                    }
+                    Err(e) => this.notify(e, true, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn copy_share_card_png(&mut self, cx: &mut Context<Self>) {

@@ -79,7 +79,9 @@ impl RestoreSnapshot {
     pub fn from_device(dev: &UnifiedDevice) -> Self {
         Self {
             audio_format: dev.current_format,
-            volume: Some(dev.volume),
+            // An unreadable volume falls back to 1.0; never restore that as if
+            // it were the user's real level.
+            volume: dev.volume_known.then_some(dev.volume),
             hardware: dev.hardware.as_ref().map(HardwareSnapshot::from),
             touched_format: false,
             touched_volume: false,

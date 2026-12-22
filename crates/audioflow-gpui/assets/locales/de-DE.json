@@ -144,6 +144,7 @@
   "peqInvalidNumber": "Geben Sie eine gültige Zahl ein.",
   "peqValueRange": "Geben Sie einen Wert zwischen {min} und {max} ein.",
   "toastSavePeqBeforeUpdate": "Speichern oder verwerfen Sie ungespeicherte PEQ-Änderungen, bevor Sie das Update installieren.",
+  "toastSavePeqBeforeSlot": "Speichern oder verwerfen Sie ungespeicherte PEQ-Änderungen, bevor Sie den Slot wechseln.",
   "defaultPresetPrefix": "Profil ",
   "dragHint": "Knoten ziehen für Frequenz & Pegel · Doppelklick auf 0",
   "dreSwitch": "DRE-Dynamikerweiterung",
