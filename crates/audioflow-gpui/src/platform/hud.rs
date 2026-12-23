@@ -125,7 +125,7 @@ mod win_impl {
         fn drop(&mut self) {
             if !self.dib.is_invalid() {
                 unsafe {
-                    let _ = DeleteObject(self.dib);
+                    let _ = DeleteObject(self.dib.into());
                 }
             }
         }
@@ -159,12 +159,12 @@ mod win_impl {
                 ..Default::default()
             };
             let mut bits: *mut c_void = null_mut();
-            let hdc = GetDC(HWND(null_mut()));
-            let hbm_res = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0);
-            ReleaseDC(HWND(null_mut()), hdc);
+            let hdc = GetDC(None);
+            let hbm_res = CreateDIBSection(Some(hdc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0);
+            ReleaseDC(None, hdc);
             let hbm = hbm_res.ok()?;
             if bits.is_null() {
-                let _ = DeleteObject(hbm);
+                let _ = DeleteObject(hbm.into());
                 return None;
             }
             std::ptr::copy_nonoverlapping(bmp.bgra.as_ptr(), bits as *mut u8, expected_len);
@@ -181,11 +181,11 @@ mod win_impl {
         }
 
         unsafe {
-            let screen_dc = GetDC(HWND(null_mut()));
+            let screen_dc = GetDC(None);
             if screen_dc.0.is_null() {
                 return None;
             }
-            let mem_dc = CreateCompatibleDC(screen_dc);
+            let mem_dc = CreateCompatibleDC(Some(screen_dc));
             let bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -199,23 +199,23 @@ mod win_impl {
                 ..Default::default()
             };
             let mut bits: *mut c_void = null_mut();
-            let dib = CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0);
+            let dib = CreateDIBSection(Some(screen_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0);
             let hbm = match dib {
                 Ok(hbm) if !bits.is_null() => hbm,
                 Ok(hbm) => {
-                    let _ = DeleteObject(hbm);
+                    let _ = DeleteObject(hbm.into());
                     let _ = DeleteDC(mem_dc);
-                    ReleaseDC(HWND(null_mut()), screen_dc);
+                    ReleaseDC(None, screen_dc);
                     return None;
                 }
                 Err(_) => {
                     let _ = DeleteDC(mem_dc);
-                    ReleaseDC(HWND(null_mut()), screen_dc);
+                    ReleaseDC(None, screen_dc);
                     return None;
                 }
             };
 
-            let old_obj = SelectObject(mem_dc, hbm);
+            let old_obj = SelectObject(mem_dc, hbm.into());
             let copied = BitBlt(
                 mem_dc,
                 0,
@@ -236,9 +236,9 @@ mod win_impl {
             } else {
                 Vec::new()
             };
-            let _ = DeleteObject(hbm);
+            let _ = DeleteObject(hbm.into());
             let _ = DeleteDC(mem_dc);
-            ReleaseDC(HWND(null_mut()), screen_dc);
+            ReleaseDC(None, screen_dc);
 
             if bgra.is_empty() {
                 return None;
@@ -308,14 +308,14 @@ mod win_impl {
                 }
             }
             if dpi_x < 96 {
-                let screen_dc = GetDC(HWND(null_mut()));
+                let screen_dc = GetDC(None);
                 let fallback = if screen_dc.0.is_null() {
                     96
                 } else {
-                    GetDeviceCaps(screen_dc, LOGPIXELSX).max(96) as u32
+                    GetDeviceCaps(Some(screen_dc), LOGPIXELSX).max(96) as u32
                 };
                 if !screen_dc.0.is_null() {
-                    ReleaseDC(HWND(null_mut()), screen_dc);
+                    ReleaseDC(None, screen_dc);
                 }
                 dpi_x = fallback;
             }
@@ -458,9 +458,9 @@ mod win_impl {
             return;
         }
         unsafe {
-            let screen_dc = GetDC(HWND(null_mut()));
-            let mem_dc = CreateCompatibleDC(screen_dc);
-            let old_obj = SelectObject(mem_dc, hud.dib);
+            let screen_dc = GetDC(None);
+            let mem_dc = CreateCompatibleDC(Some(screen_dc));
+            let old_obj = SelectObject(mem_dc, hud.dib.into());
 
             let pt_src = POINT { x: 0, y: 0 };
             let pt_dst = POINT {
@@ -490,7 +490,7 @@ mod win_impl {
             );
             SelectObject(mem_dc, old_obj);
             let _ = DeleteDC(mem_dc);
-            ReleaseDC(HWND(null_mut()), screen_dc);
+            ReleaseDC(None, screen_dc);
         }
         hud.last_drawn_alpha = Some(alpha);
     }
