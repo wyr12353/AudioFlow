@@ -1009,11 +1009,10 @@ impl AudioFlowApp {
             percent: Some(0),
             message: None,
         });
-        self.open_modal(ActiveModal::UpdateProgress, cx);
+        cx.notify();
         let state = Arc::clone(&self.state);
         let allow_quit = Arc::clone(&self.allow_quit);
         let sha_url = upd.checksum_url;
-        let latest_version = upd.latest_version.clone();
         let asset = upd
             .asset_name
             .unwrap_or_else(|| "AudioFlow-setup.exe".into());
@@ -1089,9 +1088,7 @@ impl AudioFlowApp {
                             percent: None,
                             message: Some(error.clone()),
                         });
-                        if !matches!(this.active_modal, ActiveModal::UpdateProgress) {
-                            this.notify(error, true, cx);
-                        }
+                        this.notify(error, true, cx);
                         cx.notify();
                     });
                     return;
@@ -1119,11 +1116,10 @@ impl AudioFlowApp {
                 return;
             }
 
-            let version = latest_version.clone();
             let launch_result = cx
                 .background_executor()
                 .spawn(async move {
-                    updater::launch_update_helper(&installer_path, &version, &verified_sha256)
+                    updater::launch_update_installer(&installer_path, &verified_sha256)
                 })
                 .await;
             match launch_result {

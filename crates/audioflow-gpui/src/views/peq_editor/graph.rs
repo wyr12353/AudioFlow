@@ -1,4 +1,6 @@
 use super::*;
+use crate::theme::{FONT_SUB, RADIUS_PILL};
+use crate::views::widgets::frosted_surface_box;
 
 const GRID_FREQS: &[f64] = &[
     20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0,
@@ -349,22 +351,22 @@ pub(super) fn render_peq_canvas(
             format!("{:+.1} dB", b.gain)
         };
         Some(
-            div()
+            frosted_surface_box(
+                pal,
+                RADIUS_PILL,
+                pal.popover_bg,
+                pal.accent.opacity(0.55),
+            )
                 .absolute()
                 .top(px(12.0))
                 .right(px(16.0))
                 .px(px(12.0))
                 .py(px(6.0))
-                .rounded(px(999.0))
-                .bg(pal.popover_bg)
-                .border_1()
-                .border_color(pal.accent.opacity(0.55))
-                .shadow_md()
                 .flex()
                 .items_center()
                 .gap(px(6.0))
                 .font_family(FONT_MONO)
-                .text_size(px(14.0))
+                .text_size(px(FONT_SUB))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(pal.text_primary)
                 .child(div().text_color(pal.accent).child(format!("#{}", d_i + 1)))

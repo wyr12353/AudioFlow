@@ -581,11 +581,11 @@ impl DacDriver for TanchjimLunaDriver {
     }
 
     fn commit_peq_flash(&self, _path: &str, _slot: u8, _enabled: bool) -> Result<(), String> {
-        Ok(())
+        Err("Tanchjim LUNA / SPACE has no hardware PEQ".to_string())
     }
 
     fn set_peq_enabled(&self, _path: &str, _slot: u8, _enabled: bool) -> Result<(), String> {
-        Ok(())
+        Err("Tanchjim LUNA / SPACE has no hardware PEQ".to_string())
     }
 
     fn set_gain_mode(&self, path: &str, mode: GainMode) -> Result<(), String> {

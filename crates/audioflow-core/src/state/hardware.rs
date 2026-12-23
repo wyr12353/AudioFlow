@@ -171,6 +171,9 @@ impl AppState {
                 hw.dual_channel_peq = dual_channel_peq;
                 hw.bands_right = norm_right;
             }
+            if let Some(status) = d.soft_eq_status.as_mut() {
+                status.eq_enabled = enabled;
+            }
         });
         Ok(())
     }
@@ -221,6 +224,9 @@ impl AppState {
         self.mutate_device(endpoint_id, |d| {
             if let Some(hw) = d.hardware.as_mut() {
                 hw.peq_enabled = enabled;
+            }
+            if let Some(status) = d.soft_eq_status.as_mut() {
+                status.eq_enabled = enabled;
             }
         });
         Ok(())

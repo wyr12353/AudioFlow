@@ -2,6 +2,64 @@
 
 All notable changes to AudioFlow are documented here. / 本项目的重要变更记录于此文件。
 
+## [0.6.7] - 2026-12-24
+
+### 🎛️ AudioFlow DSP 与 PEQ
+
+- **APO 探针与端点管理重构**：修正 APO 生命周期判定，probe 仅在 ControlLoop 写入 heartbeat 且通过 `LockForProcess` 后才标记 EngineReady；端点管理器改为统一紧凑 GUID 解析、仅清理目标端点运行态、优先尝试已有原厂 APO 槽位再回退默认槽位，并在恢复时清理孤儿项；修正 PowerShell 参数转义、UTF-8 日志、超时与进程树回收，避免安装无响应、状态长期停留在“正在配置 AudioFlow DSP”或误报成功。
+- **软 EQ 状态与交互修复**：PEQ 开关与设备状态实时同步，关闭 PEQ 时正确显示“已关闭”而非等待引擎；设置页按设备列出软 EQ 安装、移除、修复与原厂 APO 禁用操作，并保留全局引擎卸载；设备移除后不再残留“DSP 已启用”；等待音频服务时自动通过静音音频激活（每个端点每会话仅尝试一次），并修复由此导致的音频/界面反复中断、后台光标转圈与重复刷新提示。
+- **安装与更新**：安装器对同版本 DLL 做 SHA-256 比较，内容一致时跳过替换，仅在字节变化时提权结束 audiodg 后再更新；移除自绘应用内更新窗口与旧更新 helper，统一到系统安装流程。
+
+### 🔌 内置 USB EP0（libusb0）驱动
+
+- **精确挂载与共享 PID 防护**：提权助手改为依据当前播放端点的 USB ContainerId 与设备实例 ID 精确安装/卸载过滤驱动，不再使用 VID:PID 通配符；共享 PID `20B1:301F` 额外校验产品名为 Shanling UA1s，避免误挂到 EH50、EH3、H2 等设备，多台同型号设备也不会互相影响。
+- **补全设备识别与入口**：刷新设备时扫描 USB PnP ContainerId 补齐未匹配端点的 VID/PID/产品名，并补齐山灵 / ONIX / EarFun 的名称回退；设置页会列出所有可安装或可卸载的 EP0 设备，不再只显示一台。
+- **可靠性与安全加固**：提权助手的 staging 目录改到受保护的 System32 临时目录；增加父进程 120 秒超时与 `install-filter.exe` 60 秒超时并回收进程；安装/卸载后校验设备 `UpperFilters` 与 libusb0 驱动接口真实加载状态；保留已有厂商的 `libusb0.sys` / `libusb0.dll` 不覆盖，WHQL catalog 按文件 hash 幂等注册并报告失败。
+
+### 🎨 界面与交互
+
+- **全应用视觉统一**：按既有设计 token 重绘仪表盘、设置页、更新页、PEQ 编辑器、弹窗与控件；统一圆角、字体字号、间距、控件高度与对齐方式，沉淀共享按钮、徽章、进度条、设置行与下拉选项组件；适配不同窗口尺寸（设置侧栏宽度与内容边距、仪表盘与 Bento 布局响应式换行/堆叠）。
+- **自研 GPU 背景模糊修复与扩展**：修复 D3D11 backdrop composite 的混合方式（由 alpha 混合改为替换合成），解决侧边栏前景残留、右键菜单和气泡模糊不生效的问题；状态胶囊、设备悬停名称提示、右键菜单、玻璃按钮与气泡均使用真实 GPU 背景模糊并保留描边。
+- **可读性与细节**：按背景相对亮度自动计算前景对比色，修复强调色按钮与分段控件文字变黑的问题；统一 PEQ 拖动手柄 HUD、弹窗关闭按钮及进度展示细节。
+
+### 🔧 工程、依赖与修复
+
+- 升级 `windows` / `windows-core` 至 0.62、CI 升级 `actions/checkout` v7；裁剪 vendored GPUI 示例、测试与图片资源；新增 Dependabot 与安全扫描工作流；清理无用 i18n 键并修正设备库路径与文档。
+- 修复多处驱动与状态一致性细节，包括 Tanchjim 硬件 PEQ 未实现操作不再返回伪成功、Blur 标记相关编译告警等。
+
+### 📦 安装包与校验
+
+- **Windows x64 安装包**：`AudioFlow_0.6.7_x64-setup.exe`
+- **SHA-256 校验文件**：`SHA256SUMS.txt`
+
+### 🎛️ AudioFlow DSP & PEQ (English)
+
+- **APO probe and endpoint-manager overhaul**: Lifecycle reporting now requires both a ControlLoop heartbeat and a successful `LockForProcess` before EngineReady is set; the endpoint manager uses one compact GUID parser, clears runtime state only for the target endpoint, tries existing vendor APO slots before default slots, and removes orphan entries on restore. PowerShell argument quoting, UTF-8 logs, timeout handling and process-tree cleanup were fixed so installs no longer hang or stay stuck on "Configuring AudioFlow DSP" with false success.
+- **Soft EQ state and interaction fixes**: PEQ switch state now syncs with device status so turning PEQ off shows "off" instead of "waiting for engine"; Settings lists per-device soft EQ install, remove, repair and original-APO disable actions alongside the global engine uninstall; removing a device no longer leaves a stale "DSP enabled" state; waiting for the audio service now auto-activates with silent audio once per endpoint per session, fixing repeated audio/UI dropouts, spinning cursor and refresh toasts.
+- **Install and update**: The installer compares same-version DLL SHA-256 and skips replacement when identical, only elevating to stop audiodg when bytes differ; the custom in-app update window and old update helper were removed in favor of the standard installer flow.
+
+### 🔌 Built-in USB EP0 (libusb0) Driver (English)
+
+- **Exact targeting and shared-PID safety**: The elevated helper now installs/removes the filter by the playback endpoint's USB ContainerId and device instance IDs instead of VID:PID wildcards; shared PID `20B1:301F` additionally verifies the product name is Shanling UA1s so EH50/EH3/H2 and other devices are never touched, and multiple identical DACs stay independent.
+- **Complete device discovery and entry points**: Device refresh scans USB PnP ContainerIds to fill missing VID/PID/product identity and adds name fallbacks for Shanling / ONIX / EarFun; Settings lists every installable or removable EP0 device instead of only one.
+- **Reliability and security hardening**: Elevated staging moved to a protected System32 temporary directory; added a 120 s parent timeout and 60 s `install-filter.exe` timeout with process cleanup; install/uninstall now verify the target `UpperFilters` and that the libusb0 driver interface actually loaded; existing vendor `libusb0.sys` / `libusb0.dll` files are preserved, and WHQL catalog registration is hash-idempotent and reports failures.
+
+### 🎨 UI & Interaction (English)
+
+- **Unified application visuals**: Redrew the dashboard, Settings, Updates, PEQ editor, modals and controls around the existing design tokens; unified corner radii, typography, spacing, control heights and alignment; shared button, badge, progress bar, settings row and dropdown option helpers; added responsive layouts for window sizes (Settings sidebar width/content padding and responsive Dashboard/Bento stacking).
+- **Custom GPU backdrop blur fixes and rollout**: Fixed D3D11 backdrop composite blending (replacement instead of alpha blending) so sidebar foreground ghosting and sidebar context-menu/tooltip blur failures disappear; status capsules, sidebar device tooltips, context menus, glass buttons and popovers now use real GPU backdrop blur while keeping borders.
+- **Readability and polish**: Foreground colors are now derived from background relative luminance, fixing dark text on accent buttons and segmented controls; unified PEQ drag HUD, modal close buttons and progress presentation.
+
+### 🔧 Engineering, Dependencies & Fixes (English)
+
+- Upgraded `windows` / `windows-core` to 0.62 and CI `actions/checkout` to v7; trimmed vendored GPUI examples, tests and images; added Dependabot and security scanning workflows; removed dead i18n keys and fixed device-db paths and docs.
+- Fixed driver/state consistency details, including Tanchjim's unimplemented hardware-PEQ operations no longer returning false success, and blur-marker compile warnings.
+
+### 📦 Installer & Verification (English)
+
+- **Windows x64 Installer**: `AudioFlow_0.6.7_x64-setup.exe`
+- **SHA-256 Checksums**: `SHA256SUMS.txt`
+
 ## [0.6.6] - 2026-12-23
 
 ### 🎛️ AudioFlow DSP 与 PEQ

@@ -76,13 +76,20 @@ fn snapshots_dir() -> PathBuf {
     state_dir().join("snapshots")
 }
 
-fn snapshot_path(endpoint_guid: &str) -> Option<PathBuf> {
-    let compact = endpoint_guid
+fn compact_endpoint_guid(value: &str) -> Option<String> {
+    let tail = value.rsplit('{').next()?;
+    let guid = format!("{{{tail}");
+    let compact = guid
         .chars()
         .filter(|character| character.is_ascii_hexdigit())
         .flat_map(char::to_lowercase)
         .collect::<String>();
-    (compact.len() == 32).then(|| snapshots_dir().join(format!("{compact}.bin")))
+    (compact.len() == 32).then_some(compact)
+}
+
+fn snapshot_path(endpoint_guid: &str) -> Option<PathBuf> {
+    compact_endpoint_guid(endpoint_guid)
+        .map(|compact| snapshots_dir().join(format!("{compact}.bin")))
 }
 
 fn uninstall_startup() -> Result<(), String> {
@@ -125,14 +132,25 @@ fn dump_mapping(endpoint_guid: &str) -> Result<(), String> {
 }
 
 fn probe_endpoint(endpoint_id: &str) -> Result<(), String> {
-    probe_audio_graph(endpoint_id, Duration::ZERO)?;
-    for _ in 0..30 {
-        if endpoint_heartbeat_fresh(endpoint_id) && endpoint_child_ok(endpoint_id) {
+    // Hold the probe stream long enough for a cold-started audiodg after an
+    // audio-service restart to instantiate and lock the APO. A vendor child
+    // APO failing is reported as ChildOk=0 but does not stop AudioFlow's DSP,
+    // so activation only requires the AudioFlow engine itself to be ready.
+    probe_audio_graph(endpoint_id, Duration::from_millis(1200))?;
+    let mut last = (false, false);
+    for _ in 0..50 {
+        let heartbeat = endpoint_heartbeat_fresh(endpoint_id);
+        let engine_ready = endpoint_engine_ready(endpoint_id);
+        last = (heartbeat, engine_ready);
+        if heartbeat && engine_ready {
             return Ok(());
         }
         thread::sleep(Duration::from_millis(100));
     }
-    Err("AudioFlow DSP was bound but the APO did not initialize".to_string())
+    Err(format!(
+        "AudioFlow DSP was bound but the APO did not initialize (heartbeat={}, engine_ready={})",
+        last.0, last.1
+    ))
 }
 
 fn probe_audio_graph(endpoint_id: &str, hold: Duration) -> Result<(), String> {
@@ -224,15 +242,9 @@ fn probe_audio_graph(endpoint_id: &str, hold: Duration) -> Result<(), String> {
 fn endpoint_heartbeat_fresh(endpoint_id: &str) -> bool {
     #[cfg(windows)]
     {
-        let Some(guid) = endpoint_id.rsplit('{').next() else {
+        let Some(compact) = compact_endpoint_guid(endpoint_id) else {
             return false;
         };
-        let guid = format!("{{{guid}");
-        let compact = guid
-            .chars()
-            .filter(|character| character.is_ascii_hexdigit())
-            .flat_map(char::to_lowercase)
-            .collect::<String>();
         let Some(heartbeat) = runtime_qword(&format!("Endpoint.{compact}.Heartbeat")) else {
             return false;
         };
@@ -240,7 +252,7 @@ fn endpoint_heartbeat_fresh(endpoint_id: &str) -> bool {
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|duration| duration.as_secs())
             .unwrap_or(0);
-        now.saturating_sub(heartbeat) <= 5
+        heartbeat_fresh_at(Some(heartbeat), now)
     }
     #[cfg(not(windows))]
     {
@@ -249,19 +261,17 @@ fn endpoint_heartbeat_fresh(endpoint_id: &str) -> bool {
     }
 }
 
-fn endpoint_child_ok(endpoint_id: &str) -> bool {
+fn heartbeat_fresh_at(heartbeat: Option<u64>, now: u64) -> bool {
+    heartbeat.is_some_and(|heartbeat| now.saturating_sub(heartbeat) <= 5)
+}
+
+fn endpoint_engine_ready(endpoint_id: &str) -> bool {
     #[cfg(windows)]
     {
-        let Some(guid) = endpoint_id.rsplit('{').next() else {
+        let Some(compact) = compact_endpoint_guid(endpoint_id) else {
             return false;
         };
-        let guid = format!("{{{guid}");
-        let compact = guid
-            .chars()
-            .filter(|character| character.is_ascii_hexdigit())
-            .flat_map(char::to_lowercase)
-            .collect::<String>();
-        runtime_dword(&format!("Endpoint.{compact}.ChildOk")) != Some(0)
+        runtime_dword(&format!("Endpoint.{compact}.EngineReady")) == Some(1)
     }
     #[cfg(not(windows))]
     {
@@ -377,5 +387,27 @@ fn main() {
     if let Err(error) = result {
         eprintln!("audioflow-apo-host: {error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heartbeat_window_and_endpoint_id_parsing() {
+        assert!(heartbeat_fresh_at(Some(100), 105));
+        assert!(!heartbeat_fresh_at(Some(100), 106));
+        assert!(!heartbeat_fresh_at(None, 100));
+        let endpoint = "{0.0.0.00000000}.{EE4B0538-6E62-4EEB-BB22-B1DA3CAF8F37}";
+        assert_eq!(
+            compact_endpoint_guid(endpoint).as_deref(),
+            Some("ee4b05386e624eebbb22b1da3caf8f37")
+        );
+        assert_eq!(
+            compact_endpoint_guid("{ee4b0538-6e62-4eeb-bb22-b1da3caf8f37}").as_deref(),
+            Some("ee4b05386e624eebbb22b1da3caf8f37")
+        );
+        assert!(compact_endpoint_guid("not-an-endpoint").is_none());
     }
 }

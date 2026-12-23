@@ -60,7 +60,7 @@ pub enum DacWorkMode {
     ClassH,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeqBand {
     pub index: u8,
@@ -354,14 +354,25 @@ pub struct SoftEqEngineStatus {
     pub download_url: String,
 }
 
+fn default_eq_enabled() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SoftEqDeviceStatus {
     pub engine_installed: bool,
     pub endpoint_enabled: bool,
     pub enhancements_disabled: bool,
+    /// True once audiodg locked the bound APO and started its control loop.
+    /// This is a sticky readiness flag: it does not drop when playback idles,
+    /// and is cleared when the endpoint is bound, restarted or restored.
     #[serde(default)]
     pub runtime_active: bool,
+    /// Whether the published AudioFlow DSP snapshot has the PEQ master switch
+    /// enabled. Lets the UI show "PEQ off" instead of "waiting for the engine".
+    #[serde(default = "default_eq_enabled")]
+    pub eq_enabled: bool,
     #[serde(default)]
     pub child_apo_ok: Option<bool>,
     /// Set when a reboot-required install could not be verified yet; the app
@@ -398,6 +409,17 @@ fn default_volume_known() -> bool {
     true
 }
 
+/// USB VID/PID and best human-readable product recovered from the Windows PnP device
+/// sharing this audio endpoint's ContainerId. Present even when no control interface matched.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsbPnpIdentity {
+    pub vid: u16,
+    pub pid: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnifiedDevice {
@@ -428,6 +450,11 @@ pub struct UnifiedDevice {
     /// backward-compatible lookup of custom device photos on VID/PID-less BT devices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legacy_image_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usb_pnp: Option<UsbPnpIdentity>,
+    /// Physical USB ContainerId of the playback endpoint; kept in memory for exact driver targeting.
+    #[serde(default, skip_serializing)]
+    pub container_id: Option<String>,
 }
 
 impl UnifiedDevice {

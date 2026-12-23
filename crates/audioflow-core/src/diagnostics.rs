@@ -326,6 +326,8 @@ mod tests {
                 soft_eq_status: None,
                 art_kind: DeviceArtworkKind::Unknown,
                 legacy_image_name: None,
+                usb_pnp: None,
+                container_id: None,
             }],
             recent_logs: vec![format!(
                 "read failed endpoint={endpoint} hid={hid_path} config={data_dir}"

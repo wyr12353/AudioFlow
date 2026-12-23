@@ -21,12 +21,15 @@ use crate::app::{
     PopoverSlot,
 };
 use crate::i18n::t;
-use crate::theme::{AppPalette, FONT_MICRO, FONT_MONO, FONT_SECTION, FONT_SUB};
+use crate::theme::{
+    AppPalette, CONTROL_HEIGHT, FONT_CAPTION, FONT_MICRO, FONT_MONO, FONT_SECTION, FONT_SUB,
+    RADIUS_CHECK, RADIUS_CONTROL, RADIUS_INNER, RADIUS_MINI, RADIUS_PILL, SPACE_4,
+};
 use crate::views::dashboard_immersive::{device_meta_line, device_scheme_badge};
 use crate::views::widgets::{
     action_btn, anchored_popover_shell, animated_pill_segmented, animated_toggle_switch, card_box,
     check_box, frosted_popover_box, interactive_slider_opts, lucide_icon, pill, pill_with_icon,
-    segmented_container, segmented_option, text_tooltip,
+    segmented_container, segmented_option, soft_eq_status_badge, text_tooltip,
 };
 
 fn filter_label(ft: FilterType) -> &'static str {
@@ -83,7 +86,7 @@ fn toolbar_ghost_btn(
         .cursor_pointer()
         .h(px(36.0))
         .px(px(if icon_only { 9.0 } else { 13.0 }))
-        .rounded(px(10.0))
+        .rounded(px(RADIUS_CONTROL))
         .bg(bg)
         .hover(move |s| s.bg(hover).border_color(border_hover))
         .border_1()
@@ -96,7 +99,7 @@ fn toolbar_ghost_btn(
         .items_center()
         .justify_center()
         .gap(px(6.0))
-        .text_size(px(14.0))
+        .text_size(px(FONT_SUB))
         .font_weight(FontWeight::MEDIUM)
         .text_color(fg)
         .when_some(icon, |el, ic| el.child(lucide_icon(ic, 14.0, fg)))
@@ -135,7 +138,7 @@ fn subtle_tool_btn(
         .cursor_pointer()
         .h(px(30.0))
         .px(px(10.0))
-        .rounded(px(10.0))
+        .rounded(px(RADIUS_CONTROL))
         .bg(bg)
         .hover(move |s| s.bg(hover).text_color(fg_hover))
         .border_1()
@@ -147,7 +150,7 @@ fn subtle_tool_btn(
         .flex()
         .items_center()
         .gap(px(5.0))
-        .text_size(px(13.0))
+        .text_size(px(FONT_CAPTION))
         .font_weight(FontWeight::MEDIUM)
         .text_color(fg)
         .when_some(icon, |el, ic| el.child(lucide_icon(ic, 13.0, fg)))
@@ -213,7 +216,7 @@ pub fn render(
                         .flex_shrink_0()
                         .h(px(36.0))
                         .px(px(13.0))
-                        .rounded(px(10.0))
+                        .rounded(px(RADIUS_CONTROL))
                         .bg(pal.bg_elevated)
                         .hover({
                             let h = pal.bg_elevated_hover;
@@ -225,7 +228,7 @@ pub fn render(
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .text_size(px(14.0))
+                        .text_size(px(FONT_SUB))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_primary)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -343,7 +346,7 @@ pub fn render(
                     ))
                     .child(
                         div()
-                            .text_size(px(14.0))
+                            .text_size(px(FONT_SUB))
                             .text_color(pal.text_primary)
                             .child(t(lang, "peqEnabled")),
                     )
@@ -421,7 +424,7 @@ pub fn render(
                                         .flex_shrink_0()
                                         .px(px(10.0))
                                         .py(px(7.0))
-                                        .rounded(px(8.0))
+                                        .rounded(px(RADIUS_MINI))
                                         .flex()
                                         .flex_col()
                                         .gap(px(2.0))
@@ -648,7 +651,7 @@ pub fn render(
                 .gap(px(10.0))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
                         .child(t(lang, "peqSlotLabel")),
@@ -669,16 +672,16 @@ pub fn render(
         has_banners = true;
         banners = banners.child(
             div()
-                .px(px(14.0))
-                .py(px(9.0))
-                .rounded(px(10.0))
+                .px(px(SPACE_4))
+                .py(px(10.0))
+                .rounded(px(RADIUS_CONTROL))
                 .bg(pal.accent_soft.opacity(0.65))
                 .border_1()
                 .border_color(pal.accent.opacity(0.28))
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .text_size(px(14.0))
+                .text_size(px(FONT_SUB))
                 .text_color(pal.text_secondary)
                 .child(lucide_icon(IconName::Info, 14.0, pal.accent))
                 .child(
@@ -695,19 +698,16 @@ pub fn render(
             .soft_eq_status
             .as_ref()
             .is_some_and(|status| status.engine_installed && status.endpoint_enabled);
-        let endpoint_active = dev
+        let (status_label, status_bg, status_fg) = dev
             .soft_eq_status
             .as_ref()
-            .is_some_and(|status| status.runtime_active);
-        let pending_verification = dev
-            .soft_eq_status
-            .as_ref()
-            .is_some_and(|status| status.pending_verification);
+            .map(|status| soft_eq_status_badge(lang, status, pal))
+            .unwrap_or_else(|| (String::new(), pal.warn_soft, pal.warn));
         banners = banners.child(
             div()
-                .px(px(14.0))
-                .py(px(9.0))
-                .rounded(px(10.0))
+                .px(px(SPACE_4))
+                .py(px(10.0))
+                .rounded(px(RADIUS_CONTROL))
                 .bg(pal.soft_eq_soft.opacity(0.75))
                 .border_1()
                 .border_color(pal.soft_eq.opacity(0.28))
@@ -722,7 +722,7 @@ pub fn render(
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .text_size(px(14.0))
+                        .text_size(px(FONT_SUB))
                         .text_color(pal.text_secondary)
                         .child(lucide_icon(IconName::SlidersVertical, 14.0, pal.soft_eq))
                         .child(
@@ -732,16 +732,8 @@ pub fn render(
                                 .child(t(lang, "softEqSharedHint")),
                         ),
                 )
-                .when(endpoint_active, |el| {
-                    el.child(pill(t(lang, "softEqActiveBadge"), pal.ok_soft, pal.ok))
-                })
-                .when(endpoint_bound && !endpoint_active, |el| {
-                    let key = if pending_verification {
-                        "softEqPendingBadge"
-                    } else {
-                        "softEqBoundBadge"
-                    };
-                    el.child(pill(t(lang, key), pal.warn_soft, pal.warn))
+                .when(endpoint_bound, |el| {
+                    el.child(pill(status_label, status_bg, status_fg))
                 })
                 .when(!endpoint_bound, |el| {
                     el.child(
@@ -767,16 +759,16 @@ pub fn render(
         has_banners = true;
         banners = banners.child(
             div()
-                .px(px(14.0))
-                .py(px(9.0))
-                .rounded(px(10.0))
+                .px(px(SPACE_4))
+                .py(px(10.0))
+                .rounded(px(RADIUS_CONTROL))
                 .bg(pal.warn_soft)
                 .border_1()
                 .border_color(pal.warn.opacity(0.4))
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .text_size(px(13.0))
+                .text_size(px(FONT_CAPTION))
                 .text_color(pal.warn)
                 .child(lucide_icon(IconName::CircleAlert, 14.0, pal.warn))
                 .child(div().flex_1().child(t(lang, "softEqEnhancementsWarn")))
@@ -804,7 +796,7 @@ pub fn render(
     let row2 = div()
         .px(px(16.0))
         .py(px(11.0))
-        .rounded(px(12.0))
+        .rounded(px(RADIUS_INNER))
         .bg(pal.bg_canvas)
         .border_1()
         .border_color(pal.border_subtle)
@@ -821,7 +813,7 @@ pub fn render(
                 .when(caps.has_global_gain, |el| {
                     el.child(
                         div()
-                            .text_size(px(14.0))
+                            .text_size(px(FONT_SUB))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if app.auto_preamp {
                                 pal.text_muted
@@ -858,7 +850,7 @@ pub fn render(
                     .child(
                         div()
                             .min_w(px(62.0))
-                            .text_size(px(14.0))
+                            .text_size(px(FONT_SUB))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if app.auto_preamp {
                                 pal.text_muted
@@ -878,7 +870,7 @@ pub fn render(
                     ))
                     .child(
                         div()
-                            .text_size(px(14.0))
+                            .text_size(px(FONT_SUB))
                             .text_color(pal.text_primary)
                             .child(t(lang, "autoPreamp")),
                     )
@@ -914,14 +906,14 @@ pub fn render(
                         div()
                             .w(px(74.0))
                             .h(px(5.0))
-                            .rounded(px(999.0))
+                            .rounded(px(RADIUS_PILL))
                             .bg(pal.bg_elevated)
                             .overflow_hidden()
                             .child(
                                 div()
                                     .h_full()
                                     .w(px((pct * 74.0).round()))
-                                    .rounded(px(999.0))
+                                    .rounded(px(RADIUS_PILL))
                                     .bg(col),
                             ),
                     )
@@ -954,7 +946,7 @@ pub fn render(
                 })
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(px(FONT_CAPTION))
                         .text_color(
                             if combined.max_positive_db + draft.global_gain_db as f64 > 0.1 {
                                 pal.warn
@@ -987,7 +979,7 @@ pub fn render(
     let row3 = div()
         .px(px(14.0))
         .py(px(9.0))
-        .rounded(px(12.0))
+        .rounded(px(RADIUS_INNER))
         .bg(pal.bg_canvas)
         .border_1()
         .border_color(pal.border_subtle)
@@ -1004,7 +996,7 @@ pub fn render(
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
                         .child(ab_label),
@@ -1063,7 +1055,7 @@ pub fn render(
                 ))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(px(FONT_CAPTION))
                         .text_color(pal.text_primary)
                         .child(eq_loud_label),
                 )
@@ -1231,9 +1223,9 @@ pub fn render(
                                 div()
                                     .id(SharedString::from(format!("tgt-opt-{pid}")))
                                     .cursor_pointer()
-                                    .h(px(34.0))
+                                    .h(px(CONTROL_HEIGHT))
                                     .px(px(10.0))
-                                    .rounded(px(8.0))
+                                    .rounded(px(RADIUS_MINI))
                                     .flex()
                                     .items_center()
                                     .justify_between()
@@ -1276,9 +1268,9 @@ pub fn render(
                                 div()
                                     .id(SharedString::from(format!("tgt-saved-{}", saved.id)))
                                     .cursor_pointer()
-                                    .h(px(34.0))
+                                    .h(px(CONTROL_HEIGHT))
                                     .px(px(10.0))
-                                    .rounded(px(8.0))
+                                    .rounded(px(RADIUS_MINI))
                                     .flex()
                                     .items_center()
                                     .justify_between()
@@ -1314,7 +1306,7 @@ pub fn render(
                                             .id(SharedString::from(format!("tgt-del-{}", saved.id)))
                                             .cursor_pointer()
                                             .p(px(3.0))
-                                            .rounded(px(4.0))
+                                            .rounded(px(RADIUS_CHECK))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 cx.stop_propagation();
                                                 this.delete_custom_target(del_id.clone(), cx);
@@ -1347,7 +1339,7 @@ pub fn render(
                                 .cursor_pointer()
                                 .h(px(36.0))
                                 .px(px(10.0))
-                                .rounded(px(10.0))
+                                .rounded(px(RADIUS_CONTROL))
                                 .bg(pal.bg_elevated)
                                 .hover({
                                     let h = pal.bg_elevated_hover;
@@ -1363,7 +1355,7 @@ pub fn render(
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
-                                .text_size(px(14.0))
+                                .text_size(px(FONT_SUB))
                                 .text_color(pal.text_primary)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let opening = !this.target_menu_open;
@@ -1404,7 +1396,7 @@ pub fn render(
         .flex_wrap()
         .items_center()
         .gap(px(14.0))
-        .text_size(px(13.0))
+        .text_size(px(FONT_CAPTION))
         .text_color(pal.text_secondary);
 
     if app.peq_view_mode == PeqViewMode::Deviation {
@@ -1472,7 +1464,7 @@ pub fn render(
     peq_body = peq_body
         .child(
             div()
-                .rounded(px(12.0))
+                .rounded(px(RADIUS_INNER))
                 .bg(pal.bg_canvas)
                 .border_1()
                 .border_color(pal.border_subtle)
@@ -1494,7 +1486,7 @@ pub fn render(
                         .child(legend)
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(px(FONT_CAPTION))
                                 .text_color(pal.text_muted)
                                 .child(t(lang, "dragHint")),
                         ),

@@ -519,6 +519,8 @@ mod tests {
             soft_eq_status: None,
             art_kind: Default::default(),
             legacy_image_name: None,
+            usb_pnp: None,
+            container_id: None,
         }
     }
 

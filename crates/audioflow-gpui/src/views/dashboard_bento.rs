@@ -6,7 +6,7 @@ use gpui_kit::*;
 
 use crate::app::{ActivePage, AudioFlowApp};
 use crate::i18n::t;
-use crate::theme::{AppPalette, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO, FONT_SECTION, FONT_SUB};
+use crate::theme::{AppPalette, CONTROL_HEIGHT, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO, FONT_SECTION, FONT_SUB, FONT_BODY, FONT_MICRO, RADIUS_CARD, RADIUS_CONTROL, RADIUS_INNER, RADIUS_MINI, RADIUS_PILL, FONT_HERO};
 use crate::views::dashboard_immersive::{
     device_meta_line, device_scheme_badge, render_extra_controls_immersive,
     render_format_popover_floating, render_luna_guide_card, render_profiles_popover_floating,
@@ -17,16 +17,18 @@ use crate::views::widgets::{
     card_box, dac_filter_impulse_canvas_morph, device_vector_artwork_canvas, format_audio_format,
     format_dac_filter_desc, format_dac_filter_short, format_gain_mode, format_work_mode,
     glass_pill_btn, interactive_slider, interactive_slider_full, lucide_icon,
-    peq_mini_curve_canvas_ext, pill, pill_with_icon, text_tooltip, volume_arc_canvas,
+    peq_mini_curve_canvas_ext, pill, pill_with_icon, soft_eq_status_badge, text_tooltip,
+    volume_arc_canvas,
 };
 
 pub fn render(
     app: &AudioFlowApp,
     pal: &AppPalette,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
     let lang = app.lang();
+    let stacked_hero = f32::from(window.viewport_size().width) < 1020.0;
     let Some(dev) = app.active_device().cloned() else {
         return div()
             .size_full()
@@ -38,7 +40,7 @@ pub fn render(
             .child(lucide_icon(IconName::Volume2, 36.0, pal.text_muted))
             .child(
                 div()
-                    .text_size(px(15.0))
+                    .text_size(px(FONT_BODY))
                     .text_color(pal.text_secondary)
                     .child(t(lang, "noDevices")),
             )
@@ -68,11 +70,22 @@ pub fn render(
             ));
         }
     } else if is_soft {
+        let (label, bg, fg) = dev
+            .soft_eq_status
+            .as_ref()
+            .map(|status| soft_eq_status_badge(lang, status, pal))
+            .unwrap_or_else(|| {
+                (
+                    format!("{} · AudioFlow DSP", t(lang, "softEqBadge")),
+                    pal.soft_eq_soft,
+                    pal.soft_eq,
+                )
+            });
         badges = badges.child(pill_with_icon(
             IconName::SlidersVertical,
-            format!("{} · AudioFlow DSP", t(lang, "softEqBadge")),
-            pal.soft_eq_soft,
-            pal.soft_eq,
+            label,
+            bg,
+            fg,
         ));
     } else {
         let sys_bg: Hsla = if pal.dark {
@@ -96,9 +109,9 @@ pub fn render(
             div()
                 .id("bento-set-default")
                 .cursor_pointer()
-                .h(px(24.0))
+                .h(px(26.0))
                 .px(px(10.0))
-                .rounded(px(999.0))
+                .rounded(px(RADIUS_PILL))
                 .bg(pal.bg_elevated)
                 .hover({
                     let h = pal.bg_elevated_hover;
@@ -109,7 +122,7 @@ pub fn render(
                 .flex()
                 .items_center()
                 .gap(px(5.0))
-                .text_size(px(13.0))
+                .text_size(px(FONT_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(pal.text_primary)
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -141,11 +154,19 @@ pub fn render(
     let mut left_media = div()
         .id("bento-hero-media-hover")
         .relative()
-        .w(relative(0.5))
-        .flex_none()
-        .min_h(px(248.0))
-        .rounded_l(px(17.0))
-        .border_r_1()
+        .when(stacked_hero, |el| {
+            el.w_full()
+                .min_h(px(216.0))
+                .rounded_t(px(RADIUS_CARD - 1.0))
+                .border_b_1()
+        })
+        .when(!stacked_hero, |el| {
+            el.w(relative(0.5))
+                .flex_none()
+                .min_h(px(248.0))
+                .rounded_l(px(RADIUS_CARD - 1.0))
+                .border_r_1()
+        })
         .border_color(pal.border_subtle)
         .overflow_hidden()
         .flex()
@@ -170,7 +191,8 @@ pub fn render(
             img(img_path.clone())
                 .w_full()
                 .h_full()
-                .rounded_l(px(17.0))
+                .when(stacked_hero, |el| el.rounded_t(px(RADIUS_CARD - 1.0)))
+                .when(!stacked_hero, |el| el.rounded_l(px(RADIUS_CARD - 1.0)))
                 .object_fit(ObjectFit::Cover),
         );
     } else {
@@ -191,7 +213,7 @@ pub fn render(
                     .absolute()
                     .left(px(14.0))
                     .bottom(px(12.0))
-                    .text_size(px(12.0))
+                    .text_size(px(FONT_MICRO))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.text_muted.opacity(0.85))
                     .child(watermark),
@@ -248,8 +270,8 @@ pub fn render(
     }
 
     let mut right_info = div()
-        .w(relative(0.5))
-        .flex_none()
+        .when(stacked_hero, |el| el.w_full())
+        .when(!stacked_hero, |el| el.w(relative(0.5)).flex_none())
         .overflow_hidden()
         .px(px(20.0))
         .py(px(18.0))
@@ -266,7 +288,7 @@ pub fn render(
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(px(31.0))
+                        .text_size(px(FONT_HERO))
                         .line_height(px(42.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(pal.text_primary)
@@ -300,7 +322,7 @@ pub fn render(
                                 .cursor_pointer()
                                 .h(px(36.0))
                                 .px(px(13.0))
-                                .rounded(px(10.0))
+                                .rounded(px(RADIUS_CONTROL))
                                 .bg(pal.bg_elevated)
                                 .hover({
                                     let h = pal.bg_elevated_hover;
@@ -316,7 +338,7 @@ pub fn render(
                                 .flex()
                                 .items_center()
                                 .gap(px(6.0))
-                                .text_size(px(14.0))
+                                .text_size(px(FONT_SUB))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_primary)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -340,7 +362,7 @@ pub fn render(
                         .cursor_pointer()
                         .h(px(36.0))
                         .px(px(13.0))
-                        .rounded(px(10.0))
+                        .rounded(px(RADIUS_CONTROL))
                         .bg(pal.bg_elevated)
                         .hover({
                             let h = pal.bg_elevated_hover;
@@ -352,7 +374,7 @@ pub fn render(
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .text_size(px(14.0))
+                        .text_size(px(FONT_SUB))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_primary)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -380,7 +402,7 @@ pub fn render(
                 .gap(px(6.0))
                 .child(
                     div()
-                        .text_size(px(14.0))
+                        .text_size(px(FONT_SUB))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
                         .child(t(lang, "formatLabel")),
@@ -394,9 +416,9 @@ pub fn render(
                                 .id("bento-format-trigger")
                                 .cursor_pointer()
                                 .w_full()
-                                .h(px(40.0))
+                                .h(px(CONTROL_HEIGHT))
                                 .px(px(13.0))
-                                .rounded(px(10.0))
+                                .rounded(px(RADIUS_CONTROL))
                                 .bg(pal.bg_elevated)
                                 .hover({
                                     let h = pal.bg_elevated_hover;
@@ -430,7 +452,7 @@ pub fn render(
                                 )),
                         )
                         .when_some(
-                            render_format_popover_floating(app, &dev, pal, None, 40.0, cx),
+                            render_format_popover_floating(app, &dev, pal, None, CONTROL_HEIGHT, cx),
                             |el, pop| el.child(pop),
                         ),
                 ),
@@ -439,7 +461,8 @@ pub fn render(
 
     let hero_card = card_box(pal)
         .p(px(0.0))
-        .flex()
+        .when(stacked_hero, |el| el.flex().flex_col())
+        .when(!stacked_hero, |el| el.flex())
         .child(left_media)
         .child(right_info);
 
@@ -542,7 +565,7 @@ pub fn render(
                                 .cursor_pointer()
                                 .w(px(30.0))
                                 .h(px(30.0))
-                                .rounded(px(8.0))
+                                .rounded(px(RADIUS_MINI))
                                 .hover({
                                     let h = pal.bg_elevated;
                                     move |s| s.bg(h)
@@ -619,7 +642,7 @@ pub fn render(
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(14.0))
+                                    .text_size(px(FONT_SUB))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_secondary)
                                     .child(t(lang, "balance")),
@@ -628,7 +651,7 @@ pub fn render(
                                 div()
                                     .id("bento-bal-reset")
                                     .cursor_pointer()
-                                    .text_size(px(13.0))
+                                    .text_size(px(FONT_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.accent)
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -656,7 +679,7 @@ pub fn render(
                                 div()
                                     .w(px(12.0))
                                     .text_center()
-                                    .text_size(px(13.0))
+                                    .text_size(px(FONT_CAPTION))
                                     .text_color(pal.text_muted)
                                     .child("L"),
                             )
@@ -687,7 +710,7 @@ pub fn render(
                                 div()
                                     .w(px(12.0))
                                     .text_center()
-                                    .text_size(px(13.0))
+                                    .text_size(px(FONT_CAPTION))
                                     .text_color(pal.text_muted)
                                     .child("R"),
                             ),
@@ -778,7 +801,7 @@ pub fn render(
                                     div()
                                         .min_w(px(0.0))
                                         .truncate()
-                                        .text_size(px(14.0))
+                                        .text_size(px(FONT_SUB))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
                                         .child(t(lang, "gainMode")),
@@ -852,7 +875,7 @@ pub fn render(
                                     div()
                                         .min_w(px(0.0))
                                         .truncate()
-                                        .text_size(px(14.0))
+                                        .text_size(px(FONT_SUB))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
                                         .child(t(lang, "dacWorkMode")),
@@ -913,7 +936,7 @@ pub fn render(
                                     div()
                                         .min_w(px(0.0))
                                         .truncate()
-                                        .text_size(px(14.0))
+                                        .text_size(px(FONT_SUB))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
                                         .child(t(lang, "ledIndicator")),
@@ -973,7 +996,7 @@ pub fn render(
                                     div()
                                         .min_w(px(0.0))
                                         .truncate()
-                                        .text_size(px(14.0))
+                                        .text_size(px(FONT_SUB))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
                                         .child(t(lang, "dreSwitch")),
@@ -1036,7 +1059,7 @@ pub fn render(
                                     div()
                                         .min_w(px(0.0))
                                         .truncate()
-                                        .text_size(px(14.0))
+                                        .text_size(px(FONT_SUB))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
                                         .child(t(lang, "depopSwitch")),
@@ -1187,7 +1210,7 @@ pub fn render(
                         )
                         .child(
                             div()
-                                .rounded(px(12.0))
+                                .rounded(px(RADIUS_INNER))
                                 .bg(pal.bg_canvas)
                                 .border_1()
                                 .border_color(pal.border_subtle)
@@ -1289,7 +1312,7 @@ pub fn render(
                                             .cursor_pointer()
                                             .w(px(32.0))
                                             .h(px(32.0))
-                                            .rounded(px(999.0))
+                                            .rounded(px(RADIUS_PILL))
                                             .bg(pal.bg_elevated)
                                             .hover({
                                                 let b = pal.accent;
@@ -1333,7 +1356,7 @@ pub fn render(
                     div()
                         .id("bento-peq-preview-click")
                         .cursor_pointer()
-                        .rounded(px(12.0))
+                        .rounded(px(RADIUS_INNER))
                         .bg(pal.bg_canvas)
                         .border_1()
                         .border_color(pal.border_subtle)
@@ -1365,7 +1388,7 @@ pub fn render(
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .text_size(px(12.0))
+                                .text_size(px(FONT_MICRO))
                                 .text_color(pal.text_secondary)
                                 .child(band_summary)
                                 .when(caps.has_global_gain, |el| el.child(preamp_str)),
@@ -1395,7 +1418,7 @@ pub fn render(
                                 .justify_between()
                                 .child(
                                     div()
-                                        .text_size(px(14.0))
+                                        .text_size(px(FONT_SUB))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
                                         .child(t(lang, "micGain")),
@@ -1404,7 +1427,7 @@ pub fn render(
                                     div()
                                         .id("bento-mic-reset")
                                         .cursor_pointer()
-                                        .text_size(px(13.0))
+                                        .text_size(px(FONT_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.accent)
                                         .on_click(cx.listener(|this, _, _, cx| {

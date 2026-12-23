@@ -182,6 +182,16 @@ void WriteEndpointChildState(const wchar_t *endpointGuid, bool ok) {
         sizeof(state));
 }
 
+void WriteEndpointReady(const wchar_t *endpointGuid, bool ready) {
+    const DWORD state = ready ? 1U : 0U;
+    SetEndpointRuntimeValue(
+        endpointGuid,
+        L"EngineReady",
+        REG_DWORD,
+        &state,
+        sizeof(state));
+}
+
 const wchar_t* SharedSnapshotsDirectory() {
     std::call_once(g_sharedSnapshotsDirectoryOnce, [] {
         wchar_t publicRoot[32768]{};
@@ -438,7 +448,7 @@ public:
                 endpointGuid_,
                 sizeof(endpointGuid_) / sizeof(endpointGuid_[0]),
                 endpointGuid);
-            WriteEndpointHeartbeat(endpointGuid_);
+            WriteEndpointReady(endpointGuid_, false);
             OpenSharedConfig(endpointGuid);
             SharedEqData snapshotData{};
             uint64_t snapshotGeneration = 0;
@@ -696,6 +706,10 @@ public:
         } catch (...) {
             controlRunning_.store(false, std::memory_order_release);
         }
+        WriteEndpointReady(
+            endpointGuid_,
+            dspFormatSupported_ &&
+                controlRunning_.load(std::memory_order_acquire));
         AppendProbeLog(
             L"ProcessorCreated",
             nextProcessor == nullptr
@@ -919,7 +933,11 @@ private:
     }
 
     void ControlLoop() {
-        auto lastHeartbeat = std::chrono::steady_clock::time_point{};
+        // Heartbeat means the APO is locked and its control thread is alive.
+        // It is intentionally not written from Initialize: a failed lock must
+        // not look like a working install to the activation probe.
+        WriteEndpointHeartbeat(endpointGuid_);
+        auto lastHeartbeat = std::chrono::steady_clock::now();
         while (controlRunning_.load(std::memory_order_acquire)) {
             if (sharedConfigWatch_ != nullptr) {
                 if (WaitForSingleObject(sharedConfigWatch_, 250) ==

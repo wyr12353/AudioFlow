@@ -4,7 +4,7 @@ mod peq_actions;
 mod profile_actions;
 mod shortcuts;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -190,6 +190,7 @@ pub enum ActiveModal {
     ConfirmUninstallLibusb0 {
         vid: u16,
         pid: u16,
+        container_id: Option<String>,
     },
     ConfirmSwitchDevice {
         endpoint_id: String,
@@ -211,7 +212,6 @@ pub enum ActiveModal {
         device_key: String,
         original_name: String,
     },
-    UpdateProgress,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,6 +310,8 @@ pub struct AudioFlowApp {
     external_sync_inflight: bool,
     last_focus_sync: Option<Instant>,
     window_visible: bool,
+    window_active: bool,
+    soft_eq_activation_attempted: HashSet<String>,
     volume_dragging: bool,
     volume_drag_seq: u64,
     volume_drag_last_change: Option<Instant>,
@@ -665,7 +667,9 @@ impl AudioFlowApp {
             }
         });
         let focus_sync_sub = cx.observe_window_activation(window, |this, window, cx| {
+            this.window_active = window.is_window_active();
             if window.is_window_active() {
+                this.maybe_activate_soft_eq_silent();
                 this.sync_from_external_tools(cx);
             }
         });
@@ -739,6 +743,8 @@ impl AudioFlowApp {
             external_sync_inflight: false,
             last_focus_sync: None,
             window_visible: !state.start_minimized,
+            window_active: !state.start_minimized,
+            soft_eq_activation_attempted: HashSet::new(),
             volume_dragging: false,
             volume_drag_seq: 0,
             volume_drag_last_change: None,
@@ -1262,15 +1268,6 @@ impl AudioFlowApp {
         if matches!(self.active_modal, ActiveModal::None) || self.modal_closing {
             return;
         }
-        if matches!(self.active_modal, ActiveModal::UpdateProgress) {
-            let can_dismiss = self
-                .update_progress
-                .as_ref()
-                .is_none_or(|progress| progress.stage == "error");
-            if !can_dismiss {
-                return;
-            }
-        }
         self.modal_closing = true;
         cx.notify();
     }
@@ -1409,11 +1406,6 @@ impl Render for AudioFlowApp {
             .sample(window, cx);
         self.modal_progress = modal_presence.progress;
         if !modal_presence.should_render() && self.modal_closing {
-            // Keep `update_progress` while the modal fades out so the error
-            // state stays on screen; clear it once the modal is fully closed.
-            if matches!(self.active_modal, ActiveModal::UpdateProgress) {
-                self.update_progress = None;
-            }
             self.active_modal = ActiveModal::None;
             self.modal_closing = false;
         }

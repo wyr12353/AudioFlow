@@ -65,7 +65,11 @@ pub fn soft_eq_capabilities() -> DriverCapabilities {
         extra_controls: Vec::new(),
         is_software_eq: true,
         write_only: false,
-        instant_commit: true,
+        // Soft EQ live edits are published as preview snapshots and are only
+        // persisted to soft_eq.json when the user saves. Keeping this false
+        // makes the editor show the Save button and keeps edits dirty until
+        // they are committed.
+        instant_commit: false,
     }
 }
 
@@ -179,30 +183,73 @@ pub fn extract_endpoint_guid(endpoint_id: &str) -> Option<String> {
     }
 }
 
-/// Older builds created 10 disabled, zero-gain bands. Treat that untouched
-/// shape as "all bands off by default" and enable it for the new default.
-fn enable_untouched_default_bands(bands: &mut [PeqBand]) {
-    let untouched = bands.iter().all(|band| {
-        !band.enabled && band.gain.abs() < 0.01 && band.filter_type == FilterType::PK
-    });
-    if untouched {
-        for band in bands {
-            band.enabled = true;
+/// Older builds created 10 disabled, zero-gain bands. This shape is treated
+/// as the untouched legacy default and migrated once when the store loads.
+fn is_untouched_default_bands(bands: &[PeqBand]) -> bool {
+    !bands.is_empty()
+        && bands.iter().all(|band| {
+            !band.enabled && band.gain.abs() < 0.01 && band.filter_type == FilterType::PK
+        })
+}
+
+fn enable_untouched_default_bands(bands: &mut [PeqBand]) -> bool {
+    if !is_untouched_default_bands(bands) {
+        return false;
+    }
+    for band in bands {
+        band.enabled = true;
+    }
+    true
+}
+
+fn migrate_entry(entry: &mut SoftEqEntry) -> bool {
+    let mut changed = false;
+    let mut bands = normalize_bands(&entry.bands);
+    if bands != entry.bands {
+        entry.bands = bands.clone();
+        changed = true;
+    }
+    let untuned = entry.global_gain_db.abs() < 0.01;
+    if untuned && enable_untouched_default_bands(&mut bands) {
+        entry.bands = bands;
+        // An entirely untouched legacy entry represents the old default
+        // shape, not a deliberate user choice: the new default enables both
+        // the master toggle and the bands.
+        entry.enabled = true;
+        changed = true;
+    }
+    if entry.dual_channel_peq {
+        let mut right = normalize_bands(&entry.bands_right);
+        if right != entry.bands_right {
+            entry.bands_right = right.clone();
+            changed = true;
+        }
+        if untuned && enable_untouched_default_bands(&mut right) {
+            entry.bands_right = right;
+            entry.enabled = true;
+            changed = true;
         }
     }
+    changed
+}
+
+/// Migrates legacy entries in place. Returns true when the store must be saved
+/// so the migration survives refreshes, app restarts and snapshot publishing.
+pub fn migrate_store(store: &mut HashMap<String, SoftEqEntry>) -> bool {
+    let mut changed = false;
+    for entry in store.values_mut() {
+        changed |= migrate_entry(entry);
+    }
+    changed
 }
 
 pub fn entry_to_hardware_state(entry: &SoftEqEntry) -> HardwareState {
-    let mut bands = normalize_bands(&entry.bands);
-    let mut bands_right = if entry.dual_channel_peq {
+    let bands = normalize_bands(&entry.bands);
+    let bands_right = if entry.dual_channel_peq {
         normalize_bands(&entry.bands_right)
     } else {
         Vec::new()
     };
-    if !entry.enabled {
-        enable_untouched_default_bands(&mut bands);
-        enable_untouched_default_bands(&mut bands_right);
-    }
     HardwareState {
         firmware_version: None,
         peq_slot: 0,
@@ -249,9 +296,19 @@ fn store_path() -> PathBuf {
 }
 
 pub fn load_store_with_recovery() -> (HashMap<String, SoftEqEntry>, Option<String>) {
-    let (store, warning) =
+    let (store, mut warning) =
         storage::recover_json_file::<HashMap<String, SoftEqEntry>>(&store_path(), "soft_eq");
-    (store.unwrap_or_default(), warning)
+    let mut store = store.unwrap_or_default();
+    if migrate_store(&mut store) {
+        if let Err(error) = save_store(&store) {
+            let notice = format!("AudioFlow DSP configuration migration was not saved: {error}");
+            warning = Some(match warning {
+                Some(existing) => format!("{existing}; {notice}"),
+                None => notice,
+            });
+        }
+    }
+    (store, warning)
 }
 
 pub fn save_store(store: &HashMap<String, SoftEqEntry>) -> Result<(), String> {
@@ -325,5 +382,40 @@ mod tests {
         let normalized = normalize_bands(&bands);
         assert_eq!(normalized[0].q, MAX_SOFT_EQ_Q);
         assert_eq!(normalized[1].q, 1.41);
+    }
+
+    #[test]
+    fn legacy_untouched_bands_migrate_and_are_marked_changed() {
+        let mut entry = SoftEqEntry {
+            device_name: "test".to_string(),
+            endpoint_guid: "{11111111-1111-1111-1111-111111111111}".to_string(),
+            enabled: false,
+            global_gain_db: 0.0,
+            bands: default_soft_eq_bands()
+                .into_iter()
+                .map(|mut band| {
+                    band.enabled = false;
+                    band
+                })
+                .collect(),
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
+        };
+        let mut store = HashMap::from([(entry.endpoint_guid.clone(), entry.clone())]);
+        assert!(migrate_store(&mut store));
+        let migrated = &store[&entry.endpoint_guid];
+        assert!(migrated.bands.iter().all(|band| band.enabled));
+        assert!(migrated.enabled, "untouched legacy default becomes enabled");
+        assert!(!migrate_store(&mut store), "migration is one-shot");
+
+        entry.bands[0].gain = 3.0;
+        entry.bands[0].enabled = false;
+        let mut touched = HashMap::from([(entry.endpoint_guid.clone(), entry)]);
+        assert!(!migrate_store(&mut touched));
+    }
+
+    #[test]
+    fn soft_eq_requires_explicit_save() {
+        assert!(!soft_eq_capabilities().instant_commit);
     }
 }

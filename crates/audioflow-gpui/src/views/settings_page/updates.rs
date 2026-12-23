@@ -1,5 +1,6 @@
 use super::helpers::*;
 use super::*;
+use crate::theme::{FONT_SUB, RADIUS_CARD, RADIUS_INNER, RADIUS_PILL};
 
 pub(super) fn collect_update_groups(
     app: &AudioFlowApp,
@@ -95,7 +96,7 @@ pub(super) fn render_updates(
         div()
             .w(px(72.0))
             .h(px(72.0))
-            .rounded(px(18.0))
+            .rounded(px(RADIUS_CARD))
             .overflow_hidden()
             .border_1()
             .border_color(pal.border_subtle)
@@ -106,7 +107,7 @@ pub(super) fn render_updates(
                         let _ = window.paint_image(
                             bounds,
                             bounds,
-                            Corners::all(px(18.0)),
+                            Corners::all(px(RADIUS_CARD)),
                             icon_img.clone(),
                             0,
                             false,
@@ -124,7 +125,7 @@ pub(super) fn render_updates(
         lucide_icon(IconName::RefreshCw, 15.0, pal.text_primary)
     };
 
-    let about_col = div().flex().flex_col().gap(px(18.0)).child(
+    let about_col = div().flex().flex_col().gap(px(SPACE_5)).child(
         div()
             .flex()
             .flex_col()
@@ -134,7 +135,8 @@ pub(super) fn render_updates(
             .when_some(about_icon, |el, ic| el.child(ic))
             .child(
                 div()
-                    .text_size(px(28.0))
+                    .text_size(px(FONT_PAGE))
+                    .line_height(px(LINE_PAGE))
                     .font_weight(FontWeight::BOLD)
                     .text_color(pal.text_primary)
                     .child("AudioFlow"),
@@ -158,38 +160,21 @@ pub(super) fn render_updates(
                 div()
                     .max_w(px(460.0))
                     .text_center()
-                    .text_size(px(14.0))
-                    .line_height(px(21.0))
+                    .text_size(px(FONT_SUB))
+                    .line_height(px(LINE_BODY))
                     .text_color(pal.text_secondary)
                     .child(t(lang, "aboutTaglineShort")),
             )
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(10.0))
-                    .mt(px(4.0))
+                    .justify_center()
+                    .gap(px(8.0))
+                    .mt(px(6.0))
                     .child(
-                        div()
-                            .id("upd-check")
-                            .cursor_pointer()
-                            .h(px(38.0))
-                            .px(px(18.0))
-                            .rounded(px(999.0))
-                            .bg(pal.bg_elevated)
-                            .hover({
-                                let h = pal.bg_elevated_hover;
-                                let b = pal.border_strong;
-                                move |st| st.bg(h).border_color(b)
-                            })
-                            .border_1()
-                            .border_color(pal.border_subtle)
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .text_size(px(FONT_BODY))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(pal.text_primary)
+                        action_btn_frame("upd-check", false, pal)
                             .when(app.checking_updates, |el| el.opacity(0.8))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.check_updates_now(cx);
@@ -214,7 +199,6 @@ pub(super) fn render_updates(
                                 true,
                                 pal,
                             )
-                            .rounded(px(999.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.download_and_install_update(cx);
                             })),
@@ -225,7 +209,6 @@ pub(super) fn render_updates(
                         {
                             row = row.child(
                                 action_btn("upd-release", t(lang, "aboutViewRelease"), false, pal)
-                                    .rounded(px(999.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Err(error) = updater::open_allowed_url(&url) {
                                             this.notify(error, true, cx);
@@ -235,31 +218,103 @@ pub(super) fn render_updates(
                         }
                         row
                     }),
-            ),
+            )
+            .when_some(app.update_progress.as_ref(), |el, prog| {
+                let stage = prog.stage.as_str();
+                let is_error = stage == "error";
+                let label = match stage {
+                    "downloading" => t(lang, "updateModalDownloading"),
+                    "verifying" => t(lang, "updateModalVerifying"),
+                    "launching" => t(lang, "updateModalStarting"),
+                    "preparing" => t(lang, "updateModalPreparing"),
+                    "error" => prog
+                        .message
+                        .clone()
+                        .unwrap_or_else(|| t(lang, "aboutUpdateFailed")),
+                    other => other.to_string(),
+                };
+                let percent = prog.percent.unwrap_or(0).min(100);
+                el.child(
+                    div()
+                        .w_full()
+                        .max_w(px(460.0))
+                        .px(px(SPACE_4))
+                        .py(px(SPACE_3))
+                        .rounded(px(RADIUS_INNER))
+                        .bg(pal.bg_surface)
+                        .border_1()
+                        .border_color(if is_error {
+                            pal.danger.opacity(0.35)
+                        } else {
+                            pal.border_subtle
+                        })
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(12.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .text_size(px(FONT_CAPTION))
+                                        .line_height(px(LINE_CAPTION))
+                                        .text_color(if is_error {
+                                            pal.danger
+                                        } else {
+                                            pal.text_secondary
+                                        })
+                                        .child(label),
+                                )
+                                .when(!is_error, |bar_row| {
+                                    bar_row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(FONT_CAPTION))
+                                            .text_color(pal.text_muted)
+                                            .child(format!("{percent}%")),
+                                    )
+                                }),
+                        )
+                        .when(!is_error, |el| {
+                            el.child(progress_bar(
+                                percent as f32 / 100.0,
+                                pal.accent,
+                                pal.bg_elevated,
+                            ))
+                        }),
+                )
+            }),
     );
 
     let about_icon_row =
         |icon: IconName, title: String, desc: Option<String>, control: AnyElement, first: bool| {
             div()
-                .px(px(18.0))
                 .py(px(14.0))
                 .when(!first, |el| el.border_t_1().border_color(pal.border_subtle))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(16.0))
+                .gap_x(px(SPACE_4))
+                .gap_y(px(10.0))
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(px(180.0))
                         .flex()
                         .items_center()
-                        .gap(px(12.0))
+                        .gap(px(SPACE_3))
                         .child(
                             div()
                                 .w(px(34.0))
                                 .h(px(34.0))
-                                .rounded(px(999.0))
+                                .rounded(px(RADIUS_PILL))
                                 .bg(pal.bg_elevated)
                                 .flex()
                                 .items_center()
@@ -273,10 +328,11 @@ pub(super) fn render_updates(
                                 .min_w(px(0.0))
                                 .flex()
                                 .flex_col()
-                                .gap(px(2.0))
+                                .gap(px(3.0))
                                 .child(
                                     div()
                                         .text_size(px(FONT_BODY))
+                                        .line_height(px(LINE_BODY))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_primary)
                                         .child(title),
@@ -285,74 +341,55 @@ pub(super) fn render_updates(
                                     el.child(
                                         div()
                                             .text_size(px(FONT_CAPTION))
-                                            .line_height(px(17.0))
+                                            .line_height(px(LINE_CAPTION))
                                             .text_color(pal.text_secondary)
                                             .child(d),
                                     )
                                 }),
                         ),
                 )
-                .child(control)
+                .child(div().max_w_full().flex_shrink_0().child(control))
         };
 
     let hover_row_bg = pal.bg_surface_hover;
+    let update_rows = div()
+        .flex()
+        .flex_col()
+        .child(about_icon_row(
+            IconName::RotateCcw,
+            t(lang, "aboutAutoCheckLabel"),
+            Some(t(lang, "aboutAutoCheckDesc")),
+            switch_ctrl(
+                "set-upd-auto",
+                s.auto_check_updates,
+                &app.anim,
+                pal,
+                |this, v, w, cx| {
+                    this.update_settings_with(|c| c.auto_check_updates = v, w, cx);
+                },
+                cx,
+            ),
+            true,
+        ))
+        .child(about_icon_row(
+            IconName::GitBranch,
+            t(lang, "aboutChannelLabel"),
+            Some(t(lang, "aboutChannelDesc")),
+            chan_ctrl,
+            false,
+        ));
     about_col
+        .child(setting_group_box(
+            t(lang, "aboutGroupUpdate"),
+            update_rows,
+            pal,
+        ))
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(
-                    div()
-                        .pl(px(4.0))
-                        .text_size(px(FONT_SUB))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(pal.text_muted)
-                        .child(t(lang, "aboutGroupUpdate")),
-                )
-                .child(
-                    card_box_plain(pal)
-                        .p(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .child(about_icon_row(
-                            IconName::RotateCcw,
-                            t(lang, "aboutAutoCheckLabel"),
-                            Some(t(lang, "aboutAutoCheckDesc")),
-                            switch_ctrl(
-                                "set-upd-auto",
-                                s.auto_check_updates,
-                                &app.anim,
-                                pal,
-                                |this, v, w, cx| {
-                                    this.update_settings_with(|c| c.auto_check_updates = v, w, cx);
-                                },
-                                cx,
-                            ),
-                            true,
-                        ))
-                        .child(about_icon_row(
-                            IconName::GitBranch,
-                            t(lang, "aboutChannelLabel"),
-                            Some(t(lang, "aboutChannelDesc")),
-                            chan_ctrl,
-                            false,
-                        )),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .pl(px(4.0))
-                        .text_size(px(FONT_SUB))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(pal.text_muted)
-                        .child(t(lang, "aboutGroupMore")),
-                )
+                .child(group_label(t(lang, "aboutGroupMore"), pal))
                 .child(
                     card_box_plain(pal)
                         .p(px(0.0))
@@ -362,14 +399,14 @@ pub(super) fn render_updates(
                             div()
                                 .id("about-open-star")
                                 .cursor_pointer()
-                                .px(px(18.0))
+                                .px(px(SPACE_5))
                                 .py(px(14.0))
-                                .rounded_t(px(17.0))
+                                .rounded_t(px(RADIUS_CARD - 1.0))
                                 .hover(move |st| st.bg(hover_row_bg))
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .gap(px(14.0))
+                                .gap(px(SPACE_4))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if let Err(e) = updater::open_allowed_url(
                                         "https://github.com/wyr12353/AudioFlow",
@@ -388,7 +425,7 @@ pub(super) fn render_updates(
                                             div()
                                                 .w(px(36.0))
                                                 .h(px(36.0))
-                                                .rounded(px(999.0))
+                                                .rounded(px(RADIUS_PILL))
                                                 .bg(pal.warn_soft)
                                                 .flex()
                                                 .items_center()
@@ -424,16 +461,16 @@ pub(super) fn render_updates(
                             div()
                                 .id("about-open-repo")
                                 .cursor_pointer()
-                                .px(px(18.0))
+                                .px(px(SPACE_5))
                                 .py(px(14.0))
-                                .rounded_b(px(17.0))
+                                .rounded_b(px(RADIUS_CARD - 1.0))
                                 .border_t_1()
                                 .border_color(pal.border_subtle)
                                 .hover(move |st| st.bg(hover_row_bg))
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .gap(px(14.0))
+                                .gap(px(SPACE_4))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if let Err(e) = updater::open_allowed_url(
                                         "https://github.com/wyr12353/AudioFlow",
@@ -452,7 +489,7 @@ pub(super) fn render_updates(
                                             div()
                                                 .w(px(36.0))
                                                 .h(px(36.0))
-                                                .rounded(px(999.0))
+                                                .rounded(px(RADIUS_PILL))
                                                 .bg(pal.bg_elevated)
                                                 .flex()
                                                 .items_center()

@@ -1,5 +1,6 @@
 use super::helpers::*;
 use super::*;
+use crate::theme::{RADIUS_CONTROL, RADIUS_INNER, RADIUS_PILL};
 
 pub(super) fn collect_appearance_groups(
     app: &AudioFlowApp,
@@ -142,7 +143,7 @@ pub(super) fn collect_appearance_groups(
                 .cursor_pointer()
                 .w(px(28.0))
                 .h(px(28.0))
-                .rounded(px(999.0))
+                .rounded(px(RADIUS_PILL))
                 .border_2()
                 .border_color(ring_color)
                 .p(px(2.0))
@@ -157,7 +158,7 @@ pub(super) fn collect_appearance_groups(
                 .child(
                     div()
                         .size_full()
-                        .rounded(px(999.0))
+                        .rounded(px(RADIUS_PILL))
                         .bg(swatch_color)
                         .flex()
                         .items_center()
@@ -296,7 +297,7 @@ pub(super) fn collect_appearance_groups(
                 .relative()
                 .w(px(136.0))
                 .h(px(82.0))
-                .rounded(px(12.0))
+                .rounded(px(RADIUS_INNER))
                 .overflow_hidden()
                 .bg(pal.bg_elevated)
                 .border_2()
@@ -345,7 +346,7 @@ pub(super) fn collect_appearance_groups(
                             .left(px(6.0))
                             .w(px(20.0))
                             .h(px(20.0))
-                            .rounded(px(999.0))
+                            .rounded(px(RADIUS_PILL))
                             .bg(pal.accent)
                             .flex()
                             .items_center()
@@ -361,7 +362,7 @@ pub(super) fn collect_appearance_groups(
                         .bottom_0()
                         .px(px(8.0))
                         .py(px(4.0))
-                        .rounded_b(px(10.0))
+                        .rounded_b(px(RADIUS_CONTROL))
                         .bg(if pal.dark {
                             Hsla::from(rgba(0x0b0e14a6))
                         } else {
@@ -397,7 +398,7 @@ pub(super) fn collect_appearance_groups(
                     .relative()
                     .w(px(136.0))
                     .h(px(82.0))
-                    .rounded(px(12.0))
+                    .rounded(px(RADIUS_INNER))
                     .overflow_hidden()
                     .bg(pal.bg_elevated)
                     .border_2()
@@ -425,7 +426,7 @@ pub(super) fn collect_appearance_groups(
                         img(img_path)
                             .w_full()
                             .h_full()
-                            .rounded(px(10.0))
+                            .rounded(px(RADIUS_CONTROL))
                             .overflow_hidden()
                             .object_fit(ObjectFit::Cover),
                     )
@@ -437,7 +438,7 @@ pub(super) fn collect_appearance_groups(
                                 .left(px(6.0))
                                 .w(px(20.0))
                                 .h(px(20.0))
-                                .rounded(px(999.0))
+                                .rounded(px(RADIUS_PILL))
                                 .bg(pal.accent)
                                 .flex()
                                 .items_center()
@@ -454,7 +455,7 @@ pub(super) fn collect_appearance_groups(
                             .right(px(5.0))
                             .w(px(22.0))
                             .h(px(22.0))
-                            .rounded(px(999.0))
+                            .rounded(px(RADIUS_PILL))
                             .bg(rgba(0x0b0e14a8))
                             .hover(move |st| st.bg(del_hover_bg))
                             .flex()
@@ -484,7 +485,7 @@ pub(super) fn collect_appearance_groups(
                             .bottom_0()
                             .px(px(8.0))
                             .py(px(4.0))
-                            .rounded_b(px(10.0))
+                            .rounded_b(px(RADIUS_CONTROL))
                             .bg(rgba(0x0b0e14b0))
                             .text_size(px(FONT_MICRO))
                             .font_weight(FontWeight::MEDIUM)

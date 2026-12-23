@@ -6,8 +6,8 @@ use gpui_kit::*;
 use crate::anim::SpringPreset;
 use crate::app::{ActivePage, AudioFlowApp};
 use crate::i18n::t;
-use crate::theme::{AppPalette, FONT_BODY, FONT_CARD_TITLE, FONT_MICRO, RADIUS_INNER};
-use crate::views::widgets::{lucide_icon, refresh_icon_canvas, text_tooltip};
+use crate::theme::{AppPalette, FONT_BODY, FONT_CARD_TITLE, FONT_MICRO, RADIUS_INNER, FONT_CAPTION, RADIUS_PILL};
+use crate::views::widgets::{frosted_text_tooltip, lucide_icon, refresh_icon_canvas};
 
 pub fn render(
     app: &AudioFlowApp,
@@ -47,7 +47,7 @@ pub fn render(
                     .px(px(10.0))
                     .py(px(6.0))
                     .opacity(label_opacity)
-                    .text_size(px(13.0))
+                    .text_size(px(FONT_CAPTION))
                     .text_color(pal.text_muted)
                     .child(if hidden_non_hw > 0 {
                         t(lang, "noHwDevicesFiltered")
@@ -103,7 +103,7 @@ pub fn render(
                             .bottom(px(5.0))
                             .w(px(7.0))
                             .h(px(7.0))
-                            .rounded(px(999.0))
+                            .rounded(px(RADIUS_PILL))
                             .bg(pal.ok)
                             .opacity(dot_opacity),
                     )
@@ -114,11 +114,11 @@ pub fn render(
                 .cursor_pointer()
                 .w_full()
                 .h(px(58.0))
-                .rounded(px(12.0))
+                .rounded(px(RADIUS_INNER))
                 .border_1()
                 .border_color(transparent_black())
                 .hover(move |s| s.bg(row_hover))
-                .tooltip(text_tooltip(display_name.clone()))
+                .tooltip(frosted_text_tooltip(display_name.clone(), pal))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.select_device(ep_id.clone(), cx);
                 }))
@@ -153,7 +153,7 @@ pub fn render(
                     div()
                         .h(px(20.0))
                         .px(px(7.0))
-                        .rounded(px(999.0))
+                        .rounded(px(RADIUS_PILL))
                         .bg(bg)
                         .text_color(fg)
                         .text_size(px(FONT_MICRO))
@@ -264,7 +264,7 @@ pub fn render(
                                     .right(px(5.0))
                                     .w(px(7.0))
                                     .h(px(7.0))
-                                    .rounded(px(999.0))
+                                    .rounded(px(RADIUS_PILL))
                                     .bg(pal.accent),
                             )
                         }),
@@ -344,7 +344,7 @@ pub fn render(
                     .left(px(0.0))
                     .right(px(0.0))
                     .h(px(58.0))
-                    .rounded(px(12.0))
+                    .rounded(px(RADIUS_INNER))
                     .bg(active_pill_bg)
                     .border_1()
                     .border_color(active_pill_border)
@@ -386,7 +386,7 @@ pub fn render(
                         .cursor_pointer()
                         .w(px(42.0))
                         .h(px(42.0))
-                        .rounded(px(12.0))
+                        .rounded(px(RADIUS_INNER))
                         .border_1()
                         .border_color(transparent_black())
                         .hover({
@@ -396,11 +396,14 @@ pub fn render(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .tooltip(text_tooltip(if collapsed {
-                            t(lang, "expandSidebar")
-                        } else {
-                            t(lang, "collapseSidebar")
-                        }))
+                        .tooltip(frosted_text_tooltip(
+                            if collapsed {
+                                t(lang, "expandSidebar")
+                            } else {
+                                t(lang, "collapseSidebar")
+                            },
+                            pal,
+                        ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             let next = !this.sidebar_collapsed;
                             this.sidebar_collapsed = next;
@@ -445,7 +448,7 @@ pub fn render(
                         refresh_active,
                         false,
                     )
-                    .tooltip(text_tooltip(t(lang, "refresh")))
+                    .tooltip(frosted_text_tooltip(t(lang, "refresh"), pal))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.refresh_devices(cx);
                     })),
@@ -458,7 +461,7 @@ pub fn render(
                         settings_active,
                         has_update,
                     )
-                    .tooltip(text_tooltip(t(lang, "settings")))
+                    .tooltip(frosted_text_tooltip(t(lang, "settings"), pal))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.navigate_to(ActivePage::Settings, cx);
                     })),

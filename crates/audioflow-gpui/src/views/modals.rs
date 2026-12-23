@@ -11,12 +11,13 @@ use crate::app::{ActiveModal, AudioFlowApp, AutoEqImportTab, AutoEqModalMode};
 use crate::i18n::t;
 use crate::platform::file_dialog;
 use crate::theme::{
-    AppPalette, FONT_CAPTION, FONT_MONO, FONT_SECTION, FONT_SUB, LINE_SECTION, RADIUS_CARD,
-    SPACE_3, SPACE_4, SPACE_5,
+    AppPalette, FONT_BODY, FONT_CAPTION, FONT_MICRO, FONT_SECTION, FONT_SUB, LINE_SECTION,
+    RADIUS_CARD, RADIUS_CHECK, RADIUS_CONTROL, RADIUS_INNER, RADIUS_MINI, RADIUS_PILL, SPACE_3,
+    SPACE_4, SPACE_5,
 };
 use crate::views::widgets::{
     action_btn, animated_pill_segmented, check_box, danger_btn, format_audio_format,
-    format_dac_filter_short, format_gain_mode, frosted_surface_box, lucide_icon, pill,
+    format_dac_filter_short, format_gain_mode, frosted_surface_box, icon_btn, lucide_icon, pill,
     segmented_container, segmented_option,
 };
 
@@ -131,9 +132,10 @@ fn modal_shell(
                         .gap(px(10.0))
                         .child(
                             div()
-                                .w(px(30.0))
-                                .h(px(30.0))
-                                .rounded(px(10.0))
+                                .w(px(32.0))
+                                .h(px(32.0))
+                                .flex_shrink_0()
+                                .rounded(px(RADIUS_CONTROL))
                                 .bg(icon_bg)
                                 .flex()
                                 .items_center()
@@ -150,23 +152,10 @@ fn modal_shell(
                         ),
                 )
                 .child(
-                    div()
-                        .id("modal-close-x")
-                        .cursor_pointer()
-                        .w(px(32.0))
-                        .h(px(32.0))
-                        .rounded(px(8.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .hover({
-                            let h = pal.bg_elevated;
-                            move |s| s.bg(h)
-                        })
+                    icon_btn("modal-close-x", IconName::X, 15.0, pal)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.close_modal(cx);
-                        }))
-                        .child(lucide_icon(IconName::X, 15.0, pal.text_secondary)),
+                        })),
                 ),
         )
         .child(div().flex_1().min_h(px(0.0)).overflow_hidden().child(body))
@@ -237,15 +226,15 @@ fn confirm_modal_shell(
                         .gap(px(10.0))
                         .child(
                             div()
-                                .w(px(28.0))
-                                .h(px(28.0))
-                                .rounded(px(9.0))
+                                .w(px(32.0))
+                                .h(px(32.0))
+                                .rounded(px(RADIUS_CONTROL))
                                 .bg(icon_bg)
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .flex_shrink_0()
-                                .child(lucide_icon(icon, 14.5, icon_fg)),
+                                .child(lucide_icon(icon, 15.0, icon_fg)),
                         )
                         .child(
                             div()
@@ -257,29 +246,15 @@ fn confirm_modal_shell(
                         ),
                 )
                 .child(
-                    div()
-                        .id("modal-close-x")
-                        .cursor_pointer()
-                        .w(px(28.0))
-                        .h(px(28.0))
-                        .rounded(px(8.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_shrink_0()
-                        .hover({
-                            let h = pal.bg_elevated;
-                            move |s| s.bg(h)
-                        })
+                    icon_btn("modal-close-x", IconName::X, 15.0, pal)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.close_modal(cx);
-                        }))
-                        .child(lucide_icon(IconName::X, 14.5, pal.text_secondary)),
+                        })),
                 ),
         )
         .child(
             div()
-                .pl(px(38.0))
+                .pl(px(42.0))
                 .pr(px(4.0))
                 .text_size(px(FONT_SUB))
                 .text_color(pal.text_secondary)
@@ -337,15 +312,15 @@ fn unsaved_peq_action_modal_shell(
                 .gap(px(10.0))
                 .child(
                     div()
-                        .w(px(28.0))
-                        .h(px(28.0))
-                        .rounded(px(9.0))
+                        .w(px(32.0))
+                        .h(px(32.0))
+                        .rounded(px(RADIUS_CONTROL))
                         .bg(pal.danger_soft)
                         .flex()
                         .items_center()
                         .justify_center()
                         .flex_shrink_0()
-                        .child(lucide_icon(IconName::TriangleAlert, 14.5, pal.danger)),
+                        .child(lucide_icon(IconName::TriangleAlert, 15.0, pal.danger)),
                 )
                 .child(
                     div()
@@ -358,7 +333,7 @@ fn unsaved_peq_action_modal_shell(
         )
         .child(
             div()
-                .pl(px(38.0))
+                .pl(px(42.0))
                 .pr(px(4.0))
                 .text_size(px(FONT_SUB))
                 .text_color(pal.text_secondary)
@@ -383,269 +358,6 @@ fn unsaved_peq_action_modal_shell(
         );
 
     modal_frame(460.0, None, app, pal, card_inner, true, cx)
-}
-
-fn render_update_modal(
-    app: &AudioFlowApp,
-    pal: &AppPalette,
-    cx: &mut Context<AudioFlowApp>,
-) -> AnyElement {
-    let lang = app.lang();
-    let prog = app.update_progress.as_ref();
-    let stage = prog.map(|p| p.stage.as_str()).unwrap_or("preparing");
-    let is_error = stage == "error";
-    let latest_version = app
-        .latest_update
-        .as_ref()
-        .map(|u| u.latest_version.clone())
-        .unwrap_or_default();
-    let current_version = audioflow_core::APP_VERSION;
-
-    let title = if is_error {
-        t(lang, "updateModalErrorTitle")
-    } else {
-        t(lang, "updateModalTitle")
-    };
-    let status_text = match stage {
-        "downloading" => t(lang, "updateModalDownloading"),
-        "verifying" => t(lang, "updateModalVerifying"),
-        "launching" => t(lang, "updateModalStarting"),
-        "preparing" => t(lang, "updateModalPreparing"),
-        _ => String::new(),
-    };
-
-    let finished_stage = matches!(stage, "verifying" | "launching");
-    let percent_u8 = if finished_stage {
-        100
-    } else {
-        prog.and_then(|p| p.percent).unwrap_or(0).min(100)
-    };
-    let bar_ratio = if finished_stage {
-        1.0
-    } else {
-        (percent_u8 as f32 / 100.0).clamp(0.0, 1.0)
-    };
-    let downloaded = prog.map(|p| p.downloaded_bytes).unwrap_or(0);
-    let total = prog.map(|p| p.total_bytes).unwrap_or(0);
-    let size_text = if stage == "downloading" && total > 0 {
-        format!(
-            "{:.1} / {:.1} MB",
-            downloaded as f64 / (1024.0 * 1024.0),
-            total as f64 / (1024.0 * 1024.0)
-        )
-    } else {
-        String::new()
-    };
-    let error_text = prog
-        .and_then(|p| p.message.clone())
-        .unwrap_or_else(|| t(lang, "aboutUpdateFailed"));
-
-    let (icon, icon_bg, icon_fg) = if is_error {
-        (IconName::TriangleAlert, pal.danger_soft, pal.danger)
-    } else {
-        (IconName::Download, pal.accent_soft, pal.accent)
-    };
-    let bar_color = if is_error {
-        pal.danger
-    } else if finished_stage {
-        pal.ok
-    } else {
-        pal.accent
-    };
-
-    let mut card_inner = div()
-        .relative()
-        .px(px(20.0))
-        .pt(px(18.0))
-        .pb(px(18.0))
-        .flex()
-        .flex_col()
-        .gap(px(12.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .w(px(32.0))
-                                .h(px(32.0))
-                                .rounded(px(10.0))
-                                .bg(icon_bg)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .flex_shrink_0()
-                                .child(lucide_icon(icon, 15.0, icon_fg)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(FONT_SECTION))
-                                .line_height(px(LINE_SECTION))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(pal.text_primary)
-                                .child(title),
-                        ),
-                )
-                .when(is_error, |el| {
-                    el.child(
-                        div()
-                            .id("update-modal-close-x")
-                            .cursor_pointer()
-                            .w(px(28.0))
-                            .h(px(28.0))
-                            .rounded(px(8.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .flex_shrink_0()
-                            .hover({
-                                let h = pal.bg_elevated;
-                                move |s| s.bg(h)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.close_modal(cx);
-                            }))
-                            .child(lucide_icon(IconName::X, 14.0, pal.text_secondary)),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    pill(
-                        format!("v{current_version}"),
-                        pal.bg_elevated,
-                        pal.text_secondary,
-                    )
-                    .font_family(FONT_MONO),
-                )
-                .when(!latest_version.is_empty(), |el| {
-                    el.child(lucide_icon(IconName::ArrowUpRight, 14.0, pal.text_muted))
-                        .child(
-                            pill(
-                                format!("v{latest_version}"),
-                                pal.accent,
-                                pal.accent_contrast,
-                            )
-                            .font_family(FONT_MONO),
-                        )
-                }),
-        );
-
-    if is_error {
-        card_inner = card_inner
-            .child(
-                div()
-                    .w_full()
-                    .px(px(14.0))
-                    .py(px(10.0))
-                    .rounded(px(12.0))
-                    .bg(pal.danger_soft)
-                    .text_size(px(FONT_CAPTION))
-                    .line_height(px(19.0))
-                    .text_color(pal.danger)
-                    .child(error_text),
-            )
-            .child(
-                div()
-                    .pt(px(2.0))
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .child(
-                        action_btn("upd-modal-close", t(lang, "updateModalClose"), false, pal)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.close_modal(cx);
-                            })),
-                    )
-                    .child(
-                        action_btn("upd-modal-retry", t(lang, "updateModalRetry"), true, pal)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.download_and_install_update(cx);
-                            })),
-                    ),
-            );
-    } else {
-        card_inner = card_inner
-            .child(
-                div()
-                    .flex()
-                    .items_end()
-                    .justify_between()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .text_size(px(FONT_SUB))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(pal.text_primary)
-                            .child(status_text),
-                    )
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(26.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(if finished_stage { pal.ok } else { pal.accent })
-                            .child(format!("{percent_u8}%")),
-                    ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .h(px(8.0))
-                    .rounded(px(999.0))
-                    .bg(pal.bg_canvas)
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(bar_ratio.clamp(0.04, 1.0)))
-                            .rounded(px(999.0))
-                            .bg(bar_color),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
-                    .when(!size_text.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .font_family(FONT_MONO)
-                                .text_size(px(FONT_CAPTION))
-                                .text_color(pal.text_secondary)
-                                .child(size_text),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .text_right()
-                            .text_size(px(12.0))
-                            .line_height(px(17.0))
-                            .text_color(pal.text_muted)
-                            .child(t(lang, "updateModalHint")),
-                    ),
-            );
-    }
-
-    modal_frame(460.0, None, app, pal, card_inner, is_error, cx)
 }
 
 pub fn render_active_modal(
@@ -719,8 +431,12 @@ pub fn render_active_modal(
             },
             cx,
         )),
-        ActiveModal::ConfirmUninstallLibusb0 { vid, pid } => {
-            let (vid, pid) = (*vid, *pid);
+        ActiveModal::ConfirmUninstallLibusb0 {
+            vid,
+            pid,
+            container_id,
+        } => {
+            let (vid, pid, container_id) = (*vid, *pid, container_id.clone());
             Some(confirm_modal_shell(
                 t(lang, "libusbUninstallConfirmTitle"),
                 t(lang, "libusbUninstallConfirmMsg"),
@@ -733,7 +449,12 @@ pub fn render_active_modal(
                 pal,
                 move |this, _, _, cx| {
                     this.close_modal(cx);
-                    this.perform_uninstall_builtin_libusb0_driver(vid, pid, cx);
+                    this.perform_uninstall_builtin_libusb0_driver(
+                        vid,
+                        pid,
+                        container_id.clone(),
+                        cx,
+                    );
                 },
                 cx,
             ))
@@ -911,7 +632,6 @@ pub fn render_active_modal(
             pal,
             cx,
         )),
-        ActiveModal::UpdateProgress => Some(render_update_modal(app, pal, cx)),
     }
 }
 
@@ -937,7 +657,7 @@ fn render_autoeq_modal(
             .gap(px(12.0))
             .child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(px(FONT_CAPTION))
                     .text_color(pal.text_secondary)
                     .child(t(lang, "exportAutoEqHint")),
             )
@@ -946,11 +666,11 @@ fn render_autoeq_modal(
                     .h(px(300.0))
                     .px(px(14.0))
                     .py(px(12.0))
-                    .rounded(px(12.0))
+                    .rounded(px(RADIUS_INNER))
                     .bg(pal.bg_canvas)
                     .border_1()
                     .border_color(pal.border_subtle)
-                    .text_size(px(13.0))
+                    .text_size(px(FONT_CAPTION))
                     .text_color(pal.text_primary)
                     .child(export_txt)
                     .overflow_y_smooth_scrollbar()
@@ -1071,7 +791,7 @@ fn render_autoeq_modal(
             .items_center()
             .justify_center()
             .gap(px(6.0))
-            .text_size(px(14.0))
+            .text_size(px(FONT_SUB))
             .font_weight(FontWeight::MEDIUM)
             .text_color(fg)
             .hover(move |s| if active { s } else { s.text_color(fg_hover) })
@@ -1137,7 +857,7 @@ fn render_autoeq_modal(
                         .py(px(36.0))
                         .px(px(16.0))
                         .text_center()
-                        .text_size(px(14.0))
+                        .text_size(px(FONT_SUB))
                         .text_color(pal.text_muted)
                         .child(if app.autoeq_syncing {
                             t(lang, "autoEqSyncing")
@@ -1172,7 +892,7 @@ fn render_autoeq_modal(
                                     .gap(px(3.0))
                                     .child(
                                         div()
-                                            .text_size(px(15.0))
+                                            .text_size(px(FONT_BODY))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_primary)
                                             .truncate()
@@ -1183,13 +903,13 @@ fn render_autoeq_modal(
                                             .flex()
                                             .items_center()
                                             .gap(px(8.0))
-                                            .text_size(px(12.0))
+                                            .text_size(px(FONT_MICRO))
                                             .text_color(pal.text_muted)
                                             .child(
                                                 div()
                                                     .px(px(7.0))
                                                     .py(px(2.0))
-                                                    .rounded(px(999.0))
+                                                    .rounded(px(RADIUS_PILL))
                                                     .bg(pal.bg_surface)
                                                     .border_1()
                                                     .border_color(pal.border_subtle)
@@ -1263,7 +983,7 @@ fn render_autoeq_modal(
                 )
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(px(FONT_CAPTION))
                         .text_color(pal.text_muted)
                         .child(cache_text),
                 )
@@ -1273,7 +993,7 @@ fn render_autoeq_modal(
                         .min_h(px(0.0))
                         .w_full()
                         .overflow_hidden()
-                        .rounded(px(12.0))
+                        .rounded(px(RADIUS_INNER))
                         .bg(pal.bg_canvas)
                         .border_1()
                         .border_color(pal.border_subtle)
@@ -1307,7 +1027,7 @@ fn render_autoeq_modal(
                 .gap(px(12.0))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(px(FONT_CAPTION))
                         .text_color(pal.text_secondary)
                         .child(t(lang, "importAutoEqHint")),
                 )
@@ -1315,7 +1035,7 @@ fn render_autoeq_modal(
                     div()
                         .flex_1()
                         .min_h(px(0.0))
-                        .rounded(px(12.0))
+                        .rounded(px(RADIUS_INNER))
                         .border_1()
                         .border_color(pal.border_subtle)
                         .p(px(8.0))
@@ -1390,7 +1110,7 @@ fn render_autoeq_modal(
                         .gap(px(8.0))
                         .child(
                             div()
-                                .text_size(px(15.0))
+                                .text_size(px(FONT_BODY))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_primary)
                                 .child(t(lang, "autoFitMeasuredLabel")),
@@ -1430,7 +1150,7 @@ fn render_autoeq_modal(
                 .when(!app.fit_measured_label.is_empty(), |el| {
                     el.child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(px(FONT_MICRO))
                             .text_color(pal.text_muted)
                             .child(app.fit_measured_label.clone()),
                     )
@@ -1438,7 +1158,7 @@ fn render_autoeq_modal(
                 .child(
                     div()
                         .h(px(96.0))
-                        .rounded(px(10.0))
+                        .rounded(px(RADIUS_CONTROL))
                         .bg(pal.bg_canvas)
                         .border_1()
                         .border_color(pal.border_subtle)
@@ -1454,7 +1174,7 @@ fn render_autoeq_modal(
                         .gap(px(6.0))
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(px(FONT_CAPTION))
                                 .text_color(pal.text_secondary)
                                 .child(t(lang, "autoFitTargetLabel")),
                         )
@@ -1640,7 +1360,7 @@ fn render_autoeq_modal(
                                     .flex_1()
                                     .min_w(px(0.0))
                                     .truncate()
-                                    .text_size(px(13.0))
+                                    .text_size(px(FONT_CAPTION))
                                     .text_color(pal.text_secondary)
                                     .child(if app.fit_target_label.is_empty() {
                                         t(lang, "autoFitTargetCustom")
@@ -1667,7 +1387,7 @@ fn render_autoeq_modal(
                     .child(
                         div()
                             .h(px(76.0))
-                            .rounded(px(10.0))
+                            .rounded(px(RADIUS_CONTROL))
                             .bg(pal.bg_canvas)
                             .border_1()
                             .border_color(pal.border_subtle)
@@ -1701,7 +1421,7 @@ fn render_autoeq_modal(
                     .gap(px(12.0))
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(px(FONT_CAPTION))
                             .text_color(pal.text_secondary)
                             .child(t(lang, "autoFitRangeLabel")),
                     )
@@ -1713,11 +1433,11 @@ fn render_autoeq_modal(
                     div()
                         .px(px(14.0))
                         .py(px(10.0))
-                        .rounded(px(12.0))
+                        .rounded(px(RADIUS_INNER))
                         .bg(pal.ok_soft)
                         .border_1()
                         .border_color(pal.ok.opacity(0.4))
-                        .text_size(px(13.0))
+                        .text_size(px(FONT_CAPTION))
                         .text_color(pal.text_primary)
                         .child(format!(
                             "{}: {:.2} dB → {:.2} dB · Preamp {:+.1} dB ({} Bands)",
@@ -1914,7 +1634,7 @@ fn render_profile_modal(
             ))
             .child(
                 div()
-                    .text_size(px(15.0))
+                    .text_size(px(FONT_BODY))
                     .text_color(pal.text_primary)
                     .child(label),
             )
@@ -1930,10 +1650,10 @@ fn render_profile_modal(
                 .h(px(26.0))
                 .pl(px(10.0))
                 .pr(px(6.0))
-                .rounded(px(999.0))
+                .rounded(px(RADIUS_PILL))
                 .bg(pal.accent_soft)
                 .text_color(pal.accent)
-                .text_size(px(12.0))
+                .text_size(px(FONT_MICRO))
                 .font_weight(FontWeight::MEDIUM)
                 .flex()
                 .items_center()
@@ -1993,7 +1713,7 @@ fn render_profile_modal(
             .flex_col()
             .gap(px(2.0))
             .p(px(6.0))
-            .rounded(px(10.0))
+            .rounded(px(RADIUS_CONTROL))
             .bg(pal.bg_canvas)
             .border_1()
             .border_color(pal.border_subtle);
@@ -2004,7 +1724,7 @@ fn render_profile_modal(
                 .cursor_pointer()
                 .h(px(32.0))
                 .px(px(10.0))
-                .rounded(px(7.0))
+                .rounded(px(RADIUS_MINI))
                 .bg(if new_active {
                     pal.accent_soft
                 } else {
@@ -2044,7 +1764,7 @@ fn render_profile_modal(
                     .cursor_pointer()
                     .h(px(32.0))
                     .px(px(10.0))
-                    .rounded(px(7.0))
+                    .rounded(px(RADIUS_MINI))
                     .bg(if active {
                         pal.accent_soft
                     } else {
@@ -2080,7 +1800,7 @@ fn render_profile_modal(
                 .gap(px(6.0))
                 .child(
                     div()
-                        .text_size(px(14.0))
+                        .text_size(px(FONT_SUB))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
                         .child(t(lang, "overwriteExisting")),
@@ -2091,7 +1811,7 @@ fn render_profile_modal(
                         .cursor_pointer()
                         .h(px(36.0))
                         .px(px(12.0))
-                        .rounded(px(9.0))
+                        .rounded(px(RADIUS_CONTROL))
                         .bg(pal.bg_elevated)
                         .hover({
                             let h = pal.bg_elevated_hover;
@@ -2106,7 +1826,7 @@ fn render_profile_modal(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .text_size(px(14.0))
+                        .text_size(px(FONT_SUB))
                         .text_color(pal.text_primary)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.profile_overwrite_menu_open = !this.profile_overwrite_menu_open;
@@ -2126,7 +1846,7 @@ fn render_profile_modal(
             .gap(px(6.0))
             .child(
                 div()
-                    .text_size(px(14.0))
+                    .text_size(px(FONT_SUB))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.text_secondary)
                     .child(t(lang, "profileName")),
@@ -2197,7 +1917,7 @@ fn render_profile_modal(
                 div()
                     .px(px(14.0))
                     .py(px(12.0))
-                    .rounded(px(12.0))
+                    .rounded(px(RADIUS_INNER))
                     .bg(pal.bg_canvas)
                     .border_1()
                     .border_color(pal.border_subtle)
@@ -2206,7 +1926,7 @@ fn render_profile_modal(
                     .gap(px(8.0))
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(px(FONT_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_secondary)
                             .child(t(lang, "profilePreviewLabel")),
@@ -2232,7 +1952,7 @@ fn render_profile_modal(
             div()
                 .px(px(14.0))
                 .py(px(12.0))
-                .rounded(px(12.0))
+                .rounded(px(RADIUS_INNER))
                 .bg(pal.bg_canvas)
                 .border_1()
                 .border_color(pal.border_subtle)
@@ -2246,7 +1966,7 @@ fn render_profile_modal(
                         .justify_between()
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(px(FONT_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_secondary)
                                 .child(t(lang, "triggerProcessesLabel")),
@@ -2256,7 +1976,7 @@ fn render_profile_modal(
                                 .id("prof-refresh-procs")
                                 .cursor_pointer()
                                 .p(px(4.0))
-                                .rounded(px(6.0))
+                                .rounded(px(RADIUS_CHECK))
                                 .hover({
                                     let h = pal.bg_elevated;
                                     move |s| s.bg(h)
@@ -2288,7 +2008,7 @@ fn render_profile_modal(
                     |el| {
                         el.child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(px(FONT_MICRO))
                                 .text_color(pal.text_muted)
                                 .child(t(lang, "triggerProcessPickRunning")),
                         )
@@ -2323,13 +2043,13 @@ fn render_profile_modal(
                 .justify_between()
                 .gap(px(10.0))
                 .p(px(10.0))
-                .rounded(px(10.0))
+                .rounded(px(RADIUS_CONTROL))
                 .bg(pal.bg_recessed)
                 .border_1()
                 .border_color(pal.border_subtle)
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
                         .child(t(lang, "profileHotkeyLabel")),
@@ -2511,7 +2231,7 @@ fn render_share_card_modal(
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(14.0))
+            .text_size(px(FONT_SUB))
             .text_color(pal.text_muted)
             .child(t(lang, "shareRendering"))
             .into_any_element()
@@ -2538,7 +2258,7 @@ fn render_share_card_modal(
                         .gap(px(5.0))
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(px(FONT_CAPTION))
                                 .text_color(pal.text_secondary)
                                 .child(t(lang, "shareSubtitleLabel")),
                         )
@@ -2551,7 +2271,7 @@ fn render_share_card_modal(
                         .gap(px(5.0))
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(px(FONT_CAPTION))
                                 .text_color(pal.text_secondary)
                                 .child(t(lang, "shareCardThemeLabel")),
                         )
@@ -2561,7 +2281,7 @@ fn render_share_card_modal(
         .child(
             div()
                 .h(px(390.0))
-                .rounded(px(12.0))
+                .rounded(px(RADIUS_INNER))
                 .bg(pal.bg_canvas)
                 .border_1()
                 .border_color(pal.border_subtle)
@@ -2669,7 +2389,7 @@ fn render_edit_device_alias(
                     div()
                         .px(px(12.0))
                         .py(px(8.0))
-                        .rounded(px(9.0))
+                        .rounded(px(RADIUS_CONTROL))
                         .bg(pal.bg_canvas)
                         .border_1()
                         .border_color(pal.border_subtle)

@@ -1383,8 +1383,13 @@ impl DirectXRenderPipelines {
         let opaque_quad_pipeline = OpaqueQuadPipeline::new(device)?;
         let backdrop_blur =
             BackdropPassPipeline::new(device, ShaderModule::BackdropBlur, false)?;
+        // Replace (not alpha-blend over) the pixels inside the blur region.
+        // Blending left the sharp underlying text/icons visible as a ghost at
+        // (1 - output_alpha), which made translucent chrome areas look
+        // unblurred. Writing the premultiplied composite directly removes the
+        // ghost and matches native backdrop-filter semantics.
         let backdrop_composite =
-            BackdropPassPipeline::new(device, ShaderModule::BackdropComposite, true)?;
+            BackdropPassPipeline::new(device, ShaderModule::BackdropComposite, false)?;
 
         Ok(Self {
             shadow_pipeline,

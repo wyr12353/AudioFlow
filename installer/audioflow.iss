@@ -1,8 +1,8 @@
 ; AudioFlow Windows Installer (Inno Setup 6.3+; verified with 7.1.1)
-; Build: ISCC.exe /DAPP_VERSION=0.6.6 installer\audioflow.iss
+; Build: ISCC.exe /DAPP_VERSION=0.6.7 installer\audioflow.iss
 
 #ifndef APP_VERSION
-  #define APP_VERSION "0.6.6"
+  #define APP_VERSION "0.6.7"
 #endif
 ; Numeric quad for VersionInfoVersion; pre-release tags ("0.7.0-rc1") must
 ; still pass a numeric value here.
@@ -61,7 +61,10 @@ Type: files; Name: "{app}\uninstall.exe"
 
 [Files]
 Source: "..\target\dist\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\target\dist\AudioFlowApo.dll"; DestDir: "{app}"; DestName: "AudioFlowApo-{#APP_VERSION}.dll"; Flags: ignoreversion skipifsourcedoesntexist uninsneveruninstall
+Source: "..\target\dist\AudioFlowApo.dll"; DestDir: "{app}"; DestName: "AudioFlowApo-{#APP_VERSION}.dll"; Flags: skipifsourcedoesntexist uninsneveruninstall; Check: ApoDllNeedsInstall
+; Expose the source DLL to [Code] so PrepareToInstall can avoid stopping audiodg
+; when the already-installed engine DLL is byte-identical.
+Source: "..\target\dist\AudioFlowApo.dll"; Flags: dontcopy
 Source: "..\target\dist\audioflow-apo-host.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\target\dist\native\endpoint-manager.ps1"; DestDir: "{app}\native"; Flags: ignoreversion skipifsourcedoesntexist uninsneveruninstall
 
@@ -82,10 +85,26 @@ Root: HKCU; Subkey: "Software\AudioFlow"; ValueType: string; ValueName: "Install
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\AudioFlow"; Flags: deletekey
 
 [Code]
+var
+  ApoDllNeedsReplace: Boolean;
+
+function InitializeSetup(): Boolean;
+begin
+  ApoDllNeedsReplace := True;
+  Result := True;
+end;
+
+function ApoDllNeedsInstall: Boolean;
+begin
+  Result := ApoDllNeedsReplace;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
   HostPath: String;
+  ApoSource: String;
+  ApoTarget: String;
 begin
   Result := '';
   HostPath := ExpandConstant('{app}\audioflow-apo-host.exe');
@@ -102,9 +121,35 @@ begin
     ewWaitUntilTerminated,
     ResultCode);
 
-  { The APO engine is installed under a versioned file name, so an update never
-    overwrites the DLL audiodg has loaded. No elevation is needed here; the
-    engine is re-registered from the new file when the user next runs Repair. }
+  { The engine is installed under a versioned file name, so a normal version
+    update never replaces the DLL audiodg has loaded. A same-version rebuild
+    reuses the name: if the content actually changed, audiodg has to release
+    the old DLL first. If the content is identical, skip the [Files] copy
+    entirely so a loaded DLL never causes a replace error. }
+  ApoTarget := ExpandConstant('{app}\AudioFlowApo-{#APP_VERSION}.dll');
+  if FileExists(ApoTarget) then
+  begin
+    ExtractTemporaryFile('AudioFlowApo.dll');
+    ApoSource := ExpandConstant('{tmp}\AudioFlowApo.dll');
+    if FileExists(ApoSource) and
+        (GetSHA256OfFile(ApoSource) = GetSHA256OfFile(ApoTarget)) then
+    begin
+      ApoDllNeedsReplace := False;
+    end
+    else if not ShellExec(
+        'runas',
+        ExpandConstant('{sys}\taskkill.exe'),
+        '/F /IM audiodg.exe',
+        '',
+        SW_HIDE,
+        ewWaitUntilTerminated,
+        ResultCode) then
+    begin
+      Result := 'AudioFlow DSP is loaded by Windows Audio (audiodg.exe) ' +
+        'and must be restarted to replace the engine. Administrator ' +
+        'permission was not granted; installation was cancelled.';
+    end;
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

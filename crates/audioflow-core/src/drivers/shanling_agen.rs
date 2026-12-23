@@ -64,6 +64,65 @@ impl AGenModel {
         }
     }
 
+    /// Name-only fallback used when Windows has not exposed a USB VID/PID for the endpoint.
+    pub fn match_device_name(name: &str) -> Option<Self> {
+        let lower = name.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return None;
+        }
+        let tokens: Vec<&str> = lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let has = |seq: &[&str]| {
+            tokens
+                .windows(seq.len())
+                .any(|window| window.iter().zip(seq).all(|(a, b)| *a == *b))
+        };
+        if has(&["ua1s"]) || has(&["ua1", "s"]) {
+            Some(Self::Ua1s)
+        } else if has(&["ua1", "pro"]) {
+            Some(Self::Ua1Pro)
+        } else if has(&["ua1", "plus"]) {
+            Some(Self::Ua1Plus)
+        } else if has(&["ua1"]) {
+            Some(Self::Ua1)
+        } else if has(&["ua2", "plus"]) {
+            Some(Self::Ua2Plus)
+        } else if has(&["ua2"]) {
+            Some(Self::Ua2)
+        } else if has(&["ua3"]) {
+            Some(Self::Ua3)
+        } else if has(&["ua4"]) {
+            Some(Self::Ua4)
+        } else if has(&["ua5"]) {
+            Some(Self::Ua5)
+        } else if has(&["ua100"]) {
+            Some(Self::EarFunUa100)
+        } else if has(&["alpha", "xi1"]) {
+            Some(Self::OnixXi1)
+        } else {
+            None
+        }
+    }
+
+    /// Primary USB VID/PID for name-based fallback (UA4 primary PID is 0x3026).
+    pub fn vid_pid(self) -> (u16, u16) {
+        match self {
+            Self::Ua1 => (SHANLING_XMOS_VID, 0x302F),
+            Self::Ua1Pro => (SHANLING_XMOS_VID, 0x302E),
+            Self::Ua2 => (SHANLING_XMOS_VID, 0x303F),
+            Self::Ua1s => (SHANLING_XMOS_VID, SHANLING_SHARED_PID),
+            Self::Ua1Plus => (SHANLING_XMOS_VID, 0x3027),
+            Self::Ua2Plus => (SHANLING_XMOS_VID, 0x3028),
+            Self::Ua3 => (SHANLING_XMOS_VID, 0x302B),
+            Self::Ua4 => (SHANLING_XMOS_VID, 0x3026),
+            Self::OnixXi1 => (0x26B6, 0x60C0),
+            Self::Ua5 => (SHANLING_XMOS_VID, 0x302D),
+            Self::EarFunUa100 => (0x2FC6, 0xF0C0),
+        }
+    }
+
     pub fn display_model(self) -> &'static str {
         match self {
             Self::Ua1 => "Shanling UA1",

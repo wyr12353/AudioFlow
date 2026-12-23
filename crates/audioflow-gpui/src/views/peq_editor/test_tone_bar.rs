@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::{FONT_MICRO, RADIUS_CONTROL};
 
 pub(super) fn render_test_tone_panel(
     app: &AudioFlowApp,
@@ -37,7 +38,7 @@ pub(super) fn render_test_tone_panel(
     Some(
         div()
             .p(px(12.0))
-            .rounded(px(10.0))
+            .rounded(px(RADIUS_CONTROL))
             .bg(pal.bg_recessed)
             .border_1()
             .border_color(pal.border_subtle)
@@ -181,7 +182,7 @@ pub(super) fn render_test_tone_panel(
             )
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(px(FONT_MICRO))
                     .text_color(pal.text_muted)
                     .child(t(lang, "testToneSafetyHint")),
             ),

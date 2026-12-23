@@ -65,16 +65,21 @@ function Test-Administrator {
 }
 
 function Restart-AudioGraph {
-    try {
-        Restart-Service -Name AudioSrv -Force -ErrorAction Stop
-    } catch {
-        Write-Warning "Windows Audio restart failed: $($_.Exception.Message)"
-    }
+    # AudioEndpointBuilder caches the endpoint filter chain, so it has to be
+    # restarted for FxProperties changes to take effect; then Windows Audio is
+    # restarted to start a fresh audiodg. Delay before probing so the new
+    # audio graph is ready.
     try {
         Restart-Service -Name AudioEndpointBuilder -Force -ErrorAction Stop
     } catch {
         Write-Warning "Audio endpoint refresh failed; reboot may be required: $($_.Exception.Message)"
     }
+    try {
+        Restart-Service -Name AudioSrv -Force -ErrorAction Stop
+    } catch {
+        Write-Warning "Windows Audio restart failed: $($_.Exception.Message)"
+    }
+    Start-Sleep -Milliseconds 1500
 }
 
 function Get-RegistryValueState {
@@ -265,9 +270,6 @@ function Invoke-RegServer {
 }
 
 function Initialize-Diagnostics {
-    if (Test-Path -LiteralPath $RuntimeDiagnosticsKey) {
-        Remove-Item -LiteralPath $RuntimeDiagnosticsKey -Recurse -Force
-    }
     $stateRoot = "HKLM:\SOFTWARE\AudioFlow\ApoProbe"
     if (-not (Test-Path -LiteralPath $stateRoot)) {
         New-Item -Path $stateRoot | Out-Null
@@ -325,11 +327,51 @@ function Clear-EndpointRuntime {
     $compact = $normalizedGuid -replace '[{}:-]', ''
     $key = Get-Item -LiteralPath $RuntimeDiagnosticsKey
     $names = $key.GetValueNames()
-    foreach ($field in @("Heartbeat", "ChildOk", "Generation")) {
+    foreach ($field in @("Heartbeat", "ChildOk", "Generation", "EngineReady")) {
         $name = "Endpoint.$compact.$field"
         if ($names -contains $name) {
             Remove-ItemProperty -LiteralPath $RuntimeDiagnosticsKey `
                 -Name $name
+        }
+    }
+}
+
+function Get-AudioFlowSlotNames {
+    param([Parameter(Mandatory)][string]$FxPath)
+    $names = @()
+    foreach ($name in $SlotDefinitions.Keys) {
+        $state = Get-RegistryValueState -Path $FxPath `
+            -Name $SlotDefinitions[$name].Value
+        if ($state.Exists -and [string]::Equals(
+                [string]$state.Value,
+                $OurClsid,
+                [StringComparison]::OrdinalIgnoreCase)) {
+            $names += $name
+        }
+    }
+    return $names
+}
+
+function Remove-AudioFlowSlots {
+    param([Parameter(Mandatory)][string]$FxPath)
+    $removed = $false
+    foreach ($name in @(Get-AudioFlowSlotNames -FxPath $FxPath)) {
+        Remove-RegistryValueExact -Path $FxPath `
+            -Name $SlotDefinitions[$name].Value
+        $removed = $true
+    }
+    return $removed
+}
+
+function Remove-EmptyAudioFlowRoots {
+    foreach ($root in @(
+            $BackupRoot,
+            "HKLM:\SOFTWARE\AudioFlow\ApoProbe",
+            "HKLM:\SOFTWARE\AudioFlow")) {
+        if ((Test-Path -LiteralPath $root) -and
+            @(Get-ChildItem -LiteralPath $root `
+                -ErrorAction SilentlyContinue).Count -eq 0) {
+            Remove-Item -LiteralPath $root -Force
         }
     }
 }
@@ -348,31 +390,37 @@ function Clear-PendingVerification {
     }
 }
 
-# Slots already present on the endpoint are tried first, then the rest.
+# Prefer slots that already host a vendor APO (that is the endpoint's active
+# processing chain). A fresh endpoint uses the modern default slots instead.
 function Get-CandidateModes {
+    $existing = @()
+    foreach ($name in @("GFX", "SFX", "MFX", "LFX", "EFX")) {
+        $state = Get-RegistryValueState -Path $fxPath `
+            -Name $SlotDefinitions[$name].Value
+        if ($state.Exists -and
+            -not [string]::IsNullOrWhiteSpace([string]$state.Value) -and
+            -not [string]::Equals(
+                [string]$state.Value,
+                $OurClsid,
+                [StringComparison]::OrdinalIgnoreCase)) {
+            $existing += $name
+        }
+    }
     $combined = Get-RegistryValueState `
         -Path (Join-Path $endpointKey "Properties") `
         -Name "{b3f8fa53-0004-438e-9003-51a46e139bfc},41"
-    if ($combined.Exists) {
-        return @("SFX", "MFX", "GFX", "LFX", "EFX")
+    $defaults = if ($combined.Exists) {
+        @("SFX", "MFX")
+    } else {
+        @("MFX", "SFX")
     }
-    $modes = @()
-    foreach ($name in @("MFX", "SFX", "GFX", "LFX", "EFX")) {
-        $state = Get-RegistryValueState -Path $fxPath -Name $SlotDefinitions[$name].Value
-        if ($state.Exists) {
-            $modes += $name
+    $candidates = @($existing)
+    foreach ($name in $defaults) {
+        if ($candidates -notcontains $name) {
+            $candidates += $name
         }
     }
-    foreach ($name in @("MFX", "SFX", "GFX", "LFX", "EFX")) {
-        if ($modes -notcontains $name) {
-            $modes += $name
-        }
-    }
-    return $modes
-}
-
-function Get-SlotDefinitions {
-    return $SlotDefinitions
+    return $candidates
 }
 
 function Get-TargetSlotName {
@@ -550,6 +598,7 @@ function Bind-Endpoint {
     try {
         Grant-BackupReadAccess -BackupPath $BackupPath
         Initialize-Diagnostics
+        Clear-EndpointRuntime
         Invoke-RegServer -Path $ResolvedDll
         if (-not [string]::IsNullOrWhiteSpace($slot.Modes) -and
             -not $modesState.Exists) {
@@ -602,32 +651,54 @@ function Test-EndpointActivation {
         return $true
     }
     $endpointId = "{0.0.0.00000000}.$normalizedGuid"
-    $probeTag = [Guid]::NewGuid().ToString("N")
-    $stdoutPath = Join-Path $env:TEMP "audioflow-apo-probe-$probeTag.out.log"
-    $stderrPath = Join-Path $env:TEMP "audioflow-apo-probe-$probeTag.err.log"
-    $process = Start-Process -FilePath $ResolvedProbe `
-        -ArgumentList @("--probe-endpoint", $endpointId) `
-        -RedirectStandardOutput $stdoutPath `
-        -RedirectStandardError $stderrPath `
-        -Wait -PassThru -WindowStyle Hidden
-    $stdout = if (Test-Path -LiteralPath $stdoutPath) {
-        Get-Content -LiteralPath $stdoutPath -Raw
-    } else {
-        ""
+    # Use System.Diagnostics.Process directly: Windows PowerShell 5.1's
+    # Start-Process -PassThru with redirected streams can leave ExitCode null
+    # after WaitForExit(ms), which made every probe look like a failure.
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $ResolvedProbe
+    $psi.Arguments = '--probe-endpoint "' + $endpointId + '"'
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $psi
+    try {
+        [void]$process.Start()
+        $outTask = $process.StandardOutput.ReadToEndAsync()
+        $errTask = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(30000)) {
+            try { $process.Kill() } catch { }
+            try { [void]$process.WaitForExit(5000) } catch { }
+            Write-Host "APO probe timed out after 30 seconds"
+            return $false
+        }
+        $stdout = $outTask.Result
+        $stderr = $errTask.Result
+        $exitCode = $process.ExitCode
+    } finally {
+        $process.Dispose()
     }
-    $stderr = if (Test-Path -LiteralPath $stderrPath) {
-        Get-Content -LiteralPath $stderrPath -Raw
-    } else {
-        ""
-    }
-    Remove-Item -LiteralPath $stdoutPath, $stderrPath -Force `
-        -ErrorAction SilentlyContinue
     $detail = (@($stdout, $stderr) |
         Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join " "
-    if ($process.ExitCode -ne 0 -and -not [string]::IsNullOrWhiteSpace($detail)) {
-        Write-Host "APO probe failed: $($detail.Trim())"
+    if ($exitCode -ne 0) {
+        Write-Host ("APO probe failed (exit " + $exitCode + "): " +
+            $detail.Trim())
+        try {
+            $loadedModules = @(Get-Process audiodg -ErrorAction SilentlyContinue |
+                ForEach-Object { $_.Modules } |
+                Where-Object { $_.ModuleName -like '*AudioFlow*' } |
+                ForEach-Object { $_.ModuleName })
+            Write-Host "audiodg AudioFlow modules: $($loadedModules -join ', ')"
+        } catch {
+            Write-Host "audiodg module inspection failed: $($_.Exception.Message)"
+        }
+        try {
+            Write-Host ("FxProperties now: " +
+                (Get-ItemProperty -LiteralPath $fxPath | Out-String).Trim())
+        } catch { }
     }
-    return $process.ExitCode -eq 0
+    return $exitCode -eq 0
 }
 
 if ($Action -eq "List") {
@@ -752,16 +823,7 @@ if ($Action -eq "UninstallEngine") {
     if (Test-Path -LiteralPath $RuntimeDiagnosticsKey) {
         Remove-Item -LiteralPath $RuntimeDiagnosticsKey -Recurse -Force
     }
-    foreach ($root in @(
-            $BackupRoot,
-            "HKLM:\SOFTWARE\AudioFlow\ApoProbe",
-            "HKLM:\SOFTWARE\AudioFlow")) {
-        if ((Test-Path -LiteralPath $root) -and
-            @(Get-ChildItem -LiteralPath $root `
-                -ErrorAction SilentlyContinue).Count -eq 0) {
-            Remove-Item -LiteralPath $root -Force
-        }
-    }
+    Remove-EmptyAudioFlowRoots
     Write-Host "Uninstalled the AudioFlow DSP engine"
     if ($RestartAudio) {
         Restart-AudioGraph
@@ -886,6 +948,9 @@ if ($Action -eq "Install" -or $Action -eq "InstallBest") {
     }
     $resolvedProbe = Resolve-ProbePath
     $rebootRequired = Enable-ProtectedAudioDgCompatibility
+    if (-not $backupExists -and (Remove-AudioFlowSlots -FxPath $fxPath)) {
+        Write-Host "Removed orphan AudioFlow APO binding before install"
+    }
     if ($backupExists) {
         $managedVersion = Get-RegistryValueState `
             -Path $backupPath -Name "ManagedVersion"
@@ -911,11 +976,12 @@ if ($Action -eq "Install" -or $Action -eq "InstallBest") {
             throw "This endpoint has an AudioFlow backup but is no longer bound"
         }
         Invoke-RegServer -Path $resolvedDll
+        Initialize-Diagnostics
+        Clear-EndpointRuntime
         New-ItemProperty -LiteralPath $backupPath -Name "DllPath" `
             -PropertyType String -Value $resolvedDll -Force | Out-Null
         Set-OriginalChildMode -BackupPath $backupPath `
             -Preference $SetOriginalChild
-        Clear-EndpointRuntime
         if ($RestartAudio) {
             Restart-AudioGraph
         }
@@ -967,6 +1033,7 @@ if ($Action -eq "Install" -or $Action -eq "InstallBest") {
             exit 3010
         }
         Remove-BackingEndpoint -BackupPath $backupPath -FxPath $fxPath
+        Clear-EndpointRuntime
         Restore-ProtectedAudioDgIfUnused
         throw "AudioFlow DSP was rolled back because $mode did not initialize"
     }
@@ -1005,23 +1072,32 @@ if ($Action -eq "Install" -or $Action -eq "InstallBest") {
         exit 3010
     }
 
-    $modes = Get-CandidateModes
+    # Each failed candidate reloads the audio graph, so walk the likely slots
+    # in order and stop at the first one Windows actually loads.
+    $modes = @(Get-CandidateModes)
+    Write-Host ("Install candidates: " + ($modes -join ",") +
+        " | AllowOriginalWrap=" + $AllowOriginalWrap +
+        " | rebootRequired=" + $rebootRequired)
     $verified = $false
     foreach ($candidate in $modes) {
+        Write-Host "Trying APO slot: $candidate"
         try {
             Bind-Endpoint -Mode $candidate -ResolvedDll $resolvedDll `
-                -UseOriginalChild $true -FxPath $fxPath `
-                -BackupPath $backupPath `
+                -UseOriginalChild ($SetOriginalChild -ne "Disable") `
+                -FxPath $fxPath -BackupPath $backupPath `
                 -AllowOriginalWrap:$AllowOriginalWrap
         } catch {
             # A slot that already holds another vendor APO and was not approved
             # for wrapping must not abort the remaining candidates.
-            Write-Host "Skipping $candidate`: $($_.Exception.Message)"
+            Write-Host ("Skipping " + $candidate + ": " + $_.Exception.Message)
             continue
         }
+        Write-Host ("Bound slot " + $candidate + "; probing...")
         $backupExists = $true
         Restart-AudioGraph
-        if (Test-EndpointActivation -ResolvedProbe $resolvedProbe) {
+        $probeOk = Test-EndpointActivation -ResolvedProbe $resolvedProbe
+        Write-Host ("Probe result for " + $candidate + ": " + $probeOk)
+        if ($probeOk) {
             $verified = $true
             Clear-PendingVerification -BackupPath $backupPath
             Write-Host "Verified AudioFlow DSP in $candidate on $normalizedGuid"
@@ -1030,22 +1106,8 @@ if ($Action -eq "Install" -or $Action -eq "InstallBest") {
         Remove-BackingEndpoint -BackupPath $backupPath -FxPath $fxPath
         $backupExists = $false
     }
-    if (-not $verified -and $resolvedProbe -ne "") {
-        Bind-Endpoint -Mode "MFX" -ResolvedDll $resolvedDll `
-            -UseOriginalChild $false -FxPath $fxPath `
-            -BackupPath $backupPath `
-            -AllowOriginalWrap:$AllowOriginalWrap
-        $backupExists = $true
-        Restart-AudioGraph
-        if (Test-EndpointActivation -ResolvedProbe $resolvedProbe) {
-            $verified = $true
-            Clear-PendingVerification -BackupPath $backupPath
-            Write-Warning "AudioFlow DSP is active with the original APO disabled"
-        } else {
-            Remove-BackingEndpoint -BackupPath $backupPath -FxPath $fxPath
-        }
-    }
     if (-not $verified) {
+        Clear-EndpointRuntime
         Restore-ProtectedAudioDgIfUnused
         throw "No verified APO installation mode worked; the endpoint was restored"
     }
@@ -1054,7 +1116,38 @@ if ($Action -eq "Install" -or $Action -eq "InstallBest") {
 
 if ($Action -eq "Restore") {
     if (-not $backupExists) {
-        throw "No AudioFlow backup exists for endpoint $normalizedGuid"
+        # The binding can outlive its backup if an install was interrupted
+        # between writing FxProperties and persisting the backup.
+        if (-not (Remove-AudioFlowSlots -FxPath $fxPath)) {
+            throw "No AudioFlow backup exists for endpoint $normalizedGuid"
+        }
+        Clear-EndpointRuntime
+        $remaining = @(Get-ChildItem -LiteralPath $BackupRoot `
+            -ErrorAction SilentlyContinue)
+        if ($remaining.Count -eq 0) {
+            $inprocPath = "HKLM:\SOFTWARE\Classes\CLSID\$OurClsid\InprocServer32"
+            $registeredDll = ""
+            if (Test-Path -LiteralPath $inprocPath) {
+                $inprocKey = Get-Item -LiteralPath $inprocPath
+                $registeredDll = [string]$inprocKey.GetValue("")
+            }
+            if (-not [string]::IsNullOrWhiteSpace($registeredDll) -and
+                (Test-Path -LiteralPath $registeredDll -PathType Leaf)) {
+                Invoke-RegServer -Path $registeredDll -Unregister
+            }
+            if (Test-Path -LiteralPath $ProtectedAudioDgBackup) {
+                Restore-ProtectedAudioDgCompatibility | Out-Null
+            }
+            if (Test-Path -LiteralPath $RuntimeDiagnosticsKey) {
+                Remove-Item -LiteralPath $RuntimeDiagnosticsKey -Recurse -Force
+            }
+            Remove-EmptyAudioFlowRoots
+        }
+        Write-Host "Removed orphan AudioFlow binding from $normalizedGuid"
+        if ($RestartAudio) {
+            Restart-AudioGraph
+        }
+        return
     }
     $managedVersion = Get-RegistryValueState `
         -Path $backupPath -Name "ManagedVersion"
@@ -1079,6 +1172,8 @@ if ($Action -eq "Restore") {
 
     $dllState = Get-RegistryValueState -Path $backupPath -Name "DllPath"
     Remove-BackingEndpoint -BackupPath $backupPath -FxPath $fxPath
+    Remove-AudioFlowSlots -FxPath $fxPath | Out-Null
+    Clear-EndpointRuntime
     $remaining = @(Get-ChildItem -LiteralPath $BackupRoot `
         -ErrorAction SilentlyContinue)
     $comRegistration = "HKLM:\SOFTWARE\Classes\CLSID\$OurClsid"
@@ -1096,16 +1191,7 @@ if ($Action -eq "Restore") {
         if (Test-Path -LiteralPath $RuntimeDiagnosticsKey) {
             Remove-Item -LiteralPath $RuntimeDiagnosticsKey -Recurse -Force
         }
-        foreach ($root in @(
-                $BackupRoot,
-                "HKLM:\SOFTWARE\AudioFlow\ApoProbe",
-                "HKLM:\SOFTWARE\AudioFlow")) {
-            if ((Test-Path -LiteralPath $root) -and
-                @(Get-ChildItem -LiteralPath $root `
-                    -ErrorAction SilentlyContinue).Count -eq 0) {
-                Remove-Item -LiteralPath $root -Force
-            }
-        }
+        Remove-EmptyAudioFlowRoots
     }
     Write-Host "Restored endpoint $normalizedGuid"
     if ($RestartAudio) {

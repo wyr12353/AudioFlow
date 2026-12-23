@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::{FONT_CAPTION, FONT_NANO, FONT_SUB, RADIUS_CHECK, RADIUS_CONTROL, RADIUS_MINI, RADIUS_PILL};
 
 pub(super) fn render_band_table(
     app: &AudioFlowApp,
@@ -22,7 +23,7 @@ pub(super) fn render_band_table(
             .py(px(8.0))
             .border_b_1()
             .border_color(pal.border_subtle)
-            .text_size(px(13.0))
+            .text_size(px(FONT_CAPTION))
             .font_weight(FontWeight::MEDIUM)
             .text_color(pal.text_muted)
             .child(div().w(px(64.0)).text_center().child(t(lang, "band")))
@@ -109,7 +110,7 @@ pub(super) fn render_band_table(
                         div()
                             .w(px(114.0))
                             .h(px(36.0))
-                            .rounded(px(10.0))
+                            .rounded(px(RADIUS_CONTROL))
                             .border_1()
                             .border_color(pal.accent)
                             .overflow_hidden()
@@ -124,7 +125,7 @@ pub(super) fn render_band_table(
                             .w(px(114.0))
                             .h(px(36.0))
                             .px(px(6.0))
-                            .rounded(px(10.0))
+                            .rounded(px(RADIUS_CONTROL))
                             .bg(pal.bg_canvas)
                             .border_1()
                             .border_color(pal.border_subtle)
@@ -142,7 +143,7 @@ pub(super) fn render_band_table(
                                     .when(editable, |el| el.cursor_text())
                                     .flex_1()
                                     .text_center()
-                                    .text_size(px(14.0))
+                                    .text_size(px(FONT_SUB))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(val_color)
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -206,12 +207,12 @@ pub(super) fn render_band_table(
                         div()
                             .w(px(28.0))
                             .h(px(28.0))
-                            .rounded(px(999.0))
+                            .rounded(px(RADIUS_PILL))
                             .bg(if is_sel { pal.accent } else { pal.bg_elevated })
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_size(px(13.0))
+                            .text_size(px(FONT_CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if is_sel {
                                 pal.accent_contrast
@@ -247,9 +248,9 @@ pub(super) fn render_band_table(
                                 div()
                                     .id(SharedString::from(format!("b-ft-pick-{idx}-{ft:?}")))
                                     .cursor_pointer()
-                                    .h(px(32.0))
+                                    .h(px(CONTROL_HEIGHT))
                                     .px(px(10.0))
-                                    .rounded(px(7.0))
+                                    .rounded(px(RADIUS_MINI))
                                     .flex()
                                     .items_center()
                                     .justify_between()
@@ -311,7 +312,7 @@ pub(super) fn render_band_table(
                                     .w(px(90.0))
                                     .h(px(36.0))
                                     .px(px(10.0))
-                                    .rounded(px(10.0))
+                                    .rounded(px(RADIUS_CONTROL))
                                     .bg(pal.bg_elevated)
                                     .hover({
                                         let h = pal.bg_elevated_hover;
@@ -326,7 +327,7 @@ pub(super) fn render_band_table(
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .text_size(px(14.0))
+                                    .text_size(px(FONT_SUB))
                                     .text_color(pal.text_primary)
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
@@ -473,7 +474,7 @@ pub(super) fn render_band_table(
                                 .cursor_pointer()
                                 .w(px(24.0))
                                 .h(px(24.0))
-                                .rounded(px(5.0))
+                                .rounded(px(RADIUS_CHECK))
                                 .bg(if is_solo {
                                     pal.warn
                                 } else {
@@ -486,7 +487,7 @@ pub(super) fn render_band_table(
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(11.0))
+                                .text_size(px(FONT_NANO))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(if is_solo {
                                     pal.accent_contrast
@@ -506,7 +507,7 @@ pub(super) fn render_band_table(
                                 .cursor_pointer()
                                 .w(px(26.0))
                                 .h(px(26.0))
-                                .rounded(px(5.0))
+                                .rounded(px(RADIUS_CHECK))
                                 .hover({
                                     let h = pal.bg_elevated;
                                     move |s| s.bg(h)
@@ -535,7 +536,7 @@ pub(super) fn render_band_table(
                                 .cursor_pointer()
                                 .w(px(26.0))
                                 .h(px(26.0))
-                                .rounded(px(5.0))
+                                .rounded(px(RADIUS_CHECK))
                                 .hover({
                                     let h = pal.bg_elevated;
                                     move |s| s.bg(h)
@@ -592,7 +593,7 @@ pub(super) fn render_band_table(
                                         .cursor_pointer()
                                         .w(px(24.0))
                                         .h(px(24.0))
-                                        .rounded(px(5.0))
+                                        .rounded(px(RADIUS_CHECK))
                                         .hover({
                                             let hover = pal.danger_soft;
                                             move |s| s.bg(hover)
@@ -633,7 +634,7 @@ pub(super) fn render_band_table(
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .text_size(px(13.0))
+                        .text_size(px(FONT_CAPTION))
                         .text_color(pal.text_muted)
                         .child(lucide_icon(IconName::SlidersVertical, 13.0, pal.text_muted))
                         .child(format!(

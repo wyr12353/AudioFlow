@@ -28,7 +28,7 @@ impl AppState {
             audio_win::invalidate_format_cache(None);
         }
         let allowed_containers = audio_win::enumerate_render_endpoint_containers();
-        let (endpoints_res, hids, engine) = std::thread::scope(|scope| {
+        let (endpoints_res, hids, engine, usb_pnp_by_container) = std::thread::scope(|scope| {
             let h_ep = scope.spawn(audio_win::enumerate_render_endpoints);
             let h_ctrl = scope.spawn(|| {
                 crate::drivers::enumerate_all_control_devices_for_containers(
@@ -36,6 +36,7 @@ impl AppState {
                 )
             });
             let h_eng = scope.spawn(crate::native_apo::engine_status);
+            let h_pnp = scope.spawn(crate::libusb0_driver::present_usb_pnp_by_container);
             (
                 h_ep.join()
                     .unwrap_or_else(|_| Err("Audio endpoint scan worker panicked".into())),
@@ -43,6 +44,7 @@ impl AppState {
                 h_eng
                     .join()
                     .unwrap_or_else(|_| crate::native_apo::engine_status()),
+                h_pnp.join().unwrap_or_default(),
             )
         });
         let endpoints = endpoints_res?;
@@ -81,6 +83,10 @@ impl AppState {
         let mut unified = Vec::with_capacity(endpoints.len());
 
         for ep in endpoints {
+            let usb_pnp = ep
+                .container_id
+                .as_ref()
+                .and_then(|cid| usb_pnp_by_container.get(cid).cloned());
             // 1. Prefer exact Windows PnP ContainerId match (1:1 physical USB device)
             let matched_idx = ep
                 .container_id
@@ -256,6 +262,10 @@ impl AppState {
                 soft_eq_status,
                 art_kind,
                 legacy_image_name,
+                usb_pnp,
+                container_id: ep.container_id.filter(|cid| {
+                    !cid.eq_ignore_ascii_case(crate::libusb0_driver::NULL_CONTAINER_GUID)
+                }),
             });
         }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::{RADIUS_MINI};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn settings_dropdown<T: Into<SharedString>>(
@@ -37,58 +38,23 @@ pub(super) fn settings_dropdown<T: Into<SharedString>>(
             let active = idx == active_idx;
             let cb = std::rc::Rc::clone(&on_select);
             list = list.child(
-                div()
-                    .id(SharedString::from(format!("{menu_id}-{opt_id}")))
-                    .cursor_pointer()
-                    .flex_shrink_0()
-                    .h(px(CONTROL_HEIGHT))
-                    .min_h(px(36.0))
-                    .px(px(11.0))
-                    .rounded(px(8.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
-                    .bg(if active {
-                        pal.accent_soft
-                    } else {
-                        transparent_black()
-                    })
-                    .hover({
-                        let h = if active {
-                            pal.accent_soft
-                        } else {
-                            pal.bg_elevated
-                        };
-                        move |s| s.bg(h)
-                    })
-                    .text_size(px(FONT_BODY))
-                    .line_height(px(LINE_BODY))
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::NORMAL
-                    })
-                    .text_color(if active { pal.accent } else { pal.text_primary })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.settings_menu_open = None;
-                        cb(this, idx, window, cx);
-                    }))
-                    .child(div().flex_1().min_w(px(0.0)).truncate().child(label))
-                    .when(active, |el| {
-                        el.child(div().flex_shrink_0().child(lucide_icon(
-                            IconName::Check,
-                            13.5,
-                            pal.accent,
-                        )))
-                    }),
+                settings_popover_option(
+                    SharedString::from(format!("{menu_id}-{opt_id}")),
+                    label,
+                    active,
+                    pal,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.settings_menu_open = None;
+                    cb(this, idx, window, cx);
+                })),
             );
         }
 
         Some(
             div()
                 .absolute()
-                .top(px(34.0))
+                .top(px(CONTROL_HEIGHT))
                 .right_0()
                 .w(px(0.0))
                 .h(px(0.0))
@@ -99,9 +65,9 @@ pub(super) fn settings_dropdown<T: Into<SharedString>>(
                     p_anim,
                     div()
                         .w(px(width.max(200.0)))
-                        .pl(px(5.0))
-                        .py(px(5.0))
-                        .pr(px(2.0))
+                        .pl(px(6.0))
+                        .py(px(6.0))
+                        .pr(px(3.0))
                         .child(list),
                 )),
         )
@@ -114,48 +80,18 @@ pub(super) fn settings_dropdown<T: Into<SharedString>>(
     div()
         .relative()
         .flex_shrink_0()
-        .child(
-            div()
-                .id(SharedString::from(menu_id))
-                .cursor_pointer()
-                .w(px(trigger_w))
-                .max_w_full()
-                .h(px(CONTROL_HEIGHT))
-                .px(px(SPACE_3))
-                .rounded(px(RADIUS_CONTROL))
-                .bg(pal.bg_elevated)
-                .hover({
-                    let h = pal.bg_elevated_hover;
-                    let b = pal.border_strong;
-                    move |s| s.bg(h).border_color(b)
-                })
-                .border_1()
-                .border_color(if is_open {
-                    pal.accent
-                } else {
-                    pal.border_subtle
-                })
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .text_size(px(FONT_SUB))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(pal.text_primary)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let opening = this.settings_menu_open != Some(menu_id);
-                    this.close_all_popovers(cx);
-                    if opening {
-                        this.settings_menu_open = Some(menu_id);
-                    }
-                    cx.notify();
-                }))
-                .child(div().flex_1().min_w(px(0.0)).truncate().child(active_label))
-                .child(lucide_icon(IconName::ChevronDown, 13.0, pal.text_secondary)),
-        )
+        .child(settings_select_trigger(
+            menu_id,
+            active_label,
+            trigger_w,
+            is_open,
+            pal,
+            cx,
+        ))
         .when_some(popover, |el, p| el.child(p))
         .into_any_element()
 }
+
 pub(super) fn setting_group_box(
     title: impl Into<SharedString>,
     rows: Div,
@@ -165,14 +101,7 @@ pub(super) fn setting_group_box(
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(
-            div()
-                .pl(px(4.0))
-                .text_size(px(FONT_CAPTION))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(pal.text_muted)
-                .child(title.into()),
-        )
+        .child(group_label(title, pal))
         .child(card_box_plain(pal).py(px(0.0)).px(px(SPACE_5)).child(rows))
 }
 
@@ -194,12 +123,12 @@ fn setting_row_inner(
         .flex_wrap()
         .items_center()
         .justify_between()
-        .gap_x(px(20.0))
+        .gap_x(px(SPACE_5))
         .gap_y(px(10.0));
 
     let mut text_col = div()
         .flex_1()
-        .min_w(px(200.0))
+        .min_w(px(180.0))
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -387,4 +316,99 @@ pub(super) fn disabled_choice_display(
         .child(div().flex_1().min_w(px(0.0)).truncate().child(label))
         .child(lucide_icon(IconName::ChevronDown, 13.0, pal.text_secondary))
         .into_any_element()
+}
+
+
+/// Consistent dropdown trigger used by settings selects.
+pub(super) fn settings_select_trigger(
+    menu_id: &'static str,
+    label: impl Into<SharedString>,
+    width: f32,
+    is_open: bool,
+    pal: &AppPalette,
+    cx: &mut Context<AudioFlowApp>,
+) -> Stateful<Div> {
+    div()
+        .id(menu_id)
+        .cursor_pointer()
+        .w(px(width))
+        .max_w_full()
+        .h(px(CONTROL_HEIGHT))
+        .px(px(SPACE_3))
+        .rounded(px(RADIUS_CONTROL))
+        .bg(pal.bg_elevated)
+        .hover({
+            let h = pal.bg_elevated_hover;
+            let b = pal.border_strong;
+            move |st| st.bg(h).border_color(b)
+        })
+        .border_1()
+        .border_color(if is_open {
+            pal.accent
+        } else {
+            pal.border_subtle
+        })
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .text_size(px(FONT_SUB))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(pal.text_primary)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            let opening = this.settings_menu_open != Some(menu_id);
+            this.close_all_popovers(cx);
+            if opening {
+                this.settings_menu_open = Some(menu_id);
+            }
+            cx.notify();
+        }))
+        .child(div().flex_1().min_w(px(0.0)).truncate().child(label.into()))
+        .child(lucide_icon(IconName::ChevronDown, 13.0, pal.text_secondary))
+}
+
+/// Shared row inside settings dropdown popovers.
+pub(super) fn settings_popover_option(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .flex_shrink_0()
+        .h(px(CONTROL_HEIGHT))
+        .min_h(px(CONTROL_HEIGHT))
+        .px(px(11.0))
+        .rounded(px(RADIUS_MINI))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .bg(if active {
+            pal.accent_soft
+        } else {
+            transparent_black()
+        })
+        .hover({
+            let h = if active {
+                pal.accent_soft
+            } else {
+                pal.bg_elevated
+            };
+            move |st| st.bg(h)
+        })
+        .text_size(px(FONT_BODY))
+        .line_height(px(LINE_BODY))
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::NORMAL
+        })
+        .text_color(if active { pal.accent } else { pal.text_primary })
+        .child(div().flex_1().min_w(px(0.0)).truncate().child(label.into()))
+        .when(active, |el| {
+            el.child(lucide_icon(IconName::Check, 13.5, pal.accent))
+        })
 }

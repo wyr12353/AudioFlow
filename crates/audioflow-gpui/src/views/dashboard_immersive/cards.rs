@@ -1,4 +1,11 @@
 use super::*;
+use crate::theme::{
+    FONT_BODY, FONT_SECTION, LINE_BODY, LINE_CAPTION, LINE_SECTION, RADIUS_INNER, SPACE_3, SPACE_4,
+    SPACE_5,
+};
+use crate::views::widgets::{
+    action_btn_with_icon, refresh_icon_canvas, soft_eq_progress_label,
+};
 
 pub fn render_luna_guide_card(
     app: &AudioFlowApp,
@@ -12,6 +19,7 @@ pub fn render_luna_guide_card(
     let busy = app.libusb0_busy;
     let vid = candidate.vid;
     let pid = candidate.pid;
+    let container_id = dev.container_id.clone();
     let container = if let Some((backdrop_bounds, blurred_backdrop)) = glass {
         immersive_glass_box_blurred(pal, backdrop_bounds, blurred_backdrop)
             .px(px(20.0))
@@ -35,7 +43,7 @@ pub fn render_luna_guide_card(
                         div()
                             .w(px(40.0))
                             .h(px(40.0))
-                            .rounded(px(12.0))
+                            .rounded(px(RADIUS_INNER))
                             .bg(pal.soft_eq_soft)
                             .flex()
                             .items_center()
@@ -58,7 +66,7 @@ pub fn render_luna_guide_card(
                                     .gap(px(8.0))
                                     .child(
                                         div()
-                                            .text_size(px(19.0))
+                                            .text_size(px(FONT_SECTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
                                             .child(t(lang, "libusb0GuideTitle")),
@@ -74,7 +82,7 @@ pub fn render_luna_guide_card(
                             )
                             .child(
                                 div()
-                                    .text_size(px(15.0))
+                                    .text_size(px(FONT_BODY))
                                     .line_height(px(22.0))
                                     .text_color(pal.text_secondary)
                                     .child(crate::i18n::t_fmt(
@@ -105,15 +113,26 @@ pub fn render_luna_guide_card(
                         .when(busy, |el| el.opacity(0.6).cursor_default())
                         .when(!busy, |el| {
                             el.on_click(cx.listener(move |this, _, _, cx| {
-                                this.install_builtin_libusb0_driver(vid, pid, cx);
+                                this.install_builtin_libusb0_driver(
+                                    vid,
+                                    pid,
+                                    container_id.clone(),
+                                    cx,
+                                );
                             }))
                         }),
                     )
                     .child(
-                        action_btn("luna-recheck", t(lang, "softEqRecheckBtn"), false, pal)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.refresh_devices(cx);
-                            })),
+                        action_btn_with_icon(
+                            "luna-recheck",
+                            IconName::RefreshCw,
+                            t(lang, "softEqRecheckBtn"),
+                            false,
+                            pal,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.refresh_devices(cx);
+                        })),
                     ),
             )
             .into_any_element(),
@@ -134,41 +153,43 @@ pub fn render_soft_eq_card(
     let is_glass = glass.is_some();
     let container = if let Some((backdrop_bounds, blurred_backdrop)) = glass {
         immersive_glass_box_blurred(pal, backdrop_bounds, blurred_backdrop)
-            .px(px(20.0))
-            .py(px(18.0))
+            .px(px(SPACE_5))
+            .py(px(SPACE_4))
     } else {
         card_box(pal)
     };
 
-    let mut card = container.flex().flex_col().gap(px(14.0)).child(
+    let mut card = container.flex().flex_col().gap(px(SPACE_4)).child(
         div()
             .w_full()
             .min_w(px(0.0))
             .flex()
+            .flex_wrap()
             .items_start()
-            .gap(px(14.0))
+            .gap(px(SPACE_3))
             .child(
                 div()
                     .w(px(40.0))
                     .h(px(40.0))
-                    .rounded(px(12.0))
+                    .flex_shrink_0()
+                    .rounded(px(RADIUS_INNER))
                     .bg(pal.soft_eq_soft)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .flex_shrink_0()
                     .child(lucide_icon(IconName::SlidersVertical, 18.0, pal.soft_eq)),
             )
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(0.0))
+                    .min_w(px(200.0))
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
                     .child(
                         div()
-                            .text_size(px(19.0))
+                            .text_size(px(FONT_SECTION))
+                            .line_height(px(LINE_SECTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_primary)
                             .child(if status.engine_installed {
@@ -179,34 +200,33 @@ pub fn render_soft_eq_card(
                     )
                     .child(
                         div()
-                            .text_size(px(15.0))
-                            .line_height(px(22.0))
+                            .text_size(px(FONT_BODY))
+                            .line_height(px(LINE_BODY))
                             .text_color(pal.text_secondary)
                             .child(if status.engine_installed {
                                 t(lang, "softEqSetupEnableDesc")
                             } else {
                                 t(lang, "softEqSetupInstallDesc")
                             }),
-                    ),
+                    )
+                    .child({
+                        let (label, bg, fg) = soft_eq_status_badge(lang, status, pal);
+                        pill(label, bg, fg)
+                    }),
             ),
     );
 
     if let Some(prog) = &app.soft_eq_progress {
-        let stage_label = match prog.stage.as_str() {
-            "installing" => t(lang, "softEqStageInstalling"),
-            "error" => prog
-                .message
-                .clone()
-                .unwrap_or_else(|| t(lang, "softEqStageError")),
-            _ => prog.message.clone().unwrap_or_else(|| prog.stage.clone()),
-        };
-        let pct_f = 0.38_f32;
-
+        let stage_label = soft_eq_progress_label(lang, prog);
+        let spin_icon = app
+            .anim
+            .refresh_spin_angle("soft-eq-progress", true)
+            .map(|angle| refresh_icon_canvas(angle, 14.0, pal.soft_eq));
         card = card.child(
             div()
-                .px(px(14.0))
-                .py(px(12.0))
-                .rounded(px(12.0))
+                .px(px(SPACE_4))
+                .py(px(SPACE_3))
+                .rounded(px(RADIUS_INNER))
                 .bg(if is_glass {
                     pal.glass_recessed
                 } else {
@@ -215,41 +235,28 @@ pub fn render_soft_eq_card(
                 .border_1()
                 .border_color(pal.border_subtle)
                 .flex()
-                .flex_col()
-                .gap(px(8.0))
+                .items_center()
+                .gap(px(10.0))
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .text_size(px(14.0))
-                                .text_color(pal.text_primary)
-                                .child(stage_label),
-                        ),
+                    spin_icon
+                        .unwrap_or_else(|| lucide_icon(IconName::SlidersVertical, 14.0, pal.soft_eq)),
                 )
                 .child(
                     div()
-                        .w_full()
-                        .h(px(6.0))
-                        .rounded(px(999.0))
-                        .bg(pal.bg_canvas)
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(pct_f.clamp(0.04, 1.0)))
-                                .rounded(px(999.0))
-                                .bg(pal.soft_eq),
-                        ),
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(FONT_BODY))
+                        .line_height(px(LINE_BODY))
+                        .text_color(pal.text_primary)
+                        .child(stage_label),
                 ),
         );
     } else {
-        let mut actions = div().flex().flex_wrap().items_center().gap(px(10.0));
+        let mut actions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.0));
         if !status.engine_installed {
             actions = actions.child(
                 action_btn("install-soft-eq", t(lang, "softEqInstallBtn"), true, pal).on_click(
@@ -259,9 +266,6 @@ pub fn render_soft_eq_card(
                 ),
             );
         } else if status.endpoint_enabled {
-            actions = actions.when(status.pending_verification, |el| {
-                el.child(pill(t(lang, "softEqPendingBadge"), pal.warn_soft, pal.warn))
-            });
             actions = actions
                 .child(
                     action_btn("repair-soft-eq", t(lang, "softEqRepairDevice"), true, pal)
@@ -296,17 +300,22 @@ pub fn render_soft_eq_card(
                 );
         }
         actions = actions.child(
-            action_btn("recheck-soft-eq", t(lang, "softEqRecheckBtn"), false, pal).on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.refresh_devices(cx);
-                }),
-            ),
+            action_btn_with_icon(
+                "recheck-soft-eq",
+                IconName::RefreshCw,
+                t(lang, "softEqRecheckBtn"),
+                false,
+                pal,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.refresh_devices(cx);
+            })),
         );
         card = card.child(actions).when(!status.engine_installed, |el| {
             el.child(
                 div()
                     .text_size(px(FONT_CAPTION))
-                    .line_height(px(18.0))
+                    .line_height(px(LINE_CAPTION))
                     .text_color(pal.text_muted)
                     .child(t(lang, "softEqInstallTempHint")),
             )
@@ -427,7 +436,7 @@ pub fn render_extra_controls_immersive(
                         .child(
                             div()
                                 .col_span(1)
-                                .text_size(px(14.0))
+                                .text_size(px(FONT_SUB))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_secondary)
                                 .child(label),
@@ -481,7 +490,7 @@ pub fn render_extra_controls_immersive(
                         .child(
                             div()
                                 .col_span(1)
-                                .text_size(px(15.0))
+                                .text_size(px(FONT_BODY))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_primary)
                                 .child(label),
@@ -517,7 +526,7 @@ pub fn render_extra_controls_immersive(
                         .child(
                             div()
                                 .col_span(1)
-                                .text_size(px(14.0))
+                                .text_size(px(FONT_SUB))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_secondary)
                                 .child(label),
@@ -548,7 +557,7 @@ pub fn render_extra_controls_immersive(
                                     div()
                                         .min_w(px(72.0))
                                         .text_right()
-                                        .text_size(px(14.0))
+                                        .text_size(px(FONT_SUB))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
                                         .child(display_val),

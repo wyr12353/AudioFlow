@@ -17,17 +17,15 @@ use gpui_kit::*;
 use crate::app::{ActiveModal, ActivePage, AudioFlowApp, PopoverSlot};
 use crate::backdrop_blur;
 use crate::i18n::{is_chinese_lang, t};
-use crate::theme::{
-    AppPalette, FONT_CAPTION, FONT_CARD_TITLE, FONT_HERO, FONT_MICRO, FONT_MONO, FONT_SECTION,
-    FONT_SUB,
-};
+use crate::theme::{AppPalette, CONTROL_HEIGHT, FONT_CAPTION, FONT_CARD_TITLE, FONT_HERO, FONT_MICRO, FONT_MONO, FONT_SECTION, FONT_SUB, FONT_BODY, RADIUS_CONTROL, RADIUS_MINI};
 use crate::views::widgets::{
     action_btn, anchored_popover_shell, animated_pill_segmented, animated_toggle_switch, card_box,
     danger_btn, device_vector_artwork_canvas, format_audio_format, format_dac_filter_desc,
     format_dac_filter_short, format_gain_mode, format_profile_summary, format_work_mode,
     frosted_pill, frosted_pill_with_icon, glass_btn, glass_pill_btn, immersive_backdrop_canvas,
     immersive_glass_box_blurred, interactive_slider, interactive_slider_full,
-    interactive_slider_with_ticks, lucide_icon, peq_mini_curve_canvas_ext, pill, text_tooltip,
+    interactive_slider_with_ticks, lucide_icon, peq_mini_curve_canvas_ext, pill,
+    soft_eq_status_badge, text_tooltip,
 };
 
 pub use cards::{render_extra_controls_immersive, render_luna_guide_card, render_soft_eq_card};
@@ -182,7 +180,7 @@ pub fn render(
             .child(lucide_icon(IconName::Volume2, 36.0, pal.text_muted))
             .child(
                 div()
-                    .text_size(px(15.0))
+                    .text_size(px(FONT_BODY))
                     .text_color(pal.text_secondary)
                     .child(t(lang, "noDevices")),
             )
@@ -197,6 +195,8 @@ pub fn render(
     };
 
     let viewport = window.viewport_size();
+    let compact_width = f32::from(viewport.width) < 1020.0;
+    let side_padding = if compact_width { 16.0 } else { 24.0 };
     let layout = immersive_layout_for_viewport(f32::from(viewport.height));
     let ep_id = dev.endpoint_id.clone();
     let is_hw = dev.is_hardware_dac();
@@ -214,9 +214,10 @@ pub fn render(
         None
     };
     let backdrop_bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
-    let pill_backdrop = blurred_backdrop
-        .as_ref()
-        .map(|blurred| (Rc::clone(&backdrop_bounds), Some(blurred.clone())));
+    // Pills and glass chips always sample the blurred hero backdrop, including
+    // the built-in atmosphere gradient, so status capsules get a frosted glass
+    // background instead of a flat opaque chip.
+    let pill_backdrop = backdrop_tex.as_ref().map(|_| ());
 
     let mut badges = div().flex().flex_wrap().items_center().gap(px(8.0));
     if is_hw {
@@ -226,16 +227,29 @@ pub fn render(
                 scheme,
                 pal.accent_soft,
                 pal.accent,
-                pill_backdrop.clone(),
+                pal,
+                pill_backdrop,
             ));
         }
     } else if is_soft {
+        let (label, bg, fg) = dev
+            .soft_eq_status
+            .as_ref()
+            .map(|status| soft_eq_status_badge(lang, status, pal))
+            .unwrap_or_else(|| {
+                (
+                    format!("{} · AudioFlow DSP", t(lang, "softEqBadge")),
+                    pal.soft_eq_soft,
+                    pal.soft_eq,
+                )
+            });
         badges = badges.child(frosted_pill_with_icon(
             IconName::SlidersVertical,
-            format!("{} · AudioFlow DSP", t(lang, "softEqBadge")),
-            pal.soft_eq_soft,
-            pal.soft_eq,
-            pill_backdrop.clone(),
+            label,
+            bg,
+            fg,
+            pal,
+            pill_backdrop,
         ));
     } else {
         let sys_bg: Hsla = if pal.dark {
@@ -247,7 +261,8 @@ pub fn render(
             t(lang, "systemAudio"),
             sys_bg,
             pal.text_secondary,
-            pill_backdrop.clone(),
+            pal,
+            pill_backdrop,
         ));
     }
 
@@ -257,12 +272,13 @@ pub fn render(
             t(lang, "defaultDevice"),
             pal.ok_soft,
             pal.ok,
-            pill_backdrop.clone(),
+            pal,
+            pill_backdrop,
         ));
     } else {
         let ep_def = ep_id.clone();
         badges = badges.child(
-            glass_pill_btn("imm-set-default", pal, pill_backdrop.clone())
+            glass_pill_btn("imm-set-default", pal, pill_backdrop)
                 .h(px(26.0))
                 .px(px(10.0))
                 .flex()
@@ -284,7 +300,8 @@ pub fn render(
             t(lang, "hwSaving"),
             pal.accent_soft,
             pal.accent,
-            pill_backdrop.clone(),
+            pal,
+            pill_backdrop,
         ));
     }
 
@@ -336,8 +353,8 @@ pub fn render(
             .flex()
             .items_center()
             .justify_center()
-            .pl(px(96.0))
-            .pb(px(140.0))
+            .pl(px(if compact_width { 24.0 } else { 96.0 }))
+            .pb(px(if compact_width { 120.0 } else { 140.0 }))
             .child(device_vector_artwork_canvas(
                 dev.art_kind,
                 pal,
@@ -362,7 +379,7 @@ pub fn render(
             .items_center()
             .gap(px(6.0))
             .child(
-                glass_pill_btn("imm-upload-photo", pal, pill_backdrop.clone())
+                glass_pill_btn("imm-upload-photo", pal, pill_backdrop)
                     .h(px(30.0))
                     .px(px(11.0))
                     .flex()
@@ -380,7 +397,7 @@ pub fn render(
 
         if active_img.is_some() {
             actions = actions.child(
-                glass_pill_btn("imm-reset-photo", pal, pill_backdrop.clone())
+                glass_pill_btn("imm-reset-photo", pal, pill_backdrop)
                     .w(px(30.0))
                     .h(px(30.0))
                     .flex()
@@ -419,7 +436,7 @@ pub fn render(
                     .w_full()
                     .max_w(px(1440.0))
                     .h_full()
-                    .px(px(24.0))
+                    .px(px(side_padding))
                     .pt(px(24.0))
                     .pb(px(62.0))
                     .flex()
@@ -478,7 +495,7 @@ pub fn render(
                                                     active_prof_label,
                                                     true,
                                                     pal,
-                                                    pill_backdrop.clone(),
+                                                    pill_backdrop,
                                                 )
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     let opening = !this.profiles_menu_open;
@@ -501,7 +518,7 @@ pub fn render(
                                             t(lang, "newProfile"),
                                             false,
                                             pal,
-                                            pill_backdrop.clone(),
+                                            pill_backdrop,
                                         )
                                         .on_click(
                                             cx.listener(|this, _, window, cx| {
@@ -521,7 +538,7 @@ pub fn render(
         .w_full()
         .max_w(px(1440.0))
         .mt(px(-layout.body_overlap))
-        .px(px(24.0))
+        .px(px(side_padding))
         .pb(px(28.0))
         .flex()
         .flex_col()
@@ -574,7 +591,7 @@ pub fn render(
                 .gap(px(12.0))
                 .child(
                     div()
-                        .text_size(px(15.0))
+                        .text_size(px(FONT_BODY))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
                         .child(t(lang, "formatLabel")),
@@ -586,10 +603,10 @@ pub fn render(
                             div()
                                 .id("imm-format-trigger")
                                 .cursor_pointer()
-                                .h(px(38.0))
+                                .h(px(CONTROL_HEIGHT))
                                 .min_w(px(184.0))
                                 .px(px(13.0))
-                                .rounded(px(10.0))
+                                .rounded(px(RADIUS_CONTROL))
                                 .bg(pal.glass_recessed)
                                 .hover({
                                     let h = pal.bg_elevated;
@@ -623,7 +640,7 @@ pub fn render(
                                 )),
                         )
                         .when_some(
-                            render_format_popover_floating(app, &dev, pal, Some(236.0), 38.0, cx),
+                            render_format_popover_floating(app, &dev, pal, Some(236.0), CONTROL_HEIGHT, cx),
                             |el, pop| el.child(pop),
                         ),
                 ),
@@ -642,7 +659,7 @@ pub fn render(
                 .max_w(px(400.0))
                 .child(
                     div()
-                        .text_size(px(15.0))
+                        .text_size(px(FONT_BODY))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
                         .child(t(lang, "volumeLabel")),
@@ -664,7 +681,7 @@ pub fn render(
                         .cursor_pointer()
                         .w(px(28.0))
                         .h(px(28.0))
-                        .rounded(px(8.0))
+                        .rounded(px(RADIUS_MINI))
                         .hover({
                             let h = pal.bg_elevated;
                             move |s| s.bg(h)
@@ -792,7 +809,7 @@ pub fn render(
                             .gap(px(8.0))
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(px(FONT_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_secondary)
                                     .truncate()
@@ -856,7 +873,7 @@ pub fn render(
                             .gap(px(8.0))
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(px(FONT_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_secondary)
                                     .truncate()
@@ -911,7 +928,7 @@ pub fn render(
                             .tooltip(text_tooltip(t(lang, "ledEnableTooltip")))
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(px(FONT_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_secondary)
                                     .truncate()
@@ -965,7 +982,7 @@ pub fn render(
                             .tooltip(text_tooltip(t(lang, "dreTooltip")))
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(px(FONT_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_secondary)
                                     .truncate()
@@ -1022,7 +1039,7 @@ pub fn render(
                             .tooltip(text_tooltip(t(lang, "depopTooltip")))
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(px(FONT_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_secondary)
                                     .truncate()
@@ -1196,7 +1213,7 @@ pub fn render(
                                 .min_w(px(0.0))
                                 .overflow_hidden()
                                 .truncate()
-                                .text_size(px(14.0))
+                                .text_size(px(FONT_SUB))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_secondary)
                                 .child(t(lang, "balance")),
@@ -1212,7 +1229,7 @@ pub fn render(
                                     div()
                                         .w(px(12.0))
                                         .text_center()
-                                        .text_size(px(13.0))
+                                        .text_size(px(FONT_CAPTION))
                                         .text_color(pal.text_muted)
                                         .child("L"),
                                 )
@@ -1242,7 +1259,7 @@ pub fn render(
                                     div()
                                         .w(px(12.0))
                                         .text_center()
-                                        .text_size(px(13.0))
+                                        .text_size(px(FONT_CAPTION))
                                         .text_color(pal.text_muted)
                                         .child("R"),
                                 )
@@ -1256,7 +1273,7 @@ pub fn render(
                                         .items_center()
                                         .justify_center()
                                         .text_center()
-                                        .text_size(px(14.0))
+                                        .text_size(px(FONT_SUB))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_secondary)
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1302,7 +1319,7 @@ pub fn render(
                                 .min_w(px(0.0))
                                 .overflow_hidden()
                                 .truncate()
-                                .text_size(px(14.0))
+                                .text_size(px(FONT_SUB))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_secondary)
                                 .child(t(lang, "micGain")),
@@ -1347,7 +1364,7 @@ pub fn render(
                                         .items_center()
                                         .justify_center()
                                         .text_center()
-                                        .text_size(px(14.0))
+                                        .text_size(px(FONT_SUB))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.accent)
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1477,7 +1494,7 @@ pub fn render(
                                             .cursor_pointer()
                                             .h(px(38.0))
                                             .px(px(13.0))
-                                            .rounded(px(10.0))
+                                            .rounded(px(RADIUS_CONTROL))
                                             .bg(pal.bg_elevated)
                                             .hover({
                                                 let h = pal.bg_elevated_hover;
@@ -1489,7 +1506,7 @@ pub fn render(
                                             .flex()
                                             .items_center()
                                             .gap(px(5.0))
-                                            .text_size(px(14.0))
+                                            .text_size(px(FONT_SUB))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.text_primary)
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1508,7 +1525,7 @@ pub fn render(
                         div()
                             .id("imm-peq-preview-click")
                             .cursor_pointer()
-                            .rounded(px(10.0))
+                            .rounded(px(RADIUS_CONTROL))
                             .bg(pal.glass_recessed)
                             .border_1()
                             .border_color(pal.border_subtle)
@@ -1540,7 +1557,7 @@ pub fn render(
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .text_size(px(12.0))
+                                    .text_size(px(FONT_MICRO))
                                     .text_color(pal.text_secondary)
                                     .child(band_summary)
                                     .when(caps.has_global_gain, |el| el.child(preamp_str))

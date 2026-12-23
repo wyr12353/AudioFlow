@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::{FONT_CAPTION, FONT_CARD_TITLE, FONT_MICRO, FONT_NANO, FONT_SUB, RADIUS_CONTROL, RADIUS_MINI, RADIUS_PILL};
 
 pub fn render_profiles_popover_floating(
     app: &AudioFlowApp,
@@ -39,7 +40,7 @@ pub fn render_profiles_popover_floating(
                 .child(
                     div()
                         .text_center()
-                        .text_size(px(13.0))
+                        .text_size(px(FONT_CAPTION))
                         .text_color(pal.text_muted)
                         .child(t(lang, "presetEmptyHint")),
                 )
@@ -64,7 +65,7 @@ pub fn render_profiles_popover_floating(
 
             let mut title_row = div().flex().flex_wrap().items_center().gap(px(6.0)).child(
                 div()
-                    .text_size(px(14.0))
+                    .text_size(px(FONT_SUB))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if is_active {
                         pal.accent
@@ -79,9 +80,9 @@ pub fn render_profiles_popover_floating(
                     div()
                         .px(px(6.0))
                         .py(px(1.0))
-                        .rounded(px(999.0))
+                        .rounded(px(RADIUS_PILL))
                         .bg(pal.accent_soft)
-                        .text_size(px(11.0))
+                        .text_size(px(FONT_NANO))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.accent)
                         .child(t(lang, "presetActive")),
@@ -92,9 +93,9 @@ pub fn render_profiles_popover_floating(
                     div()
                         .px(px(6.0))
                         .py(px(1.0))
-                        .rounded(px(999.0))
+                        .rounded(px(RADIUS_PILL))
                         .bg(pal.ok_soft)
-                        .text_size(px(11.0))
+                        .text_size(px(FONT_NANO))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.ok)
                         .child(t(lang, "presetAutoBadge")),
@@ -136,7 +137,7 @@ pub fn render_profiles_popover_floating(
                     .gap(px(8.0))
                     .px(px(10.0))
                     .py(px(8.0))
-                    .rounded(px(10.0))
+                    .rounded(px(RADIUS_CONTROL))
                     .bg(if is_active {
                         pal.accent_soft.opacity(0.6)
                     } else {
@@ -179,7 +180,7 @@ pub fn render_profiles_popover_floating(
                             .when(!summary.is_empty(), |el| {
                                 el.child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .text_size(px(FONT_MICRO))
                                         .text_color(pal.text_muted)
                                         .truncate()
                                         .child(summary),
@@ -197,14 +198,14 @@ pub fn render_profiles_popover_floating(
                                     div()
                                         .id(SharedString::from(format!("apply-prof-btn-{}", p.id)))
                                         .cursor_pointer()
-                                        .h(px(26.0))
-                                        .px(px(8.0))
-                                        .rounded(px(7.0))
+                                        .h(px(CONTROL_HEIGHT))
+                                        .px(px(10.0))
+                                        .rounded(px(RADIUS_MINI))
                                         .bg(apply_btn_bg)
                                         .hover(move |s| s.bg(apply_btn_hover_bg))
                                         .flex()
                                         .items_center()
-                                        .text_size(px(12.0))
+                                        .text_size(px(FONT_MICRO))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.text_primary)
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -218,9 +219,9 @@ pub fn render_profiles_popover_floating(
                                 div()
                                     .id(SharedString::from(format!("edit-prof-{}", p.id)))
                                     .cursor_pointer()
-                                    .w(px(26.0))
-                                    .h(px(26.0))
-                                    .rounded(px(7.0))
+                                    .w(px(28.0))
+                                    .h(px(28.0))
+                                    .rounded(px(RADIUS_MINI))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -238,9 +239,9 @@ pub fn render_profiles_popover_floating(
                                 div()
                                     .id(SharedString::from(format!("del-prof-{}", p.id)))
                                     .cursor_pointer()
-                                    .w(px(26.0))
-                                    .h(px(26.0))
-                                    .rounded(px(7.0))
+                                    .w(px(28.0))
+                                    .h(px(28.0))
+                                    .rounded(px(RADIUS_MINI))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -285,7 +286,7 @@ pub fn render_profiles_popover_floating(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_primary)
                         .child(t(lang, "presetListTitle")),
@@ -294,7 +295,7 @@ pub fn render_profiles_popover_floating(
                     div()
                         .px(px(7.0))
                         .py(px(1.0))
-                        .rounded(px(999.0))
+                        .rounded(px(RADIUS_PILL))
                         .bg(pal.bg_elevated)
                         .text_size(px(FONT_MICRO))
                         .font_weight(FontWeight::MEDIUM)
@@ -360,10 +361,10 @@ pub fn render_format_popover_floating(
                 )))
                 .cursor_pointer()
                 .flex_shrink_0()
-                .h(px(40.0))
-                .min_h(px(40.0))
+                .h(px(CONTROL_HEIGHT))
+                .min_h(px(CONTROL_HEIGHT))
                 .px(px(12.0))
-                .rounded(px(8.0))
+                .rounded(px(RADIUS_MINI))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -382,7 +383,7 @@ pub fn render_format_popover_floating(
                     move |s| s.bg(h)
                 })
                 .font_family(FONT_MONO)
-                .text_size(px(16.0))
+                .text_size(px(FONT_CARD_TITLE))
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
                 } else {

@@ -87,7 +87,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release -p audioflow-gpui
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.6.6" installer\audioflow.iss
+iscc /DAPP_VERSION="0.6.7" installer\audioflow.iss
 ```
 
 ---

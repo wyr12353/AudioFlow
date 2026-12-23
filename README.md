@@ -167,7 +167,7 @@ cargo build --release -p audioflow-gpui
 
 # 可选：构建 Inno Setup 安装包（使用 Fat LTO 的 dist 构建产物）
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.6.6" installer\audioflow.iss
+iscc /DAPP_VERSION="0.6.7" installer\audioflow.iss
 ```
 
 ### 工作区结构

@@ -9,7 +9,6 @@ use crate::model::UpdateCheckResult;
 
 pub const GITHUB_REPO_URL: &str = "https://github.com/wyr12353/AudioFlow";
 const REPO_SLUG: &str = "wyr12353/AudioFlow";
-pub const UPDATE_INSTALL_CANCELED: &str = "AUDIOFLOW_UPDATE_CANCELED";
 pub const DOWNLOAD_CANCELED_ERR: &str = "__AUDIOFLOW_CANCELED__";
 
 fn validate_pe_executable(path: &Path) -> Result<(), String> {
@@ -523,22 +522,10 @@ pub(crate) fn shell_open_target(target: &str) -> Result<(), String> {
     }
 }
 
-/// Temporary copy of the running executable used to display the self-drawn
-/// "installing update" window. It lives outside the install directory so Inno
-/// Setup can replace the installed `audioflow.exe` while the helper is alive.
-pub fn update_helper_exe_path() -> PathBuf {
-    update_staging_dir().join("audioflow-update-helper.exe")
-}
-
-/// Stages a copy of the current executable in the temp directory and starts it
-/// with `--update-helper <installer> <relaunch_exe> <version> <pid>`.
-///
-/// The helper shows the custom install progress window, waits for this process
-/// (`pid`) to exit, and runs the downloaded installer silently instead of
-/// letting Inno Setup draw its own wizard.
-pub fn launch_update_helper(
+/// Re-verifies the downloaded installer and starts it with the normal Inno
+/// Setup UI. The app then quits so Inno can replace its executable.
+pub fn launch_update_installer(
     installer_path: &Path,
-    new_version: &str,
     expected_sha256: &str,
 ) -> Result<(), String> {
     validate_pe_executable(installer_path)?;
@@ -546,193 +533,18 @@ pub fn launch_update_helper(
     if expected_sha256.len() != 64
         || !expected_sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
-        return Err(
-            "Refusing to launch the update helper with an invalid verified SHA-256".to_string(),
-        );
+        return Err("Refusing to launch an update with an invalid verified SHA-256".to_string());
     }
-    let current_exe = std::env::current_exe()
-        .map_err(|e| format!("Failed to locate the running executable: {e}"))?;
-    let helper = update_helper_exe_path();
-    fs::create_dir_all(update_staging_dir())
-        .map_err(|e| format!("Failed to prepare the update helper directory: {e}"))?;
-    if helper.exists() {
-        let _ = fs::remove_file(&helper);
-    }
-    fs::copy(&current_exe, &helper)
-        .map_err(|e| format!("Failed to stage the update helper: {e}"))?;
-    // Verify the copy before handing it to CreateProcess. This does not fully
-    // close the path-based TOCTOU window, but it rejects a helper replaced
-    // during or immediately after the copy.
-    let source_hash = sha256_file_hex(&current_exe)?;
-    let helper_hash = sha256_file_hex(&helper)?;
-    if source_hash != helper_hash {
-        let _ = fs::remove_file(&helper);
-        return Err("Update helper was modified while being staged".to_string());
-    }
-    let ready_path = update_staging_dir().join(format!(
-        "helper-ready-{}-{}.marker",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_millis())
-            .unwrap_or(0)
-    ));
-    let _ = fs::remove_file(&ready_path);
-    let mut child = std::process::Command::new(&helper)
-        .arg("--update-helper")
-        .arg(installer_path)
-        .arg(&current_exe)
-        .arg(new_version)
-        .arg(std::process::id().to_string())
-        .arg(expected_sha256)
-        .arg(&ready_path)
-        .spawn()
-        .map_err(|e| format!("Failed to start the update helper: {e}"))?;
-
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
-        if ready_path.is_file() {
-            let _ = fs::remove_file(&ready_path);
-            return Ok(());
-        }
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|e| format!("Failed to monitor the update helper: {e}"))?
-        {
-            let _ = fs::remove_file(&ready_path);
-            return Err(format!(
-                "Update helper exited before its window was ready ({status})"
-            ));
-        }
-        if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = fs::remove_file(&ready_path);
-            return Err(
-                "Update helper did not become ready within 8 seconds. The update was canceled."
-                    .to_string(),
-            );
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-}
-
-/// Runs the downloaded Inno Setup installer without its own window so the
-/// update helper can draw the install progress UI itself.
-pub fn run_update_installer_silent(
-    installer_path: &Path,
-    expected_sha256: &str,
-    cancel: &AtomicBool,
-    timeout: std::time::Duration,
-) -> Result<(), String> {
-    validate_pe_executable(installer_path)?;
     let actual_sha256 = sha256_file_hex(installer_path)?;
     if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
         return Err(format!(
             "Installer SHA-256 changed before execution (expected {expected_sha256}, got {actual_sha256})"
         ));
     }
-    if cancel.load(std::sync::atomic::Ordering::Acquire) {
-        return Err(UPDATE_INSTALL_CANCELED.to_string());
-    }
-    let mut child = std::process::Command::new(installer_path)
-        .arg("/VERYSILENT")
-        .arg("/SUPPRESSMSGBOXES")
-        .arg("/NORESTART")
-        .arg("/CLOSEAPPLICATIONS")
-        .spawn()
-        .map_err(|e| format!("Failed to start the installer: {e}"))?;
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        if cancel.load(std::sync::atomic::Ordering::Acquire) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(UPDATE_INSTALL_CANCELED.to_string());
-        }
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|e| format!("Failed to monitor the installer: {e}"))?
-        {
-            return if status.success() {
-                Ok(())
-            } else {
-                Err(format!(
-                    "Installer exited with code {}",
-                    status
-                        .code()
-                        .map(|code| code.to_string())
-                        .unwrap_or_else(|| "unknown".to_string())
-                ))
-            };
-        }
-        if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!(
-                "Installer timed out after {} minutes",
-                timeout.as_secs() / 60
-            ));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(80));
-    }
-}
-
-/// Launches the installed executable, either after a silent update finishes or
-/// to bring the app back when installation failed.
-pub fn launch_installed_app(exe_path: &Path) -> Result<(), String> {
-    if !exe_path.exists() {
-        return Err(format!(
-            "Installed executable not found: {}",
-            exe_path.display()
-        ));
-    }
-    std::process::Command::new(exe_path)
+    std::process::Command::new(installer_path)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("Failed to launch {}: {e}", exe_path.display()))
-}
-
-/// Resolves the executable to relaunch after a successful install. Prefers the
-/// per-user install directory recorded by Inno Setup under
-/// `HKCU\Software\AudioFlow\InstallDir`, falling back to `HKLM` for older
-/// machine-wide layouts; this covers updates started from a portable copy or a
-/// previous install location. Falls back to the executable beside the previous
-/// one, then to the previous path.
-pub fn resolve_updated_app_exe(previous_exe: &Path) -> PathBuf {
-    #[cfg(windows)]
-    if let Some(dir) = win_net::read_install_dir() {
-        let candidate = Path::new(&dir).join("audioflow.exe");
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    if let Some(parent) = previous_exe.parent() {
-        let sibling = parent.join("audioflow.exe");
-        if sibling.is_file() {
-            return sibling;
-        }
-    }
-    previous_exe.to_path_buf()
-}
-
-/// Launches the freshly installed executable (falls back to `previous_exe` when
-/// the installer did not record an install directory).
-pub fn launch_updated_app(previous_exe: &Path) -> Result<(), String> {
-    launch_installed_app(&resolve_updated_app_exe(previous_exe))
-}
-
-/// Blocks until process `pid` exits or `timeout` elapses. Returns `true` when
-/// the process is gone (including when it had already exited).
-pub fn wait_for_process_exit(pid: u32, timeout: std::time::Duration) -> bool {
-    #[cfg(windows)]
-    {
-        win_net::wait_for_process_exit(pid, timeout)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (pid, timeout);
-        true
-    }
+        .map_err(|error| format!("Failed to start the installer: {error}"))
 }
 
 pub fn open_allowed_url(url: &str) -> Result<(), String> {
@@ -841,7 +653,6 @@ mod win_net {
         BCryptHashData, BCryptOpenAlgorithmProvider, BCRYPT_ALG_HANDLE, BCRYPT_HASH_HANDLE,
         BCRYPT_SHA256_ALGORITHM,
     };
-    use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -908,66 +719,6 @@ mod win_net {
             let _ = write!(hex, "{b:02x}");
         }
         Ok(hex)
-    }
-
-    /// Reads the install directory recorded by the Inno Setup installer for the
-    /// current user (per-user install). Falls back to the machine-wide value for
-    /// older/external layouts.
-    pub fn read_install_dir() -> Option<String> {
-        read_install_dir_from(HKEY_CURRENT_USER)
-            .or_else(|| read_install_dir_from(HKEY_LOCAL_MACHINE))
-    }
-
-    fn read_install_dir_from(root: HKEY) -> Option<String> {
-        use windows::Win32::Foundation::ERROR_SUCCESS;
-        use windows::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_SZ};
-
-        let subkey = utf16_z("Software\\AudioFlow");
-        let value = utf16_z("InstallDir");
-        let mut buf = vec![0u16; 512];
-        let mut bytes = (buf.len() * 2) as u32;
-        let status = unsafe {
-            RegGetValueW(
-                root,
-                PCWSTR(subkey.as_ptr()),
-                PCWSTR(value.as_ptr()),
-                RRF_RT_REG_SZ,
-                None,
-                Some(buf.as_mut_ptr() as *mut c_void),
-                Some(&mut bytes),
-            )
-        };
-        if status != ERROR_SUCCESS {
-            return None;
-        }
-        let len = (bytes as usize / 2).min(buf.len());
-        let text = String::from_utf16_lossy(&buf[..len]);
-        let trimmed = text.trim_end_matches('\0').trim();
-        (!trimmed.is_empty()).then(|| trimmed.to_string())
-    }
-
-    pub fn wait_for_process_exit(pid: u32, timeout: std::time::Duration) -> bool {
-        use windows::Win32::Foundation::{
-            CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0,
-        };
-        use windows::Win32::System::Threading::{
-            OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
-        };
-
-        unsafe {
-            let handle = match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-                Ok(handle) => handle,
-                Err(_) => {
-                    // Only an invalid PID proves the process is gone. Access
-                    // errors must not let installation overwrite a live app.
-                    return GetLastError() == ERROR_INVALID_PARAMETER;
-                }
-            };
-            let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
-            let result = WaitForSingleObject(handle, ms);
-            let _ = CloseHandle(handle);
-            result == WAIT_OBJECT_0
-        }
     }
 
     pub fn get_https_url_text_timed(
@@ -1477,14 +1228,8 @@ mod tests {
         bytes[0x84..0x86].copy_from_slice(&0x8664_u16.to_le_bytes());
         bytes[0x98..0x9a].copy_from_slice(&0x20b_u16.to_le_bytes());
         fs::write(&path, bytes).unwrap();
-        let cancel = AtomicBool::new(false);
-        let error = run_update_installer_silent(
-            &path,
-            &"0".repeat(64),
-            &cancel,
-            std::time::Duration::from_secs(1),
-        )
-        .expect_err("a changed installer must be rejected");
+        let error = launch_update_installer(&path, &"0".repeat(64))
+            .expect_err("a changed installer must be rejected");
         assert!(error.contains("SHA-256 changed"));
         let _ = fs::remove_file(path);
     }
@@ -1537,26 +1282,6 @@ mod tests {
         ] {
             assert!(!is_trusted_release_url(&bad), "should reject {bad}");
         }
-    }
-
-    #[test]
-    #[cfg(windows)]
-    fn wait_for_process_exit_handles_running_and_missing_pids() {
-        let mut child = std::process::Command::new("cmd")
-            .args(["/C", "exit", "0"])
-            .spawn()
-            .unwrap();
-        let pid = child.id();
-        assert!(wait_for_process_exit(
-            pid,
-            std::time::Duration::from_secs(5)
-        ));
-        let _ = child.wait();
-        // A PID that does not exist is reported as already exited.
-        assert!(wait_for_process_exit(
-            u32::MAX,
-            std::time::Duration::from_millis(50)
-        ));
     }
 
     #[test]

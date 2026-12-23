@@ -20,23 +20,28 @@ use crate::backdrop_blur;
 use crate::i18n::{is_chinese_lang, t, LANGUAGE_OPTIONS};
 use crate::platform::file_dialog;
 use crate::theme::{
-    AppPalette, CONTROL_HEIGHT, FONT_BODY, FONT_CAPTION, FONT_MICRO, FONT_MONO, FONT_PAGE,
-    FONT_SUB, LINE_BODY, LINE_CAPTION, LINE_PAGE, RADIUS_CONTROL, SPACE_3, SPACE_4, SPACE_5,
+    AppPalette, CONTROL_HEIGHT, FONT_BODY, FONT_CAPTION, FONT_MICRO, FONT_MONO, FONT_PAGE, FONT_SUB,
+    LINE_BODY, LINE_CAPTION, LINE_PAGE, RADIUS_CONTROL, RADIUS_PILL, SPACE_3, SPACE_4, SPACE_5,
     SPACE_6, SPACE_8,
 };
 use crate::views::widgets::{
-    action_btn, anchored_popover_shell, animated_toggle_switch, animated_toggle_switch_visual,
-    card_box_plain, danger_btn, format_audio_format, format_profile_summary, interactive_slider,
-    lucide_icon, pill, refresh_icon_canvas,
+    action_btn, action_btn_frame, anchored_popover_shell, animated_toggle_switch,
+    animated_toggle_switch_visual, card_box_plain, danger_btn, format_audio_format,
+    format_profile_summary, group_label, interactive_slider, lucide_icon, pill, progress_bar,
+    refresh_icon_canvas,
 };
 
 pub fn render(
     app: &AudioFlowApp,
     pal: &AppPalette,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
     let lang = app.lang();
+    let viewport_w = f32::from(window.viewport_size().width);
+    let compact = viewport_w < 1020.0;
+    let sidebar_width = if compact { 224.0 } else { 264.0 };
+    let content_px = if compact { 20.0 } else { SPACE_6 };
     let s = &app.settings;
     let has_update = app.latest_update.as_ref().is_some_and(|u| u.has_update);
 
@@ -153,7 +158,7 @@ pub fn render(
                 .cursor_pointer()
                 .h(px(42.0))
                 .px(px(13.0))
-                .rounded(px(10.0))
+                .rounded(px(RADIUS_CONTROL))
                 .hover(move |st| st.bg(hover_bg))
                 .flex()
                 .items_center()
@@ -203,7 +208,7 @@ pub fn render(
                             .ml_auto()
                             .w(px(7.0))
                             .h(px(7.0))
-                            .rounded(px(999.0))
+                            .rounded(px(RADIUS_PILL))
                             .bg(pal.accent),
                     )
                 }),
@@ -211,7 +216,7 @@ pub fn render(
     }
 
     let settings_sidebar = div()
-        .w(px(264.0))
+        .w(px(sidebar_width))
         .h_full()
         .flex_shrink_0()
         .bg(pal.bg_chrome)
@@ -229,7 +234,7 @@ pub fn render(
                 .cursor_pointer()
                 .h(px(42.0))
                 .px(px(13.0))
-                .rounded(px(10.0))
+                .rounded(px(RADIUS_CONTROL))
                 .bg(pal.bg_elevated)
                 .hover({
                     let h = pal.bg_elevated_hover;
@@ -241,7 +246,7 @@ pub fn render(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .text_size(px(15.0))
+                .text_size(px(FONT_BODY))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(pal.text_primary)
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -276,7 +281,7 @@ pub fn render(
                             .left(px(0.0))
                             .right(px(0.0))
                             .h(px(42.0))
-                            .rounded(px(10.0))
+                            .rounded(px(RADIUS_CONTROL))
                             .bg(pal.accent_soft)
                             .with_spring(
                                 "settings-nav-active-y",
@@ -294,7 +299,7 @@ pub fn render(
     let section_body: AnyElement = if is_searching {
         if search_results.is_empty() {
             card_box_plain(pal)
-                .text_size(px(14.0))
+                .text_size(px(FONT_SUB))
                 .text_color(pal.text_muted)
                 .child(t(lang, "settingsSearchEmpty"))
                 .into_any_element()
@@ -328,8 +333,8 @@ pub fn render(
             .w_full()
             .max_w(px(820.0))
             .min_w(px(0.0))
-            .px(px(SPACE_6))
-            .pt(px(SPACE_6))
+            .px(px(content_px))
+            .pt(px(if compact { SPACE_5 } else { SPACE_6 }))
             .pb(px(SPACE_8))
             .flex()
             .flex_col()

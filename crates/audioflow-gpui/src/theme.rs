@@ -165,6 +165,32 @@ pub fn accent_tokens(accent_name: &str, dark: bool) -> (Hsla, Hsla, Hsla, Hsla) 
     }
 }
 
+/// Relative luminance of an sRGB color, used to choose a readable foreground.
+fn relative_luminance(color: Hsla) -> f32 {
+    let rgb_color = color.to_rgb();
+    let linear = |channel: f32| {
+        if channel <= 0.03928 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(rgb_color.r)
+        + 0.7152 * linear(rgb_color.g)
+        + 0.0722 * linear(rgb_color.b)
+}
+
+/// Readable foreground for text/icons placed on an arbitrary colored surface.
+/// Dark ink is reserved for genuinely bright fills (amber, emerald, light
+/// slate, LED green); regular accents use white instead of near-black text.
+pub fn contrast_on_color(color: Hsla) -> Hsla {
+    if relative_luminance(color) > 0.33 {
+        rgb(0x0f172a).into()
+    } else {
+        rgb(0xffffff).into()
+    }
+}
+
 impl AppPalette {
     #[cfg(test)]
     pub fn resolve(theme_pref: &str, chrome_material: &str, backdrop_active: bool) -> Self {
@@ -183,27 +209,7 @@ impl AppPalette {
             _ => storage::is_windows_dark_theme(),
         };
         let (accent, accent_hover, accent_soft, active_rail) = accent_tokens(accent_color, dark);
-        // Pick a readable foreground for text/icons drawn on the accent color.
-        // A fixed white glyph fails contrast on amber/emerald (and on the light
-        // slate accent), so derive it from the accent's relative luminance.
-        let accent_contrast: Hsla = {
-            let rgb_accent = accent.to_rgb();
-            let linear = |channel: f32| {
-                if channel <= 0.03928 {
-                    channel / 12.92
-                } else {
-                    ((channel + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            let luminance = 0.2126 * linear(rgb_accent.r)
-                + 0.7152 * linear(rgb_accent.g)
-                + 0.0722 * linear(rgb_accent.b);
-            if luminance > 0.18 {
-                rgb(0x0f172a).into()
-            } else {
-                rgb(0xffffff).into()
-            }
-        };
+        let accent_contrast = contrast_on_color(accent);
         // Only expose transparent chrome when the OS backdrop is actually active;
         // if DWM/transparency is unavailable, fall back cleanly to solid chrome.
         let translucent = backdrop_active && chrome_material != "none";

@@ -192,30 +192,6 @@ fn registry_string(subkey: &str, value: Option<&str>) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn registry_u64(subkey: &str, value: &str) -> Option<u64> {
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::ERROR_SUCCESS;
-    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_QWORD};
-
-    let subkey = subkey.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
-    let value = value.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
-    let mut result = 0_u64;
-    let mut size = std::mem::size_of::<u64>() as u32;
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            PCWSTR(subkey.as_ptr()),
-            PCWSTR(value.as_ptr()),
-            RRF_RT_QWORD,
-            None,
-            Some((&mut result as *mut u64).cast()),
-            Some(&mut size),
-        )
-    };
-    (status == ERROR_SUCCESS && size == std::mem::size_of::<u64>() as u32).then_some(result)
-}
-
-#[cfg(windows)]
 fn registry_dword(subkey: &str, value: &str) -> Option<u32> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::ERROR_SUCCESS;
@@ -275,6 +251,7 @@ pub fn endpoint_status(endpoint_id: &str, engine_installed: bool) -> SoftEqDevic
             endpoint_enabled: false,
             enhancements_disabled: false,
             runtime_active: false,
+            eq_enabled: false,
             child_apo_ok: None,
             pending_verification: false,
         };
@@ -310,18 +287,21 @@ pub fn endpoint_status(endpoint_id: &str, engine_installed: bool) -> SoftEqDevic
             .flat_map(char::to_lowercase)
             .collect::<String>();
         let runtime_key = "SOFTWARE\\AudioFlow\\ApoProbe\\Runtime";
-        let heartbeat = registry_u64(runtime_key, &format!("Endpoint.{compact}.Heartbeat"));
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_secs())
-            .unwrap_or(0);
-        let runtime_active = heartbeat.is_some_and(|heartbeat| now.saturating_sub(heartbeat) <= 5);
+        let engine_ready =
+            registry_dword(runtime_key, &format!("Endpoint.{compact}.EngineReady")) == Some(1);
+        let runtime_active = endpoint_enabled && engine_ready;
         let child_apo_ok = registry_dword(runtime_key, &format!("Endpoint.{compact}.ChildOk"))
             .map(|value| value != 0);
         (runtime_active, child_apo_ok)
     };
     #[cfg(not(windows))]
     let (runtime_active, child_apo_ok) = (false, None);
+
+    let eq_enabled = snapshot_path(&guid)
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| SharedEqSnapshot::from_bytes(&bytes))
+        .map(|snapshot| snapshot.data.enabled != 0)
+        .unwrap_or(true);
 
     #[cfg(windows)]
     let pending_verification = {
@@ -336,6 +316,7 @@ pub fn endpoint_status(endpoint_id: &str, engine_installed: bool) -> SoftEqDevic
         endpoint_enabled,
         enhancements_disabled,
         runtime_active,
+        eq_enabled,
         child_apo_ok,
         pending_verification,
     }
@@ -460,15 +441,49 @@ fn powershell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+fn is_powershell_switch(argument: &str) -> bool {
+    argument.strip_prefix('-').is_some_and(|name| {
+        !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+fn build_powershell_invocation(script: &Path, arguments: &[String], log_path: &Path) -> String {
+    let log = powershell_quote(&log_path.display().to_string());
+    let mut invocation = format!(
+        "$ErrorActionPreference = 'Stop'; try {{ & {}",
+        powershell_quote(&script.display().to_string())
+    );
+    for argument in arguments {
+        invocation.push(' ');
+        if is_powershell_switch(argument) {
+            // Parameter names and switches must stay bare; quoting them makes
+            // PowerShell treat them as positional values and skip the script.
+            invocation.push_str(argument);
+        } else {
+            invocation.push_str(&powershell_quote(argument));
+        }
+    }
+    invocation.push_str(&format!(
+        " *>&1 | Out-File -LiteralPath {log} -Encoding utf8 }} catch {{ ($_ | Out-String) | Out-File -LiteralPath {log} -Encoding utf8 -Append; exit 1 }}; exit $LASTEXITCODE"
+    ));
+    invocation
+}
+
 #[cfg(windows)]
 fn run_elevated_script(script: &Path, arguments: &[String]) -> Result<u32, String> {
     use windows::core::{w, PCWSTR};
-    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_CANCELLED};
-    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_CANCELLED, WAIT_TIMEOUT,
+    };
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, GetProcessId, TerminateProcess, WaitForSingleObject,
+    };
     use windows::Win32::UI::Shell::{
         ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
     };
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    const ELEVATED_TIMEOUT_MS: u32 = 120_000;
 
     let system_root = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
@@ -499,14 +514,7 @@ fn run_elevated_script(script: &Path, arguments: &[String]) -> Result<u32, Strin
         "audioflow-apo-endpoint-{}-{nonce:016x}.log",
         std::process::id()
     ));
-    let mut invocation = format!("& {}", powershell_quote(&script.display().to_string()));
-    for argument in arguments {
-        invocation.push(' ');
-        invocation.push_str(&powershell_quote(argument));
-    }
-    invocation.push_str(" *> ");
-    invocation.push_str(&powershell_quote(&log_path.display().to_string()));
-    invocation.push_str("; exit $LASTEXITCODE");
+    let invocation = build_powershell_invocation(script, arguments, &log_path);
 
     let parameter_values = [
         "-NoProfile".to_string(),
@@ -546,25 +554,62 @@ fn run_elevated_script(script: &Path, arguments: &[String]) -> Result<u32, Strin
         if code == ERROR_CANCELLED {
             return Err("AudioFlow DSP installation was cancelled.".to_string());
         }
-        return Err(format!(
+        let message = format!(
             "Failed to start elevated APO endpoint manager: {error} (Win32 {})",
             code.0
-        ));
+        );
+        crate::logger::record("ERROR", "native_apo", &message);
+        return Err(message);
     }
 
     let mut exit_code = 1u32;
+    let mut timed_out = false;
     if !execute_info.hProcess.is_invalid() {
+        let wait = unsafe { WaitForSingleObject(execute_info.hProcess, ELEVATED_TIMEOUT_MS) };
+        if wait == WAIT_TIMEOUT {
+            timed_out = true;
+            let pid = unsafe { GetProcessId(execute_info.hProcess) };
+            if pid != 0 {
+                use std::os::windows::process::CommandExt;
+                use std::process::Stdio;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                let _ = Command::new("taskkill.exe")
+                    .args(["/F", "/T", "/PID", &pid.to_string()])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            unsafe {
+                let _ = TerminateProcess(execute_info.hProcess, 1);
+                let _ = WaitForSingleObject(execute_info.hProcess, 5_000);
+            }
+        }
         unsafe {
-            WaitForSingleObject(execute_info.hProcess, INFINITE);
             let _ = GetExitCodeProcess(execute_info.hProcess, &mut exit_code);
             let _ = CloseHandle(execute_info.hProcess);
         }
     }
     let detail = std::fs::read_to_string(&log_path)
         .unwrap_or_default()
+        .trim_start_matches('\u{feff}')
         .trim()
         .to_string();
     let _ = std::fs::remove_file(&log_path);
+    if timed_out {
+        let detail = if detail.is_empty() {
+            "No endpoint-manager output was captured.".to_string()
+        } else {
+            detail
+        };
+        let message = format!(
+            "AudioFlow DSP endpoint manager timed out after {} seconds: {detail}",
+            ELEVATED_TIMEOUT_MS / 1000
+        );
+        crate::logger::record("ERROR", "native_apo", &message);
+        return Err(message);
+    }
     if exit_code == 0 || exit_code == 3010 {
         Ok(exit_code)
     } else {
@@ -573,9 +618,11 @@ fn run_elevated_script(script: &Path, arguments: &[String]) -> Result<u32, Strin
         } else {
             detail
         };
-        Err(format!(
+        let message = format!(
             "AudioFlow DSP endpoint manager failed with exit code {exit_code}: {detail}"
-        ))
+        );
+        crate::logger::record("ERROR", "native_apo", &message);
+        Err(message)
     }
 }
 
@@ -612,6 +659,43 @@ pub fn disable_legacy_background_host() {
     }
 }
 
+/// Plays a short silent WASAPI stream on the endpoint so Windows loads the
+/// configured APO chain and audiodg starts writing fresh runtime diagnostics.
+pub fn activate_endpoint_silent(endpoint_id: &str) -> Result<(), String> {
+    let host = resource_path(
+        "audioflow-apo-host.exe",
+        r"target\dist\audioflow-apo-host.exe",
+    )
+    .ok_or_else(|| "AudioFlow APO probe helper is not installed".to_string())?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Stdio;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let status = Command::new(host)
+            .args(["--probe-endpoint", endpoint_id])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|error| format!("Failed to start silent endpoint activation: {error}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "Silent endpoint activation failed with exit code {:?}",
+                status.code()
+            ))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (host, endpoint_id);
+        Err("Silent endpoint activation is only available on Windows".to_string())
+    }
+}
+
 pub fn uninstall_engine() -> Result<(), String> {
     let script = resource_path(
         r"native\endpoint-manager.ps1",
@@ -631,26 +715,6 @@ pub fn uninstall_engine() -> Result<(), String> {
 }
 
 pub fn manage_endpoint(endpoint_id: &str, action: &str) -> Result<(), String> {
-    if action == "Install"
-        && endpoint_status(endpoint_id, engine_status().installed).endpoint_enabled
-    {
-        let expected = engine_dll_path();
-        let registered = registered_dll_path();
-        let healthy =
-            expected
-                .as_ref()
-                .zip(registered.as_ref())
-                .is_some_and(|(expected, registered)| {
-                    std::fs::canonicalize(expected)
-                        .ok()
-                        .zip(std::fs::canonicalize(registered).ok())
-                        .is_some_and(|(expected, registered)| expected == registered)
-                });
-        let status = endpoint_status(endpoint_id, true);
-        if healthy && status.runtime_active && status.child_apo_ok != Some(false) {
-            return Ok(());
-        }
-    }
     let guid = soft_eq::extract_endpoint_guid(endpoint_id)
         .ok_or_else(|| "Unable to extract endpoint GUID".to_string())?;
     let script = resource_path(
@@ -667,7 +731,7 @@ pub fn manage_endpoint(endpoint_id: &str, action: &str) -> Result<(), String> {
         "-Action".to_string(),
         script_action.to_string(),
         "-EndpointGuid".to_string(),
-        guid,
+        guid.clone(),
     ];
     if !matches!(action, "Restore") {
         let dll = engine_dll_path()
@@ -689,7 +753,9 @@ pub fn manage_endpoint(endpoint_id: &str, action: &str) -> Result<(), String> {
             if action == "DisableOriginal" {
                 "Disable".to_string()
             } else {
-                "Enable".to_string()
+                // Preserve an existing repair preference; a fresh bind still
+                // enables the original child APO by default.
+                "Keep".to_string()
             },
         ]);
         arguments.push("-RestartAudio".to_string());
@@ -697,6 +763,13 @@ pub fn manage_endpoint(endpoint_id: &str, action: &str) -> Result<(), String> {
         arguments.push("-RestartAudio".to_string());
     }
     let exit_code = run_elevated_script(&script, &arguments)?;
+    crate::logger::record(
+        "INFO",
+        "native_apo",
+        &format!(
+            "endpoint manager action {script_action} completed for {guid} (exit {exit_code})"
+        ),
+    );
     if exit_code == 3010 {
         return Err(
             "AudioFlow DSP is installed but activation could not be verified yet. Because the APO is not signed, a Windows audio-protection compatibility switch was enabled and needs a restart. Restart Windows, then click Repair (the device shows Setup pending) to finish verification. Restoring this endpoint or uninstalling AudioFlow restores the original switch value."
@@ -766,6 +839,29 @@ mod tests {
         assert_eq!(data.right[1].filter_type, 2);
         assert_eq!(data.right[1].gain_db, -4.0);
         assert_eq!(data.left[9].frequency_hz, DEFAULT_BAND_FREQS[9] as f64);
+    }
+
+    #[test]
+    fn elevated_invocation_keeps_parameter_names_unquoted() {
+        let invocation = build_powershell_invocation(
+            Path::new(r"C:\Program Files\AudioFlow\endpoint-manager.ps1"),
+            &[
+                "-Action".to_string(),
+                "Restore".to_string(),
+                "-EndpointGuid".to_string(),
+                "{11111111-1111-1111-1111-111111111111}".to_string(),
+                "-RestartAudio".to_string(),
+            ],
+            Path::new(r"C:\Temp\log file.log"),
+        );
+        assert!(invocation.contains("$ErrorActionPreference = 'Stop'"));
+        assert!(invocation.contains(r"& 'C:\Program Files\AudioFlow\endpoint-manager.ps1'"));
+        assert!(invocation.contains(
+            " -Action 'Restore' -EndpointGuid '{11111111-1111-1111-1111-111111111111}' -RestartAudio "
+        ));
+        assert!(invocation.contains("catch {"));
+        assert!(invocation.contains("-Encoding utf8"));
+        assert!(!invocation.contains("unicode"));
     }
 
     #[test]

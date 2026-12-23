@@ -1,5 +1,6 @@
 use super::helpers::*;
 use super::*;
+use crate::theme::{FONT_SUB, RADIUS_INNER};
 
 pub(super) fn collect_backup_groups(
     app: &AudioFlowApp,
@@ -168,7 +169,7 @@ fn render_profiles_manager(
                 div()
                     .px(px(14.0))
                     .py(px(10.0))
-                    .rounded(px(12.0))
+                    .rounded(px(RADIUS_INNER))
                     .bg(pal.bg_canvas)
                     .border_1()
                     .border_color(pal.border_subtle)
@@ -320,7 +321,7 @@ fn render_profiles_manager(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(14.0))
+                        .text_size(px(FONT_SUB))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_secondary)
                         .child(t(lang, "groupProfilesMgr")),

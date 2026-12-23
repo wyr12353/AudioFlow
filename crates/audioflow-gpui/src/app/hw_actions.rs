@@ -445,8 +445,16 @@ impl AudioFlowApp {
         self.run_native_apo_action("Install", cx);
     }
 
+    pub fn install_soft_eq_for(&mut self, endpoint_id: String, cx: &mut Context<Self>) {
+        self.run_native_apo_action_for(endpoint_id, "Install", cx);
+    }
+
     pub fn remove_soft_eq_device(&mut self, cx: &mut Context<Self>) {
         self.run_native_apo_action("Restore", cx);
+    }
+
+    pub fn remove_soft_eq_device_for(&mut self, endpoint_id: String, cx: &mut Context<Self>) {
+        self.run_native_apo_action_for(endpoint_id, "Restore", cx);
     }
 
     pub fn uninstall_soft_eq_engine(&mut self, cx: &mut Context<Self>) {
@@ -455,11 +463,17 @@ impl AudioFlowApp {
     }
 
     pub fn perform_uninstall_soft_eq_engine(&mut self, cx: &mut Context<Self>) {
-        self.run_native_apo_task(audioflow_core::native_apo::uninstall_engine, cx);
+        let done_text = t(self.lang(), "toastSoftEqEngineUninstalled").to_string();
+        self.run_native_apo_task(
+            "uninstalling",
+            done_text,
+            audioflow_core::native_apo::uninstall_engine,
+            cx,
+        );
     }
 
-    pub fn disable_original_apo(&mut self, cx: &mut Context<Self>) {
-        self.run_native_apo_action("DisableOriginal", cx);
+    pub fn disable_original_apo_for(&mut self, endpoint_id: String, cx: &mut Context<Self>) {
+        self.run_native_apo_action_for(endpoint_id, "DisableOriginal", cx);
     }
 
     fn run_native_apo_action(&mut self, action: &str, cx: &mut Context<Self>) {
@@ -467,15 +481,37 @@ impl AudioFlowApp {
             self.notify(t(self.lang(), "softEqSelectDevice"), true, cx);
             return;
         };
+        self.run_native_apo_action_for(endpoint_id, action, cx);
+    }
+
+    fn run_native_apo_action_for(
+        &mut self,
+        endpoint_id: String,
+        action: &str,
+        cx: &mut Context<Self>,
+    ) {
         let action = action.to_string();
+        let (stage, done_key) = match action.as_str() {
+            "Restore" => ("removing", "toastSoftEqRemoved"),
+            "DisableOriginal" => ("repairing", "toastSoftEqReady"),
+            _ => ("installing", "toastSoftEqReady"),
+        };
+        let done_text = t(self.lang(), done_key).to_string();
         self.run_native_apo_task(
+            stage,
+            done_text,
             move || audioflow_core::native_apo::manage_endpoint(&endpoint_id, &action),
             cx,
         );
     }
 
-    fn run_native_apo_task<F>(&mut self, task: F, cx: &mut Context<Self>)
-    where
+    fn run_native_apo_task<F>(
+        &mut self,
+        progress_stage: &str,
+        done_text: String,
+        task: F,
+        cx: &mut Context<Self>,
+    ) where
         F: FnOnce() -> Result<(), String> + Send + 'static,
     {
         if self.state.soft_eq_installing.swap(true, Ordering::SeqCst) {
@@ -486,17 +522,27 @@ impl AudioFlowApp {
         state
             .events
             .emit(CoreEvent::SoftEqProgress(SoftEqInstallProgress {
-                stage: "installing".into(),
+                stage: progress_stage.into(),
                 downloaded_bytes: 0,
                 total_bytes: 0,
                 percent: None,
                 message: None,
             }));
         std::thread::spawn(move || {
-            let res = task();
+            let res = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(task)) {
+                Ok(res) => res,
+                Err(_) => {
+                    let message = "AudioFlow DSP configuration task panicked".to_string();
+                    audioflow_core::logger::record("ERROR", "native_apo", &message);
+                    Err(message)
+                }
+            };
             state.soft_eq_installing.store(false, Ordering::SeqCst);
+            if let Err(error) = &res {
+                audioflow_core::logger::record("ERROR", "native_apo", error);
+            }
             let (stage, message) = match res {
-                Ok(()) => ("done", None),
+                Ok(()) => ("done", Some(done_text)),
                 Err(error) => ("error", Some(error)),
             };
             state
@@ -512,12 +558,28 @@ impl AudioFlowApp {
         cx.notify();
     }
 
-    pub fn install_builtin_libusb0_driver(&mut self, vid: u16, pid: u16, cx: &mut Context<Self>) {
-        self.run_builtin_libusb0_driver_action(true, vid, pid, cx);
+    pub fn install_builtin_libusb0_driver(
+        &mut self,
+        vid: u16,
+        pid: u16,
+        container_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_builtin_libusb0_driver_action(true, vid, pid, container_id, cx);
     }
 
-    pub fn uninstall_builtin_libusb0_driver(&mut self, vid: u16, pid: u16, cx: &mut Context<Self>) {
-        self.active_modal = ActiveModal::ConfirmUninstallLibusb0 { vid, pid };
+    pub fn uninstall_builtin_libusb0_driver(
+        &mut self,
+        vid: u16,
+        pid: u16,
+        container_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_modal = ActiveModal::ConfirmUninstallLibusb0 {
+            vid,
+            pid,
+            container_id,
+        };
         cx.notify();
     }
 
@@ -525,9 +587,10 @@ impl AudioFlowApp {
         &mut self,
         vid: u16,
         pid: u16,
+        container_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.run_builtin_libusb0_driver_action(false, vid, pid, cx);
+        self.run_builtin_libusb0_driver_action(false, vid, pid, container_id, cx);
     }
 
     fn run_builtin_libusb0_driver_action(
@@ -535,6 +598,7 @@ impl AudioFlowApp {
         install: bool,
         vid: u16,
         pid: u16,
+        container_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
         if self.libusb0_busy {
@@ -549,9 +613,17 @@ impl AudioFlowApp {
                 .background_executor()
                 .spawn(async move {
                     let action_res = if install {
-                        audioflow_core::libusb0_driver::launch_elevated_install(vid, pid)
+                        audioflow_core::libusb0_driver::launch_elevated_install(
+                            vid,
+                            pid,
+                            container_id.as_deref(),
+                        )
                     } else {
-                        audioflow_core::libusb0_driver::launch_elevated_uninstall(vid, pid)
+                        audioflow_core::libusb0_driver::launch_elevated_uninstall(
+                            vid,
+                            pid,
+                            container_id.as_deref(),
+                        )
                     };
                     if action_res.is_ok() {
                         // Give Windows PnP a brief moment to finish restarting the USB audio device.

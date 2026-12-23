@@ -26,9 +26,30 @@ impl AudioFlowApp {
                 }
                 if Instant::now() >= next_apo_status_poll {
                     next_apo_status_poll = Instant::now() + Duration::from_secs(2);
-                    if poll_state.refresh_native_apo_status() {
-                        let _ = this.update(cx, |_, cx| cx.notify());
-                    }
+                    let status_changed = poll_state.refresh_native_apo_status();
+                    let updated_statuses = status_changed.then(|| {
+                        lock_unpoison(&poll_state.devices)
+                            .iter()
+                            .filter_map(|device| {
+                                device
+                                    .soft_eq_status
+                                    .map(|status| (device.endpoint_id.clone(), status))
+                            })
+                            .collect::<HashMap<_, _>>()
+                    });
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(statuses) = updated_statuses {
+                            for device in &mut this.devices {
+                                if let Some(status) = statuses.get(&device.endpoint_id) {
+                                    device.soft_eq_status = Some(*status);
+                                }
+                            }
+                        }
+                        let activated = this.maybe_activate_soft_eq_silent();
+                        if status_changed || activated {
+                            cx.notify();
+                        }
+                    });
                 }
                 let empty_boot = lock_unpoison(&poll_state.devices).is_empty();
                 cx.background_executor()
@@ -164,9 +185,9 @@ impl AudioFlowApp {
                     self.soft_eq_status = audioflow_core::native_apo::engine_status();
                     match stage.as_str() {
                         "done" => {
-                            let text = t(self.lang(), "toastSoftEqReady");
+                            let text = message.unwrap_or_else(|| t(self.lang(), "toastSoftEqReady"));
                             self.notify(text, false, cx);
-                            self.refresh_devices(cx);
+                            self.refresh_devices_silent(cx);
                         }
                         "canceled" => {
                             let text = t(self.lang(), "toastSoftEqCanceled");
@@ -275,6 +296,58 @@ impl AudioFlowApp {
         }
         self.refresh_all_device_images_silent();
         self.soft_eq_status = audioflow_core::native_apo::engine_status();
+    }
+
+    pub(super) fn maybe_activate_soft_eq_silent(&mut self) -> bool {
+        if !self.window_active || !self.window_visible {
+            return false;
+        }
+        if self.state.soft_eq_installing.load(Ordering::Acquire)
+            || self.state.soft_eq_activating.load(Ordering::Acquire)
+            || self.soft_eq_progress.is_some()
+        {
+            return false;
+        }
+        let selected = self.selected_endpoint_id.clone();
+        let mut candidate: Option<String> = None;
+        for dev in &self.devices {
+            let Some(status) = dev.soft_eq_status.as_ref() else {
+                continue;
+            };
+            if !status.engine_installed
+                || !status.endpoint_enabled
+                || status.pending_verification
+                || !status.eq_enabled
+                || status.runtime_active
+            {
+                continue;
+            }
+            if selected.as_deref() == Some(dev.endpoint_id.as_str()) {
+                candidate = Some(dev.endpoint_id.clone());
+                break;
+            }
+            if candidate.is_none() {
+                candidate = Some(dev.endpoint_id.clone());
+            }
+        }
+        let Some(endpoint_id) = candidate else {
+            return false;
+        };
+        // One silent activation per endpoint per app session is enough to make
+        // the stickiness flag flip; failed attempts must not keep opening an
+        // audio stream on every poll.
+        if !self.soft_eq_activation_attempted.insert(endpoint_id.clone()) {
+            return false;
+        }
+        self.state
+            .soft_eq_activating
+            .store(true, Ordering::SeqCst);
+        let state = Arc::clone(&self.state);
+        std::thread::spawn(move || {
+            let _ = audioflow_core::native_apo::activate_endpoint_silent(&endpoint_id);
+            state.soft_eq_activating.store(false, Ordering::SeqCst);
+        });
+        false
     }
 
     pub fn reset_peq_session_for_hw(&mut self, hw: Option<HardwareState>) {
@@ -829,6 +902,16 @@ impl AudioFlowApp {
     }
 
     pub fn refresh_devices(&mut self, cx: &mut Context<Self>) {
+        self.refresh_devices_impl(true, cx);
+    }
+
+    /// Refreshes the device list without the bottom-right "device list
+    /// refreshed" toast, for internal post-action synchronization.
+    pub fn refresh_devices_silent(&mut self, cx: &mut Context<Self>) {
+        self.refresh_devices_impl(false, cx);
+    }
+
+    fn refresh_devices_impl(&mut self, show_toast: bool, cx: &mut Context<Self>) {
         self.anim.trigger_refresh_spin("sidebar");
         if self.busy {
             cx.notify();
@@ -868,7 +951,9 @@ impl AudioFlowApp {
                             this.refresh_diagnostics(cx);
                         }
                         this.state.events.emit(CoreEvent::TrayMenuChanged);
-                        this.notify(t_refresh_success(this.lang(), count), false, cx);
+                        if show_toast {
+                            this.notify(t_refresh_success(this.lang(), count), false, cx);
+                        }
                     }
                     Err(e) => this.notify(e, true, cx),
                 }

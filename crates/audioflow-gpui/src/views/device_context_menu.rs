@@ -4,7 +4,7 @@ use gpui_kit::*;
 
 use crate::app::{AudioFlowApp, PopoverSlot};
 use crate::i18n::t;
-use crate::theme::{AppPalette, FONT_MICRO, FONT_SUB, RADIUS_INNER};
+use crate::theme::{AppPalette, CONTROL_HEIGHT, FONT_MICRO, FONT_SUB, RADIUS_MINI};
 use crate::views::widgets::{frosted_popover_box, lucide_icon};
 
 pub fn render(
@@ -36,9 +36,9 @@ pub fn render(
             div()
                 .id(id)
                 .cursor_pointer()
-                .h(px(38.0))
+                .h(px(CONTROL_HEIGHT))
                 .px(px(10.0))
-                .rounded(px(RADIUS_INNER))
+                .rounded(px(RADIUS_MINI))
                 .flex()
                 .items_center()
                 .justify_between()

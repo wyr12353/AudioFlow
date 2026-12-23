@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::{FONT_BODY, FONT_CAPTION, FONT_MICRO, FONT_SUB, RADIUS_CONTROL};
 
 pub(super) fn render_diagnostics(
     app: &AudioFlowApp,
@@ -14,7 +15,7 @@ pub(super) fn render_diagnostics(
     if let Some(d) = diag {
         // Card 1: Connected Devices Table (exact `.diag-table`)
         let mut dev_table = div()
-            .rounded(px(10.0))
+            .rounded(px(RADIUS_CONTROL))
             .bg(pal.bg_canvas)
             .border_1()
             .border_color(pal.border_subtle)
@@ -25,7 +26,7 @@ pub(super) fn render_diagnostics(
                 div()
                     .px(px(12.0))
                     .py(px(8.0))
-                    .rounded_t(px(9.0))
+                    .rounded_t(px(RADIUS_CONTROL))
                     .bg(pal.bg_elevated.opacity(0.6))
                     .border_b_1()
                     .border_color(pal.border_subtle)
@@ -116,7 +117,7 @@ pub(super) fn render_diagnostics(
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .text_size(px(13.0))
+                    .text_size(px(FONT_CAPTION))
                     .child(
                         div()
                             .flex_1()
@@ -158,7 +159,7 @@ pub(super) fn render_diagnostics(
                             .overflow_hidden()
                             .truncate()
                             .font_family(FONT_MONO)
-                            .text_size(px(13.0))
+                            .text_size(px(FONT_CAPTION))
                             .text_color(pal.text_secondary)
                             .child(vid_pid),
                     )
@@ -168,7 +169,7 @@ pub(super) fn render_diagnostics(
                             .min_w(px(0.0))
                             .overflow_hidden()
                             .font_family(FONT_MONO)
-                            .text_size(px(13.0))
+                            .text_size(px(FONT_CAPTION))
                             .text_color(pal.text_muted)
                             .truncate()
                             .child(fw),
@@ -181,7 +182,7 @@ pub(super) fn render_diagnostics(
                             .truncate()
                             .text_right()
                             .font_family(FONT_MONO)
-                            .text_size(px(13.0))
+                            .text_size(px(FONT_CAPTION))
                             .text_color(pal.text_secondary)
                             .child(fmt),
                     ),
@@ -207,12 +208,12 @@ pub(super) fn render_diagnostics(
                                 .gap(px(2.0))
                                 .child(
                                     div()
-                                        .text_size(px(14.0))
+                                        .text_size(px(FONT_SUB))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_secondary)
                                         .child(t(lang, "groupConnectedDevices")),
                                 )
-                                .child(div().text_size(px(12.0)).text_color(pal.text_muted).child(
+                                .child(div().text_size(px(FONT_MICRO)).text_color(pal.text_muted).child(
                                     format!(
                                         "v{} · {} devices · {}",
                                         d.app_version,
@@ -269,7 +270,7 @@ pub(super) fn render_diagnostics(
                     .overflow_hidden()
                     .px(px(14.0))
                     .py(px(12.0))
-                    .rounded(px(10.0))
+                    .rounded(px(RADIUS_CONTROL))
                     .bg(pal.bg_canvas)
                     .border_1()
                     .border_color(pal.border_subtle)
@@ -288,7 +289,7 @@ pub(super) fn render_diagnostics(
                                     .flex_1()
                                     .min_w(px(0.0))
                                     .truncate()
-                                    .text_size(px(15.0))
+                                    .text_size(px(FONT_BODY))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_primary)
                                     .child(drv.name.clone()),
@@ -296,13 +297,13 @@ pub(super) fn render_diagnostics(
                     )
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(px(FONT_MICRO))
                             .text_color(pal.accent)
                             .child(drv.protocol.clone()),
                     )
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(px(FONT_CAPTION))
                             .text_color(pal.text_secondary)
                             .child(if zh {
                                 drv.brands_zh.clone()
@@ -319,7 +320,7 @@ pub(super) fn render_diagnostics(
                 .gap(px(12.0))
                 .child(
                     div()
-                        .text_size(px(14.0))
+                        .text_size(px(FONT_SUB))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_secondary)
                         .child(t(lang, "groupSupportedBrands")),

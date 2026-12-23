@@ -15,7 +15,7 @@ thread_local! {
 use audioflow_core::biquad::{compute_combined_curve, freq_to_norm_x, sample_freqs};
 use audioflow_core::model::{
     AudioFormat, DacFilter, DacWorkMode, DeviceArtworkKind, FilterType, GainMode, HardwareState,
-    PeqBand, SceneProfile, UnifiedDevice,
+    PeqBand, SceneProfile, SoftEqDeviceStatus, SoftEqInstallProgress, UnifiedDevice,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder;
@@ -25,13 +25,116 @@ use crate::anim::{lerp_f32, lerp_hsla, AnimState, SpringPreset};
 use crate::backdrop_blur;
 use crate::i18n::{is_chinese_lang, t};
 use crate::theme::{
-    AppPalette, CONTROL_HEIGHT, FONT_MICRO, FONT_NANO, FONT_SUB, LINE_CAPTION, RADIUS_CARD,
-    RADIUS_CHECK, RADIUS_CONTROL, RADIUS_MINI, RADIUS_PILL, RADIUS_POPOVER, SPACE_4, SPACE_5,
+    contrast_on_color, AppPalette, CONTROL_HEIGHT, FONT_CAPTION, FONT_MICRO, FONT_NANO, FONT_SUB, LINE_CAPTION,
+    RADIUS_CARD, RADIUS_CHECK, RADIUS_CONTROL, RADIUS_MINI, RADIUS_PILL, RADIUS_POPOVER, SPACE_4,
+    SPACE_5,
 };
+
+/// Returns the explicit right-hand-side status for a routed output device.
+pub fn soft_eq_status_badge(
+    lang: &str,
+    status: &SoftEqDeviceStatus,
+    pal: &AppPalette,
+) -> (String, Hsla, Hsla) {
+    if !status.engine_installed {
+        (
+            t(lang, "softEqNotInstalledBadge"),
+            pal.bg_elevated,
+            pal.text_muted,
+        )
+    } else if !status.endpoint_enabled {
+        (
+            t(lang, "softEqUnboundBadge"),
+            pal.bg_elevated,
+            pal.text_muted,
+        )
+    } else if status.pending_verification {
+        (t(lang, "softEqPendingBadge"), pal.warn_soft, pal.warn)
+    } else if !status.eq_enabled {
+        (
+            t(lang, "softEqDisabledBadge"),
+            pal.bg_elevated,
+            pal.text_secondary,
+        )
+    } else if status.runtime_active {
+        (t(lang, "softEqActiveBadge"), pal.ok_soft, pal.ok)
+    } else {
+        (t(lang, "softEqBoundBadge"), pal.warn_soft, pal.warn)
+    }
+}
+
+pub fn soft_eq_progress_label(lang: &str, prog: &SoftEqInstallProgress) -> String {
+    match prog.stage.as_str() {
+        "installing" | "repairing" => prog
+            .message
+            .clone()
+            .unwrap_or_else(|| t(lang, "softEqStageInstalling")),
+        "removing" => t(lang, "softEqStageRemoving"),
+        "uninstalling" => t(lang, "softEqStageUninstalling"),
+        "error" => prog
+            .message
+            .clone()
+            .unwrap_or_else(|| t(lang, "softEqStageError")),
+        _ => prog.message.clone().unwrap_or_else(|| prog.stage.clone()),
+    }
+}
+
+/// Compact badge label for the settings engine row; the full stage message is
+/// shown in the row description so long instructions never stretch a pill.
+pub fn soft_eq_progress_badge(lang: &str, prog: &SoftEqInstallProgress) -> String {
+    match prog.stage.as_str() {
+        "installing" | "repairing" | "preparing" => t(lang, "softEqBadgeConfiguring"),
+        "removing" => t(lang, "softEqBadgeRemoving"),
+        "uninstalling" => t(lang, "softEqBadgeUninstalling"),
+        "error" => t(lang, "softEqBadgeFailed"),
+        _ => t(lang, "softEqBadgeConfiguring"),
+    }
+}
 
 pub fn text_tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     let tip: SharedString = text.into();
     move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+}
+
+struct FrostedTooltipView {
+    text: SharedString,
+    pal: AppPalette,
+}
+
+impl Render for FrostedTooltipView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().child(
+            frosted_surface_box(
+                &self.pal,
+                RADIUS_CONTROL,
+                self.pal.popover_bg,
+                self.pal.border_strong,
+            )
+            .px(px(10.0))
+            .py(px(6.0))
+            .text_size(px(FONT_CAPTION))
+            .line_height(px(LINE_CAPTION))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(self.pal.text_primary)
+            .child(self.text.clone()),
+        )
+    }
+}
+
+/// Tooltip with the same GPU-blurred frosted surface used by popovers.
+pub fn frosted_text_tooltip(
+    text: impl Into<SharedString>,
+    pal: &AppPalette,
+) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let tip: SharedString = text.into();
+    let pal = *pal;
+    move |_, cx| {
+        cx.new(|_| FrostedTooltipView {
+            text: tip.clone(),
+            pal,
+        })
+        .into()
+    }
 }
 
 pub fn lucide_icon(icon: IconName, size_px: f32, color: Hsla) -> AnyElement {
@@ -324,7 +427,7 @@ pub fn immersive_glass_box_blurred(
 }
 
 /// Shared frosted floating surface for popovers and modals. The blur is sampled
-/// directly from the current GPU render target.
+/// directly from the current GPU render target by the custom D3D backdrop blur.
 pub fn frosted_surface_box(pal: &AppPalette, radius_px: f32, glaze: Hsla, border: Hsla) -> Div {
     let saturation = if pal.dark { 1.25 } else { 1.18 };
     let bg_layer = canvas(
@@ -345,10 +448,16 @@ pub fn frosted_surface_box(pal: &AppPalette, radius_px: f32, glaze: Hsla, border
     div()
         .relative()
         .rounded(px(radius_px))
-        .border_1()
-        .border_color(border)
         .shadow_lg()
         .child(div().absolute().inset_0().child(bg_layer))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(radius_px))
+                .border_1()
+                .border_color(border),
+        )
 }
 
 /// Frosted floating popover container (`RADIUS_POPOVER = 14px`).
@@ -388,11 +497,19 @@ pub fn anchored_popover_shell(
     .with_priority(2)
 }
 
-pub type BlurBackdrop = (Rc<Cell<Bounds<Pixels>>>, Option<Arc<RenderImage>>);
+/// Marker passed by hero surfaces to enable GPU backdrop blur behind chips.
+/// The blur samples the render target directly, so no pre-blurred texture is
+/// needed; the marker only distinguishes "blur enabled" from flat surfaces.
+pub type BlurBackdrop = ();
 
-fn blur_underlay(backdrop: Option<BlurBackdrop>, radius: f32, glaze: Hsla) -> Option<AnyElement> {
-    let (backdrop_bounds, blurred) = backdrop?;
-    let blurred = blurred?;
+fn gpu_blur_underlay(
+    pal: &AppPalette,
+    backdrop: Option<BlurBackdrop>,
+    radius: f32,
+    glaze: Hsla,
+) -> Option<AnyElement> {
+    backdrop?;
+    let saturation = if pal.dark { 1.25 } else { 1.18 };
     Some(
         div()
             .absolute()
@@ -403,23 +520,14 @@ fn blur_underlay(backdrop: Option<BlurBackdrop>, radius: f32, glaze: Hsla) -> Op
                 canvas(
                     |bounds, _, _| bounds,
                     move |bounds, _, window, _| {
-                        let radii = Corners::all(px(radius));
-                        let bg_bounds = backdrop_bounds.get();
-                        if bg_bounds.size.width > Pixels::ZERO
-                            && bg_bounds.size.height > Pixels::ZERO
-                        {
-                            let img_bounds =
-                                backdrop_blur::padded_image_bounds(bg_bounds, &blurred);
-                            let _ = window.paint_image(
-                                bounds,
-                                img_bounds,
-                                radii,
-                                blurred.clone(),
-                                0,
-                                false,
-                            );
-                        }
-                        window.paint_quad(fill(bounds, glaze).corner_radii(radii));
+                        window.paint_backdrop_blur(
+                            bounds,
+                            Corners::all(px(radius)),
+                            px(20.0),
+                            glaze,
+                            saturation,
+                            1.0,
+                        );
                     },
                 )
                 .size_full(),
@@ -428,8 +536,34 @@ fn blur_underlay(backdrop: Option<BlurBackdrop>, radius: f32, glaze: Hsla) -> Op
     )
 }
 
-fn pill_frame(bg: Hsla, fg: Hsla, backdrop: Option<BlurBackdrop>) -> Div {
-    let underlay = blur_underlay(backdrop, RADIUS_PILL, bg);
+fn pill_frame(bg: Hsla, fg: Hsla) -> Div {
+    div()
+        .relative()
+        .h(px(26.0))
+        .px(px(10.0))
+        .rounded(px(RADIUS_PILL))
+        .bg(bg)
+        .text_color(fg)
+        .text_size(px(FONT_MICRO))
+        .line_height(px(LINE_CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+}
+
+fn frosted_pill_frame(
+    bg: Hsla,
+    fg: Hsla,
+    pal: &AppPalette,
+    backdrop: Option<BlurBackdrop>,
+) -> Div {
+    let glaze = if bg.a > 0.85 {
+        Hsla { a: 0.62, ..bg }
+    } else {
+        bg
+    };
+    let underlay = gpu_blur_underlay(pal, backdrop, RADIUS_PILL, glaze);
     let has_underlay = underlay.is_some();
     let mut frame = div()
         .relative()
@@ -447,7 +581,14 @@ fn pill_frame(bg: Hsla, fg: Hsla, backdrop: Option<BlurBackdrop>) -> Div {
     if let Some(underlay) = underlay {
         frame = frame.child(underlay);
     }
-    frame
+    frame.child(
+        div()
+            .absolute()
+            .inset_0()
+            .rounded(px(RADIUS_PILL))
+            .border_1()
+            .border_color(pal.border_strong),
+    )
 }
 
 fn pill_content(icon: Option<IconName>, text: SharedString, fg: Hsla) -> Div {
@@ -462,20 +603,21 @@ fn pill_content(icon: Option<IconName>, text: SharedString, fg: Hsla) -> Div {
 
 /// Standard compact badge shared by headers, cards, and settings.
 pub fn pill(text: impl Into<SharedString>, bg: Hsla, fg: Hsla) -> Div {
-    pill_frame(bg, fg, None).child(pill_content(None, text.into(), fg))
+    pill_frame(bg, fg).child(pill_content(None, text.into(), fg))
 }
 
 pub fn frosted_pill(
     text: impl Into<SharedString>,
     bg: Hsla,
     fg: Hsla,
+    pal: &AppPalette,
     backdrop: Option<BlurBackdrop>,
 ) -> Div {
-    pill_frame(bg, fg, backdrop).child(pill_content(None, text.into(), fg))
+    frosted_pill_frame(bg, fg, pal, backdrop).child(pill_content(None, text.into(), fg))
 }
 
 pub fn pill_with_icon(icon: IconName, text: impl Into<SharedString>, bg: Hsla, fg: Hsla) -> Div {
-    pill_frame(bg, fg, None).child(pill_content(Some(icon), text.into(), fg))
+    pill_frame(bg, fg).child(pill_content(Some(icon), text.into(), fg))
 }
 
 pub fn frosted_pill_with_icon(
@@ -483,15 +625,15 @@ pub fn frosted_pill_with_icon(
     text: impl Into<SharedString>,
     bg: Hsla,
     fg: Hsla,
+    pal: &AppPalette,
     backdrop: Option<BlurBackdrop>,
 ) -> Div {
-    pill_frame(bg, fg, backdrop).child(pill_content(Some(icon), text.into(), fg))
+    frosted_pill_frame(bg, fg, pal, backdrop).child(pill_content(Some(icon), text.into(), fg))
 }
 
-/// Standard `.btn.btn-sm` (height 36px, padding 0 14px, radius 10px, font-size 14px).
-pub fn action_btn(
+/// Shared button frame used by every standard action button.
+pub fn action_btn_frame(
     id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
     primary: bool,
     pal: &AppPalette,
 ) -> Stateful<Div> {
@@ -529,7 +671,86 @@ pub fn action_btn(
         .items_center()
         .justify_center()
         .gap(px(6.0))
+}
+
+/// Standard `.btn.btn-sm` (height 36px, padding 0 14px, radius 10px, font-size 14px).
+pub fn action_btn(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    primary: bool,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    action_btn_frame(id, primary, pal).child(label.into())
+}
+
+/// Standard action button with a leading 14px icon.
+pub fn action_btn_with_icon(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    label: impl Into<SharedString>,
+    primary: bool,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    let fg = if primary {
+        pal.accent_contrast
+    } else {
+        pal.text_primary
+    };
+    action_btn_frame(id, primary, pal)
+        .child(lucide_icon(icon, 14.0, fg))
         .child(label.into())
+}
+
+/// Standard square 32px icon button for modal headers and compact toolbars.
+pub fn icon_btn(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    size_px: f32,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .w(px(32.0))
+        .h(px(32.0))
+        .flex_shrink_0()
+        .rounded(px(RADIUS_MINI))
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover({
+            let h = pal.bg_elevated;
+            move |s| s.bg(h)
+        })
+        .child(lucide_icon(icon, size_px, pal.text_secondary))
+}
+
+/// Shared 6px progress bar used by update and soft-EQ progress surfaces.
+pub fn progress_bar(percent: f32, color: Hsla, track: Hsla) -> Div {
+    div()
+        .w_full()
+        .h(px(6.0))
+        .rounded(px(RADIUS_PILL))
+        .bg(track)
+        .overflow_hidden()
+        .child(
+            div()
+                .h_full()
+                .w(relative(percent.clamp(0.04, 1.0)))
+                .rounded(px(RADIUS_PILL))
+                .bg(color),
+        )
+}
+
+/// Shared caption above a settings card group.
+pub fn group_label(text: impl Into<SharedString>, pal: &AppPalette) -> Div {
+    div()
+        .pl(px(4.0))
+        .text_size(px(FONT_CAPTION))
+        .line_height(px(LINE_CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(pal.text_muted)
+        .child(text.into())
 }
 
 /// Semi-transparent frosted hero button matching `.immersive-hero-actions .btn`.
@@ -546,7 +767,7 @@ pub fn glass_btn(
     let hover_border = pal.border_strong;
     let fg = pal.text_primary;
     let muted = pal.text_secondary;
-    let underlay = blur_underlay(backdrop, RADIUS_CONTROL, pal.glass_btn_bg);
+    let underlay = gpu_blur_underlay(pal, backdrop, RADIUS_CONTROL, pal.glass_btn_bg);
     let has_underlay = underlay.is_some();
     let mut button = div()
         .id(id)
@@ -558,7 +779,11 @@ pub fn glass_btn(
         .when(!has_underlay, |el| el.bg(pal.glass_btn_bg))
         .hover(move |s| s.bg(hover_bg).border_color(hover_border))
         .border_1()
-        .border_color(border)
+        .border_color(if has_underlay {
+            transparent_black()
+        } else {
+            border
+        })
         .text_color(fg)
         .text_size(px(FONT_SUB))
         .font_weight(FontWeight::MEDIUM)
@@ -566,7 +791,16 @@ pub fn glass_btn(
         .items_center()
         .gap(px(6.0));
     if let Some(underlay) = underlay {
-        button = button.child(underlay);
+        button = button
+            .child(underlay)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(RADIUS_CONTROL))
+                    .border_1()
+                    .border_color(border),
+            );
     }
     let content = div()
         .relative()
@@ -589,7 +823,7 @@ pub fn glass_pill_btn(
 ) -> Stateful<Div> {
     let hover_bg = pal.glass_btn_hover;
     let hover_border = pal.border_strong;
-    let underlay = blur_underlay(backdrop, RADIUS_PILL, pal.glass_btn_bg);
+    let underlay = gpu_blur_underlay(pal, backdrop, RADIUS_PILL, pal.glass_btn_bg);
     let has_underlay = underlay.is_some();
     let mut button = div()
         .id(id)
@@ -599,9 +833,22 @@ pub fn glass_pill_btn(
         .when(!has_underlay, |el| el.bg(pal.glass_btn_bg))
         .hover(move |s| s.bg(hover_bg).border_color(hover_border))
         .border_1()
-        .border_color(pal.glass_btn_border);
+        .border_color(if has_underlay {
+            transparent_black()
+        } else {
+            pal.glass_btn_border
+        });
     if let Some(underlay) = underlay {
-        button = button.child(underlay);
+        button = button
+            .child(underlay)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(RADIUS_PILL))
+                    .border_1()
+                    .border_color(pal.glass_btn_border),
+            );
     }
     button
 }
@@ -738,6 +985,11 @@ where
     )
     .size_full();
 
+    let active_text_color = contrast_on_color(if green_on_index1 && clamped_idx == 1 {
+        pal.led_green
+    } else {
+        pal.accent
+    });
     let on_select = Rc::new(on_select);
     let mut row = div().relative().size_full().flex().items_stretch();
     let text_hover = pal.text_primary;
@@ -752,7 +1004,7 @@ where
                 .min_w(px(0.0))
                 .h_full()
                 .px(px(if compact { 6.0 } else { 10.0 }))
-                .rounded(px(999.0))
+                .rounded(px(RADIUS_PILL))
                 .overflow_hidden()
                 .flex()
                 .items_center()
@@ -760,7 +1012,7 @@ where
                 .text_size(px(if compact { 13.0 } else { 14.0 }))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if is_active {
-                    pal.accent_contrast
+                    active_text_color
                 } else {
                     pal.text_secondary
                 })
@@ -782,7 +1034,7 @@ where
         .relative()
         .h(px(38.0))
         .p(px(3.0))
-        .rounded(px(999.0))
+        .rounded(px(RADIUS_PILL))
         .bg(track_bg)
         .border_1()
         .border_color(track_border)
@@ -855,7 +1107,7 @@ fn toggle_switch(
         .ml(px(knob_left))
         .w(px(20.0))
         .h(px(20.0))
-        .rounded(px(10.0))
+        .rounded(px(RADIUS_CONTROL))
         .bg(knob_bg)
         .shadow(vec![gpui_kit::BoxShadow::new(
             px(0.0),
@@ -905,7 +1157,7 @@ fn toggle_switch(
         .relative()
         .w(px(46.0))
         .h(px(26.0))
-        .rounded(px(999.0))
+        .rounded(px(RADIUS_PILL))
         .bg(track_bg)
         .flex_shrink_0()
         .child(div().absolute().inset_0().flex().items_center().child(knob));
@@ -2380,7 +2632,7 @@ pub fn volume_arc_canvas(
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(13.0))
+                .text_size(px(FONT_CAPTION))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if muted {
                     pal.text_muted
