@@ -222,7 +222,7 @@ mod win_impl {
                 0,
                 width as i32,
                 height as i32,
-                screen_dc,
+                Some(screen_dc),
                 x,
                 y,
                 SRCCOPY,
