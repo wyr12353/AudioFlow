@@ -48,11 +48,6 @@ See [`docs/DEVICE_LIBRARY_IMPLEMENTATION_PLAN.md`](./docs/DEVICE_LIBRARY_IMPLEME
 4. 若新增了面向用户的支持机型，同步更新 [`SUPPORTED_DEVICES.md`](./SUPPORTED_DEVICES.md)。  
    If the new model is user-facing, also update [`SUPPORTED_DEVICES.md`](./SUPPORTED_DEVICES.md).
 
-## 行为准则 / Code of Conduct
-
-参与本项目即表示同意遵守 [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md)。  
-Participation in this project is governed by [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md).
-
 ## 提交 Pull Request / Opening a PR
 
 - 请按 PR 模板填写改动背景、测试结果与受影响设备范围。

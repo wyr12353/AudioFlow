@@ -196,7 +196,7 @@ AudioFlow/
 - **最小权限运行**：主程序始终以普通用户权限运行；仅内置 `libusb0` 驱动安装/卸载子进程单次触发 UAC，并严格校验 `VID:PID` 白名单与临时结果文件路径。
 - **自动更新校验**：内置更新器下载安装包前/后强制核验 `SHA256SUMS.txt`（通过 Windows CNG SHA-256）。
 - **诊断报告自动脱敏**：复制诊断报告时自动移除设备序列号、HID 实例路径、端点 GUID 与本地用户目录路径。
-- 详细安全策略请见 [SECURITY.md](./SECURITY.md)，贡献指南请见 [CONTRIBUTING.md](./CONTRIBUTING.md)，社区行为准则请见 [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md)。
+- 详细安全策略请见 [SECURITY.md](./SECURITY.md)，贡献指南请见 [CONTRIBUTING.md](./CONTRIBUTING.md)。
 
 ---
 
