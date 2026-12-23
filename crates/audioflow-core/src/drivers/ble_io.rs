@@ -169,6 +169,7 @@ mod win_impl {
         service: GattDeviceService,
         tx_char: GattCharacteristic,
         rx_char: Option<GattCharacteristic>,
+        /// WinRT `ValueChanged` event registration cookie (raw `i64` in windows 0.62).
         rx_token: Option<i64>,
         rx_stream: Receiver<Vec<u8>>,
     }
