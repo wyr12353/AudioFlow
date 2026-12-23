@@ -374,7 +374,6 @@
   "softEqSetupInstallDesc": "为当前输出设备安装实验性 AudioFlow 自研 APO，支持默认 10 段、最高 32 段的可增减参量均衡器。",
   "softEqSetupInstallTitle": "启用实验性自研系统软 EQ（1–32 段参量均衡器）",
   "softEqSharedHint": "Windows 共享模式实时生效（WASAPI 独占 / ASIO 会绕过软 EQ）",
-  "softEqStageDownloading": "正在下载 Equalizer APO 安装包…",
   "softEqStageError": "安装未能完成",
   "softEqStageInstalling": "正在配置 AudioFlow DSP（如弹出管理员授权窗口请点「是」）…",
   "softEqStageSelecting": "正在等待「设备勾选器」（如弹出权限窗口请点「是」，勾选目标设备并关闭窗口后自动同步）…",

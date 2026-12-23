@@ -33,7 +33,7 @@
 
 ## 升级步骤
 
-1. 下载新的 crates.io 源码包，解压覆盖 `vendor/gpui`（保留本文件）。
+1. 下载新的 crates.io 源码包，解压覆盖 `vendor/gpui`（保留本文件），并清理构建不需要的冗余文件以控制仓库体积：删除 `.cargo-ok`、`docs/`、`test_fonts/`、`tests/`，以及 `examples/` 中除 `examples/image/exif-orientation-rotate-180.jpg`（`src/platform.rs` 单测 `include_bytes!` 引用）外的全部示例与媒体资源，同时移除 `vendor/gpui/Cargo.toml` 中的 `[[example]]` 与 `[[test]]` 声明块。
 2. 按上表重新移植 `scene.rs`、`window.rs` 的改动；渲染器侧移植 `build.rs`、`renderer`、`shaders.hlsl`。
 3. 同步更新两个 `Cargo.toml` 的 `version` 与根 `Cargo.lock`（`cargo update -p gpui` 后确认 patch 生效）。
 4. 运行 `cargo check -p audioflow-gpui`，并实机确认弹层模糊、HUD、Toast 与圆角裁切正常。

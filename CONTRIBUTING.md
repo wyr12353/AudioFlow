@@ -25,7 +25,23 @@ cargo run -p audioflow-gpui
    - 任何涉及硬件写入的逻辑不得在未校验范围/有限性（`is_finite()`）的情况下下发到设备。
    - 保持 `audioflow.exe` 平时以非管理员权限运行。
 3. **提交实机验证 / 新设备适配**：
-   - 如无编程环境，也可以直接通过 **设置 → 诊断与驱动 → 复制诊断报告**，使用 [Issue 模板](https://github.com/wyr12353/AudioFlow/issues/new/choose) 提交实机测试结果或新设备抓包资料。
+   - 如无编程环境，也可以直接通过 **设置 → 诊断与兼容 → 复制诊断报告**，使用 [Issue 模板](https://github.com/wyr12353/AudioFlow/issues/new/choose) 提交实机测试结果或新设备抓包资料。
+
+## 如何新增设备 / Adding a New Device
+
+完整的设备库架构与字段规范见 [`docs/DEVICE_LIBRARY_IMPLEMENTATION_PLAN.md`](./docs/DEVICE_LIBRARY_IMPLEMENTATION_PLAN.md)（第 5 节「日常维护流程」）。简要步骤如下：
+
+1. 编辑 `device-db/` 下对应协议家族的 `.json` 文件，新增或更新型号记录，并填写准确的 `art_kind`、`match_rules` 与 `sources`。
+2. 运行设备库单元测试与严格静态检查：
+   ```powershell
+   cargo test -p audioflow-core device_db
+   cargo clippy --workspace --all-targets -- -D warnings
+   ```
+3. 刷新开发者参考设备表（`docs/AudioFlow_支持设备列表.xlsx`）：
+   ```powershell
+   python scripts/export_device_table.py
+   ```
+4. 若新增了面向用户的支持机型，同步更新 [`SUPPORTED_DEVICES.md`](./SUPPORTED_DEVICES.md)。
 
 ## 提交 Pull Request / Opening a PR
 

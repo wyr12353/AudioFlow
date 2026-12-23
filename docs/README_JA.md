@@ -47,6 +47,28 @@
 
 ---
 
+## 📸 インターフェースプレビュー
+
+<p align="center">
+  <img src="./screenshots/dashboard.jpg" alt="AudioFlow デバイスダッシュボードとハードウェア設定" width="100%" />
+</p>
+<p align="center"><em>デバイスダッシュボード：PCM サンプルレート／ビット深度切替、システム音量の双方向同期、ゲイン、アンプモード、DAC フィルター、LED 切替</em></p>
+
+<table>
+  <tr>
+    <td width="55%" align="center">
+      <img src="./screenshots/peq-studio.png" alt="AudioFlow インタラクティブ PEQ スタジオ" width="100%" /><br />
+      <em>インタラクティブ PEQ スタジオ：対数周波数応答カーブ、リアルタイム RTA、左右独立調整、等ラウドネス A/B 比較、共有カード</em>
+    </td>
+    <td width="45%" align="center">
+      <img src="./screenshots/autoeq-library.png" alt="AudioFlow オンライン AutoEQ ライブラリ" width="100%" /><br />
+      <em>8,850+ のオンライン AutoEQ ライブラリ、ローカル貼付／インポート、測定カーブ自動フィッティング</em>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## ✨ 主な機能
 
 - **インタラクティブ PEQ スタジオ（左右独立デュアルチャンネル対応）**：対数グラフでのドラッグ編集・ホイール Q 調整・バンド単独 Solo 試聴・WASAPI リアルタイムスペクトラム（RTA）・元に戻す/やり直し・Auto Preamp・RAM ライブプレビュー + Flash 保存・本体スロット切替・ラウドネス補正 A/B 比較・内蔵テストトーン・8,850+ AutoEQ ライブラリ＆測定 FR 自動フィッティング・PNG シェアカード出力。

@@ -1,6 +1,6 @@
 # AudioFlow 已支持设备型号清单 / Supported Devices
 
-本文档列出 **AudioFlow** 当前内置原生驱动支持的所有解码耳放 / 小尾巴 / DSP 耳机型号、匹配协议与支持能力，完全依据 [`src-tauri/src/drivers/`](./src-tauri/src/drivers/) 当前代码整理。
+本文档列出 **AudioFlow** 当前内置原生驱动支持的所有解码耳放 / 小尾巴 / DSP 耳机型号、匹配协议与支持能力，完全依据 [`crates/audioflow-core/src/drivers/`](./crates/audioflow-core/src/drivers/) 当前代码整理。
 
 > **状态标识说明**
 > - ✅ **已实机验证**：已在真实硬件上完成全链路读写与稳定性测试。
@@ -234,7 +234,7 @@
 2. **Legacy41 USB HID（`shanling_legacy41`，零驱动）**：41 字节 Report ID `0x01` 硬件控制 — 增益、5 档滤波、声道平衡（±12）、设备硬件音量（0–100）、双/单 DAC（UA6 / UA6 II）或电子管/晶体管模式 + DRE（UA7 / ONIX Beta XI2）；UA1 II 无工作模式 / DRE 控制。修改即时生效并持久化。
 3. **B 代 `C7 A3` USB HID（`shanling_bgen`，实验性）**：`EH3 / H0 / H2 / H5 / H7 / ONIX XP1 / ONIX XP10`（`20B1:301F` 产品名匹配，Report ID `0` 8 字节）— 增益（H2 为高低两档，其余为三档）、5 档滤波、声道平衡（±12）、设备硬件音量（0–100）。修改即时生效并持久化。
 4. **经典蓝牙 GAIA v2（`shanling_gaia`，零驱动 RFCOMM/SPP）**：支持 GAIA UUID `00001107-d102-11e1-9b23-00025b00a5a5` 与标准 SPP — **5/10 段硬件 GEQ（仅 `PK`，±12 dB，Q≤2）+ 硬件增益 / 滤波 / 平衡 / 双单 DAC / EQ 开关**；UP4 / UP6 为三档增益，UP5 为两档，UP5 / UP6 支持平衡（分别 ±10 / ±6）与单双 DAC 切换。修改即时生效并持久化。
-5. **A 代 ComTrue EP0（`shanling_agen`，被动 `libusb0`，零内置 `.sys`）**：复用 `tanchjim_luna` 的被动 `libusb0` Win32 `DeviceIoControl` 通道（`0x43/0xA0` + `0xC3/0xA1`, `wIndex=0x09A0`），仅当本机已存在 `libusb0` 过滤设备时解锁硬件增益 / 滤波 / 平衡，未安装过滤驱动时自动降级为 Windows 通用音频 + Equalizer APO 软 EQ。匹配型号：UA1 / UA1 Pro / UA1s / UA1 Plus / UA2 / UA2 Plus / UA3 / UA4 / ONIX Alpha XI1 / UA5 / EarFun UA100；UA1 / UA1 Pro 为只写模式，UA1 / UA1 Pro / UA2 平衡范围 ±20（其余 ±12），三者不提供硬件音量（其余机型支持 0–100）。
+5. **A 代 ComTrue EP0（`shanling_agen`，被动 `libusb0`，零内置 `.sys`）**：复用 `tanchjim_luna` 的被动 `libusb0` Win32 `DeviceIoControl` 通道（`0x43/0xA0` + `0xC3/0xA1`, `wIndex=0x09A0`），仅当本机已存在 `libusb0` 过滤设备时解锁硬件增益 / 滤波 / 平衡，未安装过滤驱动时自动降级为 Windows 通用音频 + AudioFlow DSP 系统软 EQ。匹配型号：UA1 / UA1 Pro / UA1s / UA1 Plus / UA2 / UA2 Plus / UA3 / UA4 / ONIX Alpha XI1 / UA5 / EarFun UA100；UA1 / UA1 Pro 为只写模式，UA1 / UA1 Pro / UA2 平衡范围 ±20（其余 ±12），三者不提供硬件音量（其余机型支持 0–100）。
 
 | 品牌 | 型号 | 通道 / 标识 | 硬件 EQ / 控制能力 | 验证状态 |
 |---|---|---|---|---|
@@ -245,7 +245,7 @@
 | **山灵 / ONIX** | UP5 / UP6 / MW200 / BA1 / ONIX BT10 | 蓝牙 GAIA SPP | 10 段硬件 GEQ + 滤波 / 增益·平衡·双DAC(UP5/6) | 🟡 Beta |
 | **山灵 / ONIX / EarFun** | UA1 / UA1 Pro / UA1s / UA1 Plus / UA2 / UA2 Plus / UA3 / UA4 / ONIX Alpha XI1 / UA5 / EarFun UA100 | 被动 `libusb0` EP0 | 硬件增益 / 滤波 / 平衡（UA1 / UA1 Pro / UA2 为 ±20，其余 ±12）/ 音量（UA1 / UA1 Pro / UA2 除外）；UA1 / UA1 Pro 只写 | 🟡 Beta |
 
-> 注：`EH1` / `EH2` 在官方 EddictPlayer 中仅存在固件 OTA 通道而无音频参数命令；`UA Mini` 为原始 EEPROM/I2C 寄存器写通道，出于安全考量暂不开放写入；无硬件 PEQ 的型号均支持搭配 AudioFlow 内置 Equalizer APO 软 EQ。
+> 注：`EH1` / `EH2` 在官方 EddictPlayer 中仅存在固件 OTA 通道而无音频参数命令；`UA Mini` 为原始 EEPROM/I2C 寄存器写通道，出于安全考量暂不开放写入；无硬件 PEQ 的型号均支持搭配自研 AudioFlow DSP 系统软 EQ（实验性）。
 
 ---
 
@@ -393,7 +393,7 @@
   - 切换 PCM 采样率与位深（按设备硬件能力动态枚举，最高支持 `32-bit / 384 kHz`）
   - 系统音量与静音实时双向同步
   - 一键设为系统当前输出设备
-  - **系统级 10 段软 EQ（Equalizer APO 引擎）**：无硬件 EQ 芯片的设备可在设备页一键下载/安装开源 Equalizer APO（自动非破坏式挂载 `Include: audioflow.txt` 并按设备 GUID 隔离），解锁同款 10 段交互式 PEQ 曲线、AutoEQ 导入导出与场景预设（仅 Windows 共享模式生效，WASAPI 独占 / ASIO 会绕过）
+  - **系统级双声道软 EQ（AudioFlow DSP 引擎，实验性）**：无硬件 EQ 芯片的设备可在设备卡片内一键启用自研 **AudioFlow DSP** 系统软 EQ，解锁默认 10 段、最高 32 段可增减双声道 PEQ 曲线、15 ms 平滑过渡、AutoEQ 导入导出与场景预设（仅 Windows 共享模式生效，WASAPI 独占 / ASIO 会绕过；APO 尚未签名，启用时需一次 UAC）
   - 场景预设（保存与一键恢复采样率/位深及软 EQ 曲线）
 
 ---
@@ -402,7 +402,7 @@
 
 - **驱动模块**：`tanchjim_luna`（复用本机已安装的 `libusb0` 过滤驱动的 Win32 `DeviceIoControl` EP0 通道，USB 控制传输 `0x43/0xA0` + `0xC3/0xA1`；**不打包也不安装内核驱动**）
 - **匹配规则**：仅枚举已被 `libusb0` 过滤驱动暴露的 `VID 0x2FC6` 设备，PID 为 `0xF070`（SPACE）/ `0xF072`（LUNA）/ `0xF0F0`（LUNA AT）
-- **支持能力**：DAC 数字滤波（5 档）、高低增益、功放工作模式（Class AB / Class H）、声道平衡（±30）、LED 指示灯开关、DRE 开关、DEPOP 防爆音开关；机身无硬件 PEQ（可搭配 AudioFlow 内置 Equalizer APO 软 EQ）。修改后即时生效并持久化（无独立保存按钮）。
+- **支持能力**：DAC 数字滤波（5 档）、高低增益、功放工作模式（Class AB / Class H）、声道平衡（±30）、LED 指示灯开关、DRE 开关、DEPOP 防爆音开关；机身无硬件 PEQ（可搭配自研 AudioFlow DSP 系统软 EQ）。修改后即时生效并持久化（无独立保存按钮）。
 
 | 品牌 | 型号 | VID : PID | 硬件控制能力 | 验证状态 |
 |---|---|---|---|---|
@@ -410,17 +410,17 @@
 | **天使吉米 Tanchjim** | LUNA | `2FC6:F072` | 滤波 / 高低增益 / Class AB·H / 平衡(±30) / LED / DRE / DEPOP（无硬件 PEQ） | 🟡 |
 | **天使吉米 Tanchjim** | LUNA AT「银之剑」 | `2FC6:F0F0` | 滤波 / 高低增益 / Class AB·H / 平衡(±30) / LED / DRE / DEPOP（无硬件 PEQ） | 🟡 |
 
-> 未安装官方 Tanchjim 软件或其 `libusb0` 过滤驱动时，以上型号不会出现原生硬件控制，自动降级为 Windows 通用音频设备（可启用 Equalizer APO 软 EQ）。
+> 未安装官方 Tanchjim 软件或其 `libusb0` 过滤驱动时，以上型号不会出现原生硬件控制，自动降级为 Windows 通用音频设备（可启用 AudioFlow DSP 系统软 EQ）。
 
 ---
 
 ## 十九、暂不支持硬件控制的常见型号
 
-以下型号因硬件架构或私有非 HID 协议限制，目前插入后仅作为 **Windows 通用音频设备** 使用（可调采样率/音量/切换输出，并可一键启用 Equalizer APO 系统软 EQ）：
+以下型号因硬件架构或私有非 HID 协议限制，目前插入后仅作为 **Windows 通用音频设备** 使用（可调采样率/音量/切换输出，并可一键启用 AudioFlow DSP 系统软 EQ）：
 
 | 型号 | 原因说明 |
 |---|---|
-| **拓品 Topping E70 VELVET / E70 / E30 II / D10 / D30 / DX3 Pro+ / D70 Pro / D90SE / D90LE / E50（一代）** | 无内置 USB PEQ DSP（不支持 Topping Tune），驱动已显式排除以防共享 `PID 0x8750` 误识别；可使用 AudioFlow 内置 Equalizer APO 软 EQ 调 10 段 PEQ |
+| **拓品 Topping E70 VELVET / E70 / E30 II / D10 / D30 / DX3 Pro+ / D70 Pro / D90SE / D90LE / E50（一代）** | 无内置 USB PEQ DSP（不支持 Topping Tune），驱动已显式排除以防共享 `PID 0x8750` 误识别；可使用自研 AudioFlow DSP 系统软 EQ 调 10–32 段双声道 PEQ |
 | **山灵 Shanling EH1 / EH2 / UA Mini** | `EH1 / EH2` 仅含固件 OTA 通道；`UA Mini` 为原始 EEPROM/I2C 写寄存器通道（出于安全不写入）；均可用内置软 EQ 调 10 段 PEQ |
 | **原道 NICEHCK NK1 / NK1 Max / NK1 Ultra** | 采用 `CX31993`（+ 模拟运放）纯硬件方案，无内置 DSP/EQ 与硬件控制接口 |
 | **天使吉米 NEXUS（桌面声卡）** | NEXUS (`152A:8979`) 为多通道专业桌面声卡，暂不原生控制（可通过系统软 EQ 调节 10 段 PEQ）；注：**ECHO（蓝牙）**已通过 GAIA v3 SPP 原生适配 |

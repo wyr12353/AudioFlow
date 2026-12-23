@@ -374,7 +374,6 @@
   "softEqSetupInstallDesc": "実験的 · 現在の出力に AudioFlow 独自 APO をインストールし、既定 10 バンド・最大 32 バンドの増減可能なリアルタイム PEQ を提供します。",
   "softEqSetupInstallTitle": "独自システムソフト EQ を有効にする（1～32 バンド PEQ）",
   "softEqSharedHint": "Windows 共有モードで動作します（WASAPI 排他 / ASIO ではバイパスされます）",
-  "softEqStageDownloading": "Equalizer APO をダウンロード中…",
   "softEqStageError": "インストールを完了できませんでした",
   "softEqStageInstalling": "AudioFlow DSP を設定中（UAC が表示されたら許可してください）…",
   "softEqStageSelecting": "デバイス選択ツールを待機中（対象デバイスにチェックを入れて閉じてください）…",

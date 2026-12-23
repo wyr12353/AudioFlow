@@ -374,7 +374,6 @@
   "softEqSetupInstallDesc": "Expérimental · Installe l’APO natif AudioFlow sur la sortie actuelle pour un PEQ fluide en temps réel, avec 10 bandes par défaut et jusqu’à 32 bandes ajustables.",
   "softEqSetupInstallTitle": "Activer le DSP système natif (PEQ 1–32 bandes)",
   "softEqSharedHint": "Actif en mode partagé Windows (contourné en WASAPI exclusif / ASIO)",
-  "softEqStageDownloading": "Téléchargement d’Equalizer APO…",
   "softEqStageError": "L’installation n’a pas abouti",
   "softEqStageInstalling": "Configuration d’AudioFlow DSP (validez l’invite UAC si nécessaire)…",
   "softEqStageSelecting": "En attente du sélecteur d’appareils (cochez la sortie puis fermez la fenêtre)…",
