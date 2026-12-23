@@ -125,7 +125,7 @@ mod win_impl {
         fn drop(&mut self) {
             if !self.dib.is_invalid() {
                 unsafe {
-                    let _ = DeleteObject(self.dib);
+                    let _ = DeleteObject(self.dib.into());
                 }
             }
         }
@@ -159,12 +159,12 @@ mod win_impl {
                 ..Default::default()
             };
             let mut bits: *mut c_void = null_mut();
-            let hdc = GetDC(HWND(null_mut()));
-            let hbm_res = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0);
-            ReleaseDC(HWND(null_mut()), hdc);
+            let hdc = GetDC(None);
+            let hbm_res = CreateDIBSection(Some(hdc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0);
+            ReleaseDC(None, hdc);
             let hbm = hbm_res.ok()?;
             if bits.is_null() {
-                let _ = DeleteObject(hbm);
+                let _ = DeleteObject(hbm.into());
                 return None;
             }
             std::ptr::copy_nonoverlapping(bmp.bgra.as_ptr(), bits as *mut u8, expected_len);
@@ -181,11 +181,11 @@ mod win_impl {
         }
 
         unsafe {
-            let screen_dc = GetDC(HWND(null_mut()));
+            let screen_dc = GetDC(None);
             if screen_dc.0.is_null() {
                 return None;
             }
-            let mem_dc = CreateCompatibleDC(screen_dc);
+            let mem_dc = CreateCompatibleDC(Some(screen_dc));
             let bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -199,30 +199,30 @@ mod win_impl {
                 ..Default::default()
             };
             let mut bits: *mut c_void = null_mut();
-            let dib = CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0);
+            let dib = CreateDIBSection(Some(screen_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0);
             let hbm = match dib {
                 Ok(hbm) if !bits.is_null() => hbm,
                 Ok(hbm) => {
-                    let _ = DeleteObject(hbm);
+                    let _ = DeleteObject(hbm.into());
                     let _ = DeleteDC(mem_dc);
-                    ReleaseDC(HWND(null_mut()), screen_dc);
+                    ReleaseDC(None, screen_dc);
                     return None;
                 }
                 Err(_) => {
                     let _ = DeleteDC(mem_dc);
-                    ReleaseDC(HWND(null_mut()), screen_dc);
+                    ReleaseDC(None, screen_dc);
                     return None;
                 }
             };
 
-            let old_obj = SelectObject(mem_dc, hbm);
+            let old_obj = SelectObject(mem_dc, hbm.into());
             let copied = BitBlt(
                 mem_dc,
                 0,
                 0,
                 width as i32,
                 height as i32,
-                screen_dc,
+                Some(screen_dc),
                 x,
                 y,
                 SRCCOPY,
@@ -236,9 +236,9 @@ mod win_impl {
             } else {
                 Vec::new()
             };
-            let _ = DeleteObject(hbm);
+            let _ = DeleteObject(hbm.into());
             let _ = DeleteDC(mem_dc);
-            ReleaseDC(HWND(null_mut()), screen_dc);
+            ReleaseDC(None, screen_dc);
 
             if bgra.is_empty() {
                 return None;
@@ -308,14 +308,14 @@ mod win_impl {
                 }
             }
             if dpi_x < 96 {
-                let screen_dc = GetDC(HWND(null_mut()));
+                let screen_dc = GetDC(None);
                 let fallback = if screen_dc.0.is_null() {
                     96
                 } else {
-                    GetDeviceCaps(screen_dc, LOGPIXELSX).max(96) as u32
+                    GetDeviceCaps(Some(screen_dc), LOGPIXELSX).max(96) as u32
                 };
                 if !screen_dc.0.is_null() {
-                    ReleaseDC(HWND(null_mut()), screen_dc);
+                    ReleaseDC(None, screen_dc);
                 }
                 dpi_x = fallback;
             }
@@ -351,7 +351,7 @@ mod win_impl {
             *cell.borrow_mut() = None;
         });
         unsafe {
-            let _ = KillTimer(hwnd, HUD_TIMER_ID);
+            let _ = KillTimer(Some(hwnd), HUD_TIMER_ID);
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
     }
@@ -360,7 +360,7 @@ mod win_impl {
         let had_deferred = HUD_DEFERRED.with(|cell| cell.borrow_mut().take().is_some());
         if had_deferred {
             unsafe {
-                let _ = KillTimer(hwnd, HUD_FULLSCREEN_TIMER_ID);
+                let _ = KillTimer(Some(hwnd), HUD_FULLSCREEN_TIMER_ID);
             }
         }
         HUD_FULLSCREEN_LOGGED.with(|logged| logged.set(false));
@@ -381,7 +381,7 @@ mod win_impl {
             );
         }
         unsafe {
-            let _ = SetTimer(hwnd, HUD_FULLSCREEN_TIMER_ID, FULLSCREEN_POLL_MS, None);
+            let _ = SetTimer(Some(hwnd), HUD_FULLSCREEN_TIMER_ID, FULLSCREEN_POLL_MS, None);
         }
     }
 
@@ -403,7 +403,7 @@ mod win_impl {
             let has_deferred = HUD_DEFERRED.with(|cell| cell.borrow().is_some());
             if !has_deferred {
                 unsafe {
-                    let _ = KillTimer(hwnd, HUD_FULLSCREEN_TIMER_ID);
+                    let _ = KillTimer(Some(hwnd), HUD_FULLSCREEN_TIMER_ID);
                 }
             }
             return;
@@ -411,13 +411,13 @@ mod win_impl {
         let Some(deferred) = HUD_DEFERRED.with(|cell| cell.borrow_mut().take()) else {
             if HUD_ACTIVE.with(|cell| cell.borrow().is_none()) {
                 unsafe {
-                    let _ = KillTimer(hwnd, HUD_FULLSCREEN_TIMER_ID);
+                    let _ = KillTimer(Some(hwnd), HUD_FULLSCREEN_TIMER_ID);
                 }
             }
             return;
         };
         unsafe {
-            let _ = KillTimer(hwnd, HUD_FULLSCREEN_TIMER_ID);
+            let _ = KillTimer(Some(hwnd), HUD_FULLSCREEN_TIMER_ID);
         }
         HUD_FULLSCREEN_LOGGED.with(|logged| logged.set(false));
         if deferred.queued_at.elapsed().as_millis() > DEFERRED_HUD_TTL_MS {
@@ -458,9 +458,9 @@ mod win_impl {
             return;
         }
         unsafe {
-            let screen_dc = GetDC(HWND(null_mut()));
-            let mem_dc = CreateCompatibleDC(screen_dc);
-            let old_obj = SelectObject(mem_dc, hud.dib);
+            let screen_dc = GetDC(None);
+            let mem_dc = CreateCompatibleDC(Some(screen_dc));
+            let old_obj = SelectObject(mem_dc, hud.dib.into());
 
             let pt_src = POINT { x: 0, y: 0 };
             let pt_dst = POINT {
@@ -479,10 +479,10 @@ mod win_impl {
             };
             let _ = UpdateLayeredWindow(
                 hwnd,
-                screen_dc,
+                Some(screen_dc),
                 Some(&pt_dst),
                 Some(&sz),
-                mem_dc,
+                Some(mem_dc),
                 Some(&pt_src),
                 windows::Win32::Foundation::COLORREF(0),
                 Some(&blend),
@@ -490,7 +490,7 @@ mod win_impl {
             );
             SelectObject(mem_dc, old_obj);
             let _ = DeleteDC(mem_dc);
-            ReleaseDC(HWND(null_mut()), screen_dc);
+            ReleaseDC(None, screen_dc);
         }
         hud.last_drawn_alpha = Some(alpha);
     }
@@ -607,7 +607,7 @@ mod win_impl {
             if !was_visible || hidden_for_capture {
                 let _ = SetWindowPos(
                     hwnd,
-                    HWND_TOPMOST,
+                    Some(HWND_TOPMOST),
                     0,
                     0,
                     0,
@@ -615,8 +615,8 @@ mod win_impl {
                     SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
                 );
             }
-            let _ = SetTimer(hwnd, HUD_TIMER_ID, 16, None);
-            let _ = SetTimer(hwnd, HUD_FULLSCREEN_TIMER_ID, FULLSCREEN_POLL_MS, None);
+            let _ = SetTimer(Some(hwnd), HUD_TIMER_ID, 16, None);
+            let _ = SetTimer(Some(hwnd), HUD_FULLSCREEN_TIMER_ID, FULLSCREEN_POLL_MS, None);
         }
         HUD_ACTIVE.with(|cell| {
             *cell.borrow_mut() = Some(active);
@@ -673,8 +673,8 @@ mod win_impl {
         });
         if hide {
             unsafe {
-                let _ = KillTimer(hwnd, HUD_TIMER_ID);
-                let _ = KillTimer(hwnd, HUD_FULLSCREEN_TIMER_ID);
+                let _ = KillTimer(Some(hwnd), HUD_TIMER_ID);
+                let _ = KillTimer(Some(hwnd), HUD_FULLSCREEN_TIMER_ID);
                 let _ = ShowWindow(hwnd, SW_HIDE);
             }
         }
@@ -746,7 +746,7 @@ mod win_impl {
                 1,
                 None,
                 None,
-                hinstance,
+                Some(hinstance.into()),
                 None,
             ) {
                 Ok(h) => h,
@@ -848,7 +848,7 @@ mod win_impl {
                 if let Some(msg) = payload {
                     if tx.send(msg).is_ok() {
                         unsafe {
-                            let _ = PostMessageW(hwnd, WM_HUD_WAKE, WPARAM(0), LPARAM(0));
+                            let _ = PostMessageW(Some(hwnd), WM_HUD_WAKE, WPARAM(0), LPARAM(0));
                         }
                     }
                 }

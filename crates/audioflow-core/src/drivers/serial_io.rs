@@ -223,7 +223,7 @@ mod win_impl {
             RegOpenKeyExW(
                 HKEY_LOCAL_MACHINE,
                 PCWSTR(wide_key.as_ptr()),
-                0,
+                Some(0),
                 KEY_READ,
                 &mut hkey,
             )

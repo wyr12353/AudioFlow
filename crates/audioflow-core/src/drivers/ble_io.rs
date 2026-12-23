@@ -89,7 +89,7 @@ mod win_impl {
         GattDeviceService, GattValueChangedEventArgs, GattWriteOption,
     };
     use windows::Devices::Enumeration::DeviceInformation;
-    use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
+    use windows::Foundation::TypedEventHandler;
     use windows::Storage::Streams::{DataReader, DataWriter};
     use windows::Win32::System::Com::CoIncrementMTAUsage;
 
@@ -119,7 +119,7 @@ mod win_impl {
         let Ok(op) = DeviceInformation::FindAllAsyncAqsFilter(&selector) else {
             return Vec::new();
         };
-        let Ok(collection) = op.get() else {
+        let Ok(collection) = op.join() else {
             return Vec::new();
         };
         let Ok(count) = collection.Size() else {
@@ -169,7 +169,8 @@ mod win_impl {
         service: GattDeviceService,
         tx_char: GattCharacteristic,
         rx_char: Option<GattCharacteristic>,
-        rx_token: Option<EventRegistrationToken>,
+        /// WinRT `ValueChanged` event registration cookie (raw `i64` in windows 0.62).
+        rx_token: Option<i64>,
         rx_stream: Receiver<Vec<u8>>,
     }
 
@@ -195,7 +196,7 @@ mod win_impl {
                 .ok_or_else(|| format!("Invalid BLE device path: {ble_path}"))?;
             let device = BluetoothLEDevice::FromIdAsync(&HSTRING::from(id))
                 .map_err(|e| format!("BLE FromIdAsync failed: {e}"))?
-                .get()
+                .join()
                 .map_err(|e| format!("BLE device open failed: {e}"))?;
 
             let mut found_service = None;
@@ -203,7 +204,7 @@ mod win_impl {
                 let svc_guid = uuid_to_guid(svc_str)?;
                 let Ok(res) = device
                     .GetGattServicesForUuidAsync(svc_guid)
-                    .and_then(|op| op.get())
+                    .and_then(|op| op.join())
                 else {
                     continue;
                 };
@@ -232,7 +233,7 @@ mod win_impl {
                     };
                     let Ok(res) = service
                         .GetCharacteristicsForUuidAsync(guid)
-                        .and_then(|op| op.get())
+                        .and_then(|op| op.join())
                     else {
                         continue;
                     };
@@ -314,7 +315,7 @@ mod win_impl {
                 let cccd_res = rx
                     .WriteClientCharacteristicConfigurationDescriptorAsync(cccd)
                     .map_err(|e| format!("BLE CCCD write failed: {e}"))
-                    .and_then(|op| op.get().map_err(|e| format!("BLE CCCD write wait failed: {e}")));
+                    .and_then(|op| op.join().map_err(|e| format!("BLE CCCD write wait failed: {e}")));
                 match cccd_res {
                     Ok(status) if status == GattCommunicationStatus::Success || !require_rx => {}
                     Ok(status) => {
@@ -383,7 +384,7 @@ mod win_impl {
                 .tx_char
                 .WriteValueWithOptionAsync(&buf, option)
                 .map_err(|e| format!("BLE write failed: {e}"))?
-                .get()
+                .join()
                 .map_err(|e| format!("BLE write wait failed: {e}"))?;
             if status != GattCommunicationStatus::Success {
                 return Err(format!("BLE write rejected ({status:?})"));

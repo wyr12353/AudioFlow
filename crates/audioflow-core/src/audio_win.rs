@@ -66,7 +66,7 @@ mod win_impl {
     use std::sync::{Mutex, OnceLock};
     use std::time::Duration;
     use windows::core::{w, GUID, HRESULT, PCWSTR};
-    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows::Win32::Foundation::{PROPERTYKEY, RPC_E_CHANGED_MODE};
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{
         eCommunications, eConsole, eMultimedia, eRender, ERole, IAudioClient, IAudioRenderClient,
@@ -76,12 +76,13 @@ mod win_impl {
         WAVEFORMATEXTENSIBLE_0,
     };
     use windows::Win32::Media::KernelStreaming::WAVE_FORMAT_EXTENSIBLE;
+    use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PROPVARIANT};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
         COINIT_APARTMENTTHREADED, STGM_READ,
     };
     use windows::Win32::System::Variant::{VT_BLOB, VT_CLSID, VT_LPWSTR, VT_UI4};
-    use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, PROPERTYKEY};
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 
     pub const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
         fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
@@ -243,15 +244,25 @@ mod win_impl {
         }
     }
 
+    struct PropVariantGuard(PROPVARIANT);
+
+    impl Drop for PropVariantGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = PropVariantClear(&mut self.0);
+            }
+        }
+    }
+
     unsafe fn prop_string(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> {
-        let pv = store.GetValue(key).ok()?;
-        let raw = &pv.as_raw().Anonymous.Anonymous;
-        if raw.vt == VT_LPWSTR.0 {
+        let pv = PropVariantGuard(store.GetValue(key).ok()?);
+        let raw = &pv.0.Anonymous.Anonymous;
+        if raw.vt == VT_LPWSTR {
             let p = raw.Anonymous.pwszVal;
             if !p.is_null() {
-                return PCWSTR(p).to_string().ok();
+                return p.to_string().ok();
             }
-        } else if raw.vt == VT_CLSID.0 {
+        } else if raw.vt == VT_CLSID {
             let p = raw.Anonymous.puuid;
             if !p.is_null() {
                 return Some(format_guid(&*(p as *const GUID)));
@@ -261,9 +272,9 @@ mod win_impl {
     }
 
     unsafe fn prop_u32(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<u32> {
-        let pv = store.GetValue(key).ok()?;
-        let raw = &pv.as_raw().Anonymous.Anonymous;
-        if raw.vt == VT_UI4.0 {
+        let pv = PropVariantGuard(store.GetValue(key).ok()?);
+        let raw = &pv.0.Anonymous.Anonymous;
+        if raw.vt == VT_UI4 {
             Some(raw.Anonymous.ulVal)
         } else {
             None
@@ -271,9 +282,9 @@ mod win_impl {
     }
 
     unsafe fn prop_device_format(store: &IPropertyStore) -> Option<AudioFormat> {
-        let pv = store.GetValue(&PKEY_AUDIO_ENGINE_DEVICE_FORMAT).ok()?;
-        let raw = &pv.as_raw().Anonymous.Anonymous;
-        if raw.vt != VT_BLOB.0 {
+        let pv = PropVariantGuard(store.GetValue(&PKEY_AUDIO_ENGINE_DEVICE_FORMAT).ok()?);
+        let raw = &pv.0.Anonymous.Anonymous;
+        if raw.vt != VT_BLOB {
             return None;
         }
         let blob = raw.Anonymous.blob;

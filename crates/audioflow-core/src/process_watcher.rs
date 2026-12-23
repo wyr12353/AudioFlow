@@ -699,7 +699,8 @@ fn enumerate_process_map() -> HashMap<u32, String> {
 /// the user with hundreds of background Windows services.
 #[cfg(windows)]
 pub fn list_visible_app_processes() -> Vec<String> {
-    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible,
     };

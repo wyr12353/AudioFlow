@@ -149,14 +149,19 @@ pub fn apply_window_icon(hwnd_raw: isize) {
     let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
     unsafe {
         if big_raw != 0 {
-            let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(big_raw));
+            let _ = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_BIG as usize)),
+                Some(LPARAM(big_raw)),
+            );
         }
         if small_raw != 0 {
             let _ = SendMessageW(
                 hwnd,
                 WM_SETICON,
-                WPARAM(ICON_SMALL as usize),
-                LPARAM(small_raw),
+                Some(WPARAM(ICON_SMALL as usize)),
+                Some(LPARAM(small_raw)),
             );
         }
     }
@@ -379,8 +384,8 @@ fn apply_window_material_platform(window: &Window, _theme: &str, _material: &str
 
 #[cfg(windows)]
 fn clear_accent_policy(hwnd: windows::Win32::Foundation::HWND) {
-    use windows::core::PCSTR;
-    use windows::Win32::Foundation::{BOOL, HWND};
+    use windows::core::{BOOL, PCSTR};
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 
     #[repr(C)]
@@ -519,7 +524,7 @@ pub fn set_always_on_top(hwnd_raw: isize, on_top: bool) {
     unsafe {
         let _ = SetWindowPos(
             HWND(hwnd_raw as *mut core::ffi::c_void),
-            if on_top { HWND_TOPMOST } else { HWND_NOTOPMOST },
+            Some(if on_top { HWND_TOPMOST } else { HWND_NOTOPMOST }),
             0,
             0,
             0,
@@ -554,7 +559,7 @@ pub fn attach_owned_popup(popup_hwnd: isize, owner_hwnd: isize) {
         SetWindowLongPtrW(popup, GWLP_HWNDPARENT, owner_hwnd);
         let _ = SetWindowPos(
             popup,
-            HWND_TOP,
+            Some(HWND_TOP),
             0,
             0,
             0,
