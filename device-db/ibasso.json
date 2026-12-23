@@ -20,8 +20,8 @@
             { "vids": ["0x0661"], "pids": ["0x0881", "0x0882"], "report_ids": ["0x4B"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/walkplay.rs#classify_scheme",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/walkplay.rs#classify_scheme",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -45,8 +45,8 @@
             { "vids": ["0x0661"], "pids": ["0x0883", "0x0884"], "report_ids": ["0x4B"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/walkplay.rs#classify_scheme",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/walkplay.rs#classify_scheme",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -70,8 +70,8 @@
             { "vids": ["0x2FC6"], "pids": ["0xF0B9"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/ibasso.rs#match_ibasso_non_peq",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/ibasso.rs#match_ibasso_non_peq",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -95,8 +95,8 @@
             { "vids": ["0x2FC6"], "pids": ["0x6011"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/ibasso.rs#match_ibasso_non_peq",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/ibasso.rs#match_ibasso_non_peq",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -120,8 +120,8 @@
             { "vids": ["0x2FC6"], "pids": ["0xF0B7"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/ibasso.rs#match_ibasso_non_peq",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/ibasso.rs#match_ibasso_non_peq",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -145,8 +145,8 @@
             { "vids": ["0x2FC6"], "pids": ["0xF0B5"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/ibasso.rs#match_ibasso_non_peq",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/ibasso.rs#match_ibasso_non_peq",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -170,8 +170,8 @@
             { "vids": ["0x262A"], "pids": ["0x1A0B"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/ibasso.rs#match_ibasso_non_peq",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/ibasso.rs#match_ibasso_non_peq",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -195,8 +195,8 @@
             { "vids": ["0x262A"], "pids": ["0x187F"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/ibasso.rs#match_ibasso_non_peq",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/ibasso.rs#match_ibasso_non_peq",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }

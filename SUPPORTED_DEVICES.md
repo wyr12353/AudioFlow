@@ -421,9 +421,9 @@
 | 型号 | 原因说明 |
 |---|---|
 | **拓品 Topping E70 VELVET / E70 / E30 II / D10 / D30 / DX3 Pro+ / D70 Pro / D90SE / D90LE / E50（一代）** | 无内置 USB PEQ DSP（不支持 Topping Tune），驱动已显式排除以防共享 `PID 0x8750` 误识别；可使用自研 AudioFlow DSP 系统软 EQ 调 10–32 段双声道 PEQ |
-| **山灵 Shanling EH1 / EH2 / UA Mini** | `EH1 / EH2` 仅含固件 OTA 通道；`UA Mini` 为原始 EEPROM/I2C 写寄存器通道（出于安全不写入）；均可用内置软 EQ 调 10 段 PEQ |
+| **山灵 Shanling EH1 / EH2 / UA Mini** | `EH1 / EH2` 仅含固件 OTA 通道；`UA Mini` 为原始 EEPROM/I2C 写寄存器通道（出于安全不写入）；均可用自研 AudioFlow DSP 系统软 EQ 调 10–32 段双声道 PEQ |
 | **原道 NICEHCK NK1 / NK1 Max / NK1 Ultra** | 采用 `CX31993`（+ 模拟运放）纯硬件方案，无内置 DSP/EQ 与硬件控制接口 |
-| **天使吉米 NEXUS（桌面声卡）** | NEXUS (`152A:8979`) 为多通道专业桌面声卡，暂不原生控制（可通过系统软 EQ 调节 10 段 PEQ）；注：**ECHO（蓝牙）**已通过 GAIA v3 SPP 原生适配 |
+| **天使吉米 NEXUS（桌面声卡）** | NEXUS (`152A:8979`) 为多通道专业桌面声卡，暂不原生控制（可通过自研 AudioFlow DSP 系统软 EQ 调节 10–32 段双声道 PEQ）；注：**ECHO（蓝牙）**已通过 GAIA v3 SPP 原生适配 |
 | **水月雨 Dawn Pro（一代）/ MoonRiver 2 Ti / Dawn 3.5** | ComTrue 非 HID 方案，无硬件 PEQ（注：**DAWN PRO 2 / MOONRIVER 3** 已切换至 HID，已支持） |
 | **Creative Sound Blaster X5 / G6 / AE 系列** | 仅 10 段固定频点图形 EQ，不支持自由设置频点与 Q 值 |
 | **苹果官方 Type-C 转 3.5mm 等纯转接线** | 无硬件 DSP/寄存器控制接口 |

@@ -19,7 +19,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["ka17"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -41,7 +41,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["qx13"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -63,7 +63,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["ka15"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -85,7 +85,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["btr13"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -107,7 +107,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["btr15"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -129,7 +129,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["btr17"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -151,7 +151,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["btr19"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -173,7 +173,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["btr25"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -195,7 +195,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["bt11"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -217,7 +217,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["air link"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -239,7 +239,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["k15"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -261,7 +261,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["k17"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -283,7 +283,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["k19"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -306,7 +306,7 @@
             { "vids": ["0x2972", "0x0A12"], "product_any": ["ls-tc2", "ls tc2"] },
             { "vids": ["0x2972", "0x0A12"], "product_exact": ["fiio dsp audio"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -328,7 +328,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["jd1 gaming"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -350,7 +350,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["fp3"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -372,7 +372,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["fg3"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -394,7 +394,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["fx25"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -416,7 +416,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["kg13"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -442,7 +442,7 @@
               "manufacturer_or_product_any": ["fiio", "jade", "snowsky", "audio dsp"]
             }
           ],
-          "sources": ["src-tauri/src/drivers/usb_serial.rs#is_fiio_usb_serial"],
+          "sources": ["crates/audioflow-core/src/drivers/usb_serial.rs#is_fiio_usb_serial"],
           "verification": "protocol_only"
         }
       ]
@@ -467,7 +467,7 @@
               "product_any": ["eh11"]
             }
           ],
-          "sources": ["src-tauri/src/drivers/spp_peq.rs#FiioSppDriver::probe"],
+          "sources": ["crates/audioflow-core/src/drivers/spp_peq.rs#FiioSppDriver::probe"],
           "verification": "protocol_only"
         },
         {
@@ -478,7 +478,7 @@
           "match_rules": [
             { "product_all": ["fiio", "eh11"] }
           ],
-          "sources": ["src-tauri/src/drivers/ble_peq.rs#FiioBleDriver::probe"],
+          "sources": ["crates/audioflow-core/src/drivers/ble_peq.rs#FiioBleDriver::probe"],
           "verification": "protocol_only"
         }
       ]
@@ -503,7 +503,7 @@
               "product_any": ["eh13"]
             }
           ],
-          "sources": ["src-tauri/src/drivers/spp_peq.rs#FiioSppDriver::probe"],
+          "sources": ["crates/audioflow-core/src/drivers/spp_peq.rs#FiioSppDriver::probe"],
           "verification": "protocol_only"
         },
         {
@@ -514,7 +514,7 @@
           "match_rules": [
             { "product_all": ["fiio", "eh13"] }
           ],
-          "sources": ["src-tauri/src/drivers/ble_peq.rs#FiioBleDriver::probe"],
+          "sources": ["crates/audioflow-core/src/drivers/ble_peq.rs#FiioBleDriver::probe"],
           "verification": "protocol_only"
         }
       ]
@@ -536,7 +536,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["ja11"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -558,7 +558,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["jiezi"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -580,7 +580,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["roo"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -602,7 +602,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["trustblu"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -624,7 +624,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["tiny a"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -646,7 +646,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["tiny b"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -668,7 +668,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["kora"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -690,7 +690,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["mage"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -712,7 +712,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["retro nano"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -734,7 +734,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["oak nano"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -756,7 +756,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["melody"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -778,7 +778,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["air amp"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -800,7 +800,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["br15 r2r", "br15"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -822,7 +822,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["fx17"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -844,7 +844,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["game engine"], "product_none": ["mini"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -866,7 +866,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["game engine mini"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -888,7 +888,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["jk13"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -910,7 +910,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["k13"], "product_none": ["r2r"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -932,7 +932,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["k13 r2r"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -954,7 +954,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["qx11"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -976,7 +976,7 @@
           "match_rules": [
             { "vids": ["0x2972", "0x0A12"], "product_any": ["ts13"] }
           ],
-          "sources": ["src-tauri/src/drivers/fiio.rs#match_fiio_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
           "verification": "protocol_only"
         }
       ]

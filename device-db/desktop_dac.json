@@ -20,8 +20,8 @@
             { "vids": ["0x152A"], "product_any": ["dx1 ii"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/topping.rs#match_topping_spec",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/topping.rs#match_topping_spec",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -44,7 +44,7 @@
           "match_rules": [
             { "vids": ["0x152A"], "product_any": ["dx5 ii"] }
           ],
-          "sources": ["src-tauri/src/drivers/topping.rs#match_topping_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/topping.rs#match_topping_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -66,7 +66,7 @@
           "match_rules": [
             { "vids": ["0x152A"], "product_any": ["e50 ii"] }
           ],
-          "sources": ["src-tauri/src/drivers/topping.rs#match_topping_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/topping.rs#match_topping_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -88,7 +88,7 @@
           "match_rules": [
             { "vids": ["0x152A"], "product_any": ["d50 iii"] }
           ],
-          "sources": ["src-tauri/src/drivers/topping.rs#match_topping_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/topping.rs#match_topping_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -110,7 +110,7 @@
           "match_rules": [
             { "vids": ["0x152A"], "product_any": ["d90 iii"] }
           ],
-          "sources": ["src-tauri/src/drivers/topping.rs#match_topping_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/topping.rs#match_topping_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -132,7 +132,7 @@
           "match_rules": [
             { "vids": ["0x152A"], "product_any": ["centaurus"] }
           ],
-          "sources": ["src-tauri/src/drivers/topping.rs#match_topping_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/topping.rs#match_topping_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -154,7 +154,7 @@
           "match_rules": [
             { "vids": ["0x152A"], "product_any": ["dx9"] }
           ],
-          "sources": ["src-tauri/src/drivers/topping.rs#match_topping_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/topping.rs#match_topping_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -177,7 +177,7 @@
             { "vids": ["0x152A"], "pids": ["0x8751", "0x88DB"], "product_any": ["fosi", "ds3"] },
             { "vids": ["0x152A"], "product_any": ["fosi", "ds3"] }
           ],
-          "sources": ["src-tauri/src/drivers/fosi.rs#FosiDriver::probe"],
+          "sources": ["crates/audioflow-core/src/drivers/fosi.rs#FosiDriver::probe"],
           "verification": "protocol_only"
         }
       ]
@@ -201,8 +201,8 @@
             { "product_any": ["adi 2"], "product_none": ["pro", "2 4", "pro24"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/rme.rs#infer_device_id",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/rme.rs#infer_device_id",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -227,8 +227,8 @@
             { "product_all": ["adi 2", "pro"], "product_none": ["2 4", "pro se", "pro24"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/rme.rs#infer_device_id",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/rme.rs#infer_device_id",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -255,8 +255,8 @@
             { "product_all": ["adi 2", "pro24"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/rme.rs#infer_device_id",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/rme.rs#infer_device_id",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -280,8 +280,8 @@
             { "vids": ["0x152A"], "pids": ["0x88FA"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/usb_serial.rs#JdsLabsElementDriver::probe",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/usb_serial.rs#JdsLabsElementDriver::probe",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -304,7 +304,7 @@
           "match_rules": [
             { "vids": ["0x2752"], "product_any": ["flex"] }
           ],
-          "sources": ["src-tauri/src/drivers/minidsp.rs#MiniDspDriver::probe"],
+          "sources": ["crates/audioflow-core/src/drivers/minidsp.rs#MiniDspDriver::probe"],
           "verification": "protocol_only"
         }
       ]
@@ -326,7 +326,7 @@
           "match_rules": [
             { "vids": ["0x2752"], "product_any": ["ddrc"] }
           ],
-          "sources": ["src-tauri/src/drivers/minidsp.rs#MiniDspDriver::probe"],
+          "sources": ["crates/audioflow-core/src/drivers/minidsp.rs#MiniDspDriver::probe"],
           "verification": "protocol_only"
         }
       ]
@@ -348,7 +348,7 @@
           "match_rules": [
             { "vids": ["0x2752"], "product_any": ["2x4"] }
           ],
-          "sources": ["src-tauri/src/drivers/minidsp.rs#MiniDspDriver::probe"],
+          "sources": ["crates/audioflow-core/src/drivers/minidsp.rs#MiniDspDriver::probe"],
           "verification": "protocol_only"
         }
       ]
