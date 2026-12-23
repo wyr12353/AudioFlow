@@ -374,7 +374,6 @@
   "softEqSetupInstallDesc": "實驗性 · 為目前輸出裝置安裝 AudioFlow 自研 APO，支援預設 10 段、最高 32 段的可增減參數等化器。",
   "softEqSetupInstallTitle": "啟用自研系統軟 EQ（1–32 段參數等化器）",
   "softEqSharedHint": "Windows 共享模式即時生效（WASAPI 獨佔 / ASIO 會繞過軟 EQ）",
-  "softEqStageDownloading": "正在下載 Equalizer APO 安裝檔…",
   "softEqStageError": "安裝未能完成",
   "softEqStageInstalling": "正在設定 AudioFlow DSP（如彈出管理員授權視窗請點「是」）…",
   "softEqStageSelecting": "正在等待「裝置勾選器」（如彈出權限視窗請點「是」，勾選目標裝置並關閉視窗後自動同步）…",

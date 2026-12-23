@@ -30,4 +30,4 @@ body:
     id: diagnostics
     attributes:
       label: 诊断报告（可选） / Diagnostic Report (Optional)
-      description: 如有涉及硬件设备，请在 设置 → 诊断与驱动 中点击「复制诊断报告」粘贴到此处
+      description: 如有涉及硬件设备，请在 设置 → 诊断与兼容 中点击「复制诊断报告」粘贴到此处

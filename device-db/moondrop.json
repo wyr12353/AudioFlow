@@ -19,7 +19,7 @@
           "match_rules": [
             { "product_exact": ["freedsp"] }
           ],
-          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "sources": ["crates/audioflow-core/src/drivers/moondrop.rs#match_moondrop_variant"],
           "verification": "protocol_only"
         }
       ]
@@ -41,7 +41,7 @@
           "match_rules": [
             { "product_exact": ["echo b"] }
           ],
-          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "sources": ["crates/audioflow-core/src/drivers/moondrop.rs#match_moondrop_variant"],
           "verification": "protocol_only"
         }
       ]
@@ -64,7 +64,7 @@
             { "vids": ["0x35D8"], "pids": ["0x98D3"], "report_ids": ["0x4B"] },
             { "product_any": ["freedsp pro"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "sources": ["crates/audioflow-core/src/drivers/moondrop.rs#match_moondrop_variant"],
           "verification": "protocol_only"
         }
       ]
@@ -87,7 +87,7 @@
             { "vids": ["0x35D8"], "pids": ["0x98D4"], "report_ids": ["0x4B"] },
             { "product_any": ["freedsp mini"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "sources": ["crates/audioflow-core/src/drivers/moondrop.rs#match_moondrop_variant"],
           "verification": "hardware_verified"
         }
       ]
@@ -110,7 +110,7 @@
             { "vids": ["0x35D8"], "pids": ["0x43DA"], "report_ids": ["0x4B"] },
             { "product_any": ["moonriver 3"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "sources": ["crates/audioflow-core/src/drivers/moondrop.rs#match_moondrop_variant"],
           "verification": "protocol_only"
         }
       ]
@@ -133,7 +133,7 @@
             { "vids": ["0x35D8"], "pids": ["0x011D"], "report_ids": ["0x4B"] },
             { "product_exact": ["dawn pro2"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "sources": ["crates/audioflow-core/src/drivers/moondrop.rs#match_moondrop_variant"],
           "verification": "protocol_only"
         }
       ]
@@ -156,7 +156,7 @@
             { "vids": ["0x35D8"], "pids": ["0x011B"], "report_ids": ["0x4B"] },
             { "product_exact": ["rays"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "sources": ["crates/audioflow-core/src/drivers/moondrop.rs#match_moondrop_variant"],
           "verification": "protocol_only"
         }
       ]
@@ -179,7 +179,7 @@
             { "vids": ["0x35D8"], "pids": ["0x011E"], "report_ids": ["0x4B"] },
             { "product_exact": ["ag rays"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "sources": ["crates/audioflow-core/src/drivers/moondrop.rs#match_moondrop_variant"],
           "verification": "protocol_only"
         }
       ]
@@ -202,7 +202,7 @@
             { "vids": ["0x35D8"], "pids": ["0x011C"], "report_ids": ["0x4B"] },
             { "product_any": ["marigold"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "sources": ["crates/audioflow-core/src/drivers/moondrop.rs#match_moondrop_variant"],
           "verification": "protocol_only"
         }
       ]
@@ -224,7 +224,7 @@
           "match_rules": [
             { "product_exact": ["echo a"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "sources": ["crates/audioflow-core/src/drivers/moondrop.rs#match_moondrop_variant"],
           "verification": "protocol_only"
         }
       ]
@@ -247,7 +247,7 @@
             { "vids": ["0x35D8"], "pids": ["0x0123"], "report_ids": ["0x4B"] },
             { "product_exact": ["position"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "sources": ["crates/audioflow-core/src/drivers/moondrop.rs#match_moondrop_variant"],
           "verification": "protocol_only"
         }
       ]
@@ -270,7 +270,7 @@
             { "vids": ["0x35D8"], "pids": ["0x98D5"], "report_ids": ["0x4B"] },
             { "product_exact": ["e s combo"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "sources": ["crates/audioflow-core/src/drivers/moondrop.rs#match_moondrop_variant"],
           "verification": "protocol_only"
         }
       ]
@@ -293,7 +293,7 @@
             { "vids": ["0x35D8"], "pids": ["0x0120"], "report_ids": ["0x4B"] },
             { "product_exact": ["dha15"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "sources": ["crates/audioflow-core/src/drivers/moondrop.rs#match_moondrop_variant"],
           "verification": "protocol_only"
         }
       ]
@@ -316,7 +316,7 @@
             { "vids": ["0x35D8"], "pids": ["0x012A"], "report_ids": ["0x4B"] },
             { "product_exact": ["inn deco75 dh audio"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "sources": ["crates/audioflow-core/src/drivers/moondrop.rs#match_moondrop_variant"],
           "verification": "protocol_only"
         }
       ]
@@ -339,7 +339,7 @@
             { "vids": ["0x35D8"], "pids": ["0x012B"], "report_ids": ["0x4B"] },
             { "product_exact": ["deco audio system"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "sources": ["crates/audioflow-core/src/drivers/moondrop.rs#match_moondrop_variant"],
           "verification": "protocol_only"
         }
       ]
@@ -362,7 +362,7 @@
             { "vids": ["0x35D8"], "pids": ["0x0131"], "report_ids": ["0x4B"] },
             { "product_any": ["blue rose"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "sources": ["crates/audioflow-core/src/drivers/moondrop.rs#match_moondrop_variant"],
           "verification": "protocol_only"
         }
       ]
@@ -384,7 +384,7 @@
           "match_rules": [
             { "product_exact": ["ddhifi dsp iem memory"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "sources": ["crates/audioflow-core/src/drivers/moondrop.rs#match_moondrop_variant"],
           "verification": "protocol_only"
         }
       ]
@@ -407,7 +407,7 @@
             { "vids": ["0x35D8"], "pids": ["0x012E"], "report_ids": ["0x4B"] },
             { "product_exact": ["mm3a"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "sources": ["crates/audioflow-core/src/drivers/moondrop.rs#match_moondrop_variant"],
           "verification": "protocol_only"
         }
       ]
@@ -430,7 +430,7 @@
             { "vids": ["0x35D8"], "pids": ["0x012D"], "report_ids": ["0x4B"] },
             { "product_exact": ["gaming maestro"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "sources": ["crates/audioflow-core/src/drivers/moondrop.rs#match_moondrop_variant"],
           "verification": "protocol_only"
         }
       ]
@@ -453,7 +453,7 @@
             { "vids": ["0x35D8"], "pids": ["0x0133"], "report_ids": ["0x4B"] },
             { "product_exact": ["gm01 pro"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "sources": ["crates/audioflow-core/src/drivers/moondrop.rs#match_moondrop_variant"],
           "verification": "protocol_only"
         }
       ]
@@ -476,7 +476,7 @@
             { "vids": ["0x35D8"], "pids": ["0x0F05"], "report_ids": ["0x4B"] },
             { "product_exact": ["echo bp"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/moondrop.rs#match_moondrop_variant"],
+          "sources": ["crates/audioflow-core/src/drivers/moondrop.rs#match_moondrop_variant"],
           "verification": "protocol_only"
         }
       ]
@@ -501,7 +501,7 @@
               "product_all": ["moondrop", "edge"]
             }
           ],
-          "sources": ["src-tauri/src/drivers/spp_peq.rs#MoondropEdgeDriver::probe"],
+          "sources": ["crates/audioflow-core/src/drivers/spp_peq.rs#MoondropEdgeDriver::probe"],
           "verification": "protocol_only"
         }
       ]

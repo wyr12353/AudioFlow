@@ -47,6 +47,28 @@
 
 ---
 
+## 📸 Oberfläche
+
+<p align="center">
+  <img src="./screenshots/dashboard.jpg" alt="AudioFlow Geräte-Dashboard und Hardware-Steuerung" width="100%" />
+</p>
+<p align="center"><em>Geräte-Dashboard: PCM-Abtastrate/Bittiefe, bidirektionale Systemlautstärke, Gain, Verstärkermodus, DAC-Digitalfilter und LED-Steuerung</em></p>
+
+<table>
+  <tr>
+    <td width="55%" align="center">
+      <img src="./screenshots/peq-studio.png" alt="AudioFlow Interaktives PEQ-Studio" width="100%" /><br />
+      <em>Interaktives PEQ-Studio: Logarithmische Frequenzkurve, Echtzeit-RTA, getrennte L/R-Kanäle, pegelangepasster A/B-Vergleich und Share-Cards</em>
+    </td>
+    <td width="45%" align="center">
+      <img src="./screenshots/autoeq-library.png" alt="AudioFlow Online-AutoEQ-Bibliothek" width="100%" /><br />
+      <em>Integrierte Online-AutoEQ-Bibliothek (8.850+ Profile), lokaler Import/Einfügen und automatische Messkurven-Anpassung</em>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## ✨ Hauptfunktionen
 
 - **Interaktives PEQ-Studio (Dual-Channel L/R)**: Logarithmischer Kurveneditor mit Drag & Mausrad-Q, Band-Solo, WASAPI Live-Spektrum (RTA), Undo/Redo, Auto-Preamp, RAM-Live-Vorschau + Flash-Speicherung, Hardware-Slot-Wechsel, Lautheits-abgeglichener A/B-Vergleich, integrierte Testtöne, 8.850+ AutoEQ-Bibliothek, FR-Auto-Fit & PNG-Share-Cards.

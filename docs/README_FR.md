@@ -47,6 +47,28 @@
 
 ---
 
+## 📸 Aperçu de l'interface
+
+<p align="center">
+  <img src="./screenshots/dashboard.jpg" alt="Tableau de bord AudioFlow et contrôles matériels" width="100%" />
+</p>
+<p align="center"><em>Tableau de bord : fréquence d'échantillonnage / profondeur PCM, synchronisation bidirectionnelle du volume, gain, mode d'amplification, filtres DAC et LED</em></p>
+
+<table>
+  <tr>
+    <td width="55%" align="center">
+      <img src="./screenshots/peq-studio.png" alt="Studio PEQ interactif AudioFlow" width="100%" /><br />
+      <em>Studio PEQ interactif : courbe de réponse logarithmique, RTA en temps réel, réglage indépendant G/D, test A/B à volume égal et cartes de partage</em>
+    </td>
+    <td width="45%" align="center">
+      <img src="./screenshots/autoeq-library.png" alt="Bibliothèque AutoEQ en ligne AudioFlow" width="100%" /><br />
+      <em>Bibliothèque AutoEQ en ligne intégrée (8 850+ profils), import/collage local et ajustement automatique sur mesure</em>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## ✨ Fonctionnalités clés
 
 - **Studio PEQ interactif (Double canal G/D)** : courbe logarithmique glisser-déposer, molette pour le Q, écoute Solo par bande, spectre temps réel WASAPI (RTA), Annuler/Rétablir, Auto Preamp, aperçu RAM + sauvegarde Flash, changement de slots matériels, comparaison A/B à sonie égale, générateur de signaux acoustiques, bibliothèque AutoEQ 8 850+, ajustement automatique CSV et cartes PNG.

@@ -20,8 +20,8 @@
             { "vids": ["0x20B1"], "pids": ["0x301F"], "product_prefix": ["shanling eh50"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/shanling.rs#ShanlingDriver::probe",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/shanling.rs#ShanlingDriver::probe",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -44,7 +44,7 @@
           "match_rules": [
             { "vids": ["0x20B1"], "pids": ["0x301F"], "product_prefix": ["yba p1"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling.rs#ShanlingDriver::probe"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling.rs#ShanlingDriver::probe"],
           "verification": "protocol_only"
         }
       ]
@@ -67,8 +67,8 @@
             { "vids": ["0x2E3C"], "pids": ["0x5745", "0x5746"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/shanling.rs#ShanlingDriver::probe",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/shanling.rs#ShanlingDriver::probe",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -91,7 +91,7 @@
           "match_rules": [
             { "vids": ["0x20B1"], "pids": ["0x303A"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling.rs#Legacy41Model::from_vid_pid"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling.rs#Legacy41Model::from_vid_pid"],
           "verification": "protocol_only"
         }
       ]
@@ -113,7 +113,7 @@
           "match_rules": [
             { "vids": ["0x20B1"], "pids": ["0x3039"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling.rs#Legacy41Model::from_vid_pid"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling.rs#Legacy41Model::from_vid_pid"],
           "verification": "protocol_only"
         }
       ]
@@ -135,7 +135,7 @@
           "match_rules": [
             { "vids": ["0x20B1"], "pids": ["0x3021"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling.rs#Legacy41Model::from_vid_pid"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling.rs#Legacy41Model::from_vid_pid"],
           "verification": "protocol_only"
         }
       ]
@@ -157,7 +157,7 @@
           "match_rules": [
             { "vids": ["0x26B6"], "pids": ["0x60C1"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling.rs#Legacy41Model::from_vid_pid"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling.rs#Legacy41Model::from_vid_pid"],
           "verification": "protocol_only"
         }
       ]
@@ -179,7 +179,7 @@
           "match_rules": [
             { "vids": ["0x20B1"], "pids": ["0x3033"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling.rs#Legacy41Model::from_vid_pid"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling.rs#Legacy41Model::from_vid_pid"],
           "verification": "protocol_only"
         }
       ]
@@ -201,7 +201,7 @@
           "match_rules": [
             { "vids": ["0x20B1"], "pids": ["0x301F"], "product_prefix": ["shanling eh3"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling.rs#BGenModel::from_vid_pid_product"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling.rs#BGenModel::from_vid_pid_product"],
           "verification": "protocol_only"
         }
       ]
@@ -223,7 +223,7 @@
           "match_rules": [
             { "vids": ["0x20B1"], "pids": ["0x301F"], "product_prefix": ["shanling h0"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling.rs#BGenModel::from_vid_pid_product"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling.rs#BGenModel::from_vid_pid_product"],
           "verification": "protocol_only"
         }
       ]
@@ -245,7 +245,7 @@
           "match_rules": [
             { "vids": ["0x20B1"], "pids": ["0x301F"], "product_prefix": ["shanling h2"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling.rs#BGenModel::from_vid_pid_product"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling.rs#BGenModel::from_vid_pid_product"],
           "verification": "protocol_only"
         }
       ]
@@ -267,7 +267,7 @@
           "match_rules": [
             { "vids": ["0x20B1"], "pids": ["0x301F"], "product_prefix": ["shanling h5"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling.rs#BGenModel::from_vid_pid_product"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling.rs#BGenModel::from_vid_pid_product"],
           "verification": "protocol_only"
         }
       ]
@@ -289,7 +289,7 @@
           "match_rules": [
             { "vids": ["0x20B1"], "pids": ["0x301F"], "product_prefix": ["shanling h7"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling.rs#BGenModel::from_vid_pid_product"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling.rs#BGenModel::from_vid_pid_product"],
           "verification": "protocol_only"
         }
       ]
@@ -311,7 +311,7 @@
           "match_rules": [
             { "vids": ["0x20B1"], "pids": ["0x301F"], "product_prefix": ["onix xp10"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling.rs#BGenModel::from_vid_pid_product"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling.rs#BGenModel::from_vid_pid_product"],
           "verification": "protocol_only"
         }
       ]
@@ -338,7 +338,7 @@
               "product_none": ["onix xp10"]
             }
           ],
-          "sources": ["src-tauri/src/drivers/shanling.rs#BGenModel::from_vid_pid_product"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling.rs#BGenModel::from_vid_pid_product"],
           "verification": "protocol_only"
         }
       ]
@@ -360,7 +360,7 @@
           "match_rules": [
             { "vids": ["0x20B1"], "pids": ["0x302F"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling_agen.rs#AGenModel::match_device"],
           "verification": "protocol_only"
         }
       ]
@@ -382,7 +382,7 @@
           "match_rules": [
             { "vids": ["0x20B1"], "pids": ["0x302E"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling_agen.rs#AGenModel::match_device"],
           "verification": "protocol_only"
         }
       ]
@@ -404,7 +404,7 @@
           "match_rules": [
             { "vids": ["0x20B1"], "pids": ["0x301F"], "product_prefix": ["shanling ua1s"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling_agen.rs#AGenModel::match_device"],
           "verification": "protocol_only"
         }
       ]
@@ -426,7 +426,7 @@
           "match_rules": [
             { "vids": ["0x20B1"], "pids": ["0x3027"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling_agen.rs#AGenModel::match_device"],
           "verification": "protocol_only"
         }
       ]
@@ -448,7 +448,7 @@
           "match_rules": [
             { "vids": ["0x20B1"], "pids": ["0x303F"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling_agen.rs#AGenModel::match_device"],
           "verification": "protocol_only"
         }
       ]
@@ -470,7 +470,7 @@
           "match_rules": [
             { "vids": ["0x20B1"], "pids": ["0x3028"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling_agen.rs#AGenModel::match_device"],
           "verification": "protocol_only"
         }
       ]
@@ -492,7 +492,7 @@
           "match_rules": [
             { "vids": ["0x20B1"], "pids": ["0x302B"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling_agen.rs#AGenModel::match_device"],
           "verification": "protocol_only"
         }
       ]
@@ -514,7 +514,7 @@
           "match_rules": [
             { "vids": ["0x20B1"], "pids": ["0x3026", "0x26B6"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling_agen.rs#AGenModel::match_device"],
           "verification": "protocol_only"
         }
       ]
@@ -536,7 +536,7 @@
           "match_rules": [
             { "vids": ["0x26B6"], "pids": ["0x60C0"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling_agen.rs#AGenModel::match_device"],
           "verification": "protocol_only"
         }
       ]
@@ -558,7 +558,7 @@
           "match_rules": [
             { "vids": ["0x20B1"], "pids": ["0x302D"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling_agen.rs#AGenModel::match_device"],
           "verification": "protocol_only"
         }
       ]
@@ -580,7 +580,7 @@
           "match_rules": [
             { "vids": ["0x2FC6"], "pids": ["0xF0C0"] }
           ],
-          "sources": ["src-tauri/src/drivers/shanling_agen.rs#AGenModel::match_device"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling_agen.rs#AGenModel::match_device"],
           "verification": "protocol_only"
         }
       ]
@@ -608,7 +608,7 @@
               "product_all": ["shanling", "up2"]
             }
           ],
-          "sources": ["src-tauri/src/drivers/shanling_gaia.rs#GaiaModel::from_bt_name"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling_gaia.rs#GaiaModel::from_bt_name"],
           "verification": "protocol_only"
         }
       ]
@@ -636,7 +636,7 @@
               "product_all": ["shanling", "up4"]
             }
           ],
-          "sources": ["src-tauri/src/drivers/shanling_gaia.rs#GaiaModel::from_bt_name"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling_gaia.rs#GaiaModel::from_bt_name"],
           "verification": "protocol_only"
         }
       ]
@@ -664,7 +664,7 @@
               "product_all": ["shanling", "up5"]
             }
           ],
-          "sources": ["src-tauri/src/drivers/shanling_gaia.rs#GaiaModel::from_bt_name"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling_gaia.rs#GaiaModel::from_bt_name"],
           "verification": "protocol_only"
         }
       ]
@@ -692,7 +692,7 @@
               "product_all": ["shanling", "up6"]
             }
           ],
-          "sources": ["src-tauri/src/drivers/shanling_gaia.rs#GaiaModel::from_bt_name"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling_gaia.rs#GaiaModel::from_bt_name"],
           "verification": "protocol_only"
         }
       ]
@@ -720,7 +720,7 @@
               "product_all": ["shanling", "mw200"]
             }
           ],
-          "sources": ["src-tauri/src/drivers/shanling_gaia.rs#GaiaModel::from_bt_name"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling_gaia.rs#GaiaModel::from_bt_name"],
           "verification": "protocol_only"
         }
       ]
@@ -748,7 +748,7 @@
               "product_all": ["shanling", "ba1"]
             }
           ],
-          "sources": ["src-tauri/src/drivers/shanling_gaia.rs#GaiaModel::from_bt_name"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling_gaia.rs#GaiaModel::from_bt_name"],
           "verification": "protocol_only"
         }
       ]
@@ -783,7 +783,7 @@
               "product_all": ["shanling", "bt10"]
             }
           ],
-          "sources": ["src-tauri/src/drivers/shanling_gaia.rs#GaiaModel::from_bt_name"],
+          "sources": ["crates/audioflow-core/src/drivers/shanling_gaia.rs#GaiaModel::from_bt_name"],
           "verification": "protocol_only"
         }
       ]

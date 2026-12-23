@@ -47,6 +47,28 @@
 
 ---
 
+## 📸 인터페이스 미리보기
+
+<p align="center">
+  <img src="./screenshots/dashboard.jpg" alt="AudioFlow 장치 대시보드 및 하드웨어 제어" width="100%" />
+</p>
+<p align="center"><em>장치 대시보드: PCM 샘플레이트/비트 심도 전환, 시스템 볼륨 양방향 동기화, 게인, 앰프 모드, DAC 디지털 필터 및 LED 제어</em></p>
+
+<table>
+  <tr>
+    <td width="55%" align="center">
+      <img src="./screenshots/peq-studio.png" alt="AudioFlow 인터랙티브 PEQ 스튜디오" width="100%" /><br />
+      <em>인터랙티브 PEQ 스튜디오: 로그 주파수 응답 곡선, 실시간 RTA, 좌우 독립 튜닝, 등음량 A/B 비교 및 공유 카드</em>
+    </td>
+    <td width="45%" align="center">
+      <img src="./screenshots/autoeq-library.png" alt="AudioFlow 온라인 AutoEQ 라이브러리" width="100%" /><br />
+      <em>8,850+ 온라인 AutoEQ 라이브러리, 로컬 붙여넣기/가져오기 및 실측 응답 자동 피팅</em>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## ✨ 주요 기능
 
 - **인터랙티브 PEQ 스튜디오 (좌/우 독립 듀얼 채널 지원)**: 로그 주파수 그래프 드래그 편집, 휠 Q 조절, 밴드 Solo 청음, WASAPI 실시간 스펙트럼(RTA), 실행 취소/다시 실행, Auto Preamp, RAM 실시간 미리보기 + Flash 저장, 하드웨어 슬롯 전환, 음량 매칭 A/B 비교, 내장 테스트 톤, 8,850+ AutoEQ 라이브러리 및 측정 FR 자동 피팅, PNG 공유 카드.

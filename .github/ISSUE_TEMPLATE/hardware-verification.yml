@@ -36,4 +36,4 @@ body:
     id: diagnostics
     attributes:
       label: 诊断报告 / Diagnostic Report
-      description: 打开 AudioFlow → 设置 → 诊断与驱动 → 点击「复制诊断报告」并粘贴到此处
+      description: 打开 AudioFlow → 设置 → 诊断与兼容 → 点击「复制诊断报告」并粘贴到此处

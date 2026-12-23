@@ -20,7 +20,7 @@
             { "vids": ["0x35D8"], "pids": ["0x0122"], "report_ids": ["0x4B"] },
             { "product_any": ["old fashioned"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/ktmicro.rs#match_kt_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/ktmicro.rs#match_kt_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -42,7 +42,7 @@
           "match_rules": [
             { "vids": ["0x31B2"], "product_any": ["chu2", "chu ii", "cdsp"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/ktmicro.rs#match_kt_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/ktmicro.rs#match_kt_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -65,7 +65,7 @@
             { "vids": ["0x31B2"], "product_any": ["one dsp"], "report_ids": ["0x4B"] },
             { "vids": ["0x31B2"], "product_all": ["tanchjim", "one"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/ktmicro.rs#match_kt_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/ktmicro.rs#match_kt_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -92,7 +92,7 @@
               "report_ids": ["0x4B"]
             }
           ],
-          "sources": ["src-tauri/src/drivers/ktmicro.rs#match_kt_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/ktmicro.rs#match_kt_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -116,8 +116,8 @@
             { "vids": ["0x31B2"], "product_any": ["zero ultima"], "report_ids": ["0x4B"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/ktmicro.rs#match_kt_spec",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/ktmicro.rs#match_kt_spec",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -140,7 +140,7 @@
           "match_rules": [
             { "vids": ["0x31B2"], "product_any": ["tanya"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/ktmicro.rs#match_kt_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/ktmicro.rs#match_kt_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -164,8 +164,8 @@
             { "vids": ["0x31B2"], "product_any": ["bunny"], "report_ids": ["0x4B"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/ktmicro.rs#match_kt_spec",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/ktmicro.rs#match_kt_spec",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -190,8 +190,8 @@
             { "vids": ["0x31B2"], "product_any": ["fission"], "report_ids": ["0x4B"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/ktmicro.rs#match_kt_spec",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/ktmicro.rs#match_kt_spec",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -215,8 +215,8 @@
             { "vids": ["0x31B2"], "pids": ["0x1121"], "report_ids": ["0x4B"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/ktmicro.rs#match_kt_spec",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/ktmicro.rs#match_kt_spec",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -240,8 +240,8 @@
             { "vids": ["0x31B2"], "pids": ["0x1124"], "report_ids": ["0x4B"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/ktmicro.rs#match_kt_spec",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/ktmicro.rs#match_kt_spec",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -264,7 +264,7 @@
           "match_rules": [
             { "vids": ["0x31B2"], "product_any": ["allegro"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/ktmicro.rs#match_kt_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/ktmicro.rs#match_kt_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -286,7 +286,7 @@
           "match_rules": [
             { "vids": ["0x31B2"], "pids": ["0x1132", "0x3006"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/ktmicro.rs#match_kt_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/ktmicro.rs#match_kt_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -308,7 +308,7 @@
           "match_rules": [
             { "vids": ["0x31B2"], "pids": ["0x3016"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/ktmicro.rs#match_kt_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/ktmicro.rs#match_kt_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -330,7 +330,7 @@
           "match_rules": [
             { "vids": ["0x31B2"], "product_any": ["kt02h20", "jm12"], "report_ids": ["0x4B"] }
           ],
-          "sources": ["src-tauri/src/drivers/ktmicro.rs#match_kt_spec"],
+          "sources": ["crates/audioflow-core/src/drivers/ktmicro.rs#match_kt_spec"],
           "verification": "protocol_only"
         }
       ]
@@ -353,8 +353,8 @@
             { "vids": ["0x2FC6"], "pids": ["0xF070"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/tanchjim_luna.rs#match_luna_model",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/tanchjim_luna.rs#match_luna_model",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -378,8 +378,8 @@
             { "vids": ["0x2FC6"], "pids": ["0xF072"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/tanchjim_luna.rs#match_luna_model",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/tanchjim_luna.rs#match_luna_model",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -403,8 +403,8 @@
             { "vids": ["0x2FC6"], "pids": ["0xF0F0"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/tanchjim_luna.rs#match_luna_model",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/tanchjim_luna.rs#match_luna_model",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -430,7 +430,7 @@
               "product_any": ["rita"]
             }
           ],
-          "sources": ["src-tauri/src/drivers/spp_peq.rs#TanchjimRitaDriver::probe"],
+          "sources": ["crates/audioflow-core/src/drivers/spp_peq.rs#TanchjimRitaDriver::probe"],
           "verification": "protocol_only"
         },
         {
@@ -442,8 +442,8 @@
             { "vids": ["0x3302"], "pids": ["0xC22A"], "report_ids": ["0x4B"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/walkplay.rs#TANCHJIM_TTGK_PIDS",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/walkplay.rs#TANCHJIM_TTGK_PIDS",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -467,8 +467,8 @@
             { "vids": ["0x3302"], "pids": ["0xC235"], "report_ids": ["0x4B"] }
           ],
           "sources": [
-            "src-tauri/src/drivers/walkplay.rs#TANCHJIM_TTGK_PIDS",
-            "src-tauri/src/state.rs#canonical_hardware_name"
+            "crates/audioflow-core/src/drivers/walkplay.rs#TANCHJIM_TTGK_PIDS",
+            "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
         }
@@ -494,7 +494,7 @@
               "product_any": ["sova"]
             }
           ],
-          "sources": ["src-tauri/src/drivers/spp_peq.rs#TanchjimRitaDriver::probe"],
+          "sources": ["crates/audioflow-core/src/drivers/spp_peq.rs#TanchjimRitaDriver::probe"],
           "verification": "protocol_only"
         }
       ]
@@ -519,7 +519,7 @@
               "product_any": ["revo"]
             }
           ],
-          "sources": ["src-tauri/src/drivers/spp_peq.rs#TanchjimRitaDriver::probe"],
+          "sources": ["crates/audioflow-core/src/drivers/spp_peq.rs#TanchjimRitaDriver::probe"],
           "verification": "protocol_only"
         }
       ]
@@ -544,7 +544,7 @@
               "product_any": ["mino"]
             }
           ],
-          "sources": ["src-tauri/src/drivers/spp_peq.rs#TanchjimMinoDriver::probe"],
+          "sources": ["crates/audioflow-core/src/drivers/spp_peq.rs#TanchjimMinoDriver::probe"],
           "verification": "protocol_only"
         }
       ]
@@ -572,7 +572,7 @@
               "product_all": ["tanchjim", "echo"]
             }
           ],
-          "sources": ["src-tauri/src/drivers/spp_peq.rs#TanchjimEchoDriver::probe"],
+          "sources": ["crates/audioflow-core/src/drivers/spp_peq.rs#TanchjimEchoDriver::probe"],
           "verification": "protocol_only"
         }
       ]

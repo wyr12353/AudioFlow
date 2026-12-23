@@ -374,7 +374,6 @@
   "softEqSetupInstallDesc": "Install the experimental AudioFlow native APO on the current output for a smooth, real-time parametric EQ with 10 bands by default and up to 32.",
   "softEqSetupInstallTitle": "Enable experimental native system DSP (1–32-band PEQ)",
   "softEqSharedHint": "Active in Windows Shared Mode (bypassed by WASAPI Exclusive / ASIO)",
-  "softEqStageDownloading": "Downloading Equalizer APO installer…",
   "softEqStageError": "Installation did not complete",
   "softEqStageInstalling": "Configuring AudioFlow DSP (approve the Windows UAC prompt if shown)…",
   "softEqStageSelecting": "Waiting for Device Selector (approve UAC if prompted, check target devices, and close it to sync)…",

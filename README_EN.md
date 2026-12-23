@@ -183,7 +183,7 @@ No Node.js, pnpm, Tauri CLI, or WebView2 runtime is required. User data is store
 - **Least Privilege**: AudioFlow always runs non-elevated; only the single-shot built-in `libusb0` filter helper requests UAC and enforces a hardcoded DAC `VID:PID` allowlist.
 - **Verified Updates**: The built-in updater verifies `SHA256SUMS.txt` using Windows CNG SHA-256 before launching any update installer.
 - **Privacy-Safe Diagnostics**: Diagnostic reports automatically redact serial numbers, HID instance paths, endpoint GUIDs, and local user paths.
-- See [SECURITY.md](./SECURITY.md) and [CONTRIBUTING.md](./CONTRIBUTING.md) for details.
+- See [SECURITY.md](./SECURITY.md), [CONTRIBUTING.md](./CONTRIBUTING.md), and [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) for details.
 
 ---
 
@@ -191,5 +191,5 @@ No Node.js, pnpm, Tauri CLI, or WebView2 runtime is required. User data is store
 
 - Hardware protocol support builds upon open community research including [jeromeof/devicePEQ](https://github.com/jeromeof/devicePEQ), [minidsp-rs](https://github.com/mrene/minidsp-rs), and [AutoEQ](https://github.com/jaakkopasanen/AutoEq).
 - Built-in EP0 filter driver binaries come from open-source [libusb-win32](https://github.com/mcuee/libusb-win32) (LGPL-2.1, license included).
-- Native UI powered by [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) and `gpui-kit`.
+- Native UI powered by [GPUI](https://github.com/zed-industries/gpui) and `gpui-kit`.
 - Licensed under [GPL-3.0](./LICENSE).

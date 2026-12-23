@@ -374,7 +374,6 @@
   "softEqSetupInstallDesc": "실험적 · 현재 출력 장치에 AudioFlow 자체 APO를 설치하여 기본 10밴드, 최대 32밴드의 추가/삭제 가능한 실시간 PEQ를 제공합니다.",
   "softEqSetupInstallTitle": "자체 시스템 소프트 EQ 활성화(1~32밴드 PEQ)",
   "softEqSharedHint": "Windows 공유 모드에서 동작합니다(WASAPI 단독 / ASIO에서는 우회됨)",
-  "softEqStageDownloading": "Equalizer APO 설치 파일 다운로드 중…",
   "softEqStageError": "설치를 완료하지 못했습니다",
   "softEqStageInstalling": "AudioFlow DSP 구성 중(UAC 창이 표시되면「예」를 클릭하세요)…",
   "softEqStageSelecting": "장치 선택기 대기 중(대상 장치를 체크하고 창을 닫으면 자동 동기화)…",

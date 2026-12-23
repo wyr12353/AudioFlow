@@ -374,7 +374,6 @@
   "softEqSetupInstallDesc": "Experimentell · Installiert AudioFlows eigenen APO für einen geglätteten Echtzeit-PEQ mit standardmäßig 10 und bis zu 32 anpassbaren Bändern am aktuellen Ausgang.",
   "softEqSetupInstallTitle": "Eigenen System-Soft-EQ aktivieren (1–32-Band-PEQ)",
   "softEqSharedHint": "Aktiv im Windows-Shared-Modus (wird bei WASAPI Exclusive / ASIO umgangen)",
-  "softEqStageDownloading": "Lade Equalizer APO herunter…",
   "softEqStageError": "Installation nicht abgeschlossen",
   "softEqStageInstalling": "AudioFlow DSP wird eingerichtet (UAC gegebenenfalls bestätigen)…",
   "softEqStageSelecting": "Warte auf Geräteauswahl (Gerät anhaken und Fenster schließen)…",

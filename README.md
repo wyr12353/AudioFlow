@@ -5,6 +5,10 @@
 <h1 align="center">AudioFlow</h1>
 
 <p align="center">
+  <strong>🌐 <a href="./README_EN.md">Read in English (README_EN.md)</a></strong>
+</p>
+
+<p align="center">
   <strong>纯 Rust + GPUI 原生 GPU 加速的 Windows 解码耳放 / 小尾巴 / 蓝牙耳机控制中心</strong><br />
   免装臃肿厂商软件 · 零 WebView2 / Electron 依赖 · 一站式掌控 20+ 品牌、300+ 型号硬件 PEQ 与系统音频
 </p>
@@ -130,7 +134,7 @@
 | **USB Serial** | JDS Labs Element IV、FiiO DSP 串口机型 |
 | **Bluetooth SPP / BLE** | 经典蓝牙 SPP 与 Windows WinRT BLE GATT（Airoha、FiiO、Qudelix、WalkPlay、Shanling GAIA 等） |
 
-> **社区实机验证邀请**：持有标注 🟡 协议适配机型的烧友，欢迎通过 **设置 → 诊断与驱动 → 复制诊断报告**（已自动脱敏序列号与个人路径），在 [Issues](https://github.com/wyr12353/AudioFlow/issues/new/choose) 提交实测反馈或新设备适配申请！
+> **社区实机验证邀请**：持有标注 🟡 协议适配机型的烧友，欢迎通过 **设置 → 诊断与兼容 → 复制诊断报告**（已自动脱敏序列号与个人路径），在 [Issues](https://github.com/wyr12353/AudioFlow/issues/new/choose) 提交实测反馈或新设备适配申请！
 
 ---
 
@@ -192,7 +196,7 @@ AudioFlow/
 - **最小权限运行**：主程序始终以普通用户权限运行；仅内置 `libusb0` 驱动安装/卸载子进程单次触发 UAC，并严格校验 `VID:PID` 白名单与临时结果文件路径。
 - **自动更新校验**：内置更新器下载安装包前/后强制核验 `SHA256SUMS.txt`（通过 Windows CNG SHA-256）。
 - **诊断报告自动脱敏**：复制诊断报告时自动移除设备序列号、HID 实例路径、端点 GUID 与本地用户目录路径。
-- 详细安全策略请见 [SECURITY.md](./SECURITY.md)，贡献指南请见 [CONTRIBUTING.md](./CONTRIBUTING.md)。
+- 详细安全策略请见 [SECURITY.md](./SECURITY.md)，贡献指南请见 [CONTRIBUTING.md](./CONTRIBUTING.md)，社区行为准则请见 [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md)。
 
 ---
 
@@ -200,5 +204,5 @@ AudioFlow/
 
 - 部分开源硬件协议研究参考了 [jeromeof/devicePEQ](https://github.com/jeromeof/devicePEQ)、[minidsp-rs](https://github.com/mrene/minidsp-rs) 与 [AutoEQ](https://github.com/jaakkopasanen/AutoEq) 社区资料。
 - 内置 EP0 过滤驱动组件来自开源 [libusb-win32](https://github.com/mcuee/libusb-win32)（LGPL-2.1，已附带完整许可文件）。
-- 原生界面基于 [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) 与 `gpui-kit` 构建。
+- 原生界面基于 [GPUI](https://github.com/zed-industries/gpui) 与 `gpui-kit` 构建。
 - 本项目基于 [GPL-3.0](./LICENSE) 开源许可发布。
