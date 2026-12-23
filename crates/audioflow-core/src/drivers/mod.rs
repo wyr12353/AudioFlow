@@ -735,7 +735,7 @@ pub mod win_hid {
                     Size: std::mem::size_of::<HIDD_ATTRIBUTES>() as u32,
                     ..Default::default()
                 };
-                if !HidD_GetAttributes(handle, &mut attrs).as_bool() {
+                if !HidD_GetAttributes(handle, &mut attrs) {
                     let _ = CloseHandle(handle);
                     continue;
                 }
@@ -747,7 +747,6 @@ pub mod win_hid {
                     str_buf.as_mut_ptr() as *mut _,
                     str_bytes,
                 )
-                .as_bool()
                 {
                     read_wide_z(&str_buf)
                 } else {
@@ -757,7 +756,6 @@ pub mod win_hid {
                 str_buf.fill(0);
                 let product =
                     if HidD_GetProductString(handle, str_buf.as_mut_ptr() as *mut _, str_bytes)
-                        .as_bool()
                     {
                         read_wide_z(&str_buf)
                     } else {
@@ -770,7 +768,6 @@ pub mod win_hid {
                     str_buf.as_mut_ptr() as *mut _,
                     str_bytes,
                 )
-                .as_bool()
                 {
                     read_wide_z(&str_buf)
                 } else {
@@ -786,7 +783,7 @@ pub mod win_hid {
                 let mut in_ids = Vec::new();
                 let mut out_ids = Vec::new();
 
-                if HidD_GetPreparsedData(handle, &mut ppd).as_bool() {
+                if HidD_GetPreparsedData(handle, &mut ppd) {
                     let mut caps = HIDP_CAPS::default();
                     if HidP_GetCaps(ppd, &mut caps) == HIDP_STATUS_SUCCESS {
                         usage_page = caps.UsagePage;
@@ -869,7 +866,7 @@ pub mod win_hid {
             let (mut input_len, mut output_len, mut feature_len) = (64usize, 64usize, 64usize);
             unsafe {
                 let mut ppd = PHIDP_PREPARSED_DATA::default();
-                if HidD_GetPreparsedData(handle, &mut ppd).as_bool() {
+                if HidD_GetPreparsedData(handle, &mut ppd) {
                     let mut caps = HIDP_CAPS::default();
                     if HidP_GetCaps(ppd, &mut caps) == HIDP_STATUS_SUCCESS {
                         if caps.InputReportByteLength > 0 {
@@ -1007,7 +1004,7 @@ pub mod win_hid {
             buf[1..1 + n].copy_from_slice(&payload[..n]);
             let ok =
                 unsafe { HidD_SetFeature(self.handle, buf.as_ptr() as *const c_void, len as u32) };
-            if ok.as_bool() {
+            if ok {
                 Ok(())
             } else {
                 Err(format!("HidD_SetFeature failed: {:?}", unsafe {
@@ -1023,7 +1020,7 @@ pub mod win_hid {
             let ok = unsafe {
                 HidD_GetFeature(self.handle, buf.as_mut_ptr() as *mut c_void, len as u32)
             };
-            if ok.as_bool() {
+            if ok {
                 Ok(buf)
             } else {
                 Err(format!("HidD_GetFeature failed: {:?}", unsafe {

@@ -604,7 +604,7 @@ mod win_midi {
 
     fn send_sysex_to_port(out_id: u32, msg: &[u8]) -> Result<(), String> {
         let mut h_out = HMIDIOUT::default();
-        let r = unsafe { midiOutOpen(&mut h_out, out_id, 0, 0, CALLBACK_NULL) };
+        let r = unsafe { midiOutOpen(&mut h_out, out_id, None, None, CALLBACK_NULL) };
         if r != 0 {
             return Err(format!("midiOutOpen failed (MMRESULT={r})"));
         }
@@ -667,8 +667,8 @@ mod win_midi {
             midiInOpen(
                 &mut h_in,
                 in_id,
-                midi_in_callback as *const () as usize,
-                tx_ptr as usize,
+                Some(midi_in_callback as *const () as usize),
+                Some(tx_ptr as usize),
                 CALLBACK_FUNCTION,
             )
         };

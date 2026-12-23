@@ -832,7 +832,7 @@ mod win_reg {
                 RegOpenKeyExW(
                     HKEY_CURRENT_USER,
                     PCWSTR(wide.as_ptr()),
-                    0,
+                    Some(0),
                     access,
                     &mut hkey,
                 )
@@ -920,7 +920,7 @@ mod win_reg {
                 let exe = std::env::current_exe().map_err(|e| e.to_string())?;
                 let wide = utf16_z(&format!("\"{}\" --minimized", exe.display()));
                 let bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
-                RegSetValueExW(key.0, PCWSTR(name.as_ptr()), 0, REG_SZ, Some(bytes))
+                RegSetValueExW(key.0, PCWSTR(name.as_ptr()), Some(0), REG_SZ, Some(bytes))
                     .ok()
                     .map_err(|e| format!("RegSetValueExW failed: {e}"))
             } else {

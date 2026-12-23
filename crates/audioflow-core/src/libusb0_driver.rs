@@ -382,7 +382,7 @@ mod win_impl {
                 None,
                 w!("SHA256"),
                 None,
-                0,
+                Some(0),
             )
             .is_ok()
         };

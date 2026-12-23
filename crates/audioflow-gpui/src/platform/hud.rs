@@ -351,7 +351,7 @@ mod win_impl {
             *cell.borrow_mut() = None;
         });
         unsafe {
-            let _ = KillTimer(hwnd, HUD_TIMER_ID);
+            let _ = KillTimer(Some(hwnd), HUD_TIMER_ID);
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
     }
@@ -360,7 +360,7 @@ mod win_impl {
         let had_deferred = HUD_DEFERRED.with(|cell| cell.borrow_mut().take().is_some());
         if had_deferred {
             unsafe {
-                let _ = KillTimer(hwnd, HUD_FULLSCREEN_TIMER_ID);
+                let _ = KillTimer(Some(hwnd), HUD_FULLSCREEN_TIMER_ID);
             }
         }
         HUD_FULLSCREEN_LOGGED.with(|logged| logged.set(false));
@@ -381,7 +381,7 @@ mod win_impl {
             );
         }
         unsafe {
-            let _ = SetTimer(hwnd, HUD_FULLSCREEN_TIMER_ID, FULLSCREEN_POLL_MS, None);
+            let _ = SetTimer(Some(hwnd), HUD_FULLSCREEN_TIMER_ID, FULLSCREEN_POLL_MS, None);
         }
     }
 
@@ -403,7 +403,7 @@ mod win_impl {
             let has_deferred = HUD_DEFERRED.with(|cell| cell.borrow().is_some());
             if !has_deferred {
                 unsafe {
-                    let _ = KillTimer(hwnd, HUD_FULLSCREEN_TIMER_ID);
+                    let _ = KillTimer(Some(hwnd), HUD_FULLSCREEN_TIMER_ID);
                 }
             }
             return;
@@ -411,13 +411,13 @@ mod win_impl {
         let Some(deferred) = HUD_DEFERRED.with(|cell| cell.borrow_mut().take()) else {
             if HUD_ACTIVE.with(|cell| cell.borrow().is_none()) {
                 unsafe {
-                    let _ = KillTimer(hwnd, HUD_FULLSCREEN_TIMER_ID);
+                    let _ = KillTimer(Some(hwnd), HUD_FULLSCREEN_TIMER_ID);
                 }
             }
             return;
         };
         unsafe {
-            let _ = KillTimer(hwnd, HUD_FULLSCREEN_TIMER_ID);
+            let _ = KillTimer(Some(hwnd), HUD_FULLSCREEN_TIMER_ID);
         }
         HUD_FULLSCREEN_LOGGED.with(|logged| logged.set(false));
         if deferred.queued_at.elapsed().as_millis() > DEFERRED_HUD_TTL_MS {
@@ -479,10 +479,10 @@ mod win_impl {
             };
             let _ = UpdateLayeredWindow(
                 hwnd,
-                screen_dc,
+                Some(screen_dc),
                 Some(&pt_dst),
                 Some(&sz),
-                mem_dc,
+                Some(mem_dc),
                 Some(&pt_src),
                 windows::Win32::Foundation::COLORREF(0),
                 Some(&blend),
@@ -607,7 +607,7 @@ mod win_impl {
             if !was_visible || hidden_for_capture {
                 let _ = SetWindowPos(
                     hwnd,
-                    HWND_TOPMOST,
+                    Some(HWND_TOPMOST),
                     0,
                     0,
                     0,
@@ -615,8 +615,8 @@ mod win_impl {
                     SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
                 );
             }
-            let _ = SetTimer(hwnd, HUD_TIMER_ID, 16, None);
-            let _ = SetTimer(hwnd, HUD_FULLSCREEN_TIMER_ID, FULLSCREEN_POLL_MS, None);
+            let _ = SetTimer(Some(hwnd), HUD_TIMER_ID, 16, None);
+            let _ = SetTimer(Some(hwnd), HUD_FULLSCREEN_TIMER_ID, FULLSCREEN_POLL_MS, None);
         }
         HUD_ACTIVE.with(|cell| {
             *cell.borrow_mut() = Some(active);
@@ -673,8 +673,8 @@ mod win_impl {
         });
         if hide {
             unsafe {
-                let _ = KillTimer(hwnd, HUD_TIMER_ID);
-                let _ = KillTimer(hwnd, HUD_FULLSCREEN_TIMER_ID);
+                let _ = KillTimer(Some(hwnd), HUD_TIMER_ID);
+                let _ = KillTimer(Some(hwnd), HUD_FULLSCREEN_TIMER_ID);
                 let _ = ShowWindow(hwnd, SW_HIDE);
             }
         }
@@ -746,7 +746,7 @@ mod win_impl {
                 1,
                 None,
                 None,
-                hinstance,
+                Some(hinstance.into()),
                 None,
             ) {
                 Ok(h) => h,
@@ -848,7 +848,7 @@ mod win_impl {
                 if let Some(msg) = payload {
                     if tx.send(msg).is_ok() {
                         unsafe {
-                            let _ = PostMessageW(hwnd, WM_HUD_WAKE, WPARAM(0), LPARAM(0));
+                            let _ = PostMessageW(Some(hwnd), WM_HUD_WAKE, WPARAM(0), LPARAM(0));
                         }
                     }
                 }

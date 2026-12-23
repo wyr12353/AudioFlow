@@ -205,7 +205,7 @@ mod win_impl {
     fn reload_hotkeys(hwnd: HWND, rt: &mut HotkeyRuntime) {
         for id in rt.registered.keys().copied() {
             unsafe {
-                let _ = UnregisterHotKey(hwnd, id);
+                let _ = UnregisterHotKey(Some(hwnd), id);
             }
         }
         rt.registered.clear();
@@ -262,7 +262,7 @@ mod win_impl {
             let id = next_id;
             next_id += 1;
             let res =
-                unsafe { RegisterHotKey(hwnd, id, to_win_mods(binding.modifiers), binding.vk) };
+                unsafe { RegisterHotKey(Some(hwnd), id, to_win_mods(binding.modifiers), binding.vk) };
             match res {
                 Ok(()) => {
                     rt.registered.insert(id, action);
@@ -608,9 +608,9 @@ mod win_impl {
                 0,
                 0,
                 0,
-                HWND_MESSAGE,
+                Some(HWND_MESSAGE),
                 None,
-                hinstance,
+                Some(hinstance.into()),
                 None,
             ) {
                 Ok(h) => h,
@@ -654,7 +654,7 @@ mod win_impl {
             while let Ok(ev) = sub.recv() {
                 if matches!(ev, CoreEvent::HotkeysConfigChanged) {
                     unsafe {
-                        let _ = PostMessageW(hwnd, WM_RELOAD_HOTKEYS, WPARAM(0), LPARAM(0));
+                        let _ = PostMessageW(Some(hwnd), WM_RELOAD_HOTKEYS, WPARAM(0), LPARAM(0));
                     }
                 }
             }
