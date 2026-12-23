@@ -8,6 +8,11 @@ updates:
       time: "09:00"
       timezone: "Asia/Tokyo"
     open-pull-requests-limit: 5
+    groups:
+      windows-crates:
+        patterns:
+          - "windows"
+          - "windows-*"
 
   - package-ecosystem: "github-actions"
     directory: "/"

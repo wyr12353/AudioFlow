@@ -379,8 +379,8 @@ fn apply_window_material_platform(window: &Window, _theme: &str, _material: &str
 
 #[cfg(windows)]
 fn clear_accent_policy(hwnd: windows::Win32::Foundation::HWND) {
-    use windows::core::PCSTR;
-    use windows::Win32::Foundation::{BOOL, HWND};
+    use windows::core::{BOOL, PCSTR};
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 
     #[repr(C)]

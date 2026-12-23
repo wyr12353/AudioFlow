@@ -432,7 +432,7 @@ mod win_watch {
     use std::sync::mpsc::{self, Sender};
     use std::sync::Arc;
     use windows::core::{implement, Result as WinResult, PCWSTR};
-    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows::Win32::Foundation::{PROPERTYKEY, RPC_E_CHANGED_MODE};
     use windows::Win32::Media::Audio::Endpoints::{
         IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
     };
@@ -444,7 +444,6 @@ mod win_watch {
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED,
     };
-    use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 
     #[implement(IAudioEndpointVolumeCallback)]
     struct VolumeNotifyClient {
