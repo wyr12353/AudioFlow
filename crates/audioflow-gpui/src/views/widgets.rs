@@ -1,5 +1,7 @@
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::f32::consts::PI;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -497,10 +499,14 @@ pub fn anchored_popover_shell(
     .with_priority(2)
 }
 
-/// Marker passed by hero surfaces to enable GPU backdrop blur behind chips.
-/// The blur samples the render target directly, so no pre-blurred texture is
-/// needed; the marker only distinguishes "blur enabled" from flat surfaces.
-pub type BlurBackdrop = ();
+/// Pre-blurred hero backdrop used by floating chips/buttons over the static
+/// hero image. Sampling this texture costs one sprite draw instead of a full
+/// GPU backdrop-blur pass per control.
+#[derive(Clone)]
+pub struct BlurBackdrop {
+    pub bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub blurred: Option<Arc<RenderImage>>,
+}
 
 fn gpu_blur_underlay(
     pal: &AppPalette,
@@ -508,7 +514,43 @@ fn gpu_blur_underlay(
     radius: f32,
     glaze: Hsla,
 ) -> Option<AnyElement> {
-    backdrop?;
+    let backdrop = backdrop?;
+    if let Some(blurred) = backdrop.blurred {
+        let bounds_slot = backdrop.bounds;
+        return Some(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(radius))
+                .overflow_hidden()
+                .child(
+                    canvas(
+                        |bounds, _, _| bounds,
+                        move |bounds, _, window, _| {
+                            let radii = Corners::all(px(radius));
+                            let bg_bounds = bounds_slot.get();
+                            if bg_bounds.size.width > Pixels::ZERO
+                                && bg_bounds.size.height > Pixels::ZERO
+                            {
+                                let img_bounds =
+                                    backdrop_blur::padded_image_bounds(bg_bounds, &blurred);
+                                let _ = window.paint_image(
+                                    bounds,
+                                    img_bounds,
+                                    radii,
+                                    blurred.clone(),
+                                    0,
+                                    false,
+                                );
+                            }
+                            window.paint_quad(fill(bounds, glaze).corner_radii(radii));
+                        },
+                    )
+                    .size_full(),
+                )
+                .into_any_element(),
+        );
+    }
     let saturation = if pal.dark { 1.25 } else { 1.18 };
     Some(
         div()
@@ -558,12 +600,9 @@ fn frosted_pill_frame(
     pal: &AppPalette,
     backdrop: Option<BlurBackdrop>,
 ) -> Div {
-    let glaze = if bg.a > 0.85 {
-        Hsla { a: 0.62, ..bg }
-    } else {
-        bg
-    };
-    let underlay = gpu_blur_underlay(pal, backdrop, RADIUS_PILL, glaze);
+    // All blurred capsules share the same neutral glass surface as glass
+    // buttons; semantic color stays on the icon/text and border only.
+    let underlay = gpu_blur_underlay(pal, backdrop, RADIUS_PILL, pal.glass_btn_bg);
     let has_underlay = underlay.is_some();
     let mut frame = div()
         .relative()
@@ -1617,6 +1656,32 @@ pub fn bento_media_backdrop_canvas(pal: &AppPalette, cx: &App) -> AnyElement {
     .into_any_element()
 }
 
+thread_local! {
+    /// Cached stroked vector paths for the device illustrations, keyed by
+    /// `(kind, canvas scale, path slot)`. Built in local canvas coordinates so
+    /// the same path can be re-painted at any layout/scroll offset without
+    /// re-running stroke expansion or tile binning.
+    static DEVICE_ARTWORK_PATHS: RefCell<HashMap<(DeviceArtworkKind, u32, u8), Path>> =
+        RefCell::new(HashMap::new());
+}
+
+fn cached_device_path(
+    kind: DeviceArtworkKind,
+    scale: f32,
+    slot: u8,
+    build: impl FnOnce() -> Option<Path>,
+) -> Option<Path> {
+    let key = (kind, scale.to_bits(), slot);
+    DEVICE_ARTWORK_PATHS.with(|cache| {
+        if let Some(path) = cache.borrow().get(&key) {
+            return Some(path.clone());
+        }
+        let path = build()?;
+        cache.borrow_mut().insert(key, path.clone());
+        Some(path)
+    })
+}
+
 /// Exact port of all 7 vector illustrations in `src/components/DeviceArtwork.tsx`
 /// using the original `360 x 180` viewBox coordinates and dual-theme industrial hardware palette.
 pub fn device_vector_artwork_canvas(
@@ -1640,6 +1705,9 @@ pub fn device_vector_artwork_canvas(
             let sx = |x: f32| ox + x * scale;
             let sy = |y: f32| oy + y * scale;
             let ss = |v: f32| v * scale;
+            let lx = |x: f32| x * scale;
+            let ly = |y: f32| y * scale;
+            let path_offset = point(px(ox), px(oy));
 
             // Exact CSS variables from `.device-artwork` (app.css lines 3598-3608)
             let art_body: Hsla = if dark {
@@ -1777,23 +1845,25 @@ pub fn device_vector_artwork_canvas(
                     );
                     paint_circle(window, 152.0, 90.0, 4.5, accent, 0.0, transparent_black());
                     // Cubic Bezier pigtail cable: M 234 90 C 260 90 264 114 286 114
-                    let mut pb = PathBuilder::stroke(px((ss(4.5)).max(2.0)));
-                    pb.move_to(point(px(sx(234.0)), px(sy(90.0))));
-                    for i in 1..=20 {
-                        let t = i as f32 / 20.0;
-                        let mt = 1.0 - t;
-                        let x = mt * mt * mt * 234.0
-                            + 3.0 * mt * mt * t * 260.0
-                            + 3.0 * mt * t * t * 264.0
-                            + t * t * t * 286.0;
-                        let y = mt * mt * mt * 90.0
-                            + 3.0 * mt * mt * t * 90.0
-                            + 3.0 * mt * t * t * 114.0
-                            + t * t * t * 114.0;
-                        pb.line_to(point(px(sx(x)), px(sy(y))));
-                    }
-                    if let Ok(p) = pb.build() {
-                        window.paint_path(p, art_detail);
+                    if let Some(p) = cached_device_path(kind, scale, 0, || {
+                        let mut pb = PathBuilder::stroke(px((ss(4.5)).max(2.0)));
+                        pb.move_to(point(px(lx(234.0)), px(ly(90.0))));
+                        for i in 1..=20 {
+                            let t = i as f32 / 20.0;
+                            let mt = 1.0 - t;
+                            let x = mt * mt * mt * 234.0
+                                + 3.0 * mt * mt * t * 260.0
+                                + 3.0 * mt * t * t * 264.0
+                                + t * t * t * 286.0;
+                            let y = mt * mt * mt * 90.0
+                                + 3.0 * mt * mt * t * 90.0
+                                + 3.0 * mt * t * t * 114.0
+                                + t * t * t * 114.0;
+                            pb.line_to(point(px(lx(x)), px(ly(y))));
+                        }
+                        pb.build().ok()
+                    }) {
+                        window.paint_path_at(&p, path_offset, art_detail);
                     }
                     // USB-C plug (x=284 y=105 18x18 rx=5)
                     paint_rect(
@@ -1824,16 +1894,18 @@ pub fn device_vector_artwork_canvas(
                         (148.0, 84.0),
                         (160.0, 86.0),
                     ];
-                    let mut pb = PathBuilder::stroke(px((ss(2.2)).max(1.5)));
-                    for (i, &(x, y)) in pts.iter().enumerate() {
-                        if i == 0 {
-                            pb.move_to(point(px(sx(x)), px(sy(y))));
-                        } else {
-                            pb.line_to(point(px(sx(x)), px(sy(y))));
+                    if let Some(p) = cached_device_path(kind, scale, 0, || {
+                        let mut pb = PathBuilder::stroke(px((ss(2.2)).max(1.5)));
+                        for (i, &(x, y)) in pts.iter().enumerate() {
+                            if i == 0 {
+                                pb.move_to(point(px(lx(x)), px(ly(y))));
+                            } else {
+                                pb.line_to(point(px(lx(x)), px(ly(y))));
+                            }
                         }
-                    }
-                    if let Ok(p) = pb.build() {
-                        window.paint_path(p, accent);
+                        pb.build().ok()
+                    }) {
+                        window.paint_path_at(&p, path_offset, accent);
                     }
                     // Balanced & SE jacks
                     paint_circle(
@@ -1856,32 +1928,36 @@ pub fn device_vector_artwork_canvas(
                     );
                     // Volume wheel
                     paint_circle(window, 276.0, 91.0, 21.0, art_body, 1.6, art_stroke);
-                    let mut needle = PathBuilder::stroke(px((ss(2.4)).max(1.6)));
-                    needle.move_to(point(px(sx(276.0)), px(sy(91.0))));
-                    needle.line_to(point(px(sx(286.0)), px(sy(81.0))));
-                    if let Ok(p) = needle.build() {
-                        window.paint_path(p, accent);
+                    if let Some(p) = cached_device_path(kind, scale, 1, || {
+                        let mut needle = PathBuilder::stroke(px((ss(2.4)).max(1.6)));
+                        needle.move_to(point(px(lx(276.0)), px(ly(91.0))));
+                        needle.line_to(point(px(lx(286.0)), px(ly(81.0))));
+                        needle.build().ok()
+                    }) {
+                        window.paint_path_at(&p, path_offset, accent);
                     }
                 }
                 DeviceArtworkKind::Overear => {
                     // Headband arc M 114 96 C 114 34 246 34 246 96
-                    let mut pb = PathBuilder::stroke(px((ss(7.0)).max(3.0)));
-                    pb.move_to(point(px(sx(114.0)), px(sy(96.0))));
-                    for i in 1..=24 {
-                        let t = i as f32 / 24.0;
-                        let mt = 1.0 - t;
-                        let x = mt * mt * mt * 114.0
-                            + 3.0 * mt * mt * t * 114.0
-                            + 3.0 * mt * t * t * 246.0
-                            + t * t * t * 246.0;
-                        let y = mt * mt * mt * 96.0
-                            + 3.0 * mt * mt * t * 34.0
-                            + 3.0 * mt * t * t * 34.0
-                            + t * t * t * 96.0;
-                        pb.line_to(point(px(sx(x)), px(sy(y))));
-                    }
-                    if let Ok(p) = pb.build() {
-                        window.paint_path(p, art_detail);
+                    if let Some(p) = cached_device_path(kind, scale, 0, || {
+                        let mut pb = PathBuilder::stroke(px((ss(7.0)).max(3.0)));
+                        pb.move_to(point(px(lx(114.0)), px(ly(96.0))));
+                        for i in 1..=24 {
+                            let t = i as f32 / 24.0;
+                            let mt = 1.0 - t;
+                            let x = mt * mt * mt * 114.0
+                                + 3.0 * mt * mt * t * 114.0
+                                + 3.0 * mt * t * t * 246.0
+                                + t * t * t * 246.0;
+                            let y = mt * mt * mt * 96.0
+                                + 3.0 * mt * mt * t * 34.0
+                                + 3.0 * mt * t * t * 34.0
+                                + t * t * t * 96.0;
+                            pb.line_to(point(px(lx(x)), px(ly(y))));
+                        }
+                        pb.build().ok()
+                    }) {
+                        window.paint_path_at(&p, path_offset, art_detail);
                     }
                     paint_rect(
                         window, 98.0, 88.0, 32.0, 58.0, 15.0, art_body, 1.6, art_stroke,
@@ -1914,26 +1990,28 @@ pub fn device_vector_artwork_canvas(
                 }
                 DeviceArtworkKind::Iem => {
                     // Ear-hook cables
-                    for flip in [1.0_f32, -1.0] {
+                    for (slot, flip) in [(0u8, 1.0_f32), (1, -1.0)] {
                         let mx = |v: f32| 180.0 + (v - 180.0) * flip;
-                        let mut pb = PathBuilder::stroke(px((ss(2.6)).max(1.5)));
-                        let pts = [
-                            (134.0, 72.0),
-                            (116.0, 52.0),
-                            (96.0, 58.0),
-                            (92.0, 78.0),
-                            (98.0, 108.0),
-                            (106.0, 146.0),
-                        ];
-                        for (i, &(x, y)) in pts.iter().enumerate() {
-                            if i == 0 {
-                                pb.move_to(point(px(sx(mx(x))), px(sy(y))));
-                            } else {
-                                pb.line_to(point(px(sx(mx(x))), px(sy(y))));
+                        if let Some(p) = cached_device_path(kind, scale, slot, || {
+                            let mut pb = PathBuilder::stroke(px((ss(2.6)).max(1.5)));
+                            let pts = [
+                                (134.0, 72.0),
+                                (116.0, 52.0),
+                                (96.0, 58.0),
+                                (92.0, 78.0),
+                                (98.0, 108.0),
+                                (106.0, 146.0),
+                            ];
+                            for (i, &(x, y)) in pts.iter().enumerate() {
+                                if i == 0 {
+                                    pb.move_to(point(px(lx(mx(x))), px(ly(y))));
+                                } else {
+                                    pb.line_to(point(px(lx(mx(x))), px(ly(y))));
+                                }
                             }
-                        }
-                        if let Ok(p) = pb.build() {
-                            window.paint_path(p, art_detail);
+                            pb.build().ok()
+                        }) {
+                            window.paint_path_at(&p, path_offset, art_detail);
                         }
                     }
                     // Left & right ergonomic shells
@@ -2028,13 +2106,15 @@ pub fn device_vector_artwork_canvas(
                 }
                 DeviceArtworkKind::System => {
                     // Acoustic waves
-                    for (cx_w, dir) in [(116.0_f32, -1.0_f32), (244.0, 1.0)] {
-                        let mut pb = PathBuilder::stroke(px((ss(2.0)).max(1.4)));
-                        pb.move_to(point(px(sx(cx_w)), px(sy(74.0))));
-                        pb.line_to(point(px(sx(cx_w + dir * 6.0)), px(sy(90.0))));
-                        pb.line_to(point(px(sx(cx_w)), px(sy(106.0))));
-                        if let Ok(p) = pb.build() {
-                            window.paint_path(p, accent.opacity(0.48));
+                    for (slot, cx_w, dir) in [(0u8, 116.0_f32, -1.0_f32), (1, 244.0, 1.0)] {
+                        if let Some(p) = cached_device_path(kind, scale, slot, || {
+                            let mut pb = PathBuilder::stroke(px((ss(2.0)).max(1.4)));
+                            pb.move_to(point(px(lx(cx_w)), px(ly(74.0))));
+                            pb.line_to(point(px(lx(cx_w + dir * 6.0)), px(ly(90.0))));
+                            pb.line_to(point(px(lx(cx_w)), px(ly(106.0))));
+                            pb.build().ok()
+                        }) {
+                            window.paint_path_at(&p, path_offset, accent.opacity(0.48));
                         }
                     }
                     paint_rect(
@@ -2134,6 +2214,147 @@ pub fn device_vector_artwork_canvas(
     .into_any_element()
 }
 
+struct MiniGraphCache {
+    key: u64,
+    h_lines: Vec<(Path, bool)>,
+    v_lines: Vec<Path>,
+    area: Option<Path>,
+    strokes: [Option<Path>; 3],
+    nodes: Vec<(f32, f32)>,
+}
+
+thread_local! {
+    /// Last-built miniature PEQ graph geometry (paths are in plot-local
+    /// coordinates and painted with a translation, so hover/scroll frames reuse
+    /// them without re-running curve math or stroke expansion).
+    static MINI_GRAPH_CACHE: RefCell<Option<Rc<MiniGraphCache>>> = const { RefCell::new(None) };
+}
+
+fn mini_graph_key(
+    bands: &[PeqBand],
+    global_gain_db: f32,
+    wide: bool,
+    w: f32,
+    h: f32,
+) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bands.len().hash(&mut hasher);
+    for b in bands {
+        b.enabled.hash(&mut hasher);
+        (b.filter_type as u8).hash(&mut hasher);
+        b.freq.to_bits().hash(&mut hasher);
+        b.gain.to_bits().hash(&mut hasher);
+        b.q.to_bits().hash(&mut hasher);
+    }
+    global_gain_db.to_bits().hash(&mut hasher);
+    wide.hash(&mut hasher);
+    w.to_bits().hash(&mut hasher);
+    h.to_bits().hash(&mut hasher);
+    hasher.finish()
+}
+
+fn build_mini_graph(
+    bands: &[PeqBand],
+    global_gain_db: f32,
+    wide: bool,
+    w: f32,
+    h: f32,
+    key: u64,
+) -> MiniGraphCache {
+    let combined = compute_combined_curve(bands);
+    let active_pts: Vec<(f32, f32)> = bands
+        .iter()
+        .filter(|b| b.enabled && (b.gain.abs() >= 0.05 || b.filter_type != FilterType::PK))
+        .map(|b| (freq_to_norm_x(b.freq as f64) as f32, b.gain + global_gain_db))
+        .collect();
+
+    let db_to_y = |db: f32| ((12.0 - db.clamp(-12.0, 12.0)) / 24.0) * h;
+    let zero_y = db_to_y(0.0);
+
+    let mut h_lines = Vec::new();
+    let h_ticks: &[f32] = if wide {
+        &[12.0, 6.0, 0.0, -6.0, -12.0]
+    } else {
+        &[6.0, 0.0, -6.0]
+    };
+    for &db in h_ticks {
+        let gy = db_to_y(db);
+        let mut g = PathBuilder::stroke(px(1.0));
+        g.move_to(point(px(0.0), px(gy)));
+        g.line_to(point(px(w), px(gy)));
+        if let Ok(p) = g.build() {
+            h_lines.push((p, db == 0.0));
+        }
+    }
+
+    let mut v_lines = Vec::new();
+    let v_freqs: &[f64] = if wide {
+        &[
+            32.0, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
+        ]
+    } else {
+        &[100.0, 1000.0, 10000.0]
+    };
+    for &f in v_freqs {
+        let gx = (freq_to_norm_x(f) as f32) * w;
+        let mut g = PathBuilder::stroke(px(1.0));
+        g.move_to(point(px(gx), px(0.0)));
+        g.line_to(point(px(gx), px(h)));
+        if let Ok(p) = g.build() {
+            v_lines.push(p);
+        }
+    }
+
+    let freqs = sample_freqs();
+    let mut area = PathBuilder::fill();
+    area.move_to(point(px(0.0), px(zero_y)));
+    for (i, &f) in freqs.iter().enumerate() {
+        let x = (freq_to_norm_x(f) as f32) * w;
+        let db = combined.total_db[i] as f32 + global_gain_db;
+        area.line_to(point(px(x), px(db_to_y(db))));
+    }
+    area.line_to(point(px(w), px(zero_y)));
+    area.close();
+    let area = area.build().ok();
+
+    let segs = 3;
+    let n = freqs.len();
+    let stroke_w = if wide { px(2.4) } else { px(2.2) };
+    let mut strokes: [Option<Path>; 3] = [None, None, None];
+    for s in 0..segs {
+        let start = (s * (n - 1)) / segs;
+        let end = ((s + 1) * (n - 1)) / segs;
+        let mut pb = PathBuilder::stroke(stroke_w);
+        for (k, i) in (start..=end).enumerate() {
+            let x = (freq_to_norm_x(freqs[i]) as f32) * w;
+            let db = combined.total_db[i] as f32 + global_gain_db;
+            let pt = point(px(x), px(db_to_y(db)));
+            if k == 0 {
+                pb.move_to(pt);
+            } else {
+                pb.line_to(pt);
+            }
+        }
+        if let Ok(p) = pb.build() {
+            strokes[s] = Some(p);
+        }
+    }
+
+    let nodes = active_pts
+        .into_iter()
+        .map(|(nx, gain)| (nx * w, db_to_y(gain)))
+        .collect();
+
+    MiniGraphCache {
+        key,
+        h_lines,
+        v_lines,
+        area,
+        strokes,
+        nodes,
+    }
+}
+
 /// Live miniature PEQ curve preview matching `PeqMiniPreviewChart` (both compact Bento & wide Immersive modes).
 pub fn peq_mini_curve_canvas_ext(
     bands: Vec<PeqBand>,
@@ -2143,18 +2364,6 @@ pub fn peq_mini_curve_canvas_ext(
     wide: bool,
     pal: &AppPalette,
 ) -> AnyElement {
-    let combined = compute_combined_curve(&bands);
-    let active_pts: Vec<(f32, f32)> = bands
-        .iter()
-        .filter(|b| b.enabled && (b.gain.abs() >= 0.05 || b.filter_type != FilterType::PK))
-        .map(|b| {
-            (
-                freq_to_norm_x(b.freq as f64) as f32,
-                b.gain + global_gain_db,
-            )
-        })
-        .collect();
-
     let accent = pal.accent;
     let cyan: Hsla = rgb(0x38bdf8).into();
     let ok = pal.ok;
@@ -2174,95 +2383,46 @@ pub fn peq_mini_curve_canvas_ext(
             let h = (f32::from(bounds.size.height) - pad_t - pad_b).max(20.0);
             let x0 = f32::from(bounds.origin.x) + pad_l;
             let y0 = f32::from(bounds.origin.y) + pad_t;
-            let db_to_y = |db: f32| {
-                let c = db.clamp(-12.0, 12.0);
-                y0 + ((12.0 - c) / 24.0) * h
-            };
-            let zero_y = db_to_y(0.0);
+            let origin = point(px(x0), px(y0));
 
-            // Horizontal grid
-            let h_ticks: &[f32] = if wide {
-                &[12.0, 6.0, 0.0, -6.0, -12.0]
-            } else {
-                &[6.0, 0.0, -6.0]
-            };
-            for &db in h_ticks {
-                let gy = db_to_y(db);
-                let mut g = PathBuilder::stroke(px(1.0));
-                g.move_to(point(px(x0), px(gy)));
-                g.line_to(point(px(x0 + w), px(gy)));
-                if let Ok(p) = g.build() {
-                    window.paint_path(p, if db == 0.0 { zero_color } else { grid_color });
-                }
-            }
-
-            // Vertical grid
-            let v_freqs: &[f64] = if wide {
-                &[
-                    32.0, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
-                ]
-            } else {
-                &[100.0, 1000.0, 10000.0]
-            };
-            for &f in v_freqs {
-                let gx = x0 + (freq_to_norm_x(f) as f32) * w;
-                let mut g = PathBuilder::stroke(px(1.0));
-                g.move_to(point(px(gx), px(y0)));
-                g.line_to(point(px(gx), px(y0 + h)));
-                if let Ok(p) = g.build() {
-                    window.paint_path(p, grid_color);
-                }
-            }
-
-            // Translucent fill area under curve
-            let freqs = sample_freqs();
-            let mut area = PathBuilder::fill();
-            area.move_to(point(px(x0), px(zero_y)));
-            for (i, &f) in freqs.iter().enumerate() {
-                let x = x0 + (freq_to_norm_x(f) as f32) * w;
-                let db = combined.total_db[i] as f32 + global_gain_db;
-                area.line_to(point(px(x), px(db_to_y(db))));
-            }
-            area.line_to(point(px(x0 + w), px(zero_y)));
-            area.close();
-            if let Ok(p) = area.build() {
-                window.paint_path(p, accent.opacity(0.14));
-            }
-
-            // Multi-stop gradient stroke approximation (accent -> cyan -> ok)
-            let segs = 3;
-            let n = freqs.len();
-            let stroke_w = if wide { px(2.4) } else { px(2.2) };
-            for s in 0..segs {
-                let start = (s * (n - 1)) / segs;
-                let end = ((s + 1) * (n - 1)) / segs;
-                let c = match s {
-                    0 => accent,
-                    1 => cyan,
-                    _ => ok,
-                };
-                let mut pb = PathBuilder::stroke(stroke_w);
-                for (k, i) in (start..=end).enumerate() {
-                    let x = x0 + (freq_to_norm_x(freqs[i]) as f32) * w;
-                    let db = combined.total_db[i] as f32 + global_gain_db;
-                    let pt = point(px(x), px(db_to_y(db)));
-                    if k == 0 {
-                        pb.move_to(pt);
-                    } else {
-                        pb.line_to(pt);
+            let key = mini_graph_key(&bands, global_gain_db, wide, w, h);
+            let graph = MINI_GRAPH_CACHE.with(|slot| {
+                if let Some(cached) = slot.borrow().as_ref() {
+                    if cached.key == key {
+                        return Rc::clone(cached);
                     }
                 }
-                if let Ok(p) = pb.build() {
-                    window.paint_path(p, c);
+                let built = Rc::new(build_mini_graph(&bands, global_gain_db, wide, w, h, key));
+                *slot.borrow_mut() = Some(Rc::clone(&built));
+                built
+            });
+
+            for (path, is_zero) in &graph.h_lines {
+                window.paint_path_at(
+                    path,
+                    origin,
+                    if *is_zero { zero_color } else { grid_color },
+                );
+            }
+            for path in &graph.v_lines {
+                window.paint_path_at(path, origin, grid_color);
+            }
+            if let Some(path) = &graph.area {
+                window.paint_path_at(path, origin, accent.opacity(0.14));
+            }
+            let stroke_colors = [accent, cyan, ok];
+            for (index, path) in graph.strokes.iter().enumerate() {
+                if let Some(path) = path {
+                    window.paint_path_at(path, origin, stroke_colors[index]);
                 }
             }
 
             // Active band nodes with translucent halo
             let halo_r = if wide { 7.5_f32 } else { 6.0 };
             let dot_r = if wide { 3.6_f32 } else { 3.0 };
-            for &(nx, gain) in &active_pts {
-                let px_x = x0 + nx * w;
-                let px_y = db_to_y(gain);
+            for &(nx, ny) in &graph.nodes {
+                let px_x = x0 + nx;
+                let px_y = y0 + ny;
                 window.paint_quad(
                     fill(
                         Bounds::new(

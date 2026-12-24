@@ -1019,13 +1019,14 @@ impl D3D11Renderer {
                 context.PSSetShader(&blur_pipeline.fragment, None);
                 context.VSSetConstantBuffers(2, Some(&pass_params));
                 context.PSSetConstantBuffers(2, Some(&pass_params));
-                context.PSSetShaderResources(2, Some(&source));
+                // Slot 4 avoids clobbering path_curves on t2.
+                context.PSSetShaderResources(4, Some(&source));
                 context.PSSetSamplers(2, Some(&samplers));
                 context.OMSetBlendState(&blur_pipeline.blend_state, None, 0xFFFFFFFF);
                 context.OMSetDepthStencilState(&blur_pipeline.depth_stencil_state, 0);
                 context.Draw(4, 0);
                 let unbound = [None];
-                context.PSSetShaderResources(2, Some(&unbound));
+                context.PSSetShaderResources(4, Some(&unbound));
             }
         }
 
@@ -1051,6 +1052,16 @@ impl D3D11Renderer {
             (composite_right - composite_left) as f32 * 0.5 / mip0_texture_width as f32,
             (composite_bottom - composite_top) as f32 * 0.5 / mip0_texture_height as f32,
         ];
+        // The pre-blur copy lives at the top-left of the full-size source
+        // texture, offset by (source_left, source_top).
+        let source_uv_min = [
+            (composite_left - source_left) as f32 / render_width,
+            (composite_top - source_top) as f32 / render_height,
+        ];
+        let source_uv_size = [
+            (composite_right - composite_left) as f32 / render_width,
+            (composite_bottom - composite_top) as f32 / render_height,
+        ];
         update_buffer(
             context,
             composite_params,
@@ -1074,12 +1085,17 @@ impl D3D11Renderer {
                 tint: [tint.r, tint.g, tint.b, tint.a],
                 uv_min: blur_uv_min,
                 uv_size: blur_uv_size,
+                source_uv_min,
+                source_uv_size,
                 opacity: blur.opacity,
                 saturation: blur.saturation,
                 ..Default::default()
             }],
         )?;
-        let source = [Some(resources.blur.mip0_view.clone())];
+        let source = [
+            Some(resources.blur.mip0_view.clone()),
+            Some(resources.blur.source_view.clone()),
+        ];
         let composite_buffers = [Some(composite_params.clone())];
         unsafe {
             context.OMSetRenderTargets(
@@ -1092,13 +1108,14 @@ impl D3D11Renderer {
             context.PSSetShader(&composite.fragment, None);
             context.VSSetConstantBuffers(2, Some(&composite_buffers));
             context.PSSetConstantBuffers(2, Some(&composite_buffers));
-            context.PSSetShaderResources(2, Some(&source));
+            // t4 = blurred result (mip0), t5 = pre-blur original pixels.
+            context.PSSetShaderResources(4, Some(&source));
             context.PSSetSamplers(2, Some(&samplers));
             context.OMSetBlendState(&composite.blend_state, None, 0xFFFFFFFF);
             context.OMSetDepthStencilState(&composite.depth_stencil_state, 0);
             context.Draw(4, 0);
-            let unbound = [None];
-            context.PSSetShaderResources(2, Some(&unbound));
+            let unbound = [None, None];
+            context.PSSetShaderResources(4, Some(&unbound));
             context.RSSetViewports(Some(slice::from_ref(&resources.viewport)));
         }
         Ok(())
@@ -1476,7 +1493,7 @@ struct GlobalParams {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-#[repr(C)]
+#[repr(C, align(16))]
 struct BackdropPassParams {
     bounds_origin: [f32; 2],
     bounds_size: [f32; 2],
@@ -1486,6 +1503,8 @@ struct BackdropPassParams {
     tint: [f32; 4],
     uv_min: [f32; 2],
     uv_size: [f32; 2],
+    source_uv_min: [f32; 2],
+    source_uv_size: [f32; 2],
     uv_scale: [f32; 2],
     texel_step: [f32; 2],
     direction: [f32; 2],

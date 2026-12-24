@@ -11,7 +11,8 @@ use crate::{
 };
 use smallvec::SmallVec;
 use std::{
-    collections::VecDeque, fmt::Debug, iter::Peekable, ops::Range, rc::Rc, slice, time::Duration,
+    collections::VecDeque, fmt::Debug, iter::Peekable, ops::Range, slice, sync::Arc,
+    time::Duration,
 };
 
 #[expect(missing_docs)]
@@ -1331,24 +1332,81 @@ pub struct PathTile {
 pub struct PaintedPath {
     order: DrawOrder,
     bounds: Bounds<ScaledPixels>,
-    tiles: Rc<PathTiles>,
+    tiles: Arc<PathTiles>,
+    visible_tiles: Vec<PathTile>,
+    offset: Point<ScaledPixels>,
     paint: PathPaint,
+}
+
+fn translate_point(point: Point<f32>, offset: Point<ScaledPixels>) -> Point<f32> {
+    Point {
+        x: point.x + offset.x.0,
+        y: point.y + offset.y.0,
+    }
+}
+
+fn translate_bounds(
+    bounds: Bounds<ScaledPixels>,
+    offset: Point<ScaledPixels>,
+) -> Bounds<ScaledPixels> {
+    Bounds::new(
+        Point {
+            x: ScaledPixels(bounds.origin.x.0 + offset.x.0),
+            y: ScaledPixels(bounds.origin.y.0 + offset.y.0),
+        },
+        bounds.size,
+    )
+}
+
+fn translate_curve(curve: &PathCurve, offset: Point<ScaledPixels>) -> PathCurve {
+    PathCurve {
+        p0: translate_point(curve.p0, offset),
+        p1: translate_point(curve.p1, offset),
+        ..*curve
+    }
+}
+
+fn translate_tile(tile: &PathTile, offset: Point<ScaledPixels>) -> PathTile {
+    PathTile {
+        top_left: translate_point(tile.top_left, offset),
+        bottom_right: translate_point(tile.bottom_right, offset),
+        reference: translate_point(tile.reference, offset),
+        curves_top_left: translate_point(tile.curves_top_left, offset),
+        curves_bottom_right: translate_point(tile.curves_bottom_right, offset),
+        ..*tile
+    }
 }
 
 #[expect(missing_docs)]
 impl PaintedPath {
     /// Bins `path` into tiles, to be filled with `color` within `content_mask`.
+    /// `offset` places a cached local-coordinate path at its paint position.
     pub fn new(
-        path: Path,
+        path: &Path,
         scale_factor: f32,
         content_mask: ContentMask<Pixels>,
         color: Background,
+        offset: Point<Pixels>,
     ) -> Self {
         let content_mask = content_mask.scale(scale_factor);
-        let mut tiles = path.bin(scale_factor);
-        tiles.retain_visible(content_mask.bounds);
+        let offset = Point {
+            x: ScaledPixels(offset.x.0 * scale_factor),
+            y: ScaledPixels(offset.y.0 * scale_factor),
+        };
+        let tiles = path.bin(scale_factor);
+        let local_mask = translate_bounds(
+            content_mask.bounds,
+            Point {
+                x: ScaledPixels(-offset.x.0),
+                y: ScaledPixels(-offset.y.0),
+            },
+        );
+        let visible_tiles: Vec<PathTile> = tiles
+            .visible_tiles(local_mask)
+            .map(|tile| *tile)
+            .collect();
         let paint = PathPaint {
-            bounds: tiles.bounds(),
+            bounds: translate_bounds(tiles.bounds(), offset),
             content_mask,
             color,
             even_odd: path.even_odd().into(),
@@ -1356,14 +1414,16 @@ impl PaintedPath {
         };
         Self {
             order: 0,
-            bounds: tiles.painted_bounds(),
-            tiles: Rc::new(tiles),
+            bounds: translate_bounds(tiles.painted_bounds(), offset),
+            tiles,
+            visible_tiles,
+            offset,
             paint,
         }
     }
 
     pub fn tile_count(&self) -> usize {
-        self.tiles.tiles().len()
+        self.visible_tiles.len()
     }
 
     pub fn append_to(
@@ -1375,11 +1435,19 @@ impl PaintedPath {
         let paint_index = paints.len() as u32;
         let curve_start = curves.len() as u32;
         paints.push(self.paint);
-        curves.extend_from_slice(self.tiles.curves());
-        tiles.extend(self.tiles.tiles().iter().map(|tile| PathTile {
-            paint: paint_index,
-            curve_start: curve_start + tile.curve_start,
-            ..*tile
+        curves.extend(
+            self.tiles
+                .curves()
+                .iter()
+                .map(|curve| translate_curve(curve, self.offset)),
+        );
+        tiles.extend(self.visible_tiles.iter().map(|tile| {
+            let shifted = translate_tile(tile, self.offset);
+            PathTile {
+                paint: paint_index,
+                curve_start: curve_start + shifted.curve_start,
+                ..shifted
+            }
         }));
     }
 }

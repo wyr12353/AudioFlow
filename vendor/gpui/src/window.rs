@@ -3392,6 +3392,16 @@ impl Window {
         self.on_next_frame(move |_, cx| cx.notify(entity));
     }
 
+    /// Schedule another frame without marking any view dirty. The root view is
+    /// still rebuilt, while cached child views keep reusing their subtrees —
+    /// useful for app-driven animation frames that only change a few elements.
+    pub fn request_animation_frame_clean(&self) {
+        self.on_next_frame(|window, _cx| {
+            window.invalidator.set_dirty(true);
+            window.platform_window.schedule_frame();
+        });
+    }
+
     pub(crate) fn advance_scene_animations(&mut self, cx: &App) {
         let elapsed = cx.background_executor().now() - cx.synced_animation_epoch;
         self.rendered_frame.scene.advance_animations(elapsed);
@@ -5526,6 +5536,9 @@ impl Window {
             return;
         }
         let scale_factor = self.scale_factor();
+        // Pill radii use a large sentinel (e.g. 999px); clamp like quads so the
+        // SDF does not discard the entire blur region.
+        let corner_radii = corner_radii.clamp_radii_for_quad_size(bounds.size);
         self.next_frame.scene.insert_primitive(BackdropBlur {
             order: 0,
             bounds: self.snap_bounds(bounds),
@@ -5632,6 +5645,20 @@ impl Window {
     ///
     /// This method should only be called as part of the paint phase of element drawing.
     pub fn paint_path(&mut self, path: Path, color: impl Into<Background>) {
+        self.paint_path_at(&path, Point::default(), color);
+    }
+
+    /// Paint a cached `Path` placed at `offset`, letting static shapes keep
+    /// their binned tiles across frames without rebuilding them for each
+    /// layout or scroll position.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_path_at(
+        &mut self,
+        path: &Path,
+        offset: Point<Pixels>,
+        color: impl Into<Background>,
+    ) {
         self.invalidator.debug_assert_paint();
 
         let scale_factor = self.scale_factor();
@@ -5643,6 +5670,7 @@ impl Window {
             scale_factor,
             content_mask,
             color.opacity(opacity),
+            offset,
         ));
     }
 

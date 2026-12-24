@@ -40,8 +40,16 @@ strip = true
 
 [profile.dist]
 inherits = "release"
+opt-level = 3
 codegen-units = 1
 lto = "fat"
+
+# Release build with symbols for profiling (ETW / flamegraph / PIX).
+[profile.profiling]
+inherits = "release"
+debug = 1
+strip = false
+lto = "thin"
 
 [patch.crates-io]
 gpui = { path = "vendor/gpui" }

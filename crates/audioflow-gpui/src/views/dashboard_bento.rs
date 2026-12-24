@@ -244,11 +244,11 @@ pub fn render(
                     .gap(px(5.0))
                     .text_size(px(FONT_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(pal.text_secondary)
+                    .text_color(pal.text_primary)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.upload_custom_device_image(cx);
                     }))
-                    .child(lucide_icon(IconName::Image, 12.0, pal.text_secondary))
+                    .child(lucide_icon(IconName::Image, 12.0, pal.text_primary))
                     .child(t(lang, "devicePhotoUpload")),
             );
         if active_img.is_some() {
@@ -263,7 +263,7 @@ pub fn render(
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.reset_custom_device_image(cx);
                     }))
-                    .child(lucide_icon(IconName::RotateCcw, 12.0, pal.text_secondary)),
+                    .child(lucide_icon(IconName::RotateCcw, 12.0, pal.text_primary)),
             );
         }
         left_media = left_media.child(media_actions);

@@ -4,8 +4,10 @@ mod peq_actions;
 mod profile_actions;
 mod shortcuts;
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -320,6 +322,8 @@ pub struct AudioFlowApp {
     pub toast: Option<ToastBanner>,
     toast_seq: u64,
     pub anim: AnimState,
+    pub hero_backdrop_view: Entity<dashboard_immersive::HeroBackdropView>,
+    pub hero_backdrop_bounds: Rc<Cell<Bounds<Pixels>>>,
 
     // PEQ working state
     pub committed_hw: Option<HardwareState>,
@@ -686,6 +690,11 @@ impl AudioFlowApp {
             }
         });
 
+        let self_entity = cx.entity();
+        let hero_backdrop_view =
+            cx.new(|cx| dashboard_immersive::HeroBackdropView::new(self_entity, cx));
+        let hero_backdrop_bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+
         let mut app = Self {
             state: Arc::clone(&state),
             root_focus,
@@ -753,6 +762,8 @@ impl AudioFlowApp {
             toast: None,
             toast_seq: 0,
             anim: AnimState::new(),
+            hero_backdrop_view,
+            hero_backdrop_bounds,
             committed_hw: initial_hw.clone(),
             draft_hw: initial_hw.clone(),
             selected_band_idx: 0,
@@ -1702,7 +1713,7 @@ impl Render for AudioFlowApp {
         }
 
         if self.anim.has_active() {
-            window.request_animation_frame();
+            window.request_animation_frame_clean();
         }
 
         frame

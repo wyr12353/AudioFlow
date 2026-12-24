@@ -23,6 +23,8 @@ cbuffer BackdropParams: register(b2) {
     float4 tint;
     float2 blur_uv_min;
     float2 blur_uv_size;
+    float2 blur_source_uv_min;
+    float2 blur_source_uv_size;
     float2 blur_uv_scale;
     float2 blur_texel_step;
     float2 blur_direction;
@@ -34,7 +36,9 @@ cbuffer BackdropParams: register(b2) {
 
 Texture2D<float4> t_sprite: register(t0);
 SamplerState s_sprite: register(s0);
-Texture2D<float4> t_backdrop: register(t2);
+// t2/t3 belong to path_curves/path_paints; backdrop blur must not clobber them.
+Texture2D<float4> t_backdrop: register(t4);
+Texture2D<float4> t_backdrop_original: register(t5);
 SamplerState s_backdrop_linear: register(s2);
 
 struct SubpixelSpriteFragmentOutput {
@@ -1443,6 +1447,7 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
 struct BackdropVertexOutput {
     float4 position: SV_Position;
     float2 uv: TEXCOORD0;
+    float2 source_uv: TEXCOORD1;
 };
 
 BackdropVertexOutput backdrop_blur_vertex(uint vertex_id: SV_VertexID) {
@@ -1450,6 +1455,7 @@ BackdropVertexOutput backdrop_blur_vertex(uint vertex_id: SV_VertexID) {
     BackdropVertexOutput output;
     output.position = float4(unit.x * 2.0 - 1.0, 1.0 - unit.y * 2.0, 0.0, 1.0);
     output.uv = unit;
+    output.source_uv = unit;
     return output;
 }
 
@@ -1484,6 +1490,7 @@ BackdropVertexOutput backdrop_composite_vertex(uint vertex_id: SV_VertexID) {
     BackdropVertexOutput output;
     output.position = float4(unit.x * 2.0 - 1.0, 1.0 - unit.y * 2.0, 0.0, 1.0);
     output.uv = blur_uv_min + unit * blur_uv_size;
+    output.source_uv = blur_source_uv_min + unit * blur_source_uv_size;
     return output;
 }
 
@@ -1518,5 +1525,13 @@ float4 backdrop_composite_fragment(BackdropVertexOutput input): SV_Target {
     float3 premultiplied =
         tint.rgb * tint_alpha + vibrant * blurred_alpha * (1.0 - tint_alpha);
     float output_alpha = tint_alpha + blurred_alpha * (1.0 - tint_alpha);
-    return float4(premultiplied * coverage, output_alpha * coverage);
+    // Fast path: fully covered interior pixels need no pre-blur sample.
+    if (coverage >= 0.999) {
+        return float4(premultiplied, output_alpha);
+    }
+    // Blend the filtered backdrop over what was already rendered so partial
+    // coverage (rounded edges or an element's fade opacity) fades cleanly
+    // instead of overwriting pixels with a darkened/transparent flat block.
+    float4 original = t_backdrop_original.SampleLevel(s_backdrop_linear, input.source_uv, 0.0);
+    return lerp(original, float4(premultiplied, output_alpha), coverage);
 }

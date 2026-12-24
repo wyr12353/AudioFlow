@@ -79,6 +79,7 @@ impl PathTiles {
         self.bounds.dilate(ScaledPixels(MARGIN))
     }
 
+    #[allow(dead_code)]
     pub(crate) fn tiles(&self) -> &[PathTile] {
         &self.tiles
     }
@@ -87,14 +88,17 @@ impl PathTiles {
         &self.curves
     }
 
-    /// Drops the tiles that lie entirely outside `mask`.
-    pub(crate) fn retain_visible(&mut self, mask: Bounds<ScaledPixels>) {
-        self.tiles.retain(|tile| {
+    /// Iterates the tiles that intersect `mask`.
+    pub(crate) fn visible_tiles(
+        &self,
+        mask: Bounds<ScaledPixels>,
+    ) -> impl Iterator<Item = &PathTile> {
+        self.tiles.iter().filter(move |tile| {
             tile.top_left.x < mask.right().0
                 && tile.top_left.y < mask.bottom().0
                 && tile.bottom_right.x > mask.origin.x.0
                 && tile.bottom_right.y > mask.origin.y.0
-        });
+        })
     }
 }
 
@@ -732,10 +736,11 @@ mod tests {
         };
         let mut scene = Scene::default();
         scene.insert_primitive(PaintedPath::new(
-            path,
+            &path,
             1.5,
             ContentMask { bounds: mask },
             black().into(),
+            Point::default(),
         ));
         scene.finish();
         let painted: usize = scene.paths.iter().map(PaintedPath::tile_count).sum();

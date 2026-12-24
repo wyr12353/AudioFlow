@@ -16,11 +16,12 @@
 
 | 文件 | 改动 |
 | --- | --- |
-| `gpui/src/scene.rs` | 新增 `BackdropBlur` 原语；场景把模糊视为 **draw order 屏障**（`has_backdrop_blur`），保证其只采样"先于它绘制"的内容，并单独批量提交。 |
-| `gpui/src/window.rs` | 新增 `Window::paint_backdrop_blur(bounds, corner_radii, blur_radius, tint, saturation, opacity)`。 |
+| `gpui/src/scene.rs` | 新增 `BackdropBlur` 原语；场景把模糊视为 **draw order 屏障**（`has_backdrop_blur`），保证其只采样"先于它绘制"的内容，并单独批量提交；`PaintedPath` 支持 `paint_path_at` 平移复用已缓存的 `PathTiles`。 |
+| `gpui/src/path_builder.rs` + `path_winding.rs` | `Path` 按 `scale_factor` 缓存 bin 后的 `PathTiles`（共享 `Arc`），静态矢量形状不再每帧重新分块。 |
+| `gpui/src/window.rs` | 新增 `Window::paint_backdrop_blur(bounds, corner_radii, blur_radius, tint, saturation, opacity)`（圆角半径按 bounds 尺寸裁剪，避免 `999px` 胶囊圆角导致 SDF 丢弃整个模糊区域）、`paint_path_at` 以及不清脏视图的 `request_animation_frame_clean`。 |
 | `gpui_renderer_d3d11/build.rs` | 注册 `backdrop_blur` 着色器模块。 |
-| `gpui_renderer_d3d11/src/directx_renderer.rs` | `CopySubresourceRegion` 抓取渲染目标局部；5-pass mip 降采样/升采样模糊（3 次下行 + 2 次上行），处理圆角、饱和度和不透明着色；不透明 quad 在首个模糊 order 处分批。 |
-| `gpui_renderer_d3d11/src/shaders.hlsl` | 新增 `backdrop_blur_vertex` / `backdrop_blur_fragment`。 |
+| `gpui_renderer_d3d11/src/directx_renderer.rs` | `CopySubresourceRegion` 抓取渲染目标局部；5-pass mip 降采样/升采样模糊（3 次下行 + 2 次上行），处理圆角、饱和度和不透明着色；不透明 quad 在首个模糊 order 处分批；模糊合成按覆盖度与模糊前像素插值，支持圆角抗锯齿与元素淡入淡出；模糊纹理占用 `t4/t5`，避免覆盖路径着色器使用的 `t2/t3`。 |
+| `gpui_renderer_d3d11/src/shaders.hlsl` | 新增 `backdrop_blur_vertex` / `backdrop_blur_fragment`；`backdrop_composite_fragment` 与模糊前像素按 `coverage` 线性混合，完全覆盖的内部像素走免采样快路径。 |
 
 业务侧唯一调用点是 `crates/audioflow-gpui/src/views/widgets.rs` 的 `frosted_surface_box`，
 弹层、模态、Toast 与下拉菜单均通过它获得实时玻璃效果。

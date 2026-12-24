@@ -9,7 +9,7 @@ pub use lyon_path::math::Transform;
 pub use lyon_path::{FillRule, LineCap, LineJoin};
 
 use crate::{PathCurve, PathTiles, Pixels, Point, point, px};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Style of the PathBuilder
 pub enum PathStyle {
@@ -388,6 +388,9 @@ pub struct Path {
     /// Closed contours of monotone curves, in logical pixels.
     curves: Arc<[PathCurve]>,
     even_odd: bool,
+    /// Last binned tiles, shared across clones of this path so static vector
+    /// shapes do not re-bin every frame.
+    tiles: Arc<Mutex<Option<(f32, Arc<PathTiles>)>>>,
 }
 
 impl Path {
@@ -395,6 +398,7 @@ impl Path {
         Self {
             curves: curves.into(),
             even_odd: matches!(fill_rule, FillRule::EvenOdd),
+            tiles: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -404,8 +408,18 @@ impl Path {
 
     /// Bin the curves into tiles in device pixels, for painting at the given
     /// display scale.
-    pub(crate) fn bin(&self, scale: f32) -> PathTiles {
-        crate::path_winding::bin(&self.curves, self.even_odd, scale)
+    pub(crate) fn bin(&self, scale: f32) -> Arc<PathTiles> {
+        if let Ok(cache) = self.tiles.lock()
+            && let Some((cached_scale, tiles)) = cache.as_ref()
+            && *cached_scale == scale
+        {
+            return tiles.clone();
+        }
+        let tiles = Arc::new(crate::path_winding::bin(&self.curves, self.even_odd, scale));
+        if let Ok(mut cache) = self.tiles.lock() {
+            *cache = Some((scale, tiles.clone()));
+        }
+        tiles
     }
 }
 
