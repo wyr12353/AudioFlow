@@ -319,7 +319,7 @@
   "secAudioDesc": "장치 이름과 표시 여부, 자동화, 볼륨 보호 및 PEQ 미리보기 설정",
   "secData": "프리셋 및 데이터",
   "secDataDesc": "저장된 프리셋 관리, 전체 백업·복원 및 초기화",
-  "secDiagnostics": "진단 및 드라이버",
+  "secDiagnostics": "진단 및 호환성",
   "secDiagnosticsDesc": "오디오 엔드포인트, USB HID 정보 및 기본 지원 브랜드 확인",
   "secGeneral": "일반 및 트레이",
   "secGeneralDesc": "자동 시작, 창 닫기 동작 및 시스템 트레이 메뉴 관리",

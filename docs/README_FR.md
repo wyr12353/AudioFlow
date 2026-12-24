@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Centre de contrôle Windows natif Rust + GPUI accéléré par GPU pour DAC USB, dongles, amplis et casques sans fil</strong><br />
-  Zéro WebView2 / Electron · PEQ matériel, réglages DAC et audio système pour 20+ marques et 300+ appareils
+  Zéro WebView2 / Electron · PEQ matériel, réglages DAC et audio système pour 20+ marques ; 185 modèles nommés dans device-db, couverture protocole de 300+ appareils
 </p>
 
 <p align="center">
@@ -40,7 +40,7 @@
 
 <p align="center">
   <a href="https://github.com/wyr12353/AudioFlow/releases/latest">📦 Télécharger l'installeur</a> ·
-  <a href="../SUPPORTED_DEVICES.md">📋 Liste des appareils (300+)</a> ·
+  <a href="../SUPPORTED_DEVICES.md">📋 Liste des appareils</a> ·
   <a href="../CHANGELOG.md">📝 Journal des modifications</a> ·
   <a href="https://github.com/wyr12353/AudioFlow/issues/new/choose">🐛 Signaler / Demander un appareil</a>
 </p>
@@ -72,7 +72,7 @@
 ## ✨ Fonctionnalités clés
 
 - **Studio PEQ interactif (Double canal G/D)** : courbe logarithmique glisser-déposer, molette pour le Q, écoute Solo par bande, spectre temps réel WASAPI (RTA), Annuler/Rétablir, Auto Preamp, aperçu RAM + sauvegarde Flash, changement de slots matériels, comparaison A/B à sonie égale, générateur de signaux acoustiques, bibliothèque AutoEQ 8 850+, ajustement automatique CSV et cartes PNG.
-- **Contrôle multimarque & pilote `libusb-win32` WHQL intégré** : USB HID, USB-MIDI (RME ADI-2), USB Série, Bluetooth SPP, WinRT BLE et EP0. Installation/désinstallation en un clic pour Tanchjim (LUNA AT / LUNA / SPACE) et Shanling / ONIX / EarFun A-Gen, sans droits admin au quotidien et avec liste blanche stricte `VID:PID`.
+- **Contrôle multimarque & pilote `libusb-win32` WHQL intégré** : USB HID, USB-MIDI (RME ADI-2), USB Série, Bluetooth SPP, WinRT BLE et EP0. Installation/désinstallation en un clic pour Tanchjim (LUNA AT / LUNA / SPACE) et Shanling / ONIX / EarFun A-Gen, sans droits admin au quotidien. L’assistant vérifie d’abord la liste des DAC validés, puis attache le filtre au ContainerId USB et aux instances de l’endpoint de lecture sélectionné.
 - **Raccourcis globaux, HUD sans perte de focus & automatisation** : 7 raccourcis globaux + raccourcis par profil, HUD Win32 flottant, bascule automatique par application/fenêtre au premier plan, plafond de volume de sécurité réservé aux DAC et EQ système AudioFlow DSP intégré (expérimental et non signé ; approbation administrateur requise la première fois et commutateur de compatibilité réversible).
 - **Personnalisation poussée & 8 langues** : 6 couleurs d'accentuation, matériaux Windows 11 Mica/Acrylic, alias et masquage par périphérique, mémorisation de la barre latérale réduite, option d'ignorer l'écran de démarrage, sauvegarde JSON et mises à jour vérifiées SHA-256.
 

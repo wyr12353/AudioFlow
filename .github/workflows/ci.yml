@@ -63,6 +63,21 @@ jobs:
         shell: pwsh
         run: ./native/audioflow-apo-probe/build.ps1
 
+      - name: Build release APO host assets
+        shell: pwsh
+        run: |
+          ./native/audioflow-apo/build-release.ps1
+          $required = @(
+            "target\dist\AudioFlowApo.dll",
+            "target\dist\audioflow-apo-host.exe",
+            "target\dist\native\endpoint-manager.ps1"
+          )
+          foreach ($file in $required) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+              throw "Missing native release asset: $file"
+            }
+          }
+
       - name: Rust clippy (-D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
 

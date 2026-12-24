@@ -319,7 +319,7 @@
   "secAudioDesc": "Manage device names and visibility, automation, volume protection, auto preamp, and PEQ preview",
   "secData": "Profiles & Data",
   "secDataDesc": "Manage saved scene profiles, export/import full backups, or reset defaults",
-  "secDiagnostics": "Diagnostics & Drivers",
+  "secDiagnostics": "Diagnostics & Compatibility",
   "secDiagnosticsDesc": "Inspect live audio endpoints, USB HID IDs, firmware versions, and built-in brand drivers",
   "secGeneral": "General & Tray",
   "secGeneralDesc": "Configure startup behavior, close action, and system tray quick menus",

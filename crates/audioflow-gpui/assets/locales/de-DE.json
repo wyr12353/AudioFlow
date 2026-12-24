@@ -319,7 +319,7 @@
   "secAudioDesc": "Gerätenamen und -sichtbarkeit, Automatik, Gehörschutz und PEQ-Vorschau",
   "secData": "Profile & Daten",
   "secDataDesc": "Szenenprofile verwalten, sichern, wiederherstellen und zurücksetzen",
-  "secDiagnostics": "Diagnose & Treiber",
+  "secDiagnostics": "Diagnose & Kompatibilität",
   "secDiagnosticsDesc": "Audiogeräte, USB-HID-Details und native Treiberliste prüfen",
   "secGeneral": "Allgemein & Tray",
   "secGeneralDesc": "Autostart, Schließen-Verhalten und Infobereich-Menü verwalten",

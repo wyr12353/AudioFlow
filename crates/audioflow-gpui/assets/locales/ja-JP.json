@@ -319,7 +319,7 @@
   "secAudioDesc": "デバイス名と表示状態、自動処理、音量保護、PEQ プレビューを設定",
   "secData": "プリセットとデータ",
   "secDataDesc": "保存済みプリセットの管理、バックアップ・復元・初期化",
-  "secDiagnostics": "診断とドライバー",
+  "secDiagnostics": "診断と互換性",
   "secDiagnosticsDesc": "接続中のエンドポイント、USB HID 情報、対応ブランド一覧を確認",
   "secGeneral": "一般とトレイ",
   "secGeneralDesc": "自動起動、閉じる動作、タスクトレイメニューを管理",

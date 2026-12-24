@@ -76,7 +76,6 @@ mod win_impl {
         WAVEFORMATEXTENSIBLE_0,
     };
     use windows::Win32::Media::KernelStreaming::WAVE_FORMAT_EXTENSIBLE;
-    use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PROPVARIANT};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
         COINIT_APARTMENTTHREADED, STGM_READ,
@@ -244,19 +243,9 @@ mod win_impl {
         }
     }
 
-    struct PropVariantGuard(PROPVARIANT);
-
-    impl Drop for PropVariantGuard {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = PropVariantClear(&mut self.0);
-            }
-        }
-    }
-
     unsafe fn prop_string(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> {
-        let pv = PropVariantGuard(store.GetValue(key).ok()?);
-        let raw = &pv.0.Anonymous.Anonymous;
+        let pv = store.GetValue(key).ok()?;
+        let raw = &pv.Anonymous.Anonymous;
         if raw.vt == VT_LPWSTR {
             let p = raw.Anonymous.pwszVal;
             if !p.is_null() {
@@ -272,8 +261,8 @@ mod win_impl {
     }
 
     unsafe fn prop_u32(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<u32> {
-        let pv = PropVariantGuard(store.GetValue(key).ok()?);
-        let raw = &pv.0.Anonymous.Anonymous;
+        let pv = store.GetValue(key).ok()?;
+        let raw = &pv.Anonymous.Anonymous;
         if raw.vt == VT_UI4 {
             Some(raw.Anonymous.ulVal)
         } else {
@@ -282,8 +271,8 @@ mod win_impl {
     }
 
     unsafe fn prop_device_format(store: &IPropertyStore) -> Option<AudioFormat> {
-        let pv = PropVariantGuard(store.GetValue(&PKEY_AUDIO_ENGINE_DEVICE_FORMAT).ok()?);
-        let raw = &pv.0.Anonymous.Anonymous;
+        let pv = store.GetValue(&PKEY_AUDIO_ENGINE_DEVICE_FORMAT).ok()?;
+        let raw = &pv.Anonymous.Anonymous;
         if raw.vt != VT_BLOB {
             return None;
         }

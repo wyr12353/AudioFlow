@@ -67,7 +67,7 @@ docs/AudioFlow_支持设备列表.xlsx         # 自动生成的维护参考表�
   - `manufacturer_or_product_any`
   - `usage_page` / `usage_any` / `report_ids` / `spp_uuids`
 - `sources`：源码或测试符号引用（`path#symbol`），不依赖易漂移的行号。
-- `verification`：`hardware_verified`（仅限真机实测通过的型号，当前仅 `epz.tp35-pro`）、`protocol_only`、`unverified`。
+- `verification`：`hardware_verified`（仅限真机实测通过的型号，当前为 `epz.tp35-pro` 与 `moondrop.freedsp-mini`）、`protocol_only`、`unverified`。
 
 ---
 

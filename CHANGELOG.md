@@ -2,6 +2,22 @@
 
 All notable changes to AudioFlow are documented here. / 本项目的重要变更记录于此文件。
 
+## [Unreleased]
+
+### 🔧 工程与文档
+
+- CI 同步构建 Release 同款 APO 宿主产物（`AudioFlowApo.dll`、`audioflow-apo-host.exe`、`endpoint-manager.ps1`），避免再次出现 CI 通过但发布失败。
+- 去掉 `windows 0.62` 下多余的 `PROPVARIANT` 二次清理，改由 crate 自带的 `Drop` 释放。
+- 文档与安全说明对齐当前驱动挂载方式：先校验已验证设备允许名单，再按播放端点的 USB ContainerId 与设备实例精确挂载；设备口径写明 `device-db` 185 个具名型号，协议族匹配覆盖 300+ 机型。
+- 安装器补齐繁体中文与韩文界面，与应用内 8 种界面语言对齐。
+
+### 🔧 Engineering & Docs (English)
+
+- CI now builds the same APO host assets as Release (`AudioFlowApo.dll`, `audioflow-apo-host.exe`, `endpoint-manager.ps1`) so a green CI run cannot hide a later Release failure.
+- Removed the extra `PROPVARIANT` cleanup that duplicated the `Drop` implementation in `windows 0.62`.
+- Docs and the security policy now describe the current driver attach path: check the verified-device allowlist first, then target the playback endpoint USB ContainerId and device instances. Device counts now state 185 named models in `device-db`, with protocol-family matching covering 300+ devices.
+- The installer now includes Traditional Chinese and Korean, matching the app's 8 UI languages.
+
 ## [0.6.7] - 2026-12-24
 
 ### 🎛️ AudioFlow DSP 与 PEQ

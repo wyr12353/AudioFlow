@@ -319,7 +319,7 @@
   "secAudioDesc": "Nombres y visibilidad de dispositivos, automatización, protección de volumen y vista previa PEQ",
   "secData": "Perfiles y datos",
   "secDataDesc": "Gestiona perfiles, copias de seguridad y restablecimiento",
-  "secDiagnostics": "Diagnóstico y controladores",
+  "secDiagnostics": "Diagnóstico y compatibilidad",
   "secDiagnosticsDesc": "Consulta salidas de audio, USB HID y marcas compatibles",
   "secGeneral": "General y bandeja",
   "secGeneralDesc": "Configura inicio automático, cierre y menú de bandeja",

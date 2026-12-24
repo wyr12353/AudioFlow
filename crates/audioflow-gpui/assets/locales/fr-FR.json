@@ -319,7 +319,7 @@
   "secAudioDesc": "Noms et visibilité des appareils, automatisation, protection du volume et aperçu PEQ",
   "secData": "Profils & Données",
   "secDataDesc": "Gérer les profils, sauvegarder, restaurer ou réinitialiser",
-  "secDiagnostics": "Diagnostics & Pilotes",
+  "secDiagnostics": "Diagnostics & Compatibilité",
   "secDiagnosticsDesc": "Inspecter les sorties audio, USB HID et la liste des pilotes natifs",
   "secGeneral": "Général & Barre des tâches",
   "secGeneralDesc": "Gérer le démarrage, la fermeture et le menu de la zone de notification",

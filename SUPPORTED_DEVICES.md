@@ -2,6 +2,8 @@
 
 本文档列出 **AudioFlow** 当前内置原生驱动支持的所有解码耳放 / 小尾巴 / DSP 耳机型号、匹配协议与支持能力，完全依据 [`crates/audioflow-core/src/drivers/`](./crates/audioflow-core/src/drivers/) 当前代码整理。
 
+`device-db` 当前收录 **185** 个具名型号。对外所说的 **300+** 还包含 WalkPlay 等协议族按 VID / 产品名匹配、未逐条写入设备库的 OEM 与兼容机型。
+
 > **状态标识说明**
 > - ✅ **已实机验证**：已在真实硬件上完成全链路读写与稳定性测试。
 > - 🟡 **协议适配**：按对应协议规范（USB HID / USB-MIDI / USB 串口 / 经典蓝牙 SPP / BLE GATT / 被动 libusb0 EP0）实现并通过协议编解码/路由单元测试，欢迎持有设备的用户反馈实测结果。
@@ -432,6 +434,6 @@
 
 ## 二十、反馈实测结果与申请新设备适配
 
-1. 打开 AudioFlow，进入 **设置 → 诊断与兼容**（英文界面：Settings → Diagnostics & Drivers）；
+1. 打开 AudioFlow，进入 **设置 → 诊断与兼容**（英文界面：Settings → Diagnostics & Compatibility）；
 2. 点击 **复制诊断报告**（包含已连接设备的 `VID:PID`、固件版本、驱动命中状态与音频格式）；
 3. 前往 [GitHub Issues](https://github.com/wyr12353/AudioFlow/issues) 提交设备型号与诊断报告，或反馈当前已适配型号的实机读写表现（如是否正常读写 PEQ / 增益 / 滤波 / 指示灯等）。

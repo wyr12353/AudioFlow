@@ -10,7 +10,7 @@
 
 <p align="center">
   <strong>纯 Rust + GPUI 原生 GPU 加速的 Windows 解码耳放 / 小尾巴 / 蓝牙耳机控制中心</strong><br />
-  免装臃肿厂商软件 · 零 WebView2 / Electron 依赖 · 一站式掌控 20+ 品牌、300+ 型号硬件 PEQ 与系统音频
+  免装臃肿厂商软件 · 零 WebView2 / Electron 依赖 · 一站式掌控 20+ 品牌；设备库 185 个具名型号，协议覆盖 300+ 机型
 </p>
 
 <p align="center">
@@ -44,7 +44,7 @@
 
 <p align="center">
   <a href="https://github.com/wyr12353/AudioFlow/releases/latest">📦 下载最新安装包</a> ·
-  <a href="./SUPPORTED_DEVICES.md">📋 完整支持设备清单 (300+)</a> ·
+  <a href="./SUPPORTED_DEVICES.md">📋 完整支持设备清单</a> ·
   <a href="./CHANGELOG.md">📝 更新日志</a> ·
   <a href="https://github.com/wyr12353/AudioFlow/issues/new/choose">🐛 反馈与新设备适配</a>
 </p>
@@ -97,7 +97,7 @@
 
 ### 🔌 多品牌硬件控制 & 内置一键 EP0 驱动
 - **按机型能力动态呈现**：推力增益（2/3 档）、DAC 数字滤波、功放模式（Class AB / Class H / 电子管 / 晶体管 / Boost / 单双 DAC）、左右声道平衡、麦克风增益与 ENC 降噪、LED 开关，以及 DRE、DEPOP、RME Crossfeed & 动态等响度、HPF、S/PDIF 输出、屏幕亮度与自动待机等进阶项。
-- **内置 WHQL 签名 `libusb-win32` 过滤驱动（免手动折腾）**：天使吉米（LUNA AT / LUNA / SPACE）与山灵 / ONIX / EarFun A 代小尾巴插入后，直接在控制台或设置里**一键安装 / 卸载**，无需外部软件；平时以标准用户权限运行，仅在安装/卸载时触发一次 UAC，且严格限定在已验证解码器 `VID:PID` 白名单内。
+- **内置 WHQL 签名 `libusb-win32` 过滤驱动（免手动折腾）**：天使吉米（LUNA AT / LUNA / SPACE）与山灵 / ONIX / EarFun A 代小尾巴插入后，直接在控制台或设置里**一键安装 / 卸载**，无需外部软件；平时以标准用户权限运行，仅在安装/卸载时触发一次 UAC。助手先校验已验证解码器允许名单，再按当前播放端点的 USB ContainerId 与设备实例精确挂载，避免误伤共享 PID 的其他设备。
 - **自适应后台硬件同步**：自动回读机身实体按键与旋钮变化；窗口隐藏自动暂停、空闲自动退避降频、检测到外部变化后短时加速，亦可在设置中关闭以减少 USB 通信。
 - **自研 AudioFlow DSP 系统软 EQ（实验性）**：让无硬件 EQ 的纯解码、入门小尾巴、板载声卡与普通蓝牙耳机同样拥有可自定义段数的双声道 PEQ（默认 10 段、最高 32 段，可逐段添加或删除）、实时参数切换与 15 ms 平滑过渡。该 APO 目前尚未签名，安装需管理员授权；在受保护音频环境中可能启用可回滚的兼容开关，还原设备或卸载时会恢复原始设置。
 
@@ -112,11 +112,12 @@
 
 ## 🎧 热门适配机型速览
 
-> 完整 **300+ 型号**、传输协议与能力矩阵请查看 [SUPPORTED_DEVICES.md](./SUPPORTED_DEVICES.md)。
+> 完整支持清单、传输协议与能力矩阵请查看 [SUPPORTED_DEVICES.md](./SUPPORTED_DEVICES.md)。`device-db` 收录 **185** 个具名型号；对外所说的 **300+** 还包含 WalkPlay 等协议族按 VID / 名称匹配到的 OEM 与兼容机型。
 
 | 类别 | 品牌 | 代表型号 |
 |---|---|---|
 | **便携小尾巴** | **EPZ** | **TP35 Pro**（✅ 实机全链路验证）、TP55、TP65、TP16、TP13 |
+| **DSP 耳机线** | **水月雨 Moondrop** | **FreeDSP Mini**（✅ 实机全链路验证） |
 | **便携小尾巴** | **天使吉米 Tanchjim** | LUNA AT（银之剑）、LUNA、LUNA II、SPACE、SPACE II、SPACE PRO / PRO AT、STARGATE II |
 | **便携小尾巴** | **飞傲 / 翡声 / 雪漫天** | KA15、KA17、QX13、BTR13、BTR15、BTR17、JA11、JIEZI、Melody、Retro Nano |
 | **便携小尾巴** | **水月雨 Moondrop** | 破晓 2（DAWN PRO 2）、水解 3（MOONRIVER 3）、Echo-A、Echo-B、Echo-BP |
@@ -181,7 +182,7 @@ AudioFlow/
 │   ├── audioflow-dsp/        # 实时 PEQ 处理核心（供 APO 调用）
 │   └── audioflow-apo-host/   # APO 端点诊断与探针工具
 ├── native/               # APO DLL、端点管理脚本与构建脚本
-├── device-db/            # 300+ 设备型号识别规则与能力元数据
+├── device-db/            # 185 个具名型号识别规则与能力元数据（协议族匹配覆盖 300+ 机型）
 ├── installer/            # Windows Inno Setup 安装脚本与语言文件
 └── docs/                 # 多语言文档、协议说明与界面截图
 ```
@@ -193,7 +194,7 @@ AudioFlow/
 
 ## 🔒 安全与隐私设计
 
-- **最小权限运行**：主程序始终以普通用户权限运行；仅内置 `libusb0` 驱动安装/卸载子进程单次触发 UAC，并严格校验 `VID:PID` 白名单与临时结果文件路径。
+- **最小权限运行**：主程序始终以普通用户权限运行；仅内置 `libusb0` 驱动安装/卸载子进程单次触发 UAC。助手校验已验证设备允许名单，并按当前播放端点的 ContainerId / 设备实例精确挂载；提权文件暂存在受保护的 System32 临时目录。
 - **自动更新校验**：内置更新器下载安装包前/后强制核验 `SHA256SUMS.txt`（通过 Windows CNG SHA-256）。
 - **诊断报告自动脱敏**：复制诊断报告时自动移除设备序列号、HID 实例路径、端点 GUID 与本地用户目录路径。
 - 详细安全策略请见 [SECURITY.md](./SECURITY.md)，贡献指南请见 [CONTRIBUTING.md](./CONTRIBUTING.md)。

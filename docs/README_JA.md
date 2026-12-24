@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>純 Rust + GPUI 製 Windows ネイティブ USB DAC / ドングル / ワイヤレスヘッドホン制御センター</strong><br />
-  WebView2 / Electron 不要 · 20+ ブランド・300+ 機種のハードウェア PEQ とシステムオーディオを一元管理
+  WebView2 / Electron 不要 · 20+ ブランド、device-db 185 機種（プロトコル対応 300+）のハードウェア PEQ とシステムオーディオを一元管理
 </p>
 
 <p align="center">
@@ -40,7 +40,7 @@
 
 <p align="center">
   <a href="https://github.com/wyr12353/AudioFlow/releases/latest">📦 インストーラーをダウンロード</a> ·
-  <a href="../SUPPORTED_DEVICES.md">📋 対応機種一覧 (300+)</a> ·
+  <a href="../SUPPORTED_DEVICES.md">📋 対応機種一覧</a> ·
   <a href="../CHANGELOG.md">📝 変更履歴</a> ·
   <a href="https://github.com/wyr12353/AudioFlow/issues/new/choose">🐛 バグ報告・対応リクエスト</a>
 </p>
@@ -72,7 +72,7 @@
 ## ✨ 主な機能
 
 - **インタラクティブ PEQ スタジオ（左右独立デュアルチャンネル対応）**：対数グラフでのドラッグ編集・ホイール Q 調整・バンド単独 Solo 試聴・WASAPI リアルタイムスペクトラム（RTA）・元に戻す/やり直し・Auto Preamp・RAM ライブプレビュー + Flash 保存・本体スロット切替・ラウドネス補正 A/B 比較・内蔵テストトーン・8,850+ AutoEQ ライブラリ＆測定 FR 自動フィッティング・PNG シェアカード出力。
-- **マルチブランド制御＆WHQL 署名 `libusb-win32` ワンクリック内蔵ドライバ**：USB HID / USB-MIDI（RME ADI-2）/ USB シリアル / Bluetooth SPP / WinRT BLE / EP0 にネイティブ対応。Tanchjim（LUNA AT / LUNA / SPACE）や Shanling / ONIX / EarFun A-Gen はアプリ内からワンクリックでフィルタドライバを導入・削除可能（通常起動は非管理者権限、厳格な `VID:PID` ホワイトリスト保護）。
+- **マルチブランド制御＆WHQL 署名 `libusb-win32` ワンクリック内蔵ドライバ**：USB HID / USB-MIDI（RME ADI-2）/ USB シリアル / Bluetooth SPP / WinRT BLE / EP0 にネイティブ対応。Tanchjim（LUNA AT / LUNA / SPACE）や Shanling / ONIX / EarFun A-Gen はアプリ内からワンクリックでフィルタドライバを導入・削除可能（通常起動は非管理者権限。ヘルパーは検証済み機器の許可リストを確認したうえで、現在の再生エンドポイントの USB ContainerId とデバイスインスタンスへ正確に装着します）。
 - **グローバルホットキー・フォーカスを奪わない HUD・自動化**：7 種のグローバルホットキー（出力切替・PEQ・ゲイン・ミュート・音量増減＆ステップ設定・ウィンドウ表示切替）＋プロファイル別ホットキー、Win32 レイヤード HUD、アプリ/フォアグラウンド連動自動プロファイル切替、DAC 専用安全音量上限、AudioFlow DSP システム EQ 統合（実験的・未署名。初回のみ管理者承認が必要で、元に戻せる互換スイッチを使用）。
 - **豊富なカスタマイズと 8 言語 UI**：6 種のアクセントカラー、Windows 11 Mica/Acrylic 素材、デバイス別名＆個別非表示、サイドバー折りたたみ記憶、起動スプラッシュ省略、JSON バックアップ/復元、SHA-256 検証付き自動更新。
 

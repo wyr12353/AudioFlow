@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Native Rust + GPUI GPU-accelerated control center for USB DACs, dongles, desktop amps, DSP IEMs & wireless headphones on Windows</strong><br />
-  No bloated vendor suites · Zero WebView2 / Electron runtime · Hardware PEQ, chip controls & system audio for 20+ brands and 300+ devices
+  No bloated vendor suites · Zero WebView2 / Electron runtime · Hardware PEQ, chip controls & system audio for 20+ brands; 185 named models in device-db, with protocol coverage for 300+ devices
 </p>
 
 <p align="center">
@@ -40,7 +40,7 @@
 
 <p align="center">
   <a href="https://github.com/wyr12353/AudioFlow/releases/latest">📦 Download Installer</a> ·
-  <a href="./SUPPORTED_DEVICES.md">📋 Full Device Matrix (300+)</a> ·
+  <a href="./SUPPORTED_DEVICES.md">📋 Full Device Matrix</a> ·
   <a href="./CHANGELOG.md">📝 Changelog</a> ·
   <a href="https://github.com/wyr12353/AudioFlow/issues/new/choose">🐛 Report / Request Device</a>
 </p>
@@ -93,7 +93,7 @@ Portable dongles, desktop DAC/amps, and DSP IEMs each come with fragmented tools
 
 ### 🔌 Multi-Brand Hardware Control & Built-In WHQL EP0 Driver
 - **Dynamic Hardware Controls**: 2/3-step gain, DAC digital filters, amp/work modes (Class AB / Class H / Tube / Solid-State / Boost / Single-Dual DAC), channel balance, mic gain & ENC, LED switch, DRE, DEPOP, RME Crossfeed & Loudness, HPF, S/PDIF output, display brightness, and auto-standby.
-- **Built-In WHQL-Signed `libusb-win32` Filter Driver**: One-click install & uninstall directly inside AudioFlow for Tanchjim (LUNA AT / LUNA / SPACE) and Shanling / ONIX / EarFun A-Gen dongles. The main app stays non-elevated; only the single-shot driver helper requests UAC and strictly enforces an allowlist of verified DAC `VID:PID`s.
+- **Built-In WHQL-Signed `libusb-win32` Filter Driver**: One-click install & uninstall directly inside AudioFlow for Tanchjim (LUNA AT / LUNA / SPACE) and Shanling / ONIX / EarFun A-Gen dongles. The main app stays non-elevated; only the single-shot driver helper requests UAC. It first checks an allowlist of verified DACs, then attaches the filter to the selected playback endpoint's USB ContainerId and device instances so shared PIDs are not touched.
 - **Adaptive Live Hardware Sync**: Automatically reflects physical DAC button/knob changes while pausing when hidden, backing off when idle, and boosting briefly after external changes (can also be toggled off in Settings).
 - **Native AudioFlow DSP System EQ (experimental)**: Unlocks customizable dual-channel PEQ (10 bands by default, up to 32 with per-band add/remove), live parameter changes and a 15 ms smoothed transition for pure DACs, dongles, onboard audio and Bluetooth headphones. The APO is not signed yet; installation requires administrator approval and may enable a reversible audio-protection compatibility switch on protected systems. Restoring the endpoint or uninstalling AudioFlow restores the original setting.
 
@@ -108,11 +108,12 @@ Portable dongles, desktop DAC/amps, and DSP IEMs each come with fragmented tools
 
 ## 🎧 Popular Supported Devices
 
-> See the complete **300+ device matrix** in [SUPPORTED_DEVICES.md](./SUPPORTED_DEVICES.md).
+> See the complete device matrix in [SUPPORTED_DEVICES.md](./SUPPORTED_DEVICES.md). `device-db` lists **185** named models; the public **300+** figure also includes OEM and compatible devices matched by protocol families such as WalkPlay.
 
 | Category | Brands | Notable Models |
 |---|---|---|
 | **Portable Dongles** | **EPZ** | **TP35 Pro** (✅ hardware-verified), TP55, TP65, TP16, TP13 |
+| **DSP IEMs** | **Moondrop** | **FreeDSP Mini** (✅ hardware-verified) |
 | **Portable Dongles** | **Tanchjim** | LUNA AT, LUNA, LUNA II, SPACE, SPACE II, SPACE PRO / PRO AT, STARGATE II |
 | **Portable Dongles** | **FiiO / JadeAudio / Snowsky** | KA15, KA17, QX13, BTR13, BTR15, BTR17, JA11, JIEZI, Melody, Retro Nano |
 | **Portable Dongles** | **Moondrop** | DAWN PRO 2, MOONRIVER 3, Echo-A, Echo-B, Echo-BP |
@@ -169,7 +170,7 @@ AudioFlow/
 │   ├── audioflow-dsp/          # Real-time PEQ core loaded by the APO
 │   └── audioflow-apo-host/     # APO endpoint diagnostics and probe CLI
 ├── native/               # APO DLL, endpoint manager script and build scripts
-├── device-db/            # 300+ device matching rules & capability specs
+├── device-db/            # 185 named-model matching rules & capability specs (protocol families cover 300+ devices)
 ├── installer/            # Windows Inno Setup installer script & language files
 └── docs/                 # Localized READMEs, protocol notes & screenshots
 ```
@@ -180,7 +181,7 @@ No Node.js, pnpm, Tauri CLI, or WebView2 runtime is required. User data is store
 
 ## 🔒 Security & Privacy
 
-- **Least Privilege**: AudioFlow always runs non-elevated; only the single-shot built-in `libusb0` filter helper requests UAC and enforces a hardcoded DAC `VID:PID` allowlist.
+- **Least Privilege**: AudioFlow always runs non-elevated; only the single-shot built-in `libusb0` filter helper requests UAC. The helper checks a verified-device allowlist and attaches the filter to the selected playback endpoint's ContainerId / device instances. Elevated files are staged in a protected System32 temporary directory.
 - **Verified Updates**: The built-in updater verifies `SHA256SUMS.txt` using Windows CNG SHA-256 before launching any update installer.
 - **Privacy-Safe Diagnostics**: Diagnostic reports automatically redact serial numbers, HID instance paths, endpoint GUIDs, and local user paths.
 - See [SECURITY.md](./SECURITY.md) and [CONTRIBUTING.md](./CONTRIBUTING.md) for details.
