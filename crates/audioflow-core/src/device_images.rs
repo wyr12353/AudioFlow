@@ -72,6 +72,99 @@ pub fn detect_image_mime(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     None
 }
 
+const MAX_IMAGE_DIMENSION: u32 = 16_384;
+const MAX_IMAGE_PIXELS: u64 = 64_000_000;
+
+fn parse_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.len() >= 24 {
+        let width = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+        let height = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+        return Some((width, height));
+    }
+    if bytes.len() >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        let mut index = 2usize;
+        while index + 4 <= bytes.len() {
+            if bytes[index] != 0xFF {
+                index += 1;
+                continue;
+            }
+            let mut marker = bytes[index + 1];
+            index += 2;
+            while marker == 0xFF {
+                marker = *bytes.get(index)?;
+                index += 1;
+            }
+            match marker {
+                0xD8 | 0xD9 | 0x01 | 0xD0..=0xD7 => continue,
+                0xDA => return None,
+                _ => {}
+            }
+            let segment_len =
+                u16::from_be_bytes([*bytes.get(index)?, *bytes.get(index + 1)?]) as usize;
+            if segment_len < 2 || index + segment_len > bytes.len() {
+                return None;
+            }
+            if matches!(
+                marker,
+                0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+            ) && segment_len >= 7
+            {
+                let height = u16::from_be_bytes([bytes[index + 3], bytes[index + 4]]) as u32;
+                let width = u16::from_be_bytes([bytes[index + 5], bytes[index + 6]]) as u32;
+                return Some((width, height));
+            }
+            index += segment_len;
+        }
+        return None;
+    }
+    if bytes.len() >= 16 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        match &bytes[12..16] {
+            b"VP8X" if bytes.len() >= 30 => {
+                let width = 1 + (bytes[24] as u32
+                    | (bytes[25] as u32) << 8
+                    | (bytes[26] as u32) << 16);
+                let height = 1 + (bytes[27] as u32
+                    | (bytes[28] as u32) << 8
+                    | (bytes[29] as u32) << 16);
+                return Some((width, height));
+            }
+            b"VP8 " if bytes.len() >= 30 => {
+                if bytes[23..26] != [0x9d, 0x01, 0x2a] {
+                    return None;
+                }
+                let width = (u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3fff) as u32;
+                let height = (u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3fff) as u32;
+                return Some((width, height));
+            }
+            b"VP8L" if bytes.len() >= 25 && bytes[20] == 0x2f => {
+                let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+                let width = (bits & 0x3fff) + 1;
+                let height = ((bits >> 14) & 0x3fff) + 1;
+                return Some((width, height));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn validate_image_dimensions(bytes: &[u8]) -> Result<(), String> {
+    let Some((width, height)) = parse_image_dimensions(bytes) else {
+        return Err("Image dimensions could not be validated".to_string());
+    };
+    if width == 0
+        || height == 0
+        || width > MAX_IMAGE_DIMENSION
+        || height > MAX_IMAGE_DIMENSION
+        || u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS
+    {
+        return Err(format!(
+            "Image dimensions {width}x{height} exceed the supported limit"
+        ));
+    }
+    Ok(())
+}
+
 fn read_bounded_image(src_path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
     let meta = fs::metadata(src_path).map_err(|e| format!("Failed to inspect image file: {e}"))?;
     if meta.len() == 0 {
@@ -93,6 +186,7 @@ fn read_bounded_image(src_path: &Path, max_bytes: usize) -> Result<Vec<u8>, Stri
             max_bytes / (1024 * 1024)
         ));
     }
+    validate_image_dimensions(&bytes)?;
     Ok(bytes)
 }
 
@@ -367,15 +461,23 @@ pub fn restore_theme_image(
             MAX_THEME_IMAGE_BYTES / (1024 * 1024)
         ));
     }
+    validate_image_dimensions(bytes)?;
 
     let mut items = load_theme_images_in_dir(&dir);
-    if let Some(existing) = items.iter().find(|item| item.id == preferred_id) {
-        if resolve_theme_image_path_in_dir(&dir, existing)
-            .and_then(|path| fs::read(path).ok())
-            .is_some_and(|existing_bytes| existing_bytes == bytes)
-        {
-            return Ok((existing.clone(), None));
+    // Reuse an existing image with identical content even if its ID differs
+    // from the backup's preferred ID; remap the settings references instead
+    // of storing duplicate files.
+    let existing_same = items.iter().find_map(|item| {
+        let path = resolve_theme_image_path_in_dir(&dir, item)?;
+        let metadata = fs::metadata(&path).ok()?;
+        if metadata.len() != bytes.len() as u64 {
+            return None;
         }
+        (fs::read(path).ok().as_deref() == Some(bytes)).then_some(item)
+    });
+    if let Some(existing) = existing_same {
+        let remapped_from = (existing.id != preferred_id).then(|| preferred_id.to_string());
+        return Ok((existing.clone(), remapped_from));
     }
     if items.len() >= MAX_THEME_IMAGES {
         return Err(format!(
@@ -426,6 +528,37 @@ pub fn restore_theme_image(
     }
     let remapped_from = (saved.id != preferred_id).then(|| preferred_id.to_string());
     Ok((saved, remapped_from))
+}
+
+/// Snapshot of the theme-image library used to roll back a failed backup import.
+pub struct ThemeLibrarySnapshot {
+    index: Vec<SavedThemeImage>,
+}
+
+pub fn theme_library_snapshot() -> Result<ThemeLibrarySnapshot, String> {
+    let _guard = THEME_LIBRARY_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = theme_images_dir();
+    Ok(ThemeLibrarySnapshot {
+        index: load_theme_images_in_dir(&dir),
+    })
+}
+
+/// Removes images added since `snapshot` and restores the previous index.
+pub fn rollback_theme_library(snapshot: &ThemeLibrarySnapshot) -> Result<(), String> {
+    let _guard = THEME_LIBRARY_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = theme_images_dir();
+    let keep: HashSet<&str> = snapshot.index.iter().map(|item| item.id.as_str()).collect();
+    let current = load_theme_images_in_dir(&dir);
+    for item in current {
+        if !keep.contains(item.id.as_str()) {
+            let _ = fs::remove_file(dir.join(&item.file_name));
+        }
+    }
+    save_theme_images_index_in_dir(&dir, &snapshot.index)
 }
 
 pub fn cleanup_orphaned_theme_files() -> usize {
@@ -554,7 +687,11 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         let src = dir.join("aurora_night.png");
-        fs::write(&src, b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").unwrap();
+        fs::write(
+            &src,
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01",
+        )
+        .unwrap();
 
         let store_dir = dir.join("store");
         let saved = add_theme_image_in_dir(&store_dir, &src).unwrap();
@@ -614,8 +751,10 @@ mod tests {
         let custom_dir = root.join("custom");
         fs::create_dir_all(&history_dir).unwrap();
         fs::create_dir_all(&custom_dir).unwrap();
-        let kept_bytes = b"\x89PNG\r\n\x1a\nkept";
-        let deleted_bytes = b"\x89PNG\r\n\x1a\ndeleted";
+        let kept_bytes =
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01";
+        let deleted_bytes =
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x02";
         let source = root.join("source.png");
         fs::write(&source, kept_bytes).unwrap();
         add_theme_image_in_dir(&history_dir, &source).unwrap();

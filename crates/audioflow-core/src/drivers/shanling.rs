@@ -338,6 +338,7 @@ impl DacDriver for ShanlingDriver {
             peq_gain_min: DEFAULT_GAIN_MIN,
             peq_gain_max: DEFAULT_GAIN_MAX,
             peq_q_max: Some(DEFAULT_Q_MAX),
+            shelf_q_is_slope: false,
             filter_types: vec![
                 FilterType::PK,
                 FilterType::LSQ,
@@ -936,6 +937,7 @@ impl DacDriver for ShanlingLegacy41Driver {
             peq_gain_min: 0.0,
             peq_gain_max: 0.0,
             peq_q_max: None,
+            shelf_q_is_slope: false,
             filter_types: Vec::new(),
             supports_ram_preview: false,
             has_peq_toggle: false,
@@ -1200,6 +1202,7 @@ impl DacDriver for ShanlingBGenDriver {
             peq_gain_min: 0.0,
             peq_gain_max: 0.0,
             peq_q_max: None,
+            shelf_q_is_slope: false,
             filter_types: Vec::new(),
             supports_ram_preview: false,
             has_peq_toggle: false,

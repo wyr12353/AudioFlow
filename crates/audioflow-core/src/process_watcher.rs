@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::events::CoreEvent;
 use crate::logger;
@@ -130,6 +130,13 @@ impl RestoreSnapshot {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManualChangeKind {
+    Format,
+    Volume,
+    Hardware,
+}
+
 #[derive(Debug, Clone)]
 struct DeviceTriggerSlot {
     active_profile_id: String,
@@ -157,7 +164,11 @@ pub enum ProcessSwitchAction {
 #[derive(Debug, Default)]
 pub struct ProcessAutoSwitchState {
     slots: HashMap<String, DeviceTriggerSlot>,
+    /// `(consecutive_failures, next_retry_at)` per device_key for restore retries.
+    restore_retries: HashMap<String, (u32, Instant)>,
 }
+
+const MAX_RESTORE_ATTEMPTS: u32 = 8;
 
 impl ProcessAutoSwitchState {
     pub fn has_active_slots(&self) -> bool {
@@ -167,6 +178,41 @@ impl ProcessAutoSwitchState {
     /// Resets all active trigger tracking (e.g., when the user disables process auto-switching).
     pub fn clear(&mut self) {
         self.slots.clear();
+        self.restore_retries.clear();
+    }
+
+    pub fn restore_retry_due(&self, device_key: &str, now: Instant) -> bool {
+        match self.restore_retries.get(device_key) {
+            Some((fails, next_at)) if *fails > 0 => now >= *next_at,
+            _ => true,
+        }
+    }
+
+    /// Records a restore outcome. Returns `true` when retries are exhausted and
+    /// the caller should drop the restore slot permanently.
+    pub fn record_restore_result(&mut self, device_key: &str, ok: bool, now: Instant) -> bool {
+        if ok {
+            self.restore_retries.remove(device_key);
+            return false;
+        }
+        let fails = self
+            .restore_retries
+            .get(device_key)
+            .map(|(count, _)| *count)
+            .unwrap_or(0)
+            + 1;
+        if fails >= MAX_RESTORE_ATTEMPTS {
+            self.restore_retries.remove(device_key);
+            return true;
+        }
+        // Exponential backoff: 1s, 2s, 4s, ... capped at 60s.
+        let shift = (fails - 1).min(6);
+        let backoff_ms = (1_000u64.saturating_mul(1u64 << shift)).min(60_000);
+        self.restore_retries.insert(
+            device_key.to_string(),
+            (fails, now + std::time::Duration::from_millis(backoff_ms)),
+        );
+        false
     }
 
     /// Called when the user manually applies a profile via UI/tray. Clears the pending restore
@@ -174,6 +220,25 @@ impl ProcessAutoSwitchState {
     /// while keeping the active latch so the still-running game doesn't immediately override them.
     pub fn notify_manual_override(&mut self, device_key: &str) {
         if let Some(slot) = self.slots.get_mut(device_key) {
+            slot.restore = None;
+        }
+    }
+
+    /// Manual change of one category only invalidates that category's saved
+    /// restore value; e.g. changing volume must not discard saved PEQ state.
+    pub fn notify_manual_override_kind(&mut self, device_key: &str, kind: ManualChangeKind) {
+        let Some(slot) = self.slots.get_mut(device_key) else {
+            return;
+        };
+        let Some(snapshot) = slot.restore.as_mut() else {
+            return;
+        };
+        match kind {
+            ManualChangeKind::Format => snapshot.touched_format = false,
+            ManualChangeKind::Volume => snapshot.touched_volume = false,
+            ManualChangeKind::Hardware => snapshot.touched_hardware = false,
+        }
+        if !snapshot.has_any_touched() {
             slot.restore = None;
         }
     }
@@ -196,7 +261,14 @@ impl ProcessAutoSwitchState {
 
     /// Removes and returns the stored restore snapshot for a device being restored to idle.
     pub fn take_restore_slot(&mut self, device_key: &str) -> Option<RestoreSnapshot> {
+        self.restore_retries.remove(device_key);
         self.slots.remove(device_key).and_then(|s| s.restore)
+    }
+
+    /// Returns a copy of the restore snapshot without removing the latch, so
+    /// a failed restore can be retried on the next poll instead of losing it.
+    pub fn peek_restore_slot(&self, device_key: &str) -> Option<RestoreSnapshot> {
+        self.slots.get(device_key).and_then(|s| s.restore.clone())
     }
 
     /// Forgets a latch whose profile application failed so the next poll can
@@ -239,8 +311,32 @@ impl ProcessAutoSwitchState {
         connected_device_keys: &HashSet<String>,
         fallback_device_key: Option<&str>,
     ) -> Vec<ProcessSwitchAction> {
+        self.reconcile_with_foreground_and_dirty(
+            running,
+            foreground_proc,
+            profiles,
+            connected_device_keys,
+            fallback_device_key,
+            None,
+        )
+    }
+
+    /// Like [`Self::reconcile_with_foreground`], but leaves `dirty_device_key`
+    /// untouched so unsaved edits on one device do not block auto-switching
+    /// on every other device.
+    pub fn reconcile_with_foreground_and_dirty(
+        &mut self,
+        running: &HashSet<String>,
+        foreground_proc: Option<&str>,
+        profiles: &[SceneProfile],
+        connected_device_keys: &HashSet<String>,
+        fallback_device_key: Option<&str>,
+        dirty_device_key: Option<&str>,
+    ) -> Vec<ProcessSwitchAction> {
         // Drop slots for disconnected devices cleanly
         self.slots
+            .retain(|dk, _| connected_device_keys.contains(dk));
+        self.restore_retries
             .retain(|dk, _| connected_device_keys.contains(dk));
 
         // Gather best matching profile per target device_key:
@@ -315,6 +411,10 @@ impl ProcessAutoSwitchState {
         let mut winner_keys: Vec<String> = winners.keys().cloned().collect();
         winner_keys.sort();
         for dk in winner_keys {
+            if dirty_device_key == Some(dk.as_str()) {
+                // Wait for the user's unsaved edit on this device to settle.
+                continue;
+            }
             let cand = &winners[&dk];
             match self.slots.get_mut(&dk) {
                 Some(slot) if slot.active_profile_id == cand.profile_id => {
@@ -356,7 +456,9 @@ impl ProcessAutoSwitchState {
         let mut to_restore: Vec<(String, String)> = self
             .slots
             .iter()
-            .filter(|(dk, _)| !winners.contains_key(*dk))
+            .filter(|(dk, _)| {
+                !winners.contains_key(*dk) && dirty_device_key != Some(dk.as_str())
+            })
             .map(|(dk, slot)| (dk.clone(), slot.active_process.clone()))
             .collect();
         to_restore.sort_by(|a, b| a.0.cmp(&b.0));
@@ -428,22 +530,31 @@ pub fn start_process_watcher(state: Arc<AppState>) {
                 .or_else(|| devices.first())
                 .map(|d| d.device_key.clone());
 
-            // Reconciling consumes the pending action, so leave the state machine
-            // untouched until the current PEQ edit has been saved or discarded.
-            if state
+            // Only pause auto-switching for the device that actually has
+            // unsaved PEQ edits; other devices keep switching normally.
+            let dirty_device_key = if state
                 .peq_edit_dirty
                 .load(std::sync::atomic::Ordering::Acquire)
             {
-                continue;
-            }
+                selected_ep.as_deref().and_then(|ep| {
+                    devices
+                        .iter()
+                        .find(|device| device.endpoint_id == ep)
+                        .map(|device| device.device_key.clone())
+                })
+            } else {
+                None
+            };
 
-            let actions = lock_unpoison(&state.process_switch).reconcile_with_foreground(
-                &running,
-                fg_proc.as_deref(),
-                &profiles,
-                &connected_keys,
-                fallback_dk.as_deref(),
-            );
+            let actions = lock_unpoison(&state.process_switch)
+                .reconcile_with_foreground_and_dirty(
+                    &running,
+                    fg_proc.as_deref(),
+                    &profiles,
+                    &connected_keys,
+                    fallback_dk.as_deref(),
+                    dirty_device_key.as_deref(),
+                );
 
         for action in actions {
             match action {
@@ -465,7 +576,11 @@ pub fn start_process_watcher(state: Arc<AppState>) {
                         }
                     }
 
-                    match state.apply_profile_internal(&profile_id, Some(&device_key)) {
+                    match state.apply_profile_internal_with_flash(
+                        &profile_id,
+                        Some(&device_key),
+                        false,
+                    ) {
                         Ok(res) => {
                             lock_unpoison(&state.process_switch)
                                 .mark_touched(&device_key, profile);
@@ -507,8 +622,13 @@ pub fn start_process_watcher(state: Arc<AppState>) {
                     device_key,
                     exited_process,
                 } => {
+                    if !lock_unpoison(&state.process_switch)
+                        .restore_retry_due(&device_key, Instant::now())
+                    {
+                        continue;
+                    }
                     let restore_snap =
-                        lock_unpoison(&state.process_switch).take_restore_slot(&device_key);
+                        lock_unpoison(&state.process_switch).peek_restore_slot(&device_key);
 
                     // Prefer restoring the exact pre-trigger state; if none was captured (e.g.
                     // user manually switched mid-session), respect their choice unless a device
@@ -516,16 +636,25 @@ pub fn start_process_watcher(state: Arc<AppState>) {
                     // manual override OR missing device at capture time; do NOT overwrite manual
                     // choices. If `Some(snap)` and touched, restore exact pre-trigger parameters.
                     let Some(snap) = restore_snap else {
+                        lock_unpoison(&state.process_switch).take_restore_slot(&device_key);
                         continue;
                     };
 
                     if !snap.has_any_touched() {
+                        lock_unpoison(&state.process_switch).take_restore_slot(&device_key);
                         continue;
                     }
 
                     let (fmt, vol, hw) = snap.effective_parts();
-                    match state.apply_snapshot_internal(Some(&device_key), fmt, vol, hw) {
+                    match state.apply_snapshot_internal_with_flash(
+                        Some(&device_key),
+                        fmt,
+                        vol,
+                        hw,
+                        false,
+                    ) {
                         Ok(res) => {
+                            lock_unpoison(&state.process_switch).take_restore_slot(&device_key);
                             logger::info(
                                 "process_watcher",
                                 &format!(
@@ -553,9 +682,15 @@ pub fn start_process_watcher(state: Arc<AppState>) {
                                     && p.device_key.as_deref() == Some(device_key.as_str())
                             });
                             if let Some(def_prof) = fallback_prof {
-                                if let Ok(res) = state
-                                    .apply_profile_internal(&def_prof.id, Some(&device_key))
-                                {
+                                if let Ok(res) = state.apply_profile_internal_with_flash(
+                                    &def_prof.id,
+                                    Some(&device_key),
+                                    false,
+                                ) {
+                                    let mut ps = lock_unpoison(&state.process_switch);
+                                    ps.record_restore_result(&device_key, true, Instant::now());
+                                    ps.take_restore_slot(&device_key);
+                                    drop(ps);
                                     state.events.emit(CoreEvent::TrayMenuChanged);
                                     state.events.emit(CoreEvent::DevicesChanged);
                                     state.events.emit(CoreEvent::ProcessProfileSwitched(
@@ -571,14 +706,23 @@ pub fn start_process_watcher(state: Arc<AppState>) {
                                     continue;
                                 }
                             }
+                            let give_up = lock_unpoison(&state.process_switch)
+                                .record_restore_result(&device_key, false, Instant::now());
                             logger::record(
                                 "WARN",
                                 "process_watcher",
                                 &format!(
-                                    "failed to restore device={} after '{}' exited: {}",
-                                    device_key, exited_process, err
+                                    "failed to restore device={} after '{}' exited{}: {}",
+                                    device_key,
+                                    exited_process,
+                                    if give_up { " (giving up after max retries)" } else { "" },
+                                    err
                                 ),
                             );
+                            if give_up {
+                                lock_unpoison(&state.process_switch)
+                                    .take_restore_slot(&device_key);
+                            }
                         }
                     }
                 }
@@ -913,6 +1057,30 @@ mod tests {
         );
         let snap = sm.take_restore_slot("dac-1").unwrap();
         assert_eq!(snap.effective_parts().1, Some(0.8));
+    }
+
+    #[test]
+    fn restore_failure_backoff_and_retry_cap() {
+        let mut sm = ProcessAutoSwitchState::default();
+        sm.slots.insert(
+            "dac-1".to_string(),
+            DeviceTriggerSlot {
+                active_profile_id: "p".to_string(),
+                active_process: "a.exe".to_string(),
+                restore: None,
+            },
+        );
+        let t0 = Instant::now();
+        assert!(sm.restore_retry_due("dac-1", t0));
+        // Attempt 1 fails -> next retry not before backoff.
+        assert!(!sm.record_restore_result("dac-1", false, t0));
+        assert!(!sm.restore_retry_due("dac-1", t0));
+        assert!(sm.restore_retry_due("dac-1", t0 + Duration::from_millis(1100)));
+        for _ in 2..MAX_RESTORE_ATTEMPTS {
+            assert!(!sm.record_restore_result("dac-1", false, t0));
+        }
+        assert!(sm.record_restore_result("dac-1", false, t0));
+        assert!(sm.restore_retry_due("dac-1", t0), "exhausted clears backoff entry");
     }
 
     #[test]

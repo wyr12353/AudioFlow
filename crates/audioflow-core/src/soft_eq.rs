@@ -14,6 +14,21 @@ pub const MIN_SOFT_EQ_BAND_COUNT: usize = 1;
 pub const MAX_SOFT_EQ_BAND_COUNT: usize = audioflow_apo_protocol::MAX_BANDS;
 pub const MIN_SOFT_EQ_Q: f32 = 0.1;
 pub const MAX_SOFT_EQ_Q: f32 = 64.0;
+/// Shelving filters interpret Q as the RBJ shelf slope; slopes above 1.0 make
+/// the biquad resonate / approach the unit circle, so keep them in the stable
+/// range exposed to the UI.
+pub const MAX_SOFT_EQ_SHELF_Q: f32 = 1.0;
+/// Soft EQ global gain is a preamp: attenuation only, deep enough for +60 dB
+/// of cumulative band boost.
+pub const SOFT_EQ_GLOBAL_GAIN_RANGE: (f32, f32) = (-60.0, 0.0);
+
+pub fn clamp_global_gain_db(db: f32) -> f32 {
+    if db.is_finite() {
+        db.clamp(SOFT_EQ_GLOBAL_GAIN_RANGE.0, SOFT_EQ_GLOBAL_GAIN_RANGE.1)
+    } else {
+        0.0
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +53,7 @@ pub fn soft_eq_capabilities() -> DriverCapabilities {
         peq_gain_min: -12.0,
         peq_gain_max: 12.0,
         peq_q_max: Some(MAX_SOFT_EQ_Q),
+        shelf_q_is_slope: true,
         filter_types: vec![
             FilterType::PK,
             FilterType::LSQ,
@@ -48,7 +64,7 @@ pub fn soft_eq_capabilities() -> DriverCapabilities {
         supports_ram_preview: true,
         has_peq_toggle: true,
         has_global_gain: true,
-        global_gain_range_db: None,
+        global_gain_range_db: Some(SOFT_EQ_GLOBAL_GAIN_RANGE),
         has_gain_mode: false,
         has_medium_gain: false,
         has_dac_filter: false,
@@ -102,8 +118,16 @@ pub fn normalize_bands(bands: &[PeqBand]) -> Vec<PeqBand> {
         } else {
             band.gain.clamp(-12.0, 12.0)
         };
+        let shelf = matches!(band.filter_type, FilterType::LSQ | FilterType::HSQ);
+        let q_max = if shelf {
+            MAX_SOFT_EQ_SHELF_Q
+        } else {
+            MAX_SOFT_EQ_Q
+        };
         let q = if band.q.is_finite() {
-            band.q.clamp(MIN_SOFT_EQ_Q, MAX_SOFT_EQ_Q)
+            band.q.clamp(MIN_SOFT_EQ_Q, q_max)
+        } else if shelf {
+            MAX_SOFT_EQ_SHELF_Q
         } else {
             1.41
         };
@@ -204,6 +228,11 @@ fn enable_untouched_default_bands(bands: &mut [PeqBand]) -> bool {
 
 fn migrate_entry(entry: &mut SoftEqEntry) -> bool {
     let mut changed = false;
+    let gain = clamp_global_gain_db(entry.global_gain_db);
+    if gain.to_bits() != entry.global_gain_db.to_bits() {
+        entry.global_gain_db = gain;
+        changed = true;
+    }
     let mut bands = normalize_bands(&entry.bands);
     if bands != entry.bands {
         entry.bands = bands.clone();
@@ -254,7 +283,7 @@ pub fn entry_to_hardware_state(entry: &SoftEqEntry) -> HardwareState {
         firmware_version: None,
         peq_slot: 0,
         peq_enabled: entry.enabled,
-        global_gain_db: entry.global_gain_db,
+        global_gain_db: clamp_global_gain_db(entry.global_gain_db),
         bands,
         gain_mode: None,
         dac_filter: None,
@@ -417,5 +446,42 @@ mod tests {
     #[test]
     fn soft_eq_requires_explicit_save() {
         assert!(!soft_eq_capabilities().instant_commit);
+    }
+
+    #[test]
+    fn soft_eq_shelf_q_is_clamped_to_the_stable_range() {
+        let mut bands = default_soft_eq_bands();
+        bands[0].filter_type = FilterType::LSQ;
+        bands[0].q = 64.0;
+        bands[1].filter_type = FilterType::HSQ;
+        bands[1].q = f32::NAN;
+        let normalized = normalize_bands(&bands);
+        assert_eq!(normalized[0].q, MAX_SOFT_EQ_SHELF_Q);
+        assert_eq!(normalized[1].q, MAX_SOFT_EQ_SHELF_Q);
+        assert_eq!(soft_eq_capabilities().global_gain_range_db, Some((-60.0, 0.0)));
+    }
+
+    #[test]
+    fn soft_eq_global_gain_is_clamped_on_migration_and_export() {
+        assert_eq!(clamp_global_gain_db(12.0), 0.0);
+        assert_eq!(clamp_global_gain_db(-120.0), -60.0);
+        assert_eq!(clamp_global_gain_db(f32::NAN), 0.0);
+
+        let mut entry = SoftEqEntry {
+            device_name: "test".to_string(),
+            endpoint_guid: "{11111111-1111-1111-1111-111111111111}".to_string(),
+            enabled: true,
+            global_gain_db: 100.0,
+            bands: default_soft_eq_bands(),
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
+        };
+        let mut store = HashMap::from([(entry.endpoint_guid.clone(), entry.clone())]);
+        assert!(migrate_store(&mut store));
+        assert_eq!(store[&entry.endpoint_guid].global_gain_db, 0.0);
+        entry.global_gain_db = 100.0;
+        assert_eq!(entry_to_hardware_state(&entry).global_gain_db, 0.0);
+        entry.global_gain_db = -40.0;
+        assert_eq!(entry_to_hardware_state(&entry).global_gain_db, -40.0);
     }
 }

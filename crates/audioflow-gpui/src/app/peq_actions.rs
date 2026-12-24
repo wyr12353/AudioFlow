@@ -38,6 +38,7 @@ impl AudioFlowApp {
             return;
         }
         let caps = self.active_device().and_then(|d| d.capabilities.clone());
+        let sample_rate = self.active_sample_rate();
         if push_history {
             self.record_peq_history();
         }
@@ -52,9 +53,14 @@ impl AudioFlowApp {
         }
         let mut next_gain = explicit_gain.unwrap_or(draft.global_gain_db);
         if self.auto_preamp && explicit_gain.is_none() {
-            let mut max_pos = compute_combined_curve(&draft.bands).max_positive_db;
+            let shelf_slope = caps.as_ref().is_some_and(|c| c.uses_shelf_slope());
+            let mut max_pos =
+                compute_combined_curve_at(&draft.bands, sample_rate, shelf_slope).max_positive_db;
             if draft.dual_channel_peq && !draft.bands_right.is_empty() {
-                max_pos = max_pos.max(compute_combined_curve(&draft.bands_right).max_positive_db);
+                max_pos = max_pos.max(
+                    compute_combined_curve_at(&draft.bands_right, sample_rate, shelf_slope)
+                        .max_positive_db,
+                );
             }
             next_gain = recommended_preamp_db(max_pos, caps.as_ref());
         } else {
@@ -239,11 +245,16 @@ impl AudioFlowApp {
         self.auto_preamp = next_auto;
         if next_auto {
             let caps = self.active_device().and_then(|d| d.capabilities.clone());
+            let sample_rate = self.active_sample_rate();
+            let shelf_slope = caps.as_ref().is_some_and(|c| c.uses_shelf_slope());
             if let Some(draft) = self.draft_hw.as_mut() {
-                let mut max_pos = compute_combined_curve(&draft.bands).max_positive_db;
+                let mut max_pos =
+                    compute_combined_curve_at(&draft.bands, sample_rate, shelf_slope).max_positive_db;
                 if draft.dual_channel_peq && !draft.bands_right.is_empty() {
-                    max_pos =
-                        max_pos.max(compute_combined_curve(&draft.bands_right).max_positive_db);
+                    max_pos = max_pos.max(
+                        compute_combined_curve_at(&draft.bands_right, sample_rate, shelf_slope)
+                            .max_positive_db,
+                    );
                 }
                 let rec = recommended_preamp_db(max_pos, caps.as_ref());
                 if (rec - draft.global_gain_db).abs() > 0.01 {
@@ -358,18 +369,24 @@ impl AudioFlowApp {
                 let bands = next.bands.clone();
                 let bands_right = next.bands_right.clone();
                 let gen = next.generation;
+                let commit_now = next.instant_commit && !next.is_solo_preview;
                 let res = cx
                     .background_executor()
                     .spawn(async move {
-                        st.apply_peq_ram_dual(&ep, gain, &bands, bands_right.as_deref(), Some(gen))
+                        st.apply_peq_ram_dual(
+                            &ep,
+                            gain,
+                            &bands,
+                            bands_right.as_deref(),
+                            Some(gen),
+                            commit_now,
+                        )
                     })
                     .await;
                 let (still_current, _) = coord.finish(&ep_id, gen, next.epoch);
                 let _ = this.update(cx, |this, cx| {
                     match res {
-                        Ok(true)
-                            if still_current && next.instant_commit && !next.is_solo_preview =>
-                        {
+                        Ok(true) if still_current && commit_now => {
                             let raw_gain = this
                                 .draft_hw
                                 .as_ref()
@@ -381,6 +398,9 @@ impl AudioFlowApp {
                                 c.dual_channel_peq = next.bands_right.is_some();
                                 c.bands_right = next.bands_right.clone().unwrap_or_default();
                             }
+                            // Keep the shared dirty atomic in sync with the new
+                            // committed baseline so sync_from_core cannot roll back.
+                            let _ = this.is_peq_dirty();
                         }
                         Err(e) if still_current => this.notify(e, true, cx),
                         _ => {}
@@ -429,7 +449,12 @@ impl AudioFlowApp {
         cx.notify();
     }
 
-    pub fn commit_band_cell_edit(&mut self, cx: &mut Context<Self>) {
+    pub fn commit_band_cell_edit(
+        &mut self,
+        from_enter: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((idx, field)) = self.editing_band_cell else {
             return;
         };
@@ -439,27 +464,34 @@ impl AudioFlowApp {
             .value()
             .trim()
             .replace(',', ".");
-        let Ok(parsed) = raw.parse::<f32>() else {
-            self.notify(t(self.lang(), "peqInvalidNumber"), true, cx);
-            return;
+        let parsed = match raw.parse::<f32>() {
+            Ok(parsed) if parsed.is_finite() => parsed,
+            _ => {
+                self.reject_band_cell_value(
+                    t(self.lang(), "peqInvalidNumber"),
+                    from_enter,
+                    window,
+                    cx,
+                );
+                return;
+            }
         };
-        if !parsed.is_finite() {
-            self.notify(t(self.lang(), "peqInvalidNumber"), true, cx);
-            return;
-        }
         let Some(caps) = self.active_device().and_then(|d| d.capabilities.clone()) else {
+            self.editing_band_cell = None;
             cx.notify();
             return;
         };
         let Some(mut next) = self.active_peq_bands_cloned() else {
+            self.editing_band_cell = None;
             cx.notify();
             return;
         };
         let Some(band) = next.get_mut(idx) else {
+            self.editing_band_cell = None;
             cx.notify();
             return;
         };
-        let q_max = caps.q_max();
+        let q_max = caps.q_max_for_filter(band.filter_type);
         let editable_gain = !matches!(band.filter_type, FilterType::LP | FilterType::HP);
         let (minimum, maximum) = match field {
             BandCellField::Freq => (20.0, 20_000.0),
@@ -468,18 +500,15 @@ impl AudioFlowApp {
             BandCellField::Q => (0.1, q_max),
         };
         if parsed < minimum || parsed > maximum {
-            self.notify(
-                t_fmt(
-                    self.lang(),
-                    "peqValueRange",
-                    &[
-                        ("{min}", &format!("{minimum:.2}")),
-                        ("{max}", &format!("{maximum:.2}")),
-                    ],
-                ),
-                true,
-                cx,
+            let reason = t_fmt(
+                self.lang(),
+                "peqValueRange",
+                &[
+                    ("{min}", &format!("{minimum:.2}")),
+                    ("{max}", &format!("{maximum:.2}")),
+                ],
             );
+            self.reject_band_cell_value(reason, from_enter, window, cx);
             return;
         }
         match field {
@@ -499,6 +528,25 @@ impl AudioFlowApp {
         }
         self.editing_band_cell = None;
         self.update_peq_bands(next, None, true, cx);
+        if from_enter {
+            self.root_focus.focus(window, cx);
+        }
+    }
+
+    fn reject_band_cell_value(
+        &mut self,
+        reason: String,
+        from_enter: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if from_enter {
+            self.band_cell_input.update(cx, |s, cx| s.focus(window, cx));
+        } else {
+            self.editing_band_cell = None;
+        }
+        self.notify(reason, true, cx);
+        cx.notify();
     }
 
     pub fn cancel_band_cell_edit(&mut self, cx: &mut Context<Self>) {
@@ -751,6 +799,7 @@ impl AudioFlowApp {
                         &bands,
                         bands_right.as_deref(),
                         None,
+                        true,
                     )
                 })
                 .await;
@@ -856,6 +905,7 @@ impl AudioFlowApp {
                             &bands,
                             bands_right.as_deref(),
                             None,
+                            false,
                         )?;
                     }
                     state.set_peq_enabled(&ep_id, enabled)?;
@@ -1557,6 +1607,8 @@ impl AudioFlowApp {
             allow_shelves,
             fit_min_hz: Some(20.0),
             fit_max_hz: Some(self.fit_max_hz as f32),
+            sample_rate: self.active_sample_rate(),
+            shelf_slope: caps.as_ref().is_some_and(|c| c.uses_shelf_slope()),
         };
 
         self.fit_running = true;

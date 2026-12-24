@@ -135,9 +135,9 @@ pub fn spawn_hotkey_thread(state: Arc<AppState>, shell_tx: mpsc::Sender<ShellCom
 #[cfg(windows)]
 mod win_impl {
     use std::cell::RefCell;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, VecDeque};
     use std::ffi::c_void;
-    use std::sync::{mpsc, Arc};
+    use std::sync::{mpsc, Arc, Condvar, Mutex};
     use std::time::Duration;
 
     use audioflow_core::events::{CoreEvent, HudNoticeKind};
@@ -174,10 +174,72 @@ mod win_impl {
         ApplyProfile(String),
     }
 
+    /// Coalescing dispatcher for global hotkeys. Repeated volume presses
+    /// accumulate into a single step count handled by a dedicated fast worker,
+    /// so slow profile/PEQ actions cannot delay or replay stale volume changes.
+    #[derive(Default)]
+    struct HotkeyDispatch {
+        // Guarded by the same mutex used by `volume_cv` so producer updates and
+        // `notify_one` cannot be lost between a consumer's check and `wait`.
+        volume_steps: Mutex<i32>,
+        volume_cv: Condvar,
+        actions: Mutex<VecDeque<HotkeyAction>>,
+        action_cv: Condvar,
+    }
+
+    impl HotkeyDispatch {
+        fn push_volume(&self, delta: i32) {
+            {
+                let mut steps = lock_unpoison(&self.volume_steps);
+                *steps = steps.saturating_add(delta).clamp(-100, 100);
+            }
+            self.volume_cv.notify_one();
+        }
+
+        fn push_action(&self, action: HotkeyAction) {
+            const MAX_PENDING_ACTIONS: usize = 32;
+            let mut queue = lock_unpoison(&self.actions);
+            if queue.len() >= MAX_PENDING_ACTIONS {
+                queue.pop_front();
+            }
+            queue.push_back(action);
+            drop(queue);
+            self.action_cv.notify_one();
+        }
+
+        fn next_volume(&self) -> i32 {
+            let mut steps = lock_unpoison(&self.volume_steps);
+            loop {
+                if *steps != 0 {
+                    let out = *steps;
+                    *steps = 0;
+                    return out;
+                }
+                steps = self
+                    .volume_cv
+                    .wait(steps)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        }
+
+        fn next_action(&self) -> HotkeyAction {
+            let mut queue = lock_unpoison(&self.actions);
+            loop {
+                if let Some(action) = queue.pop_front() {
+                    return action;
+                }
+                queue = self
+                    .action_cv
+                    .wait(queue)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        }
+    }
+
     struct HotkeyRuntime {
         state: Arc<AppState>,
         shell_tx: mpsc::Sender<ShellCommand>,
-        action_tx: mpsc::Sender<HotkeyAction>,
+        dispatch: Arc<HotkeyDispatch>,
         registered: HashMap<i32, HotkeyAction>,
     }
 
@@ -491,53 +553,61 @@ mod win_impl {
                     });
                 }
             }
-            HotkeyAction::VolumeUp | HotkeyAction::VolumeDown => {
-                let devs = lock_unpoison(&state.devices).clone();
-                let sel = lock_unpoison(&state.selected_endpoint).clone();
-                let target = devs
-                    .iter()
-                    .find(|d| d.is_default)
-                    .or_else(|| {
-                        sel.as_deref()
-                            .and_then(|id| devs.iter().find(|d| d.endpoint_id == id))
-                    })
-                    .or_else(|| devs.first());
-                let Some(dev) = target else {
-                    return;
-                };
-                if !dev.volume_known {
-                    return;
-                }
-                let step = (settings_snap.volume_step_percent.clamp(1, 10) as f32) / 100.0;
-                let raw = if matches!(action, HotkeyAction::VolumeUp) {
-                    (dev.volume + step).clamp(0.0, 1.0)
-                } else {
-                    (dev.volume - step).clamp(0.0, 1.0)
-                };
-                let next_vol = effective_system_volume(raw, dev.is_hardware_dac(), &settings_snap);
-                if let Ok((vol, muted)) =
-                    state.set_endpoint_audio_state(&dev.endpoint_id, next_vol, false)
-                {
-                    state.events.emit(CoreEvent::VolumeChanged {
-                        endpoint_id: dev.endpoint_id.clone(),
-                        volume: vol,
-                        muted,
-                    });
-                    state.events.emit(CoreEvent::HudNotice {
-                        title: display_name(dev),
-                        subtitle: format!("{}%", (vol * 100.0).round() as u32),
-                        badge: Some("VOL".to_string()),
-                        kind: HudNoticeKind::Volume,
-                        is_auto: false,
-                    });
-                }
-            }
+            // Volume actions are coalesced and handled by a dedicated worker.
+            HotkeyAction::VolumeUp | HotkeyAction::VolumeDown => {}
             HotkeyAction::ApplyProfile(profile_id) => {
                 state.events.emit(CoreEvent::ProfileApplyRequested {
                     profile_id,
                     device_key: None,
                 });
             }
+        }
+    }
+
+    fn apply_volume_steps(state: &AppState, steps: i32) {
+        if steps == 0 {
+            return;
+        }
+        let settings_snap = lock_unpoison(&state.settings).clone();
+        let devs = lock_unpoison(&state.devices).clone();
+        let sel = lock_unpoison(&state.selected_endpoint).clone();
+        let target = devs
+            .iter()
+            .find(|d| d.is_default)
+            .or_else(|| {
+                sel.as_deref()
+                    .and_then(|id| devs.iter().find(|d| d.endpoint_id == id))
+            })
+            .or_else(|| devs.first());
+        let Some(dev) = target else {
+            return;
+        };
+        if !dev.volume_known {
+            return;
+        }
+        let step = (settings_snap.volume_step_percent.clamp(1, 10) as f32) / 100.0;
+        let raw = (dev.volume + step * steps as f32).clamp(0.0, 1.0);
+        let next_vol = effective_system_volume(raw, dev.is_hardware_dac(), &settings_snap);
+        if let Ok((vol, muted)) =
+            state.set_endpoint_audio_state(&dev.endpoint_id, next_vol, false)
+        {
+            state.events.emit(CoreEvent::VolumeChanged {
+                endpoint_id: dev.endpoint_id.clone(),
+                volume: vol,
+                muted,
+            });
+            state.events.emit(CoreEvent::HudNotice {
+                title: settings_snap
+                    .device_aliases
+                    .get(&dev.device_key)
+                    .filter(|name| !name.trim().is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| dev.name.clone()),
+                subtitle: format!("{}%", (vol * 100.0).round() as u32),
+                badge: Some("VOL".to_string()),
+                kind: HudNoticeKind::Volume,
+                is_auto: false,
+            });
         }
     }
 
@@ -562,13 +632,16 @@ mod win_impl {
                     let guard = cell.borrow();
                     let rt = guard.as_ref()?;
                     let act = rt.registered.get(&id)?.clone();
-                    Some((rt.shell_tx.clone(), rt.action_tx.clone(), act))
+                    Some((rt.shell_tx.clone(), Arc::clone(&rt.dispatch), act))
                 });
-                if let Some((shell_tx, action_tx, act)) = picked {
-                    if matches!(act, HotkeyAction::ToggleWindow) {
-                        let _ = shell_tx.send(ShellCommand::ToggleMainWindow);
-                    } else {
-                        let _ = action_tx.send(act);
+                if let Some((shell_tx, dispatch, act)) = picked {
+                    match act {
+                        HotkeyAction::ToggleWindow => {
+                            let _ = shell_tx.send(ShellCommand::ToggleMainWindow);
+                        }
+                        HotkeyAction::VolumeUp => dispatch.push_volume(1),
+                        HotkeyAction::VolumeDown => dispatch.push_volume(-1),
+                        other => dispatch.push_action(other),
                     }
                 }
                 LRESULT(0)
@@ -580,12 +653,18 @@ mod win_impl {
     pub fn spawn(state: Arc<AppState>, shell_tx: mpsc::Sender<ShellCommand>) {
         let (hwnd_tx, hwnd_rx) = mpsc::channel::<isize>();
         let rt_state = Arc::clone(&state);
-        let (action_tx, action_rx) = mpsc::channel::<HotkeyAction>();
+        let dispatch = Arc::new(HotkeyDispatch::default());
+        let volume_state = Arc::clone(&state);
+        let volume_dispatch = Arc::clone(&dispatch);
+        std::thread::spawn(move || loop {
+            let steps = volume_dispatch.next_volume();
+            apply_volume_steps(&volume_state, steps);
+        });
         let worker_state = Arc::clone(&state);
-        std::thread::spawn(move || {
-            while let Ok(action) = action_rx.recv() {
-                execute_action(&worker_state, action);
-            }
+        let action_dispatch = Arc::clone(&dispatch);
+        std::thread::spawn(move || loop {
+            let action = action_dispatch.next_action();
+            execute_action(&worker_state, action);
         });
 
         std::thread::spawn(move || unsafe {
@@ -629,7 +708,7 @@ mod win_impl {
                 let mut rt = HotkeyRuntime {
                     state: rt_state,
                     shell_tx,
-                    action_tx,
+                    dispatch,
                     registered: HashMap::new(),
                 };
                 reload_hotkeys(hwnd, &mut rt);
@@ -650,12 +729,12 @@ mod win_impl {
                 return;
             }
             let hwnd = HWND(raw_hwnd as *mut c_void);
-            let sub = state.events.subscribe();
-            while let Ok(ev) = sub.recv() {
-                if matches!(ev, CoreEvent::HotkeysConfigChanged) {
-                    unsafe {
-                        let _ = PostMessageW(Some(hwnd), WM_RELOAD_HOTKEYS, WPARAM(0), LPARAM(0));
-                    }
+            let sub = state
+                .events
+                .subscribe_matching(|ev| matches!(ev, CoreEvent::HotkeysConfigChanged));
+            while let Ok(_ev) = sub.recv() {
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd), WM_RELOAD_HOTKEYS, WPARAM(0), LPARAM(0));
                 }
             }
         });

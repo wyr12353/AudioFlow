@@ -141,6 +141,7 @@ impl DacDriver for QudelixDriver {
             peq_gain_min: -12.0,
             peq_gain_max: 12.0,
             peq_q_max: None,
+            shelf_q_is_slope: false,
             filter_types: vec![
                 FilterType::PK,
                 FilterType::LSQ,

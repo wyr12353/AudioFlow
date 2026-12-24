@@ -26,7 +26,13 @@ impl AudioFlowApp {
                 }
                 if Instant::now() >= next_apo_status_poll {
                     next_apo_status_poll = Instant::now() + Duration::from_secs(2);
-                    let status_changed = poll_state.refresh_native_apo_status();
+                    // Registry/file probing runs on the background executor so
+                    // the UI thread never blocks on native APO status polls.
+                    let poll_state_bg = Arc::clone(&poll_state);
+                    let status_changed = cx
+                        .background_executor()
+                        .spawn(async move { poll_state_bg.refresh_native_apo_status() })
+                        .await;
                     let updated_statuses = status_changed.then(|| {
                         lock_unpoison(&poll_state.devices)
                             .iter()
@@ -120,7 +126,10 @@ impl AudioFlowApp {
                     device.hardware = Some(hardware.clone());
                 }
                 if self.selected_endpoint_id.as_deref() == Some(endpoint_id.as_str()) {
-                    let replace_peq = full && !self.is_peq_dirty();
+                    // A full readback while Solo audition is active contains the
+                    // solo-only curve; never let it replace the draft/undo stack.
+                    let replace_peq =
+                        full && !self.is_peq_dirty() && self.solo_band_idx.is_none();
                     if replace_peq {
                         let peq_changed = self
                             .draft_hw
@@ -145,7 +154,8 @@ impl AudioFlowApp {
                 }
             }
             CoreEvent::ProcessProfileSwitched(evt) => {
-                self.sync_from_core();
+                // process_watcher always emits DevicesChanged first, which has
+                // already run sync_from_core for this transition.
                 if self.selected_endpoint_id.as_deref() == Some(evt.endpoint_id.as_str()) {
                     self.active_profile_id = evt.profile_id.clone();
                 }
@@ -267,7 +277,7 @@ impl AudioFlowApp {
                 self.audio_meter.stop();
                 self.meter_snapshot = MeterSnapshot::default();
             }
-        } else if !self.is_peq_dirty() {
+        } else if !self.is_peq_dirty() && self.solo_band_idx.is_none() {
             let hw = self.active_device().and_then(|d| d.hardware.clone());
             self.committed_hw = hw.clone();
             self.draft_hw = hw;
@@ -426,6 +436,7 @@ impl AudioFlowApp {
                                 &committed.bands,
                                 right.as_deref(),
                                 None,
+                                false,
                             );
                         });
                     }

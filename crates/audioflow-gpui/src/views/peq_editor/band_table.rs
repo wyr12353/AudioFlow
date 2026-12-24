@@ -65,6 +65,7 @@ pub(super) fn render_band_table(
     let gain_min = caps.peq_gain_min;
     let gain_max = caps.peq_gain_max;
     let q_max = caps.q_max();
+    let shelf_slope = caps.uses_shelf_slope();
 
     for (idx, b) in active_bands.iter().enumerate() {
         let is_sel = idx == app.selected_band_idx;
@@ -72,6 +73,11 @@ pub(super) fn render_band_table(
         let cur_ft = b.filter_type;
         let cur_en = b.enabled;
         let is_pass = matches!(cur_ft, FilterType::LP | FilterType::HP);
+        let band_q_max = if shelf_slope && matches!(cur_ft, FilterType::LSQ | FilterType::HSQ) {
+            q_max.min(1.0)
+        } else {
+            q_max
+        };
         let type_open = app.band_type_menu_idx == Some(idx);
 
         let mini_step = |id: String, txt: &'static str| {
@@ -279,6 +285,14 @@ pub(super) fn render_band_table(
                                         if let Some(mut next) = this.active_peq_bands_cloned() {
                                             if let Some(band) = next.get_mut(idx) {
                                                 band.filter_type = ft;
+                                                let q_max_for_ft = if shelf_slope
+                                                    && matches!(ft, FilterType::LSQ | FilterType::HSQ)
+                                                {
+                                                    q_max.min(1.0)
+                                                } else {
+                                                    q_max
+                                                };
+                                                band.q = band.q.clamp(0.1, q_max_for_ft);
                                                 this.update_peq_bands(next, None, true, cx);
                                             }
                                         }
@@ -443,8 +457,8 @@ pub(super) fn render_band_table(
                     Box::new(move |this, _, _, cx| {
                         if let Some(mut next) = this.active_peq_bands_cloned() {
                             if let Some(band) = next.get_mut(idx) {
-                                band.q =
-                                    (((band.q - 0.1) * 100.0).round() / 100.0).clamp(0.1, q_max);
+                                band.q = (((band.q - 0.1) * 100.0).round() / 100.0)
+                                    .clamp(0.1, band_q_max);
                                 this.update_peq_bands(next, None, true, cx);
                             }
                         }
@@ -452,8 +466,8 @@ pub(super) fn render_band_table(
                     Box::new(move |this, _, _, cx| {
                         if let Some(mut next) = this.active_peq_bands_cloned() {
                             if let Some(band) = next.get_mut(idx) {
-                                band.q =
-                                    (((band.q + 0.1) * 100.0).round() / 100.0).clamp(0.1, q_max);
+                                band.q = (((band.q + 0.1) * 100.0).round() / 100.0)
+                                    .clamp(0.1, band_q_max);
                                 this.update_peq_bands(next, None, true, cx);
                             }
                         }

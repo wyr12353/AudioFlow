@@ -55,6 +55,7 @@ fn spp_caps(
         peq_gain_min: gain_min,
         peq_gain_max: gain_max,
         peq_q_max: Some(q_max),
+        shelf_q_is_slope: false,
         filter_types,
         supports_ram_preview: true,
         has_peq_toggle,
@@ -161,17 +162,23 @@ pub fn parse_rita_dac_gain_response(resp: &[u8]) -> Option<f32> {
     Some(val.clamp(-15.0, 15.0))
 }
 
-fn extract_rita_response_cmd(buf: &[u8], cmd: u8) -> Option<&[u8]> {
+fn extract_rita_response_range(buf: &[u8], cmd: u8) -> Option<(usize, usize)> {
     for i in 0..buf.len().saturating_sub(4) {
         if buf[i] == 0xFF && buf[i + 1] == 0xA2 && buf[i + 3] == cmd {
             let len = buf[i + 2] as usize;
             let total = 3 + len;
             if buf.len() >= i + total {
-                return Some(&buf[i..i + total]);
+                return Some((i, i + total));
             }
         }
     }
     None
+}
+
+#[cfg(test)]
+fn extract_rita_response_cmd(buf: &[u8], cmd: u8) -> Option<&[u8]> {
+    let (start, end) = extract_rita_response_range(buf, cmd)?;
+    Some(&buf[start..end])
 }
 
 pub fn parse_rita_eq_response_n(
@@ -200,6 +207,18 @@ pub fn parse_rita_eq_response_n(
         bands.push(b);
     }
     Ok(bands)
+}
+
+fn read_rita_frame(
+    ch: &SerialChannel,
+    tx: &[u8],
+    cmd: u8,
+    timeout_ms: u64,
+) -> Result<Vec<u8>, String> {
+    ch.write_all(tx)?;
+    ch.read_until_extract(timeout_ms, |buf| {
+        extract_rita_response_range(buf, cmd).map(|(start, end)| (end, buf[start..end].to_vec()))
+    })
 }
 
 pub struct TanchjimRitaDriver {
@@ -286,23 +305,15 @@ impl DacDriver for TanchjimRitaDriver {
 
     fn read_state(&self, path: &str, caps: &DriverCapabilities) -> Result<HardwareState, String> {
         let ch = SerialChannel::open_path(path, RITA_BAUD)?;
-        ch.write_all(&RITA_CMD_GET_ALL_EQ)?;
-        let raw = ch.read_until_pred(5000, |b| extract_rita_response_cmd(b, 0x0B).is_some())?;
-        let frame = extract_rita_response_cmd(&raw, 0x0B)
-            .ok_or_else(|| "Tanchjim SPP: timed out waiting for EQ response".to_string())?;
-        let bands = parse_rita_eq_response_n(frame, caps.peq_bands as usize)?;
+        let frame = read_rita_frame(&ch, &RITA_CMD_GET_ALL_EQ, 0x0B, 5000)?;
+        let bands = parse_rita_eq_response_n(&frame, caps.peq_bands as usize)?;
 
-        let global_gain_db = ch
-            .write_all(&RITA_CMD_GET_DAC)
+        // Never fall back to 0.0 dB on a failed gain read: UI sync would display
+        // the wrong preamp and the next save would push it to the hardware.
+        let global_gain_db = read_rita_frame(&ch, &RITA_CMD_GET_DAC, 0x0F, 1500)
             .ok()
-            .and_then(|()| {
-                ch.read_until_pred(1500, |b| extract_rita_response_cmd(b, 0x0F).is_some())
-                    .ok()
-            })
-            .and_then(|buf| {
-                extract_rita_response_cmd(&buf, 0x0F).and_then(parse_rita_dac_gain_response)
-            })
-            .unwrap_or(0.0);
+            .and_then(|frame| parse_rita_dac_gain_response(&frame))
+            .ok_or_else(|| "Rita DAC gain read failed or returned invalid data".to_string())?;
 
         Ok(HardwareState {
             firmware_version: None,
@@ -404,16 +415,21 @@ pub fn build_mino_write_packet(bands: &[PeqBand]) -> Vec<u8> {
     pkt
 }
 
-pub fn extract_mino_eq_response(buf: &[u8]) -> Option<&[u8]> {
+fn extract_mino_eq_range(buf: &[u8]) -> Option<(usize, usize)> {
     if buf.len() < MINO_EQ_RESPONSE_LEN {
         return None;
     }
     for i in 0..=buf.len() - MINO_EQ_RESPONSE_LEN {
         if buf[i..i + 5] == [0x01, 0x01, 0x00, 0x54, 0x00] {
-            return Some(&buf[i..i + MINO_EQ_RESPONSE_LEN]);
+            return Some((i, i + MINO_EQ_RESPONSE_LEN));
         }
     }
     None
+}
+
+pub fn extract_mino_eq_response(buf: &[u8]) -> Option<&[u8]> {
+    let (start, end) = extract_mino_eq_range(buf)?;
+    Some(&buf[start..end])
 }
 
 pub fn parse_mino_eq_response(resp: &[u8]) -> Result<Vec<PeqBand>, String> {
@@ -486,10 +502,10 @@ impl DacDriver for TanchjimMinoDriver {
     fn read_state(&self, path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
         let ch = SerialChannel::open_path(path, MINO_BAUD)?;
         ch.write_all(&MINO_CMD_GET_EQ)?;
-        let raw = ch.read_until_pred(5000, |b| extract_mino_eq_response(b).is_some())?;
-        let frame = extract_mino_eq_response(&raw)
-            .ok_or_else(|| "Tanchjim Mino: timed out waiting for EQ response".to_string())?;
-        let bands = parse_mino_eq_response(frame)?;
+        let frame = ch.read_until_extract(5000, |buf| {
+            extract_mino_eq_range(buf).map(|(start, end)| (end, buf[start..end].to_vec()))
+        })?;
+        let bands = parse_mino_eq_response(&frame)?;
         Ok(HardwareState {
             firmware_version: None,
             peq_slot: 0,
@@ -563,8 +579,7 @@ pub fn build_echo_q_packet(band_idx: u8, q: f32) -> [u8; 12] {
     ]
 }
 
-/// Extracts a Tanchjim ECHO GAIA v3 response frame (`FF 03|04 <len:u16 BE> 00 1D <dir> <cmd> <payload>`).
-pub fn extract_echo_frame(buf: &[u8], expect_dir: u8, expect_cmd: u8) -> Option<&[u8]> {
+fn extract_echo_range(buf: &[u8], expect_dir: u8, expect_cmd: u8) -> Option<(usize, usize)> {
     for i in 0..buf.len().saturating_sub(7) {
         if buf[i] == 0xFF
             && (buf[i + 1] == 0x03 || buf[i + 1] == 0x04)
@@ -576,11 +591,17 @@ pub fn extract_echo_frame(buf: &[u8], expect_dir: u8, expect_cmd: u8) -> Option<
             let plen = u16::from_be_bytes([buf[i + 2], buf[i + 3]]) as usize;
             let total = 8 + plen;
             if buf.len() >= i + total {
-                return Some(&buf[i..i + total]);
+                return Some((i, i + total));
             }
         }
     }
     None
+}
+
+/// Extracts a Tanchjim ECHO GAIA v3 response frame (`FF 03|04 <len:u16 BE> 00 1D <dir> <cmd> <payload>`).
+pub fn extract_echo_frame(buf: &[u8], expect_dir: u8, expect_cmd: u8) -> Option<&[u8]> {
+    let (start, end) = extract_echo_range(buf, expect_dir, expect_cmd)?;
+    Some(&buf[start..end])
 }
 
 pub fn parse_echo_version_frame(frame: &[u8]) -> Option<String> {
@@ -625,6 +646,19 @@ pub fn parse_echo_bands_frame(frame: &[u8]) -> Result<Vec<PeqBand>, String> {
         });
     }
     Ok(bands)
+}
+
+fn read_echo_frame(
+    ch: &SerialChannel,
+    tx: &[u8],
+    dir: u8,
+    cmd: u8,
+    timeout_ms: u64,
+) -> Result<Vec<u8>, String> {
+    ch.write_all(tx)?;
+    ch.read_until_extract(timeout_ms, |buf| {
+        extract_echo_range(buf, dir, cmd).map(|(start, end)| (end, buf[start..end].to_vec()))
+    })
 }
 
 pub struct TanchjimEchoDriver;
@@ -690,36 +724,22 @@ impl DacDriver for TanchjimEchoDriver {
     fn read_state(&self, path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
         let ch = SerialChannel::open_path(path, ECHO_BAUD)?;
 
-        let firmware_version = ch
-            .write_all(&ECHO_CMD_GET_VERSION)
+        let firmware_version = read_echo_frame(&ch, &ECHO_CMD_GET_VERSION, 0x03, 0x10, 1500)
             .ok()
-            .and_then(|()| {
-                ch.read_until_pred(1500, |b| extract_echo_frame(b, 0x03, 0x10).is_some())
-                    .ok()
-            })
-            .and_then(|buf| {
-                extract_echo_frame(&buf, 0x03, 0x10).and_then(parse_echo_version_frame)
-            });
+            .and_then(|frame| parse_echo_version_frame(&frame));
 
-        let peq_enabled = ch
-            .write_all(&ECHO_CMD_GET_PRESET)
+        let peq_enabled = read_echo_frame(&ch, &ECHO_CMD_GET_PRESET, 0x0B, 0x02, 1500)
             .ok()
-            .and_then(|()| {
-                ch.read_until_pred(1500, |b| extract_echo_frame(b, 0x0B, 0x02).is_some())
-                    .ok()
-            })
-            .and_then(|buf| {
-                extract_echo_frame(&buf, 0x0B, 0x02)
-                    .and_then(|f| f.get(8).copied())
-                    .map(|p| p == ECHO_PRESET_CUSTOM)
+            .and_then(|frame| {
+                frame
+                    .get(8)
+                    .copied()
+                    .map(|preset| preset == ECHO_PRESET_CUSTOM)
             })
             .unwrap_or(true);
 
-        ch.write_all(&ECHO_CMD_GET_BANDS)?;
-        let raw = ch.read_until_pred(4000, |b| extract_echo_frame(b, 0x0B, 0x05).is_some())?;
-        let frame = extract_echo_frame(&raw, 0x0B, 0x05)
-            .ok_or_else(|| "Tanchjim ECHO: timed out waiting for EQ bands".to_string())?;
-        let bands = parse_echo_bands_frame(frame)?;
+        let frame = read_echo_frame(&ch, &ECHO_CMD_GET_BANDS, 0x0B, 0x05, 4000)?;
+        let bands = parse_echo_bands_frame(&frame)?;
 
         Ok(HardwareState {
             firmware_version,
@@ -903,6 +923,19 @@ pub fn decode_edge_eq_payload(payload: &[u8]) -> Result<Vec<PeqBand>, String> {
         .collect())
 }
 
+fn extract_edge_frame_range(buf: &[u8]) -> Option<(usize, usize)> {
+    for i in 0..buf.len().saturating_sub(7) {
+        if buf[i] == 0xFF && buf[i + 6] == EDGE_DIR_RX && buf[i + 7] == EDGE_CMD_QUERY {
+            let plen = u16::from_be_bytes([buf[i + 2], buf[i + 3]]) as usize;
+            let total = 8 + plen;
+            if buf.len() >= i + total {
+                return Some((i, i + total));
+            }
+        }
+    }
+    None
+}
+
 pub struct MoondropEdgeDriver;
 
 impl MoondropEdgeDriver {
@@ -956,14 +989,8 @@ impl DacDriver for MoondropEdgeDriver {
     fn read_state(&self, path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
         let ch = SerialChannel::open_path(path, EDGE_BAUD)?;
         ch.write_all(&build_edge_packet(EDGE_CMD_QUERY, &[0x00, 0x04]))?;
-        let resp = ch.read_until_pred(4000, |buf| {
-            if buf.len() >= 8 && buf[0] == 0xFF && buf[6] == EDGE_DIR_RX && buf[7] == EDGE_CMD_QUERY
-            {
-                let plen = u16::from_be_bytes([buf[2], buf[3]]) as usize;
-                buf.len() >= 8 + plen
-            } else {
-                false
-            }
+        let resp = ch.read_until_extract(4000, |buf| {
+            extract_edge_frame_range(buf).map(|(start, end)| (end, buf[start..end].to_vec()))
         })?;
         if resp.len() <= 8 || resp[6] != EDGE_DIR_RX || resp[7] != EDGE_CMD_QUERY {
             return Err("Moondrop Edge: no valid EQ query response".to_string());
@@ -1406,7 +1433,11 @@ pub fn parse_fiio_spp_eq_response(data: &[u8]) -> Result<Vec<PeqBand>, String> {
     Ok(bands)
 }
 
-fn extract_fiio_spp_frame(buf: &[u8], expected_cmd1: u8, expected_cmd2: u8) -> Option<Vec<u8>> {
+fn extract_fiio_spp_frame_consumed(
+    buf: &[u8],
+    expected_cmd1: u8,
+    expected_cmd2: u8,
+) -> Option<(usize, Vec<u8>)> {
     let mut i = 0usize;
     while i + 7 <= buf.len() {
         if buf[i] != 0xF1 || buf[i + 1] != 0x10 {
@@ -1419,10 +1450,11 @@ fn extract_fiio_spp_frame(buf: &[u8], expected_cmd1: u8, expected_cmd2: u8) -> O
             continue;
         }
         if i + expected > buf.len() {
-            return None;
+            i += 1;
+            continue;
         }
         if buf[i + 4] == expected_cmd1 && buf[i + 5] == expected_cmd2 {
-            return Some(buf[i..i + expected].to_vec());
+            return Some((i + expected, buf[i..i + expected].to_vec()));
         }
         i += 1;
     }
@@ -1433,11 +1465,12 @@ fn fiio_spp_exchange(ch: &SerialChannel, tx: &[u8], timeout_ms: u64) -> Result<V
     let cmd1 = tx.get(4).copied().unwrap_or(0);
     let cmd2 = tx.get(5).copied().unwrap_or(0);
     ch.write_all(tx)?;
-    let raw = ch.read_until_pred(timeout_ms, |buf| {
-        extract_fiio_spp_frame(buf, cmd1, cmd2).is_some()
-    })?;
-    extract_fiio_spp_frame(&raw, cmd1, cmd2)
-        .ok_or_else(|| format!("FiiO SPP: malformed response for cmd {cmd1:02X} {cmd2:02X}"))
+    ch.read_until_extract(timeout_ms, |buf| {
+        extract_fiio_spp_frame_consumed(buf, cmd1, cmd2)
+    })
+    .map_err(|error| {
+        format!("FiiO SPP: malformed response for cmd {cmd1:02X} {cmd2:02X}: {error}")
+    })
 }
 
 pub struct FiioSppDriver;
@@ -1704,6 +1737,19 @@ pub fn validate_nothing_writable_slot(hw_slot: u8) -> Result<(), String> {
     Ok(())
 }
 
+fn extract_nothing_frame_range(buf: &[u8]) -> Option<(usize, usize)> {
+    for i in 0..buf.len().saturating_sub(9) {
+        if buf[i] == 0x55 {
+            let plen = buf[i + 5] as usize;
+            let total = 10 + plen;
+            if buf.len() >= i + total {
+                return Some((i, i + total));
+            }
+        }
+    }
+    None
+}
+
 pub struct NothingHeadphoneDriver {
     op_counter: AtomicU8,
 }
@@ -1728,13 +1774,8 @@ impl NothingHeadphoneDriver {
     fn exchange(&self, ch: &SerialChannel, cmd: u16, payload: &[u8]) -> Result<Vec<u8>, String> {
         let tx = build_nothing_packet(cmd, self.next_op_id(), payload);
         ch.write_all(&tx)?;
-        ch.read_until_pred(3000, |buf| {
-            if buf.len() >= 10 && buf[0] == 0x55 {
-                let plen = buf[5] as usize;
-                buf.len() >= 8 + plen + 2
-            } else {
-                false
-            }
+        ch.read_until_extract(3000, |buf| {
+            extract_nothing_frame_range(buf).map(|(start, end)| (end, buf[start..end].to_vec()))
         })
     }
 }

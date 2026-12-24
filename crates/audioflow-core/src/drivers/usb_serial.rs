@@ -356,7 +356,7 @@ pub fn parse_jds_describe_state(raw: &str, slot: u8) -> Result<JdsDescribeState,
             let Some(f) = section.get(name) else {
                 return PeqBand {
                     index: idx,
-                    enabled: true,
+                    enabled: false,
                     filter_type: default_ft,
                     freq: default_freq,
                     gain: 0.0,
@@ -389,9 +389,12 @@ pub fn parse_jds_describe_state(raw: &str, slot: u8) -> Result<JdsDescribeState,
                 "PEAKING" => FilterType::PK,
                 _ => default_ft,
             };
+            // JDS has no separate enable flag: disabled bands are written as
+            // 0 dB, so infer the state from the stored gain.
+            let enabled = gain.abs() > 0.005;
             PeqBand {
                 index: idx,
-                enabled: true,
+                enabled,
                 filter_type,
                 freq: freq.clamp(20.0, 20000.0),
                 gain: gain.clamp(JDS_BAND_GAIN_MIN, JDS_BAND_GAIN_MAX),
@@ -445,6 +448,15 @@ pub fn parse_jds_describe_state(raw: &str, slot: u8) -> Result<JdsDescribeState,
         flattened_section: flatten_jds_current_values(section),
         output_slot,
     })
+}
+
+fn read_jds_response(ch: &SerialChannel, timeout_ms: u64) -> Result<Vec<u8>, String> {
+    ch.read_until_extract(timeout_ms, |buf| {
+        buf.iter()
+            .position(|&byte| byte == 0)
+            .map(|index| (index + 1, buf[..index].to_vec()))
+    })
+    .map_err(|error| format!("JDS Labs response timeout: {error}"))
 }
 
 pub struct JdsLabsElementDriver {
@@ -534,6 +546,7 @@ impl DacDriver for JdsLabsElementDriver {
             peq_gain_min: JDS_BAND_GAIN_MIN,
             peq_gain_max: JDS_BAND_GAIN_MAX,
             peq_q_max: Some(JDS_Q_MAX),
+            shelf_q_is_slope: false,
             filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
             supports_ram_preview: true,
             has_peq_toggle: true,
@@ -568,7 +581,7 @@ impl DacDriver for JdsLabsElementDriver {
         let requested_slot = self.slot_for(path);
         let ch = SerialChannel::open_path(path, JDS_BAUD)?;
         ch.write_all(&build_jds_describe_cmd())?;
-        let resp = ch.read_until(0, 3000)?;
+        let resp = read_jds_response(&ch, 3000)?;
         let raw_str = String::from_utf8_lossy(&resp);
         let state = parse_jds_describe_state(&raw_str, requested_slot)?;
         let slot = state.output_slot.unwrap_or(requested_slot);
@@ -620,7 +633,7 @@ impl DacDriver for JdsLabsElementDriver {
         let mut flattened_section = self.section_for(path, effective_slot);
         if layout.is_none() || flattened_section.is_none() {
             ch.write_all(&build_jds_describe_cmd())?;
-            let describe = ch.read_until(0, 3000)?;
+            let describe = read_jds_response(&ch, 3000)?;
             let state =
                 parse_jds_describe_state(&String::from_utf8_lossy(&describe), effective_slot)?;
             if let Some(hw_slot) = state.output_slot {
@@ -640,7 +653,7 @@ impl DacDriver for JdsLabsElementDriver {
             layout,
             flattened_section.as_ref(),
         ))?;
-        let resp = ch.read_until(0, 3000)?;
+        let resp = read_jds_response(&ch, 3000)?;
         let raw_str = String::from_utf8_lossy(&resp);
         let trimmed = raw_str.trim_matches(|c: char| c == '\0' || c.is_whitespace());
         if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
@@ -707,7 +720,7 @@ impl DacDriver for JdsLabsElementDriver {
                 {
                     let ch = SerialChannel::open_path(path, JDS_BAUD)?;
                     ch.write_all(&build_jds_output_mode_cmd(slot))?;
-                    let resp = ch.read_until(0, 3000)?;
+                    let resp = read_jds_response(&ch, 3000)?;
                     let raw_str = String::from_utf8_lossy(&resp);
                     let trimmed = raw_str.trim_matches(|c: char| c == '\0' || c.is_whitespace());
                     if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
@@ -767,10 +780,11 @@ pub fn is_fiio_usb_serial(hid: &HidDeviceInfo) -> bool {
         hid.product.as_deref().unwrap_or("")
     )
     .to_ascii_uppercase();
+    // Require an explicit FiiO-family brand; a generic WCH adapter that merely
+    // advertises "AUDIO DSP" must not be claimed.
     combined.contains("FIIO")
         || combined.contains("JADE")
         || combined.contains("SNOWSKY")
-        || combined.contains("AUDIO DSP")
 }
 
 pub fn build_fiio_serial_packet(h1: u8, h2: u8, cmd: u8, data: &[u8]) -> Vec<u8> {
@@ -829,7 +843,10 @@ pub fn parse_fiio_serial_band_response(band_idx: u8, resp: &[u8]) -> Option<PeqB
     })
 }
 
-fn extract_fiio_serial_frame(buf: &[u8], expected_cmd: u8) -> Option<Vec<u8>> {
+fn extract_fiio_serial_frame_consumed(
+    buf: &[u8],
+    expected_cmd: u8,
+) -> Option<(usize, Vec<u8>)> {
     let mut i = 0usize;
     while i + 8 <= buf.len() {
         let valid_hdr = (buf[i] == FIIO_GET_H1 && buf[i + 1] == FIIO_GET_H2)
@@ -841,10 +858,13 @@ fn extract_fiio_serial_frame(buf: &[u8], expected_cmd: u8) -> Option<Vec<u8>> {
         let len = buf[i + 5] as usize;
         let expected = 6 + len + 2;
         if i + expected > buf.len() {
-            return None;
+            // A partial candidate header may precede a complete later frame;
+            // keep scanning instead of giving up on the whole buffer.
+            i += 1;
+            continue;
         }
         if buf[i + expected - 1] == FIIO_END && buf[i + 4] == expected_cmd {
-            return Some(buf[i..i + expected].to_vec());
+            return Some((i + expected, buf[i..i + expected].to_vec()));
         }
         i += 1;
     }
@@ -854,11 +874,12 @@ fn extract_fiio_serial_frame(buf: &[u8], expected_cmd: u8) -> Option<Vec<u8>> {
 fn fiio_serial_exchange(ch: &SerialChannel, tx: &[u8]) -> Result<Vec<u8>, String> {
     let expected_cmd = tx.get(4).copied().unwrap_or(0);
     ch.write_all(tx)?;
-    let raw = ch.read_until_pred(1500, |buf| {
-        extract_fiio_serial_frame(buf, expected_cmd).is_some()
-    })?;
-    extract_fiio_serial_frame(&raw, expected_cmd)
-        .ok_or_else(|| format!("FiiO serial: malformed response for cmd 0x{expected_cmd:02X}"))
+    ch.read_until_extract(1500, |buf| {
+        extract_fiio_serial_frame_consumed(buf, expected_cmd)
+    })
+    .map_err(|error| {
+        format!("FiiO serial: malformed response for cmd 0x{expected_cmd:02X}: {error}")
+    })
 }
 
 pub struct FiioSerialDriver;
@@ -900,6 +921,7 @@ impl DacDriver for FiioSerialDriver {
             peq_gain_min: -12.0,
             peq_gain_max: 12.0,
             peq_q_max: Some(FIIO_SERIAL_Q_MAX),
+            shelf_q_is_slope: false,
             filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
             supports_ram_preview: true,
             has_peq_toggle: true,

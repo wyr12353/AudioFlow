@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.6.7"
+version = "0.6.8"
 edition = "2021"
 license = "GPL-3.0"
 authors = ["AudioFlow"]
@@ -32,7 +32,6 @@ incremental = true
 codegen-units = 256
 
 [profile.release]
-panic = "abort"
 codegen-units = 16
 lto = "thin"
 opt-level = "s"
@@ -43,10 +42,14 @@ inherits = "release"
 opt-level = 3
 codegen-units = 1
 lto = "fat"
+# Keep the shipped GUI binary small; standalone release builds (DSP staticlib,
+# APO host) use unwind so FFI/thread boundaries can catch panics.
+panic = "abort"
 
 # Release build with symbols for profiling (ETW / flamegraph / PIX).
 [profile.profiling]
 inherits = "release"
+opt-level = 3
 debug = 1
 strip = false
 lto = "thin"

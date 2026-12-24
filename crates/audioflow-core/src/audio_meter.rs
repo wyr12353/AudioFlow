@@ -357,7 +357,7 @@ mod win_loopback {
             let wf = *wf_ptr;
             let channels = wf.nChannels.max(1) as usize;
             let sample_rate = wf.nSamplesPerSec.max(8_000) as f32;
-            let bits = wf.wBitsPerSample;
+            let container_bytes = (wf.nBlockAlign as usize / channels).max(1);
             let is_float = if wf.wFormatTag == WAVE_FORMAT_IEEE_FLOAT {
                 true
             } else if u32::from(wf.wFormatTag) == WAVE_FORMAT_EXTENSIBLE {
@@ -431,39 +431,51 @@ mod win_loopback {
                     if !silent && frames > 0 {
                         saw_audio = true;
                         let rta_on = shared.rta_enabled.load(Ordering::Relaxed);
-                        if is_float && bits == 32 {
-                            let samples = std::slice::from_raw_parts(
-                                data_ptr as *const f32,
-                                frames * channels,
-                            );
-                            for frame in samples.chunks_exact(channels) {
-                                let l = frame[0];
-                                let r = if channels > 1 { frame[1] } else { l };
-                                block_peak_l = block_peak_l.max(l.abs());
-                                block_peak_r = block_peak_r.max(r.abs());
-                                if rta_on {
-                                    ring[ring_pos] = 0.5 * (l + r);
-                                    ring_pos = (ring_pos + 1) & (FFT_SIZE - 1);
+                        let sample_count = frames * channels;
+                        let bytes = std::slice::from_raw_parts(
+                            data_ptr as *const u8,
+                            sample_count * container_bytes,
+                        );
+                        let sample_at = |index: usize| -> f32 {
+                            let base = index * container_bytes;
+                            match (is_float, container_bytes) {
+                                (true, 4) => {
+                                    let mut raw = [0u8; 4];
+                                    raw.copy_from_slice(&bytes[base..base + 4]);
+                                    f32::from_le_bytes(raw)
                                 }
+                                (false, 1) => (bytes[base] as f32 - 128.0) / 128.0,
+                                (false, 2) => {
+                                    let mut raw = [0u8; 2];
+                                    raw.copy_from_slice(&bytes[base..base + 2]);
+                                    f32::from(i16::from_le_bytes(raw)) / 32768.0
+                                }
+                                (false, 3) => {
+                                    let b0 = bytes[base] as i32;
+                                    let b1 = bytes[base + 1] as i32;
+                                    let b2 = bytes[base + 2] as i8 as i32;
+                                    ((b2 << 16) | (b1 << 8) | b0) as f32 / 8_388_608.0
+                                }
+                                (false, 4) => {
+                                    let mut raw = [0u8; 4];
+                                    raw.copy_from_slice(&bytes[base..base + 4]);
+                                    i32::from_le_bytes(raw) as f32 / 2_147_483_648.0
+                                }
+                                _ => 0.0,
                             }
-                        } else if bits == 16 {
-                            let samples = std::slice::from_raw_parts(
-                                data_ptr as *const i16,
-                                frames * channels,
-                            );
-                            for frame in samples.chunks_exact(channels) {
-                                let l = f32::from(frame[0]) / 32768.0;
-                                let r = if channels > 1 {
-                                    f32::from(frame[1]) / 32768.0
-                                } else {
-                                    l
-                                };
-                                block_peak_l = block_peak_l.max(l.abs());
-                                block_peak_r = block_peak_r.max(r.abs());
-                                if rta_on {
-                                    ring[ring_pos] = 0.5 * (l + r);
-                                    ring_pos = (ring_pos + 1) & (FFT_SIZE - 1);
-                                }
+                        };
+                        for frame in 0..frames {
+                            let l = sample_at(frame * channels);
+                            let r = if channels > 1 {
+                                sample_at(frame * channels + 1)
+                            } else {
+                                l
+                            };
+                            block_peak_l = block_peak_l.max(l.abs());
+                            block_peak_r = block_peak_r.max(r.abs());
+                            if rta_on {
+                                ring[ring_pos] = 0.5 * (l + r);
+                                ring_pos = (ring_pos + 1) & (FFT_SIZE - 1);
                             }
                         }
                     }

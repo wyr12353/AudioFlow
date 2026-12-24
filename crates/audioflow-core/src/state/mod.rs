@@ -393,7 +393,7 @@ impl AppState {
             self.mutate_device(endpoint_id, |device| device.muted = muted);
         }
         if volume_changed || mute_changed {
-            self.mark_manual_device_change(endpoint_id);
+            self.mark_manual_volume_change(endpoint_id);
         }
         Ok((target_volume, muted))
     }

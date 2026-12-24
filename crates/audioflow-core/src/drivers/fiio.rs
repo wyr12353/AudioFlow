@@ -544,6 +544,7 @@ impl DacDriver for FiioDriver {
             peq_gain_min: spec.gain_min,
             peq_gain_max: spec.gain_max,
             peq_q_max: Some(spec.q_max),
+            shelf_q_is_slope: spec.shelf_q_comp,
             filter_types,
             supports_ram_preview: true,
             has_peq_toggle: true,
@@ -595,7 +596,9 @@ impl DacDriver for FiioDriver {
         let preset_id = Self::query(&ch, spec.report_id, CMD_PRESET_SWITCH, &[], 600)
             .ok()
             .and_then(|b| b.get(6).copied())
-            .unwrap_or(spec.writable_slot);
+            .ok_or_else(|| {
+                "FiiO preset readback failed; refusing to guess the active slot".to_string()
+            })?;
         let peq_enabled = preset_id != spec.disabled_slot;
         let peq_slot = if peq_enabled {
             preset_id
@@ -604,11 +607,12 @@ impl DacDriver for FiioDriver {
         };
 
         let global_gain_db = if spec.has_global_gain {
-            Self::query(&ch, spec.report_id, CMD_GLOBAL_GAIN, &[], 500)
-                .ok()
-                .filter(|b| b.len() >= 8)
-                .map(|b| decode_fiio_gain(b[6], b[7]))
-                .unwrap_or(0.0)
+            let response = Self::query(&ch, spec.report_id, CMD_GLOBAL_GAIN, &[], 500)
+                .map_err(|error| format!("FiiO preamp readback failed: {error}"))?;
+            if response.len() < 8 {
+                return Err("FiiO preamp readback was truncated".to_string());
+            }
+            decode_fiio_gain(response[6], response[7])
         } else {
             0.0
         };
@@ -1376,5 +1380,15 @@ mod tests {
         assert_eq!(q_raw, 71);
         let parsed = parse_fiio_band_with_spec(0, &pkt, &spec, 100.0);
         assert!((parsed.q - 1.0).abs() < 0.02, "parsed q {}", parsed.q);
+
+        // Shelf slope semantics cap only LSQ/HSQ; peaking filters keep the full hardware Q range.
+        let caps = FiioDriver::new()
+            .probe(&mock_fiio_hid("FIIO QX13", &[7]))
+            .expect("QX13 caps");
+        assert!(caps.uses_shelf_slope());
+        assert_eq!(caps.peq_q_max, Some(8.0));
+        assert_eq!(caps.q_max_for_filter(FilterType::PK), 8.0);
+        assert_eq!(caps.q_max_for_filter(FilterType::LSQ), 1.0);
+        assert_eq!(caps.q_max_for_filter(FilterType::HSQ), 1.0);
     }
 }

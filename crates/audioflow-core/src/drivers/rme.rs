@@ -329,6 +329,46 @@ fn dac_filter_to_rme(f: DacFilter) -> i32 {
     }
 }
 
+fn validate_rme_param_map(map: &RmeParamMap, addrs: OutputAddrs, dual: bool) -> Result<(), String> {
+    const CH_REQUIRED: [u8; 13] = [
+        CH_IDX_REF_LEVEL,
+        CH_IDX_AUTO_REF,
+        CH_IDX_MONO,
+        CH_IDX_POLARITY,
+        CH_IDX_CROSSFEED,
+        CH_IDX_DA_FILTER,
+        CH_IDX_DUAL_EQ,
+        CH_IDX_BALANCE,
+        CH_IDX_DIM,
+        CH_IDX_LOUDNESS,
+        CH_IDX_LOUDNESS_BASS,
+        CH_IDX_LOUDNESS_TREBLE,
+        CH_IDX_LOUDNESS_REF,
+    ];
+    for idx in CH_REQUIRED {
+        if !map.contains_key(&(addrs.ch, idx)) {
+            return Err(format!(
+                "RME state dump incomplete: missing channel parameter {idx} for output {:#x}",
+                addrs.ch
+            ));
+        }
+    }
+    let mut eq_addrs = vec![addrs.eq_l];
+    if dual {
+        eq_addrs.push(addrs.eq_r);
+    }
+    for eq_addr in eq_addrs {
+        for idx in 2u8..=26 {
+            if !map.contains_key(&(eq_addr, idx)) {
+                return Err(format!(
+                    "RME state dump incomplete: missing EQ parameter {idx} for address {eq_addr:#x}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn decode_eq_bands_from_map(map: &HashMap<(u8, u8), i32>, eq_addr: u8) -> (bool, Vec<PeqBand>) {
     let eq_enabled = map.get(&(eq_addr, EQ_IDX_ENABLE)).copied().unwrap_or(0) != 0;
     let bt_enabled = map.get(&(eq_addr, EQ_IDX_BT_ENABLE)).copied().unwrap_or(0) != 0;
@@ -474,6 +514,8 @@ pub fn build_dual_eq_sysex(
 #[cfg(windows)]
 mod win_midi {
     use super::*;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
     use windows::core::PSTR;
@@ -487,6 +529,14 @@ mod win_midi {
 
     const MIM_LONGDATA: u32 = 0x3C4;
     const SYSEX_RX_BUF_LEN: usize = 4096;
+    const SYSEX_RX_BUFFER_COUNT: usize = 8;
+    const SYSEX_IDLE_MS: u64 = 300;
+
+    struct MidiInContext {
+        tx: mpsc::Sender<Vec<u8>>,
+        h_in: AtomicUsize,
+        closing: AtomicBool,
+    }
 
     fn utf16z_to_string(buf: &[u16]) -> String {
         let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
@@ -496,12 +546,21 @@ mod win_midi {
     pub fn enumerate_rme_midi_devices() -> Vec<HidDeviceInfo> {
         let in_ports = list_midi_in_ports();
         let out_ports = list_midi_out_ports();
+        let out_rme: Vec<&(u32, String)> = out_ports
+            .iter()
+            .filter(|(_, name)| is_rme_midi_port(name))
+            .collect();
+        let in_rme: Vec<&(u32, String)> = in_ports
+            .iter()
+            .filter(|(_, name)| is_rme_midi_port(name))
+            .collect();
+        let unique_pair = out_rme.len() == 1 && in_rme.len() == 1;
         let mut results = Vec::new();
-        for (_out_idx, out_name) in &out_ports {
-            if !is_rme_midi_port(out_name) {
-                continue;
-            }
-            let has_in = in_ports.iter().any(|(_, n)| n == out_name || is_rme_midi_port(n));
+        for (_, out_name) in &out_rme {
+            let has_in = in_ports
+                .iter()
+                .any(|(_, name)| name.eq_ignore_ascii_case(out_name))
+                || unique_pair;
             if !has_in {
                 continue;
             }
@@ -565,21 +624,31 @@ mod win_midi {
         ports
     }
 
+    fn pick_port(ports: &[(u32, String)], port_name: &str, kind: &str) -> Result<u32, String> {
+        if let Some((id, _)) = ports
+            .iter()
+            .find(|(_, name)| name.eq_ignore_ascii_case(port_name))
+        {
+            return Ok(*id);
+        }
+        let rme_ports: Vec<&(u32, String)> = ports
+            .iter()
+            .filter(|(_, name)| is_rme_midi_port(name))
+            .collect();
+        match rme_ports.len() {
+            1 => Ok(rme_ports[0].0),
+            0 => Err(format!("RME MIDI {kind} port not found: {port_name}")),
+            _ => Err(format!(
+                "Multiple RME MIDI {kind} ports present; refusing to guess for {port_name}"
+            )),
+        }
+    }
+
     fn resolve_port_ids(port_name: &str) -> Result<(u32, u32), String> {
         let in_ports = list_midi_in_ports();
         let out_ports = list_midi_out_ports();
-        let out_id = out_ports
-            .iter()
-            .find(|(_, n)| n == port_name)
-            .or_else(|| out_ports.iter().find(|(_, n)| is_rme_midi_port(n)))
-            .map(|(id, _)| *id)
-            .ok_or_else(|| format!("RME MIDI OUT port not found: {port_name}"))?;
-        let in_id = in_ports
-            .iter()
-            .find(|(_, n)| n == port_name)
-            .or_else(|| in_ports.iter().find(|(_, n)| is_rme_midi_port(n)))
-            .map(|(id, _)| *id)
-            .ok_or_else(|| format!("RME MIDI IN port not found: {port_name}"))?;
+        let out_id = pick_port(&out_ports, port_name, "OUT")?;
+        let in_id = pick_port(&in_ports, port_name, "IN")?;
         Ok((in_id, out_id))
     }
 
@@ -591,13 +660,26 @@ mod win_midi {
         _dwparam2: usize,
     ) {
         if wmsg == MIM_LONGDATA && dwinstance != 0 && dwparam1 != 0 {
-            let hdr = &*(dwparam1 as *const MIDIHDR);
+            let ctx = &*(dwinstance as *const MidiInContext);
+            let hdr = &mut *(dwparam1 as *mut MIDIHDR);
             let recorded = hdr.dwBytesRecorded;
             let data_ptr = hdr.lpData;
             if recorded > 0 && !data_ptr.is_null() {
                 let slice = std::slice::from_raw_parts(data_ptr.0, recorded as usize);
-                let tx = &*(dwinstance as *const mpsc::Sender<Vec<u8>>);
-                let _ = tx.send(slice.to_vec());
+                let _ = ctx.tx.send(slice.to_vec());
+            }
+            // Return the buffer to WinMM so long SysEx dumps are not truncated
+            // after the initial receive buffers fill up.
+            if !ctx.closing.load(Ordering::Acquire) {
+                let h_in = HMIDIIN(ctx.h_in.load(Ordering::Acquire) as *mut c_void);
+                if !h_in.is_invalid() {
+                    hdr.dwBytesRecorded = 0;
+                    let _ = midiInAddBuffer(
+                        h_in,
+                        hdr,
+                        std::mem::size_of::<MIDIHDR>() as u32,
+                    );
+                }
             }
         }
     }
@@ -660,7 +742,11 @@ mod win_midi {
     ) -> Result<Vec<Vec<u8>>, String> {
         let (in_id, out_id) = resolve_port_ids(port_name)?;
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        let tx_ptr = Box::into_raw(Box::new(tx));
+        let ctx = Box::into_raw(Box::new(MidiInContext {
+            tx,
+            h_in: AtomicUsize::new(0),
+            closing: AtomicBool::new(false),
+        }));
 
         let mut h_in = HMIDIIN::default();
         let r_in = unsafe {
@@ -668,16 +754,19 @@ mod win_midi {
                 &mut h_in,
                 in_id,
                 Some(midi_in_callback as *const () as usize),
-                Some(tx_ptr as usize),
+                Some(ctx as usize),
                 CALLBACK_FUNCTION,
             )
         };
         if r_in != 0 {
-            unsafe { drop(Box::from_raw(tx_ptr)) };
+            unsafe { drop(Box::from_raw(ctx)) };
             return Err(format!("midiInOpen failed (MMRESULT={r_in})"));
         }
+        unsafe {
+            (*ctx).h_in.store(h_in.0 as usize, Ordering::Release);
+        }
 
-        let mut rx_bufs: Vec<Box<[u8]>> = (0..4)
+        let mut rx_bufs: Vec<Box<[u8]>> = (0..SYSEX_RX_BUFFER_COUNT)
             .map(|_| vec![0u8; SYSEX_RX_BUF_LEN].into_boxed_slice())
             .collect();
         let mut hdrs: Vec<Box<MIDIHDR>> = rx_bufs
@@ -708,10 +797,11 @@ mod win_midi {
             let deadline = Instant::now() + Duration::from_millis(timeout_ms);
             let mut got_any = false;
             while Instant::now() < deadline {
+                let remaining = deadline.saturating_duration_since(Instant::now());
                 let wait = if got_any {
-                    Duration::from_millis(120)
+                    remaining.min(Duration::from_millis(SYSEX_IDLE_MS))
                 } else {
-                    deadline.saturating_duration_since(Instant::now())
+                    remaining
                 };
                 match rx.recv_timeout(wait) {
                     Ok(chunk) => {
@@ -724,13 +814,14 @@ mod win_midi {
         }
 
         unsafe {
+            (*ctx).closing.store(true, Ordering::Release);
             let _ = midiInStop(h_in);
             let _ = midiInReset(h_in);
             for h in &mut hdrs {
                 let _ = midiInUnprepareHeader(h_in, h.as_mut(), hdr_sz);
             }
             let _ = midiInClose(h_in);
-            drop(Box::from_raw(tx_ptr));
+            drop(Box::from_raw(ctx));
         }
 
         send_res?;
@@ -961,6 +1052,7 @@ impl DacDriver for RmeDriver {
             peq_gain_min: -12.0,
             peq_gain_max: 12.0,
             peq_q_max: Some(9.9),
+            shelf_q_is_slope: false,
             filter_types: vec![
                 FilterType::PK,
                 FilterType::LSQ,
@@ -997,8 +1089,13 @@ impl DacDriver for RmeDriver {
         let (_dev_id, map) = self.request_state_dump(path)?;
         let slot = self.slot_for(path);
         let addrs = output_addrs_for_slot(slot);
+        let dual = map
+            .get(&(addrs.ch, CH_IDX_DUAL_EQ))
+            .copied()
+            .ok_or_else(|| "RME state dump incomplete: missing dual-EQ flag".to_string())?
+            != 0;
+        validate_rme_param_map(&map, addrs, dual)?;
         let (peq_enabled, bands) = decode_eq_bands_from_map(&map, addrs.eq_l);
-        let dual = map.get(&(addrs.ch, CH_IDX_DUAL_EQ)).copied().unwrap_or(0) != 0;
         lock_unpoison(&self.dual_eq_by_path).insert(path.to_ascii_lowercase(), dual);
         let bands_right = if dual {
             decode_eq_bands_from_map(&map, addrs.eq_r).1

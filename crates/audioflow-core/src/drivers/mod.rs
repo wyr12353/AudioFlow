@@ -21,7 +21,6 @@ pub mod usb_serial;
 pub mod walkplay;
 
 use std::collections::HashMap;
-use std::f64::consts::TAU;
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::model::{
@@ -285,6 +284,10 @@ impl DriverRegistry {
 }
 
 /// Shared RBJ Audio EQ Cookbook biquad calculator returning normalized `[b0/a0, b1/a0, b2/a0, -a1/a0, -a2/a0]`.
+/// Hardware shelves use the resonant-Q parameterization (`PeqBand::q` is Q), matching
+/// the UI curve and every raw-Q driver protocol. Pass `shelf_slope = true` via
+/// [`compute_rbj_biquad_f64_mode`] only for dashboards whose `q` is an RBJ slope S
+/// (Soft EQ / FiiO `shelf_q_comp` models).
 /// Degenerate, NaN/Inf, or >= Nyquist inputs always return unity passthrough `[1, 0, 0, 0, 0]` (never silence).
 pub fn compute_rbj_biquad_f64(
     freq: f64,
@@ -292,6 +295,17 @@ pub fn compute_rbj_biquad_f64(
     q: f64,
     ftype: FilterType,
     sample_rate: f64,
+) -> [f64; 5] {
+    compute_rbj_biquad_f64_mode(freq, gain_db, q, ftype, sample_rate, false)
+}
+
+pub fn compute_rbj_biquad_f64_mode(
+    freq: f64,
+    gain_db: f64,
+    q: f64,
+    ftype: FilterType,
+    sample_rate: f64,
+    shelf_slope: bool,
 ) -> [f64; 5] {
     if !(freq.is_finite()
         && gain_db.is_finite()
@@ -305,68 +319,26 @@ pub fn compute_rbj_biquad_f64(
         return [1.0, 0.0, 0.0, 0.0, 0.0];
     }
 
-    let a_lin = 10.0_f64.powf(gain_db / 40.0);
-    let w0 = (freq * TAU) / sample_rate;
-    let sin_w0 = w0.sin();
-    let cos_w0 = w0.cos();
-    let alpha = sin_w0 / (2.0 * q);
-
-    let (b0, b1, b2, a0, a1, a2) = match ftype {
-        FilterType::LSQ => {
-            let inner = ((a_lin + 1.0 / a_lin) * (1.0 / q - 1.0) + 2.0).max(0.0);
-            let shelf_alpha = (sin_w0 / 2.0) * inner.sqrt();
-            let two_sqrt_a_alpha = 2.0 * a_lin.sqrt() * shelf_alpha;
-            (
-                a_lin * ((a_lin + 1.0) - (a_lin - 1.0) * cos_w0 + two_sqrt_a_alpha),
-                2.0 * a_lin * ((a_lin - 1.0) - (a_lin + 1.0) * cos_w0),
-                a_lin * ((a_lin + 1.0) - (a_lin - 1.0) * cos_w0 - two_sqrt_a_alpha),
-                (a_lin + 1.0) + (a_lin - 1.0) * cos_w0 + two_sqrt_a_alpha,
-                -2.0 * ((a_lin - 1.0) + (a_lin + 1.0) * cos_w0),
-                (a_lin + 1.0) + (a_lin - 1.0) * cos_w0 - two_sqrt_a_alpha,
-            )
-        }
-        FilterType::HSQ => {
-            let inner = ((a_lin + 1.0 / a_lin) * (1.0 / q - 1.0) + 2.0).max(0.0);
-            let shelf_alpha = (sin_w0 / 2.0) * inner.sqrt();
-            let two_sqrt_a_alpha = 2.0 * a_lin.sqrt() * shelf_alpha;
-            (
-                a_lin * ((a_lin + 1.0) + (a_lin - 1.0) * cos_w0 + two_sqrt_a_alpha),
-                -2.0 * a_lin * ((a_lin - 1.0) + (a_lin + 1.0) * cos_w0),
-                a_lin * ((a_lin + 1.0) + (a_lin - 1.0) * cos_w0 - two_sqrt_a_alpha),
-                (a_lin + 1.0) - (a_lin - 1.0) * cos_w0 + two_sqrt_a_alpha,
-                2.0 * ((a_lin - 1.0) - (a_lin + 1.0) * cos_w0),
-                (a_lin + 1.0) - (a_lin - 1.0) * cos_w0 - two_sqrt_a_alpha,
-            )
-        }
-        FilterType::LP => {
-            let k = 1.0 - cos_w0;
-            (k / 2.0, k, k / 2.0, 1.0 + alpha, -2.0 * cos_w0, 1.0 - alpha)
-        }
-        FilterType::HP => {
-            let k = 1.0 + cos_w0;
-            (
-                k / 2.0,
-                -k,
-                k / 2.0,
-                1.0 + alpha,
-                -2.0 * cos_w0,
-                1.0 - alpha,
-            )
-        }
-        FilterType::PK => (
-            1.0 + alpha * a_lin,
-            -2.0 * cos_w0,
-            1.0 - alpha * a_lin,
-            1.0 + alpha / a_lin,
-            -2.0 * cos_w0,
-            1.0 - alpha / a_lin,
-        ),
+    let kind = match ftype {
+        FilterType::PK => audioflow_dsp::FilterKind::Peaking,
+        FilterType::LSQ => audioflow_dsp::FilterKind::LowShelf,
+        FilterType::HSQ => audioflow_dsp::FilterKind::HighShelf,
+        FilterType::LP => audioflow_dsp::FilterKind::LowPass,
+        FilterType::HP => audioflow_dsp::FilterKind::HighPass,
     };
-
-    if !a0.is_finite() || a0.abs() < 1e-18 {
-        return [1.0, 0.0, 0.0, 0.0, 0.0];
+    let coeffs = if shelf_slope {
+        audioflow_dsp::compute_rbj_coeffs(freq, gain_db, q, kind, sample_rate)
+    } else {
+        audioflow_dsp::compute_rbj_q_coeffs(freq, gain_db, q, kind, sample_rate)
     }
-    [b0 / a0, b1 / a0, b2 / a0, -(a1 / a0), -(a2 / a0)]
+    .unwrap_or(audioflow_dsp::BiquadCoeffs::IDENTITY);
+    [
+        coeffs.b0,
+        coeffs.b1,
+        coeffs.b2,
+        -coeffs.a1,
+        -coeffs.a2,
+    ]
 }
 
 /// Shared RBJ Audio EQ Cookbook biquad calculator quantized into 2.30 signed fixed-point `[b0, b1, b2, -a1, -a2]`.
@@ -423,14 +395,17 @@ pub fn compensate_shelf_q_write(q: f32, gain_db: f32, min_q: f32, max_q: f32) ->
     if !gain_db.is_finite() || gain_db.abs() < 1e-4 {
         return q.clamp(min_q, max_q);
     }
-    let a = 10.0_f32.powf(gain_db.abs() / 40.0);
-    let radicand = (a + 1.0 / a) * (1.0 / q - 1.0) + 2.0;
-    // As requested shelf slope q exceeds the realizable asymptote S_max, radicand -> 0+ and
-    // Q_sent = 1 / sqrt(radicand) -> +inf, so saturate continuously to max_q (never min_q).
+    // Use the same stable slope clamp as the shared DSP coefficient function.
+    let slope = f64::from(q).clamp(
+        audioflow_dsp::MIN_SHELF_SLOPE,
+        audioflow_dsp::MAX_SHELF_SLOPE,
+    );
+    let a = 10.0_f64.powf(f64::from(gain_db.abs()) / 40.0);
+    let radicand = (a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0;
     if !radicand.is_finite() || radicand <= 0.0 {
         return max_q;
     }
-    (1.0 / radicand.sqrt()).clamp(min_q, max_q)
+    (1.0 / radicand.sqrt() as f32).clamp(min_q, max_q)
 }
 
 pub fn decompensate_shelf_q_read(q_stored: f32, gain_db: f32) -> f32 {
@@ -442,7 +417,10 @@ pub fn decompensate_shelf_q_read(q_stored: f32, gain_db: f32) -> f32 {
     if !denom.is_finite() || denom <= 0.0 {
         return q_stored;
     }
-    1.0 / denom
+    (1.0 / denom).clamp(
+        audioflow_dsp::MIN_SHELF_SLOPE as f32,
+        audioflow_dsp::MAX_SHELF_SLOPE as f32,
+    )
 }
 
 fn shelf_dir(gain_db: f32, ftype: FilterType) -> Option<f64> {
@@ -1145,14 +1123,66 @@ mod registry_tests {
             1000.0
         );
 
-        // Steep shelf beyond the realizable asymptote must saturate to max_q (never collapse to min_q)
-        assert_eq!(compensate_shelf_q_write(6.0, 12.0, 0.1, 10.0), 10.0);
-        assert_eq!(compensate_shelf_q_write(2.5, -24.0, 0.1, 10.0), 10.0);
+        // Slopes above 1.0 are clamped to the stable RBJ shelf asymptote (Qs = 0.707)
+        // instead of driving radicand -> 0 and hardware Q -> infinity.
+        assert!(
+            (compensate_shelf_q_write(6.0, 12.0, 0.1, 10.0) - std::f32::consts::FRAC_1_SQRT_2)
+                .abs()
+                < 0.001
+        );
+        assert!(
+            (compensate_shelf_q_write(2.5, -24.0, 0.1, 10.0) - std::f32::consts::FRAC_1_SQRT_2)
+                .abs()
+                < 0.001
+        );
         assert_eq!(compensate_shelf_q_write(f32::NAN, 12.0, 0.1, 10.0), 0.1);
+        assert!((decompensate_shelf_q_read(10.0, 12.0) - 1.0).abs() < 0.001);
         assert_eq!(
             compensate_shelf_freq_write(1000.0, f32::NAN, FilterType::LSQ, 48_000.0),
             1000.0
         );
+    }
+
+    #[test]
+    fn shelf_biquad_coefficients_are_stable_even_at_extreme_q() {
+        for ftype in [FilterType::LSQ, FilterType::HSQ] {
+            for gain in [-24.0, -12.0, -3.0, 3.0, 12.0, 24.0] {
+                for q in [0.1, 1.0, 8.0, 64.0] {
+                    for fs in [44_100.0, 48_000.0, 96_000.0] {
+                        let c = compute_rbj_biquad_f64(1_000.0, gain, q, ftype, fs);
+                        // c = [b0, b1, b2, -a1, -a2] and must always be finite.
+                        assert!(c.iter().all(|v| v.is_finite()), "{ftype:?} {gain} {q} {fs}");
+                        // Stable denominator: |a2| < 1, 1 + a1 + a2 > 0, 1 - a1 + a2 > 0.
+                        let (a1, a2) = (-c[3], -c[4]);
+                        assert!(a2.abs() < 1.0, "unstable {ftype:?} {gain} {q} {fs}: a2={a2}");
+                        assert!(1.0 + a1 + a2 > 1e-9);
+                        assert!(1.0 - a1 + a2 > 1e-9);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hardware_shelf_coefficients_follow_the_selected_shelf_mode() {
+        let to_array = |c: audioflow_dsp::BiquadCoeffs| [c.b0, c.b1, c.b2, -c.a1, -c.a2];
+        for (ftype, kind) in [
+            (FilterType::LSQ, audioflow_dsp::FilterKind::LowShelf),
+            (FilterType::HSQ, audioflow_dsp::FilterKind::HighShelf),
+        ] {
+            let q_mode = to_array(
+                audioflow_dsp::compute_rbj_q_coeffs(1_000.0, 6.0, 2.0, kind, 48_000.0).unwrap(),
+            );
+            let slope_mode = to_array(
+                audioflow_dsp::compute_rbj_coeffs(1_000.0, 6.0, 2.0, kind, 48_000.0).unwrap(),
+            );
+            // Hardware coefficient writers default to resonant Q, matching the UI curve.
+            let default = compute_rbj_biquad_f64(1_000.0, 6.0, 2.0, ftype, 48_000.0);
+            assert_eq!(default, q_mode);
+            assert!((default[0] - slope_mode[0]).abs() > 1e-4);
+            let slope = compute_rbj_biquad_f64_mode(1_000.0, 6.0, 2.0, ftype, 48_000.0, true);
+            assert_eq!(slope, slope_mode);
+        }
     }
 
     #[test]

@@ -3117,6 +3117,35 @@ impl Window {
         }
     }
 
+    /// Move focus to the next tab stop inside a specific tab group, wrapping
+    /// within that group. Used to trap keyboard focus inside modal dialogs.
+    pub fn focus_next_in_group(&mut self, group: isize, cx: &mut App) {
+        if !self.focus_enabled {
+            return;
+        }
+        if let Some(handle) = self
+            .rendered_frame
+            .tab_stops
+            .next_in_group(self.focus.as_ref(), group, true)
+        {
+            self.focus(&handle, cx);
+        }
+    }
+
+    /// Move focus to the previous tab stop inside a specific tab group.
+    pub fn focus_prev_in_group(&mut self, group: isize, cx: &mut App) {
+        if !self.focus_enabled {
+            return;
+        }
+        if let Some(handle) = self
+            .rendered_frame
+            .tab_stops
+            .next_in_group(self.focus.as_ref(), group, false)
+        {
+            self.focus(&handle, cx);
+        }
+    }
+
     /// Accessor for the text system.
     pub fn text_system(&self) -> &Rc<WindowTextSystem> {
         &self.text_system
@@ -3395,10 +3424,11 @@ impl Window {
     /// Schedule another frame without marking any view dirty. The root view is
     /// still rebuilt, while cached child views keep reusing their subtrees —
     /// useful for app-driven animation frames that only change a few elements.
+    /// `on_next_frame` already wakes the platform frame source, so only the
+    /// window dirty flag needs to be set here (no view is marked dirty).
     pub fn request_animation_frame_clean(&self) {
         self.on_next_frame(|window, _cx| {
             window.invalidator.set_dirty(true);
-            window.platform_window.schedule_frame();
         });
     }
 

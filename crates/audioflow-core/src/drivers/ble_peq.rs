@@ -151,6 +151,7 @@ impl DacDriver for QudelixBleDriver {
             peq_gain_min: -12.0,
             peq_gain_max: 12.0,
             peq_q_max: None,
+            shelf_q_is_slope: false,
             filter_types: vec![
                 FilterType::PK,
                 FilterType::LSQ,
@@ -375,15 +376,18 @@ pub fn build_fiio_ble_eq_enabled_set(enabled: bool) -> Vec<u8> {
     spp_peq::build_fiio_spp_packet(0x13, 0x01, &[0x01, if enabled { 1 } else { 0 }])
 }
 
-/// Extracts the first complete `F1 10 ... FF` frame matching `(cmd1, cmd2)` from a byte buffer.
-pub fn extract_fiio_ble_frame(buf: &[u8], expect_cmd1: u8, expect_cmd2: u8) -> Option<Vec<u8>> {
+fn extract_fiio_ble_frame_consumed(
+    buf: &[u8],
+    expect_cmd1: u8,
+    expect_cmd2: u8,
+) -> Option<(usize, Vec<u8>)> {
     let mut i = 0;
     while i + 6 <= buf.len() {
         if buf[i] == 0xF1 && buf[i + 1] == 0x10 {
             let total_len = u16::from_be_bytes([buf[i + 2], buf[i + 3]]) as usize;
             if total_len >= 7 && i + total_len <= buf.len() && buf[i + total_len - 1] == 0xFF {
                 if buf[i + 4] == expect_cmd1 && buf[i + 5] == expect_cmd2 {
-                    return Some(buf[i..i + total_len].to_vec());
+                    return Some((i + total_len, buf[i..i + total_len].to_vec()));
                 }
                 i += total_len;
                 continue;
@@ -392,6 +396,11 @@ pub fn extract_fiio_ble_frame(buf: &[u8], expect_cmd1: u8, expect_cmd2: u8) -> O
         i += 1;
     }
     None
+}
+
+/// Extracts the first complete `F1 10 ... FF` frame matching `(cmd1, cmd2)` from a byte buffer.
+pub fn extract_fiio_ble_frame(buf: &[u8], expect_cmd1: u8, expect_cmd2: u8) -> Option<Vec<u8>> {
+    extract_fiio_ble_frame_consumed(buf, expect_cmd1, expect_cmd2).map(|(_, frame)| frame)
 }
 
 pub struct FiioBleDriver;
@@ -431,6 +440,7 @@ impl DacDriver for FiioBleDriver {
             peq_gain_min: -20.0,
             peq_gain_max: 20.0,
             peq_q_max: Some(10.0),
+            shelf_q_is_slope: false,
             filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
             supports_ram_preview: true,
             has_peq_toggle: true,
@@ -470,13 +480,12 @@ impl DacDriver for FiioBleDriver {
         ch.drain_rx();
         let req = spp_peq::build_fiio_spp_packet(0x03, 0x0D, &[0x01, 0x00, 0x09]);
         ch.write(&req, BleWriteMode::PreferWithResponse)?;
-        let raw = ch.read_until_pred(2500, |b| extract_fiio_ble_frame(b, 0x03, 0x0D).is_some())?;
-        let frame = extract_fiio_ble_frame(&raw, 0x03, 0x0D)
-            .ok_or_else(|| "Incomplete FiiO BLE EQ response".to_string())?;
+        let frame = ch.read_until_extract(2500, |buf| {
+            extract_fiio_ble_frame_consumed(buf, 0x03, 0x0D)
+        })?;
         let bands = spp_peq::parse_fiio_spp_eq_response(&frame)?;
 
         // Query EQ enabled toggle (0x03 0x01 [0x01])
-        ch.drain_rx();
         let peq_enabled = if ch
             .write(
                 &build_fiio_ble_eq_enabled_query(),
@@ -484,12 +493,13 @@ impl DacDriver for FiioBleDriver {
             )
             .is_ok()
         {
-            ch.read_until_pred(900, |b| extract_fiio_ble_frame(b, 0x03, 0x01).is_some())
-                .ok()
-                .and_then(|b| extract_fiio_ble_frame(&b, 0x03, 0x01))
-                .and_then(|f| f.get(7).copied())
-                .map(|v| v == 1)
-                .unwrap_or(true)
+            ch.read_until_extract(900, |buf| {
+                extract_fiio_ble_frame_consumed(buf, 0x03, 0x01)
+            })
+            .ok()
+            .and_then(|f| f.get(7).copied())
+            .map(|v| v == 1)
+            .unwrap_or(true)
         } else {
             true
         };
@@ -627,6 +637,17 @@ pub fn build_airoha_ble_write(bands: &[PeqBand]) -> Vec<u8> {
     out
 }
 
+fn parse_airoha_ble_response_consumed(
+    buf: &[u8],
+) -> Option<(usize, (bool, Vec<PeqBand>))> {
+    let start = buf.windows(3).position(|w| w == [0x05, 0x5B, 0xBD])?;
+    if buf.len() - start < AIROHA_BLE_RSP_LEN {
+        return None;
+    }
+    let parsed = parse_airoha_ble_response(&buf[start..])?;
+    Some((start + AIROHA_BLE_RSP_LEN, parsed))
+}
+
 /// Parses an Airoha BLE 193-byte `05 5B BD` PEQ response into `(eq_enabled, bands)`.
 pub fn parse_airoha_ble_response(buf: &[u8]) -> Option<(bool, Vec<PeqBand>)> {
     let start = buf.windows(3).position(|w| w == [0x05, 0x5B, 0xBD])?;
@@ -721,6 +742,7 @@ impl DacDriver for AirohaBleDriver {
             peq_gain_min: -12.0,
             peq_gain_max: 12.0,
             peq_q_max: None,
+            shelf_q_is_slope: false,
             filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
             supports_ram_preview: true,
             has_peq_toggle: false,
@@ -759,9 +781,8 @@ impl DacDriver for AirohaBleDriver {
             &build_airoha_ble_read(0),
             BleWriteMode::PreferWithoutResponse,
         )?;
-        let raw = ch.read_until_pred(4000, |b| parse_airoha_ble_response(b).is_some())?;
-        let (peq_enabled, bands) = parse_airoha_ble_response(&raw)
-            .ok_or_else(|| "Invalid Airoha BLE PEQ response".to_string())?;
+        let (peq_enabled, bands) =
+            ch.read_until_extract(4000, parse_airoha_ble_response_consumed)?;
         Ok(HardwareState {
             firmware_version: None,
             peq_slot: 0,
@@ -999,6 +1020,7 @@ impl DacDriver for WalkPlayBleDriver {
             peq_gain_min: -10.0,
             peq_gain_max: 10.0,
             peq_q_max: None,
+            shelf_q_is_slope: false,
             filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
             supports_ram_preview: true,
             has_peq_toggle: false,

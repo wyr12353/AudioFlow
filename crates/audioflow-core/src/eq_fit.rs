@@ -70,6 +70,18 @@ const TARGET_IEF_PREF_2025: &[(f64, f64)] = &[
     (8000.0, 2.0), (10000.0, 0.0), (12500.0, -2.2), (16000.0, -4.6), (20000.0, -7.0),
 ];
 
+fn default_fit_sample_rate() -> f64 {
+    FS
+}
+
+fn normalized_fit_sample_rate(sample_rate: f64) -> f64 {
+    if sample_rate.is_finite() && (8_000.0..=768_000.0).contains(&sample_rate) {
+        sample_rate
+    } else {
+        FS
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EqFitRequest {
@@ -86,6 +98,13 @@ pub struct EqFitRequest {
     pub allow_shelves: bool,
     pub fit_min_hz: Option<f32>,
     pub fit_max_hz: Option<f32>,
+    /// Endpoint mix rate used to evaluate the fitted biquads.
+    #[serde(default = "default_fit_sample_rate")]
+    pub sample_rate: f64,
+    /// True when LSQ/HSQ `q` is an RBJ shelf slope (Soft EQ / FiiO QX13)
+    /// rather than resonant Q, so the fit model matches what gets stored/applied.
+    #[serde(default)]
+    pub shelf_slope: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -248,38 +267,42 @@ impl OptFilter {
 
 type TrigPoint = (f64, f64, f64, f64);
 
-fn cached_grid_trig(grid: &[f64]) -> Option<&'static [TrigPoint]> {
-    static TRIG: std::sync::OnceLock<(Vec<f64>, Vec<TrigPoint>)> = std::sync::OnceLock::new();
-    let (cached_grid, table) = TRIG.get_or_init(|| {
-        let g: Vec<f64> = (0..GRID_POINTS)
-            .map(|i| {
-                let t = (i as f64) / ((GRID_POINTS - 1) as f64);
-                20.0 * (20_000.0_f64 / 20.0).powf(t)
-            })
-            .collect();
-        let tbl = g
+/// Precomputes the standard 220-point grid trig table for one sample rate.
+fn build_grid_trig(grid: &[f64], sample_rate: f64) -> Option<Vec<TrigPoint>> {
+    let cached_grid: Vec<f64> = (0..GRID_POINTS)
+        .map(|i| {
+            let t = (i as f64) / ((GRID_POINTS - 1) as f64);
+            20.0 * (20_000.0_f64 / 20.0).powf(t)
+        })
+        .collect();
+    if grid.len() != cached_grid.len()
+        || grid.first().map(|&x| (x - cached_grid[0]).abs() >= 1e-6).unwrap_or(true)
+        || grid
+            .last()
+            .map(|&x| (x - cached_grid[cached_grid.len() - 1]).abs() >= 1e-3)
+            .unwrap_or(true)
+    {
+        return None;
+    }
+    Some(
+        cached_grid
             .iter()
             .map(|&f| {
-                let w = (TAU * f) / FS;
+                let w = (TAU * f) / sample_rate;
                 (w.cos(), w.sin(), (2.0 * w).cos(), (2.0 * w).sin())
             })
-            .collect();
-        (g, tbl)
-    });
-    if grid.len() == cached_grid.len()
-        && grid.first().map(|&x| (x - cached_grid[0]).abs() < 1e-6).unwrap_or(false)
-        && grid
-            .last()
-            .map(|&x| (x - cached_grid[cached_grid.len() - 1]).abs() < 1e-3)
-            .unwrap_or(false)
-    {
-        Some(table.as_slice())
-    } else {
-        None
-    }
+            .collect(),
+    )
 }
 
-fn eval_biquad_mag_grid(f: OptFilter, grid: &[f64], out: &mut [f64]) {
+fn eval_biquad_mag_grid(
+    f: OptFilter,
+    grid: &[f64],
+    out: &mut [f64],
+    sample_rate: f64,
+    trig: Option<&[TrigPoint]>,
+    shelf_slope: bool,
+) {
     let freq = f.freq();
     let gain = f.gain;
     let q = f.q();
@@ -288,10 +311,17 @@ fn eval_biquad_mag_grid(f: OptFilter, grid: &[f64], out: &mut [f64]) {
         return;
     }
 
-    let c = crate::drivers::compute_rbj_biquad_f64(freq, gain, q, f.filter_type, FS);
+    let c = crate::drivers::compute_rbj_biquad_f64_mode(
+        freq,
+        gain,
+        q,
+        f.filter_type,
+        sample_rate,
+        shelf_slope,
+    );
     let (nb0, nb1, nb2, na1, na2) = (c[0], c[1], c[2], -c[3], -c[4]);
 
-    if let Some(trig) = cached_grid_trig(grid) {
+    if let Some(trig) = trig {
         for (i, &(cos1, sin1, cos2, sin2)) in trig.iter().enumerate() {
             let num_re = nb0 + nb1 * cos1 + nb2 * cos2;
             let num_im = -(nb1 * sin1 + nb2 * sin2);
@@ -305,7 +335,7 @@ fn eval_biquad_mag_grid(f: OptFilter, grid: &[f64], out: &mut [f64]) {
     }
 
     for (i, &eval_f) in grid.iter().enumerate() {
-        let w = (TAU * eval_f) / FS;
+        let w = (TAU * eval_f) / sample_rate;
         let cos1 = w.cos();
         let sin1 = w.sin();
         let cos2 = (2.0 * w).cos();
@@ -374,6 +404,8 @@ pub fn fit_peq_from_fr(req: &EqFitRequest) -> Result<EqFitResult, String> {
     let fit_max = (req.fit_max_hz.unwrap_or(10_000.0) as f64).clamp(2000.0, 20_000.0);
 
     let grid = generate_log_grid(GRID_POINTS);
+    let sample_rate = normalized_fit_sample_rate(req.sample_rate);
+    let grid_trig = build_grid_trig(&grid, sample_rate);
     let measured_tbl = parse_fr_table(&req.measured_csv)?;
     let measured_norm = resample_and_normalize(&measured_tbl, &grid);
 
@@ -445,7 +477,14 @@ pub fn fit_peq_from_fr(req: &EqFitRequest) -> Result<EqFitResult, String> {
                     gain: bass_mean.clamp(gain_min, gain_max),
                     log_q: 0.71_f64.log10(),
                 };
-                eval_biquad_mag_grid(flt, &grid, &mut tmp);
+                eval_biquad_mag_grid(
+                    flt,
+                    &grid,
+                    &mut tmp,
+                    sample_rate,
+                    grid_trig.as_deref(),
+                    req.shelf_slope,
+                );
                 for i in 0..GRID_POINTS {
                     total_eq[i] += tmp[i];
                 }
@@ -498,7 +537,14 @@ pub fn fit_peq_from_fr(req: &EqFitRequest) -> Result<EqFitResult, String> {
             gain: pk_err.clamp(gain_min, gain_max),
             log_q: q_est.log10().clamp(log_q_min, log_q_max),
         };
-        eval_biquad_mag_grid(flt, &grid, &mut tmp);
+        eval_biquad_mag_grid(
+            flt,
+            &grid,
+            &mut tmp,
+            sample_rate,
+            grid_trig.as_deref(),
+            req.shelf_slope,
+        );
         for i in 0..GRID_POINTS {
             total_eq[i] += tmp[i];
         }
@@ -510,7 +556,14 @@ pub fn fit_peq_from_fr(req: &EqFitRequest) -> Result<EqFitResult, String> {
         .iter()
         .map(|&flt| {
             let mut c = vec![0.0_f64; GRID_POINTS];
-            eval_biquad_mag_grid(flt, &grid, &mut c);
+            eval_biquad_mag_grid(
+                flt,
+                &grid,
+                &mut c,
+                sample_rate,
+                grid_trig.as_deref(),
+                req.shelf_slope,
+            );
             c
         })
         .collect();
@@ -553,14 +606,26 @@ pub fn fit_peq_from_fr(req: &EqFitRequest) -> Result<EqFitResult, String> {
                     }
                     _ => {
                         let (lo, hi) = if cand.filter_type == FilterType::LSQ {
-                            (0.5_f64.log10(), 1.2_f64.log10())
+                            let hi = if req.shelf_slope {
+                                1.0_f64
+                            } else {
+                                1.2_f64
+                            };
+                            (0.5_f64.log10(), hi.log10())
                         } else {
                             (log_q_min, log_q_max)
                         };
                         cand.log_q = (cand.log_q + delta).clamp(lo, hi);
                     }
                 }
-                eval_biquad_mag_grid(cand, &grid, &mut trial_curve);
+                eval_biquad_mag_grid(
+                    cand,
+                    &grid,
+                    &mut trial_curve,
+                    sample_rate,
+                    grid_trig.as_deref(),
+                    req.shelf_slope,
+                );
                 for i in 0..GRID_POINTS {
                     cand_eq[i] = base_eq[i] + trial_curve[i];
                 }
@@ -589,7 +654,14 @@ pub fn fit_peq_from_fr(req: &EqFitRequest) -> Result<EqFitResult, String> {
     for (idx, f) in filters.iter().enumerate() {
         let freq = f.freq().round().clamp(20.0, 20_000.0);
         let gain = ((f.gain * 10.0).round() / 10.0).clamp(gain_min, gain_max);
-        let q = ((f.q() * 100.0).round() / 100.0).clamp(q_min, q_max);
+        let q_ceiling = if req.shelf_slope
+            && matches!(f.filter_type, FilterType::LSQ | FilterType::HSQ)
+        {
+            q_max.min(1.0)
+        } else {
+            q_max
+        };
+        let q = ((f.q() * 100.0).round() / 100.0).clamp(q_min, q_ceiling);
         eval_biquad_mag_grid(
             OptFilter {
                 filter_type: f.filter_type,
@@ -599,6 +671,9 @@ pub fn fit_peq_from_fr(req: &EqFitRequest) -> Result<EqFitResult, String> {
             },
             &grid,
             &mut tmp,
+            sample_rate,
+            grid_trig.as_deref(),
+            req.shelf_slope,
         );
         for i in 0..GRID_POINTS {
             final_eq[i] += tmp[i];
@@ -697,7 +772,7 @@ mod tests {
         let mut meas = vec![0.0_f64; grid.len()];
         let mut buf = vec![0.0_f64; grid.len()];
         for flt in true_filters {
-            eval_biquad_mag_grid(flt, &grid, &mut buf);
+            eval_biquad_mag_grid(flt, &grid, &mut buf, 96_000.0, None, false);
             for i in 0..grid.len() {
                 meas[i] += buf[i];
             }
@@ -720,6 +795,8 @@ mod tests {
             allow_shelves: true,
             fit_min_hz: Some(20.0),
             fit_max_hz: Some(10_000.0),
+            sample_rate: 96_000.0,
+            shelf_slope: false,
         })
         .unwrap();
 

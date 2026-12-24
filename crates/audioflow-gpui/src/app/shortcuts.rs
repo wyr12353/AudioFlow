@@ -1,5 +1,5 @@
 use audioflow_core::model::HotkeyBinding;
-use gpui_kit::{Context, KeyDownEvent, Window};
+use gpui_kit::{Context, Focusable, KeyDownEvent, Window};
 
 use crate::i18n::t;
 use crate::platform::hotkeys::gpui_keystroke_to_hotkey;
@@ -136,12 +136,36 @@ impl AudioFlowApp {
         let shift = ev.keystroke.modifiers.shift;
         let alt = ev.keystroke.modifiers.alt;
 
+        // Tab stays inside an open modal dialog (focus trap).
+        if key == "tab" && !matches!(self.active_modal, ActiveModal::None) {
+            if shift {
+                window.focus_prev_in_group(super::MODAL_TAB_GROUP, cx);
+            } else {
+                window.focus_next_in_group(super::MODAL_TAB_GROUP, cx);
+            }
+            return;
+        }
+
+        // While the settings search box is focused, let the text input own its
+        // keys (Esc must not exit Settings; F5/Ctrl+R must not refresh).
+        if self.active_page == ActivePage::Settings
+            && window.focused(cx).is_some_and(|focused| {
+                focused == self.settings_search_input.read(cx).focus_handle(cx)
+            })
+        {
+            return;
+        }
+
         // 2. Escape always dismisses in strict priority order
         if key == "escape" {
             if self.editing_band_cell.is_some() {
                 self.cancel_band_cell_edit(cx);
             } else if !matches!(self.active_modal, ActiveModal::None) {
-                self.close_modal(cx);
+                if self.profile_overwrite_menu_open {
+                    self.profile_overwrite_menu_open = false;
+                } else {
+                    self.close_modal(cx);
+                }
             } else if self.any_popover_open() {
                 self.close_all_popovers(cx);
             } else if self.active_page == ActivePage::Settings {

@@ -72,8 +72,21 @@ impl AudioFlowApp {
 
         let persist_state = Arc::clone(&self.state);
         let rollback_state = Arc::clone(&self.state);
-        let rollback_settings = previous.clone();
         cx.spawn_in(window, async move |this, cx| {
+            // True trailing-edge debounce: only the newest staged revision persists,
+            // and only after 180ms with no newer edit arriving. Avoids writing to
+            // disk continuously throughout a long slider drag and avoids cloning
+            // rollback snapshots for superseded tasks.
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(180))
+                .await;
+            if persist_state
+                .settings_revision
+                .load(std::sync::atomic::Ordering::Acquire)
+                != revision
+            {
+                return;
+            }
             let result = cx
                 .background_executor()
                 .spawn(async move { persist_latest_settings(&persist_state) })
@@ -84,6 +97,7 @@ impl AudioFlowApp {
                     "settings",
                     &format!("failed to persist settings: {error}"),
                 );
+                let rollback_settings = previous;
                 let _ = this.update_in(cx, |this, window, cx| {
                     if !rollback_staged_settings(
                         &rollback_state,
@@ -416,8 +430,25 @@ impl AudioFlowApp {
                     storage::read_text_file_bounded(&path.display().to_string(), 512 * 1024 * 1024)
                         .and_then(|txt| storage::parse_backup_json(&txt))
                         .and_then(|mut backup| {
-                            storage::restore_backup_images(&mut backup)?;
-                            state.import_backup(backup)
+                            let image_snapshot = device_images::theme_library_snapshot()?;
+                            let result = (|| {
+                                storage::restore_backup_images(&mut backup)?;
+                                state.import_backup(backup)
+                            })();
+                            if result.is_err() {
+                                if let Err(error) =
+                                    device_images::rollback_theme_library(&image_snapshot)
+                                {
+                                    audioflow_core::logger::record(
+                                        "WARN",
+                                        "backup",
+                                        &format!(
+                                            "failed to roll back restored theme images: {error}"
+                                        ),
+                                    );
+                                }
+                            }
+                            result
                         })
                 })
                 .await;
@@ -635,7 +666,18 @@ impl AudioFlowApp {
             return;
         }
         let dk = device_key.or_else(|| self.active_device().map(|d| d.device_key.clone()));
-        if let Some(ep_id) = self.selected_endpoint_id.clone() {
+        // Invalidate the queues for the endpoint the profile is actually applied
+        // to (tray/menu actions can target a device other than the selected one).
+        let target_endpoint = dk
+            .as_deref()
+            .and_then(|key| {
+                self.devices
+                    .iter()
+                    .find(|device| device.device_key == key)
+                    .map(|device| device.endpoint_id.clone())
+            })
+            .or_else(|| self.selected_endpoint_id.clone());
+        if let Some(ep_id) = target_endpoint {
             self.peq_ram.invalidate(&ep_id, Some(&self.state));
             self.hw_queue.invalidate(&ep_id);
             self.volume_queue.invalidate(&ep_id);

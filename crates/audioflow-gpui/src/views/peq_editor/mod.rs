@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use crate::smooth_scroll::SmoothScrollableElement;
 use audioflow_core::biquad::{
-    compute_combined_curve, compute_deviation_curve, compute_single_band_curve, freq_to_norm_x,
-    global_gain_range, norm_x_to_freq, sample_freqs,
+    compute_combined_curve_at, compute_deviation_curve, compute_single_band_curve_at,
+    freq_to_norm_x, global_gain_range, norm_x_to_freq, sample_freqs,
 };
 use audioflow_core::model::{FilterType, PeqBand};
 use audioflow_core::test_tone::TestToneMode;
@@ -176,7 +176,9 @@ pub fn render(
     };
 
     let (gmin, gmax) = global_gain_range(Some(&caps));
-    let combined = compute_combined_curve(app.active_peq_bands(&draft));
+    let sample_rate = app.active_sample_rate();
+    let combined =
+        compute_combined_curve_at(app.active_peq_bands(&draft), sample_rate, caps.uses_shelf_slope());
     let dev_stats = app.overlay.as_ref().map(|ov| {
         compute_deviation_curve(&combined.total_db, &ov.target_db, ov.measured_db.as_deref())
     });

@@ -387,6 +387,8 @@ pub fn apply_settings_atomic(
 }
 
 pub fn stage_settings_update(state: &Arc<AppState>, next: AppSettings) -> (AppSettings, u64) {
+    // Serialize in-memory staging with backup import/file saves.
+    let _write_guard = lock_unpoison(&state.settings_write_lock);
     let mut settings = lock_unpoison(&state.settings);
     let mut sanitized = next;
     audioflow_core::storage::merge_runtime_settings(&settings, &mut sanitized);

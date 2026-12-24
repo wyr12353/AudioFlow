@@ -3,40 +3,76 @@ use crate::model::{AppDiagnostics, DriverBrandInfo};
 use crate::state::{lock_unpoison, AppState};
 use crate::storage;
 
-fn redact_guids(mut line: String) -> String {
-    let mut output = String::with_capacity(line.len());
-    let mut rest = line.as_str();
-    while let Some(open) = rest.find('{') {
-        output.push_str(&rest[..open]);
-        let after = &rest[open + 1..];
-        if let Some(close) = after.find('}') {
-            let inner = &after[..close];
-            if inner.len() == 36
-                && inner
-                    .chars()
-                    .all(|character| character.is_ascii_hexdigit() || character == '-')
-            {
-                output.push_str("{guid}");
-                rest = &after[close + 1..];
-                continue;
-            }
-        }
-        output.push('{');
-        rest = after;
+fn find_ascii_case_insensitive(hay: &str, needle: &str) -> Option<usize> {
+    let hay = hay.as_bytes();
+    let needle = needle.as_bytes();
+    if needle.is_empty() || hay.len() < needle.len() {
+        return None;
     }
-    output.push_str(rest);
-    line = output;
-    line
+    (0..=hay.len() - needle.len()).find(|&index| {
+        hay[index..index + needle.len()].eq_ignore_ascii_case(needle)
+    })
+}
+
+fn is_guid_bytes(bytes: &[u8]) -> bool {
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}
+
+fn redact_guids(line: String) -> String {
+    let bytes = line.as_bytes();
+    let mut output = String::with_capacity(line.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'{'
+            && index + 38 <= bytes.len()
+            && bytes[index + 37] == b'}'
+            && is_guid_bytes(&bytes[index + 1..index + 37])
+        {
+            output.push_str("{guid}");
+            index += 38;
+            continue;
+        }
+        if index + 36 <= bytes.len() && is_guid_bytes(&bytes[index..index + 36]) {
+            output.push_str("<guid>");
+            index += 36;
+            continue;
+        }
+        let character = line[index..].chars().next().unwrap_or('\0');
+        output.push(character);
+        index += character.len_utf8();
+    }
+    output
 }
 
 fn redact_device_paths(mut line: String) -> String {
-    let mut offset = 0;
-    while let Some(relative) = line[offset..].find("\\\\?\\") {
-        let start = offset + relative;
-        let end = line[start..]
-            .find(|character: char| character.is_whitespace() || character == '"' || character == '\'')
-            .map(|length| start + length)
-            .unwrap_or(line.len());
+    const PATTERNS: [&str; 3] = ["\\\\?\\", "USB\\", "HID\\"];
+    let mut offset = 0usize;
+    while offset < line.len() {
+        let next = PATTERNS
+            .iter()
+            .filter_map(|pattern| {
+                find_ascii_case_insensitive(&line[offset..], pattern)
+                    .map(|relative| (offset + relative, pattern.len()))
+            })
+            .min_by_key(|(index, _)| *index);
+        let Some((start, pattern_len)) = next else {
+            break;
+        };
+        let rest = &line[start..];
+        let end = start
+            + rest
+                .find(|character: char| {
+                    character.is_whitespace() || character == '"' || character == '\''
+                })
+                .map(|length| length.max(pattern_len))
+                .unwrap_or(rest.len());
         if end > start {
             line.replace_range(start..end, "<device-path>");
         }
@@ -49,23 +85,37 @@ fn redact_device_paths(mut line: String) -> String {
 }
 
 fn redact_user_profile_paths(mut line: String) -> String {
-    let marker = "\\Users\\";
-    let mut search_from = 0;
-    while let Some(relative) = line[search_from..].find(marker) {
-        let after_marker = search_from + relative + marker.len();
+    const MARKERS: [&str; 2] = ["\\users\\", "/users/"];
+    let mut search_from = 0usize;
+    while search_from < line.len() {
+        let found = MARKERS
+            .iter()
+            .filter_map(|marker| {
+                find_ascii_case_insensitive(&line[search_from..], marker)
+                    .map(|relative| search_from + relative + marker.len())
+            })
+            .min();
+        let Some(after_marker) = found else {
+            break;
+        };
         if after_marker >= line.len() {
             break;
         }
         // Malformed or escaped paths can contain repeated separators. Skip
         // them so the username is still found and no slice lands mid-char.
         let rest = &line[after_marker..];
-        let name_start = after_marker + (rest.len() - rest.trim_start_matches('\\').len());
+        let name_start =
+            after_marker + (rest.len() - rest.trim_start_matches(['\\', '/']).len());
         if name_start >= line.len() {
             break;
         }
         let name_end = line[name_start..]
             .find(|character: char| {
-                character == '\\' || character.is_whitespace() || character == '"' || character == '\''
+                character == '\\'
+                    || character == '/'
+                    || character.is_whitespace()
+                    || character == '"'
+                    || character == '\''
             })
             .map(|length| name_start + length)
             .unwrap_or(line.len());
@@ -78,9 +128,6 @@ fn redact_user_profile_paths(mut line: String) -> String {
             name_start + 6
         };
         search_from = advance;
-        if search_from >= line.len() {
-            break;
-        }
     }
     line
 }
@@ -292,6 +339,18 @@ mod tests {
         assert!(!sanitize_log_line(r"C:\Users\\secret").contains("secret"));
         let _ = sanitize_log_line(r"C:\Users\\");
         let _ = sanitize_log_line(r"C:\Users\");
+    }
+
+    #[test]
+    fn log_sanitizer_covers_case_slashes_bare_guids_and_usb_paths() {
+        let line = "path=c:/USERS/Bob/AppData id=11111111-1111-1111-1111-111111111111 dev=USB\\VID_1234&PID_5678\\SER99";
+        let sanitized = sanitize_log_line(line);
+        assert!(!sanitized.contains("Bob"), "{sanitized}");
+        assert!(!sanitized.contains("11111111-1111"), "{sanitized}");
+        assert!(!sanitized.contains("SER99"), "{sanitized}");
+        assert!(sanitized.contains("<user>"), "{sanitized}");
+        assert!(sanitized.contains("<guid>"), "{sanitized}");
+        assert!(sanitized.contains("<device-path>"), "{sanitized}");
     }
 
     #[test]

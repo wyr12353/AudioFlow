@@ -14,7 +14,7 @@ thread_local! {
     static SUPPRESS_SWITCH_CLICK: Cell<bool> = const { Cell::new(false) };
 }
 
-use audioflow_core::biquad::{compute_combined_curve, freq_to_norm_x, sample_freqs};
+use audioflow_core::biquad::{compute_combined_curve_at, freq_to_norm_x, sample_freqs};
 use audioflow_core::model::{
     AudioFormat, DacFilter, DacWorkMode, DeviceArtworkKind, FilterType, GainMode, HardwareState,
     PeqBand, SceneProfile, SoftEqDeviceStatus, SoftEqInstallProgress, UnifiedDevice,
@@ -276,34 +276,8 @@ pub fn is_peq_dirty(committed: Option<&HardwareState>, draft: Option<&HardwareSt
     let (Some(c), Some(d)) = (committed, draft) else {
         return false;
     };
-    if c.peq_enabled != d.peq_enabled {
-        return true;
-    }
-    if (c.global_gain_db - d.global_gain_db).abs() > 0.05 {
-        return true;
-    }
-    if c.dual_channel_peq != d.dual_channel_peq {
-        return true;
-    }
-    let bands_differ = |lhs: &[PeqBand], rhs: &[PeqBand]| {
-        if lhs.len() != rhs.len() {
-            return true;
-        }
-        lhs.iter().zip(rhs).any(|(a, b)| {
-            a.enabled != b.enabled
-                || a.filter_type != b.filter_type
-                || a.freq.round() as i32 != b.freq.round() as i32
-                || (a.gain - b.gain).abs() > 0.02
-                || (a.q - b.q).abs() > 0.02
-        })
-    };
-    if bands_differ(&c.bands, &d.bands) {
-        return true;
-    }
-    if d.dual_channel_peq && bands_differ(&c.bands_right, &d.bands_right) {
-        return true;
-    }
-    false
+    // Single source of truth for the edit/sync tolerance, shared with core.
+    !audioflow_core::state::peq_states_match_for_sync(c, d)
 }
 
 pub fn device_matches_profile(profile: &SceneProfile, device_key: Option<&str>) -> bool {
@@ -527,7 +501,10 @@ fn gpu_blur_underlay(
                     canvas(
                         |bounds, _, _| bounds,
                         move |bounds, _, window, _| {
-                            let radii = Corners::all(px(radius));
+                            // Pill radii are a 999px sentinel; paint_quad does not
+                            // clamp them, so clamp once for both the sprite and quad.
+                            let radii = Corners::all(px(radius))
+                                .clamp_radii_for_quad_size(bounds.size);
                             let bg_bounds = bounds_slot.get();
                             if bg_bounds.size.width > Pixels::ZERO
                                 && bg_bounds.size.height > Pixels::ZERO
@@ -815,8 +792,10 @@ pub fn glass_btn(
         .h(px(CONTROL_HEIGHT))
         .px(px(14.0))
         .rounded(px(RADIUS_CONTROL))
-        .when(!has_underlay, |el| el.bg(pal.glass_btn_bg))
-        .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+        .when(!has_underlay, |el| {
+            el.bg(pal.glass_btn_bg)
+                .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+        })
         .border_1()
         .border_color(if has_underlay {
             transparent_black()
@@ -830,16 +809,16 @@ pub fn glass_btn(
         .items_center()
         .gap(px(6.0));
     if let Some(underlay) = underlay {
-        button = button
-            .child(underlay)
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(RADIUS_CONTROL))
-                    .border_1()
-                    .border_color(border),
-            );
+        button = button.child(underlay).child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(RADIUS_CONTROL))
+                .border_1()
+                .border_color(border)
+                // Hover lives above the underlay texture so it is not hidden.
+                .hover(move |s| s.bg(hover_bg).border_color(hover_border)),
+        );
     }
     let content = div()
         .relative()
@@ -869,8 +848,10 @@ pub fn glass_pill_btn(
         .cursor_pointer()
         .relative()
         .rounded(px(RADIUS_PILL))
-        .when(!has_underlay, |el| el.bg(pal.glass_btn_bg))
-        .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+        .when(!has_underlay, |el| {
+            el.bg(pal.glass_btn_bg)
+                .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+        })
         .border_1()
         .border_color(if has_underlay {
             transparent_black()
@@ -878,16 +859,15 @@ pub fn glass_pill_btn(
             pal.glass_btn_border
         });
     if let Some(underlay) = underlay {
-        button = button
-            .child(underlay)
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(RADIUS_PILL))
-                    .border_1()
-                    .border_color(pal.glass_btn_border),
-            );
+        button = button.child(underlay).child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(RADIUS_PILL))
+                .border_1()
+                .border_color(pal.glass_btn_border)
+                .hover(move |s| s.bg(hover_bg).border_color(hover_border)),
+        );
     }
     button
 }
@@ -1658,10 +1638,9 @@ pub fn bento_media_backdrop_canvas(pal: &AppPalette, cx: &App) -> AnyElement {
 
 thread_local! {
     /// Cached stroked vector paths for the device illustrations, keyed by
-    /// `(kind, canvas scale, path slot)`. Built in local canvas coordinates so
-    /// the same path can be re-painted at any layout/scroll offset without
-    /// re-running stroke expansion or tile binning.
-    static DEVICE_ARTWORK_PATHS: RefCell<HashMap<(DeviceArtworkKind, u32, u8), Path>> =
+    /// `(kind, path slot)` and holding the most recent canvas scale. Bounded to
+    /// one entry per slot so resizing the window never grows the cache forever.
+    static DEVICE_ARTWORK_PATHS: RefCell<HashMap<(DeviceArtworkKind, u8), (u32, Path)>> =
         RefCell::new(HashMap::new());
 }
 
@@ -1671,13 +1650,16 @@ fn cached_device_path(
     slot: u8,
     build: impl FnOnce() -> Option<Path>,
 ) -> Option<Path> {
-    let key = (kind, scale.to_bits(), slot);
+    let key = (kind, slot);
+    let scale_bits = scale.to_bits();
     DEVICE_ARTWORK_PATHS.with(|cache| {
-        if let Some(path) = cache.borrow().get(&key) {
-            return Some(path.clone());
+        if let Some((cached_scale, path)) = cache.borrow().get(&key) {
+            if *cached_scale == scale_bits {
+                return Some(path.clone());
+            }
         }
         let path = build()?;
-        cache.borrow_mut().insert(key, path.clone());
+        cache.borrow_mut().insert(key, (scale_bits, path.clone()));
         Some(path)
     })
 }
@@ -2215,7 +2197,6 @@ pub fn device_vector_artwork_canvas(
 }
 
 struct MiniGraphCache {
-    key: u64,
     h_lines: Vec<(Path, bool)>,
     v_lines: Vec<Path>,
     area: Option<Path>,
@@ -2224,10 +2205,12 @@ struct MiniGraphCache {
 }
 
 thread_local! {
-    /// Last-built miniature PEQ graph geometry (paths are in plot-local
-    /// coordinates and painted with a translation, so hover/scroll frames reuse
-    /// them without re-running curve math or stroke expansion).
-    static MINI_GRAPH_CACHE: RefCell<Option<Rc<MiniGraphCache>>> = const { RefCell::new(None) };
+    /// Small map of recently-built miniature PEQ graph geometry (paths are in
+    /// plot-local coordinates and painted with a translation, so hover/scroll
+    /// frames reuse them without re-running curve math or stroke expansion).
+    /// Several entries avoid thrashing when dual-channel graphs alternate.
+    static MINI_GRAPH_CACHE: RefCell<HashMap<u64, Rc<MiniGraphCache>>> =
+        RefCell::new(HashMap::new());
 }
 
 fn mini_graph_key(
@@ -2236,6 +2219,8 @@ fn mini_graph_key(
     wide: bool,
     w: f32,
     h: f32,
+    sample_rate: f64,
+    shelf_slope: bool,
 ) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     bands.len().hash(&mut hasher);
@@ -2250,6 +2235,8 @@ fn mini_graph_key(
     wide.hash(&mut hasher);
     w.to_bits().hash(&mut hasher);
     h.to_bits().hash(&mut hasher);
+    sample_rate.to_bits().hash(&mut hasher);
+    shelf_slope.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -2259,9 +2246,10 @@ fn build_mini_graph(
     wide: bool,
     w: f32,
     h: f32,
-    key: u64,
+    sample_rate: f64,
+    shelf_slope: bool,
 ) -> MiniGraphCache {
-    let combined = compute_combined_curve(bands);
+    let combined = compute_combined_curve_at(bands, sample_rate, shelf_slope);
     let active_pts: Vec<(f32, f32)> = bands
         .iter()
         .filter(|b| b.enabled && (b.gain.abs() >= 0.05 || b.filter_type != FilterType::PK))
@@ -2321,7 +2309,7 @@ fn build_mini_graph(
     let n = freqs.len();
     let stroke_w = if wide { px(2.4) } else { px(2.2) };
     let mut strokes: [Option<Path>; 3] = [None, None, None];
-    for s in 0..segs {
+    for (s, stroke_slot) in strokes.iter_mut().enumerate().take(segs) {
         let start = (s * (n - 1)) / segs;
         let end = ((s + 1) * (n - 1)) / segs;
         let mut pb = PathBuilder::stroke(stroke_w);
@@ -2336,7 +2324,7 @@ fn build_mini_graph(
             }
         }
         if let Ok(p) = pb.build() {
-            strokes[s] = Some(p);
+            *stroke_slot = Some(p);
         }
     }
 
@@ -2346,7 +2334,6 @@ fn build_mini_graph(
         .collect();
 
     MiniGraphCache {
-        key,
         h_lines,
         v_lines,
         area,
@@ -2356,12 +2343,15 @@ fn build_mini_graph(
 }
 
 /// Live miniature PEQ curve preview matching `PeqMiniPreviewChart` (both compact Bento & wide Immersive modes).
+#[allow(clippy::too_many_arguments)]
 pub fn peq_mini_curve_canvas_ext(
     bands: Vec<PeqBand>,
     global_gain_db: f32,
     enabled: bool,
     height_px: f32,
     wide: bool,
+    shelf_slope: bool,
+    sample_rate: f64,
     pal: &AppPalette,
 ) -> AnyElement {
     let accent = pal.accent;
@@ -2385,15 +2375,25 @@ pub fn peq_mini_curve_canvas_ext(
             let y0 = f32::from(bounds.origin.y) + pad_t;
             let origin = point(px(x0), px(y0));
 
-            let key = mini_graph_key(&bands, global_gain_db, wide, w, h);
-            let graph = MINI_GRAPH_CACHE.with(|slot| {
-                if let Some(cached) = slot.borrow().as_ref() {
-                    if cached.key == key {
-                        return Rc::clone(cached);
-                    }
+            let key = mini_graph_key(&bands, global_gain_db, wide, w, h, sample_rate, shelf_slope);
+            let graph = MINI_GRAPH_CACHE.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                if let Some(cached) = cache.get(&key) {
+                    return Rc::clone(cached);
                 }
-                let built = Rc::new(build_mini_graph(&bands, global_gain_db, wide, w, h, key));
-                *slot.borrow_mut() = Some(Rc::clone(&built));
+                let built = Rc::new(build_mini_graph(
+                    &bands,
+                    global_gain_db,
+                    wide,
+                    w,
+                    h,
+                    sample_rate,
+                    shelf_slope,
+                ));
+                if cache.len() >= 4 {
+                    cache.clear();
+                }
+                cache.insert(key, Rc::clone(&built));
                 built
             });
 

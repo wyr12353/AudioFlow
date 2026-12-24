@@ -736,6 +736,7 @@ impl DacDriver for WalkPlayDriver {
             } else {
                 None
             },
+            shelf_q_is_slope: false,
             filter_types,
             supports_ram_preview: true,
             has_peq_toggle: true,
@@ -895,7 +896,11 @@ impl DacDriver for WalkPlayDriver {
                         }
                         bands.push(parse_ibasso_band_packet(i, &rx, fallback));
                     }
-                    Err(_) => bands.push(default_peq_band(i, fallback)),
+                    Err(error) => {
+                        return Err(format!(
+                            "WalkPlay iBasso PEQ readback was incomplete at band {i}: {error}"
+                        ));
+                    }
                 }
             }
             let hw_volume = Self::query_ibasso_section(&ch, 1, 0x10, 350)

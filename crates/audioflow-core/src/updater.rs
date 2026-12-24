@@ -769,9 +769,16 @@ mod win_net {
             None => (rest, "/"),
         };
         let (host, port) = match host_port.rsplit_once(':') {
-            Some((h, p)) => (h, p.parse::<u16>().unwrap_or(443)),
+            Some((h, p)) => (
+                h,
+                p.parse::<u16>()
+                    .map_err(|_| format!("Invalid URL port: {p}"))?,
+            ),
             None => (host_port, 443),
         };
+        if port == 0 {
+            return Err("Invalid URL port".to_string());
+        }
         if host.is_empty() {
             return Err("Invalid URL host".to_string());
         }
@@ -796,7 +803,14 @@ mod win_net {
         version: &str,
         if_none_match: Option<&str>,
     ) -> Result<HttpTextResponse, String> {
-        get_https_text_with_etag_timed(host, path, accept, version, if_none_match, None)
+        get_https_text_with_etag_timed(
+            host,
+            path,
+            accept,
+            version,
+            if_none_match,
+            Some(UPDATE_DOWNLOAD_TIMEOUTS),
+        )
     }
 
     pub fn get_https_text_with_etag_timed(

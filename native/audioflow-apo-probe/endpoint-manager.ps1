@@ -3,6 +3,7 @@ param(
     [string]$Action = "List",
     [string]$EndpointGuid,
     [string]$DllPath = "",
+    [string]$ExpectedDllSha256 = "",
     [ValidateSet("Auto", "LFX", "GFX", "SFX", "MFX", "EFX")]
     [string]$InstallMode = "Auto",
     [ValidateSet("Keep", "Enable", "Disable")]
@@ -34,6 +35,76 @@ $BackupRoot = "HKLM:\SOFTWARE\AudioFlow\ApoProbe\Endpoints"
 $RuntimeDiagnosticsKey = "HKLM:\SOFTWARE\AudioFlow\ApoProbe\Runtime"
 $ProtectedAudioDgKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio"
 $ProtectedAudioDgBackup = "HKLM:\SOFTWARE\AudioFlow\ApoProbe\ProtectedAudioDg"
+$ProtectedApoDir = Join-Path $env:ProgramData "AudioFlow\APO"
+
+function Install-ProtectedApoDll {
+    param(
+        [Parameter(Mandatory)][string]$SourcePath,
+        [Parameter(Mandatory)][string]$ExpectedSha256
+    )
+    if ($ExpectedSha256 -notmatch '^[0-9a-fA-F]{64}$') {
+        throw "An expected SHA-256 digest is required to install the AudioFlow APO DLL"
+    }
+    $sourceHash = (Get-FileHash -LiteralPath $SourcePath -Algorithm SHA256).Hash
+    if (-not [string]::Equals(
+            $sourceHash, $ExpectedSha256,
+            [StringComparison]::OrdinalIgnoreCase)) {
+        throw "The AudioFlow APO DLL failed its integrity check before copying (got $sourceHash)"
+    }
+    New-Item -ItemType Directory -Path $ProtectedApoDir -Force | Out-Null
+    $icacls = Join-Path $env:SystemRoot "System32\icacls.exe"
+    & $icacls $ProtectedApoDir /inheritance:r /grant:r `
+        "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" `
+        "*S-1-5-19:(OI)(CI)RX" | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to restrict the protected AudioFlow APO directory"
+    }
+    # Content-addressed name so a same-version rebuild never overwrites a DLL
+    # that audiodg currently has mapped.
+    $fileName = "AudioFlowApo-$($ExpectedSha256.Substring(0, 16).ToLowerInvariant()).dll"
+    $target = Join-Path $ProtectedApoDir $fileName
+    $needsCopy = $true
+    if (Test-Path -LiteralPath $target -PathType Leaf) {
+        $existingHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
+        if ([string]::Equals(
+                $existingHash, $ExpectedSha256,
+                [StringComparison]::OrdinalIgnoreCase)) {
+            $needsCopy = $false
+        }
+    }
+    if ($needsCopy) {
+        Copy-Item -LiteralPath $SourcePath -Destination $target -Force
+        $copiedHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
+        if (-not [string]::Equals(
+                $copiedHash, $ExpectedSha256,
+                [StringComparison]::OrdinalIgnoreCase)) {
+            Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+            throw "The copied AudioFlow APO DLL failed its integrity check (got $copiedHash)"
+        }
+    }
+    & $icacls $target /inheritance:r /grant:r `
+        "*S-1-5-18:F" "*S-1-5-32-544:F" "*S-1-5-19:RX" | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to restrict the protected AudioFlow APO DLL"
+    }
+    # Cache the admin-protected endpoint manager for future elevated runs.
+    if (-not [string]::IsNullOrWhiteSpace($PSCommandPath) -and
+        (Test-Path -LiteralPath $PSCommandPath -PathType Leaf)) {
+        try {
+            $scriptTarget = Join-Path $ProtectedApoDir "endpoint-manager.ps1"
+            if (-not [string]::Equals(
+                    $PSCommandPath, $scriptTarget,
+                    [StringComparison]::OrdinalIgnoreCase)) {
+                Copy-Item -LiteralPath $PSCommandPath -Destination $scriptTarget -Force
+                & $icacls $scriptTarget /inheritance:r /grant:r `
+                    "*S-1-5-18:F" "*S-1-5-32-544:F" "*S-1-5-19:RX" | Out-Null
+            }
+        } catch {
+            Write-Warning "Could not cache the protected endpoint manager: $($_.Exception.Message)"
+        }
+    }
+    return $target
+}
 $SlotDefinitions = [ordered]@{
     LFX = @{
         Value = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},1"
@@ -746,14 +817,29 @@ if ($Action -eq "RestoreAll") {
             $arguments += " -RestartAudio"
         }
         $process = Start-Process -FilePath $powershell -Verb RunAs `
-            -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+            -ArgumentList $arguments -WindowStyle Hidden -PassThru
+        if ($null -eq $process) {
+            throw "Failed to start the elevated AudioFlow restore"
+        }
+        if (-not $process.WaitForExit(120000)) {
+            try { $process.Kill() } catch { }
+            throw "Timed out waiting for the elevated AudioFlow restore"
+        }
         exit $process.ExitCode
     }
     $restoredAny = $false
     if (Test-Path -LiteralPath $BackupRoot) {
+        $restoreFailures = @()
         foreach ($entry in @(Get-ChildItem -LiteralPath $BackupRoot)) {
-            & $PSCommandPath -Action Restore -EndpointGuid $entry.PSChildName -Force
-            $restoredAny = $true
+            try {
+                & $PSCommandPath -Action Restore -EndpointGuid $entry.PSChildName -Force
+                $restoredAny = $true
+            } catch {
+                $restoreFailures += "$($entry.PSChildName): $($_.Exception.Message)"
+            }
+        }
+        if ($restoreFailures.Count -gt 0) {
+            throw ("Failed to restore some AudioFlow endpoints: " + ($restoreFailures -join "; "))
         }
     }
     $remainingBackups = if (Test-Path -LiteralPath $BackupRoot) {
@@ -784,9 +870,19 @@ if ($Action -eq "UninstallEngine") {
     }
     # "Uninstall engine" means removing it from every endpoint, matching the
     # confirmation shown in the app. Restore each endpoint first so the user
-    # never has to unbind devices one by one.
+    # never has to unbind devices one by one; never unregister COM while an
+    # endpoint still points at AudioFlow.
+    $restoreFailures = @()
     foreach ($entry in $backups) {
-        & $PSCommandPath -Action Restore -EndpointGuid $entry.PSChildName -Force
+        try {
+            & $PSCommandPath -Action Restore -EndpointGuid $entry.PSChildName -Force
+        } catch {
+            $restoreFailures += "$($entry.PSChildName): $($_.Exception.Message)"
+        }
+    }
+    if ($restoreFailures.Count -gt 0) {
+        throw ("Refusing to remove the AudioFlow DSP engine while endpoints could not be restored: " +
+            ($restoreFailures -join "; "))
     }
 
     $comRegistration = "HKLM:\SOFTWARE\Classes\CLSID\$OurClsid"
@@ -947,6 +1043,8 @@ if ($Action -eq "Install" -or $Action -eq "InstallBest") {
             ($missingVcRuntime -join ", "))
     }
     $resolvedProbe = Resolve-ProbePath
+    $resolvedDll = Install-ProtectedApoDll `
+        -SourcePath $resolvedDll -ExpectedSha256 $ExpectedDllSha256
     $rebootRequired = Enable-ProtectedAudioDgCompatibility
     if (-not $backupExists -and (Remove-AudioFlowSlots -FxPath $fxPath)) {
         Write-Host "Removed orphan AudioFlow APO binding before install"

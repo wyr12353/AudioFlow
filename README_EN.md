@@ -156,7 +156,7 @@ cargo build --release -p audioflow-gpui
 
 # Optional: build Inno Setup installer (uses the Fat LTO dist binary)
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.6.7" installer\audioflow.iss
+iscc /DAPP_VERSION="0.6.8" installer\audioflow.iss
 ```
 
 ### Workspace Layout

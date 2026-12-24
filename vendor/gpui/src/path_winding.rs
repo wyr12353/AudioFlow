@@ -79,7 +79,7 @@ impl PathTiles {
         self.bounds.dilate(ScaledPixels(MARGIN))
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn tiles(&self) -> &[PathTile] {
         &self.tiles
     }

@@ -12,14 +12,36 @@ use super::{lock_unpoison, validate_peq_parameters, AppState, ResolvedDriver};
 impl AppState {
     pub fn refresh_native_apo_status(&self) -> bool {
         let installed = native_apo::engine_status().installed;
+        // Collect endpoints under the lock, then perform registry/file IO with
+        // the devices lock released so volume/PEQ callers are not blocked.
+        let snapshots: Vec<String> = {
+            let devices = lock_unpoison(&self.devices);
+            devices
+                .iter()
+                .filter(|device| device.soft_eq_status.is_some())
+                .map(|device| device.endpoint_id.clone())
+                .collect()
+        };
+        if snapshots.is_empty() {
+            return false;
+        }
+        let updates: Vec<(String, crate::model::SoftEqDeviceStatus)> = snapshots
+            .into_iter()
+            .map(|endpoint_id| {
+                let next = native_apo::endpoint_status(&endpoint_id, installed);
+                (endpoint_id, next)
+            })
+            .collect();
         let mut devices = lock_unpoison(&self.devices);
         let mut changed = false;
-        for device in &mut *devices {
-            if device.soft_eq_status.is_none() {
+        for (endpoint_id, next) in updates {
+            let Some(device) = devices
+                .iter_mut()
+                .find(|device| device.endpoint_id == endpoint_id)
+            else {
                 continue;
-            }
-            let next = native_apo::endpoint_status(&device.endpoint_id, installed);
-            if device.soft_eq_status != Some(next) {
+            };
+            if device.soft_eq_status.is_some() && device.soft_eq_status != Some(next) {
                 device.soft_eq_status = Some(next);
                 changed = true;
             }
@@ -87,7 +109,7 @@ impl AppState {
         // Hold the committed store lock across the file write so concurrent commits serialize,
         // without mutating `self.soft_eq_store` — uncommitted live previews must not leak into
         // `refresh_devices_internal` or `set_soft_eq_enabled` before an explicit save.
-        let store = lock_unpoison(&self.soft_eq_store);
+        let _store = lock_unpoison(&self.soft_eq_store);
         if let Some((expected_epoch, client_gen)) = epoch_guard {
             if !self
                 .peq_epochs
@@ -96,30 +118,19 @@ impl AppState {
                 return Ok(false);
             }
         }
-        let mut preview_store = store.clone();
-        let dual_channel_peq = bands_right.is_some();
-        preview_store.insert(
-            guid.clone(),
-            soft_eq::SoftEqEntry {
-                device_name,
-                endpoint_guid: guid.clone(),
-                enabled: cur_enabled,
-                global_gain_db: if global_gain_db.is_finite() {
-                    global_gain_db.clamp(-12.0, 12.0)
-                } else {
-                    0.0
-                },
-                bands: soft_eq::normalize_bands(bands),
-                dual_channel_peq,
-                bands_right: bands_right
-                    .map(soft_eq::normalize_bands)
-                    .unwrap_or_default(),
-            },
-        );
-        if let Some(entry) = preview_store.get(&guid) {
-            native_apo::publish_preview(entry)
-                .map_err(|error| format!("AudioFlow DSP live update failed: {error}"))?;
-        }
+        let entry = soft_eq::SoftEqEntry {
+            device_name,
+            endpoint_guid: guid,
+            enabled: cur_enabled,
+            global_gain_db: soft_eq::clamp_global_gain_db(global_gain_db),
+            bands: soft_eq::normalize_bands(bands),
+            dual_channel_peq: bands_right.is_some(),
+            bands_right: bands_right
+                .map(soft_eq::normalize_bands)
+                .unwrap_or_default(),
+        };
+        native_apo::publish_preview(&entry)
+            .map_err(|error| format!("AudioFlow DSP live update failed: {error}"))?;
         self.peq_epochs.mark_live_preview(endpoint_id);
         Ok(true)
     }
@@ -141,11 +152,7 @@ impl AppState {
             .as_deref()
             .map(soft_eq::normalize_bands)
             .unwrap_or_default();
-        let gain = if global_gain_db.is_finite() {
-            global_gain_db.clamp(-12.0, 12.0)
-        } else {
-            0.0
-        };
+        let gain = soft_eq::clamp_global_gain_db(global_gain_db);
         {
             let mut store = lock_unpoison(&self.soft_eq_store);
             let mut next_store = store.clone();
@@ -266,7 +273,10 @@ impl AppState {
         self.mutate_device(endpoint_id, |device| {
             device.current_format = Some(format);
         });
-        self.mark_manual_device_change(endpoint_id);
+        self.mark_manual_device_change_kind(
+            endpoint_id,
+            crate::process_watcher::ManualChangeKind::Format,
+        );
         Ok(())
     }
 
@@ -490,9 +500,12 @@ impl AppState {
         bands: &[PeqBand],
         generation: Option<u64>,
     ) -> Result<bool, String> {
-        self.apply_peq_ram_dual(endpoint_id, global_gain_db, bands, None, generation)
+        self.apply_peq_ram_dual(endpoint_id, global_gain_db, bands, None, generation, false)
     }
 
+    /// Writes PEQ to RAM. When `update_cached_state` is `false` this is a
+    /// temporary preview (drag / Solo): the committed hardware cache in
+    /// `self.devices` and process-restore manual-override flags are left intact.
     pub fn apply_peq_ram_dual(
         &self,
         endpoint_id: &str,
@@ -500,6 +513,7 @@ impl AppState {
         bands: &[PeqBand],
         bands_right: Option<&[PeqBand]>,
         generation: Option<u64>,
+        update_cached_state: bool,
     ) -> Result<bool, String> {
         validate_peq_parameters(global_gain_db, bands)?;
         if let Some(rb) = bands_right {
@@ -528,7 +542,7 @@ impl AppState {
                 bands_right,
                 Some((expected_epoch, gen)),
             );
-            if matches!(result, Ok(true)) {
+            if matches!(result, Ok(true)) && update_cached_state {
                 self.mark_manual_device_change(endpoint_id);
             }
             return result;
@@ -563,8 +577,25 @@ impl AppState {
                 bands,
             )?;
         }
+        // Only committed/instant-commit RAM writes update the core's cached
+        // hardware baseline; temporary previews must not pollute `device.hardware`
+        // (or UI sync_from_core / profile pre-trigger snapshots would adopt them).
+        if update_cached_state {
+            self.mutate_device(endpoint_id, |device| {
+                if let Some(hardware) = device.hardware.as_mut() {
+                    hardware.global_gain_db = global_gain_db;
+                    hardware.bands = bands.to_vec();
+                    hardware.dual_channel_peq = bands_right.is_some();
+                    hardware.bands_right = bands_right
+                        .map(<[PeqBand]>::to_vec)
+                        .unwrap_or_default();
+                }
+            });
+        }
         self.peq_epochs.mark_live_preview(endpoint_id);
-        self.mark_manual_device_change(endpoint_id);
+        if update_cached_state {
+            self.mark_manual_device_change(endpoint_id);
+        }
         Ok(true)
     }
 

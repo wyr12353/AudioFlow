@@ -295,6 +295,7 @@ impl DacDriver for IbassoDriver {
             peq_gain_min: 0.0,
             peq_gain_max: 0.0,
             peq_q_max: None,
+            shelf_q_is_slope: false,
             filter_types: Vec::new(),
             supports_ram_preview: false,
             has_peq_toggle: false,

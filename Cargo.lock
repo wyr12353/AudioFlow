@@ -572,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "audioflow-apo-host"
-version = "0.6.7"
+version = "0.6.8"
 dependencies = [
  "audioflow-apo-protocol",
  "serde_json",
@@ -581,21 +581,24 @@ dependencies = [
 
 [[package]]
 name = "audioflow-apo-protocol"
-version = "0.6.7"
+version = "0.6.8"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "audioflow-core"
-version = "0.6.7"
+version = "0.6.8"
 dependencies = [
  "audioflow-apo-protocol",
+ "audioflow-dsp",
  "cosmic-text",
  "cpal",
+ "hex",
  "png",
  "serde",
  "serde_json",
+ "sha2",
  "tiny-skia",
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -603,11 +606,11 @@ dependencies = [
 
 [[package]]
 name = "audioflow-dsp"
-version = "0.6.7"
+version = "0.6.8"
 
 [[package]]
 name = "audioflow-gpui"
-version = "0.6.7"
+version = "0.6.8"
 dependencies = [
  "audioflow-core",
  "gpui-kit",

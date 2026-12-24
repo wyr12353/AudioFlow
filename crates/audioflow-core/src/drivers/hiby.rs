@@ -134,6 +134,7 @@ impl DacDriver for HibyDriver {
             peq_gain_min: -12.0,
             peq_gain_max: 12.0,
             peq_q_max: None,
+            shelf_q_is_slope: false,
             filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
             supports_ram_preview: false,
             has_peq_toggle: true,

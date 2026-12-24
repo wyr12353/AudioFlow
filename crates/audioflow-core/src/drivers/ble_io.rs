@@ -172,6 +172,7 @@ mod win_impl {
         /// WinRT `ValueChanged` event registration cookie (raw `i64` in windows 0.62).
         rx_token: Option<i64>,
         rx_stream: Receiver<Vec<u8>>,
+        pending: std::sync::Mutex<Vec<u8>>,
     }
 
     impl BleChannel {
@@ -341,6 +342,7 @@ mod win_impl {
                 rx_char,
                 rx_token,
                 rx_stream,
+                pending: std::sync::Mutex::new(Vec::new()),
             })
         }
 
@@ -394,6 +396,10 @@ mod win_impl {
 
         pub fn drain_rx(&self) {
             while self.rx_stream.try_recv().is_ok() {}
+            self.pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clear();
         }
 
         pub fn read_chunk(&self, timeout_ms: u64) -> Option<Vec<u8>> {
@@ -427,6 +433,47 @@ mod win_impl {
                     "BLE response timeout ({} bytes received)",
                     acc.len()
                 ))
+            }
+        }
+
+        /// Reads until `extract` returns `(consumed_bytes, value)`, retaining
+        /// trailing BLE notification bytes for the next request.
+        pub fn read_until_extract<T, F>(&self, timeout_ms: u64, mut extract: F) -> Result<T, String>
+        where
+            F: FnMut(&[u8]) -> Option<(usize, T)>,
+        {
+            let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+            loop {
+                {
+                    let mut pending = self
+                        .pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if let Some((consumed, value)) = extract(&pending) {
+                        let consumed = consumed.min(pending.len());
+                        pending.drain(..consumed);
+                        return Ok(value);
+                    }
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    let received = self
+                        .pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .len();
+                    return Err(format!(
+                        "BLE response timeout ({received} bytes received)"
+                    ));
+                }
+                let chunk = self
+                    .rx_stream
+                    .recv_timeout(remaining)
+                    .map_err(|_| "BLE response timeout".to_string())?;
+                self.pending
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .extend_from_slice(&chunk);
             }
         }
     }

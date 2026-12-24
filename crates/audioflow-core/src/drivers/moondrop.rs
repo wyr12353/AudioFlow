@@ -399,6 +399,7 @@ impl DacDriver for MoondropDriver {
                 peq_gain_min: gain_min as f32,
                 peq_gain_max: gain_max as f32,
                 peq_q_max: None,
+                shelf_q_is_slope: false,
                 filter_types: if supports_shelves {
                     vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ]
                 } else {
@@ -443,6 +444,7 @@ impl DacDriver for MoondropDriver {
                 peq_gain_min: -12.0,
                 peq_gain_max: 12.0,
                 peq_q_max: None,
+                shelf_q_is_slope: false,
                 filter_types: vec![
                     FilterType::PK,
                     FilterType::LSQ,
@@ -480,6 +482,7 @@ impl DacDriver for MoondropDriver {
                 peq_gain_min: -12.0,
                 peq_gain_max: 12.0,
                 peq_q_max: None,
+                shelf_q_is_slope: false,
                 filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
                 supports_ram_preview: false,
                 has_peq_toggle: true,
@@ -556,12 +559,11 @@ impl DacDriver for MoondropDriver {
 
                 let global_gain_db =
                     Self::query_4b(&ch, &[MD_READ, MD_CMD_PRE_GAIN], MD_CMD_PRE_GAIN, 400)
-                        .ok()
                         .map(|rx| {
                             let raw = i16::from_le_bytes([rx[4], rx[5]]);
                             ((raw as f32 / 256.0) * 10.0).round() / 10.0
                         })
-                        .unwrap_or(0.0);
+                        .map_err(|error| format!("Moondrop preamp readback failed: {error}"))?;
 
                 let count = band_count.min(caps.peq_bands);
                 let mut bands = Vec::with_capacity(count as usize);
@@ -621,18 +623,18 @@ impl DacDriver for MoondropDriver {
                     .map(|rx| format!("{}.{}.{}", rx[4], rx[5], rx[6]));
 
                 let global_gain_db = Self::query_4b(&ch, &[MD_READ, MD_CMD_PRE_GAIN, 0], MD_CMD_PRE_GAIN, 300)
-                    .ok()
                     .map(|rx| decode_moondrop_q8_8_db(rx[4], rx[5]))
-                    .unwrap_or(0.0);
+                    .map_err(|error| format!("Moondrop preamp readback failed: {error}"))?;
 
                 let mut extra_values = std::collections::BTreeMap::new();
-                let dac_offset_db =
+                if let Ok(rx) =
                     Self::query_4b(&ch, &[MD_READ, MD_CMD_DAC_OFFSET, 0], MD_CMD_DAC_OFFSET, 300)
-                        .ok()
-                        .map(|rx| decode_moondrop_q8_8_db(rx[4], rx[5]))
-                        .unwrap_or(0.0);
-                let dac_offset_tenths = ((dac_offset_db * 10.0).round() as i32).clamp(-300, 60);
-                extra_values.insert("moondrop_global_gain".to_string(), dac_offset_tenths);
+                {
+                    let dac_offset_db = decode_moondrop_q8_8_db(rx[4], rx[5]);
+                    let dac_offset_tenths =
+                        ((dac_offset_db * 10.0).round() as i32).clamp(-300, 60);
+                    extra_values.insert("moondrop_global_gain".to_string(), dac_offset_tenths);
+                }
 
                 let gain_mode = Self::query_4b(&ch, &[MD_READ, MD_CMD_GAIN, 0], MD_CMD_GAIN, 350)
                     .ok()

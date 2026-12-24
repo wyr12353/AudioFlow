@@ -148,8 +148,7 @@ pub struct GaiaAck {
     pub data: Vec<u8>,
 }
 
-/// Extracts all GAIA v2 ACK packets matching `expected_cmd` (or any ACK if `None`) from a byte stream.
-pub fn parse_gaia_ack(buf: &[u8], expected_cmd: u16) -> Option<GaiaAck> {
+fn parse_gaia_ack_consumed(buf: &[u8], expected_cmd: u16) -> Option<(usize, GaiaAck)> {
     let target = expected_cmd | GAIA_ACK_MASK;
     let mut i = 0usize;
     while i + 8 <= buf.len() {
@@ -173,11 +172,16 @@ pub fn parse_gaia_ack(buf: &[u8], expected_cmd: u16) -> Option<GaiaAck> {
         if cmd == target && payload_len >= 1 {
             let status = buf[i + 8];
             let data = buf[i + 9..i + 8 + payload_len].to_vec();
-            return Some(GaiaAck { cmd, status, data });
+            return Some((i + frame_len, GaiaAck { cmd, status, data }));
         }
         i += frame_len;
     }
     None
+}
+
+/// Extracts all GAIA v2 ACK packets matching `expected_cmd` (or any ACK if `None`) from a byte stream.
+pub fn parse_gaia_ack(buf: &[u8], expected_cmd: u16) -> Option<GaiaAck> {
+    parse_gaia_ack_consumed(buf, expected_cmd).map(|(_, ack)| ack)
 }
 
 /// Encodes gain in dB (`-12.0..=12.0`) to GAIA 1/60 dB signed big-endian `i16`.
@@ -271,11 +275,10 @@ impl ShanlingGaiaDriver {
     ) -> Result<GaiaAck, String> {
         let pkt = build_gaia_packet(cmd, payload);
         ch.write_all(&pkt)?;
-        let rx = ch.read_until_pred(timeout.as_millis() as u64, |buf| {
-            parse_gaia_ack(buf, cmd).is_some()
-        })?;
-        parse_gaia_ack(&rx, cmd)
-            .ok_or_else(|| format!("GAIA timeout waiting for ACK 0x{:04X}", cmd | GAIA_ACK_MASK))
+        ch.read_until_extract(timeout.as_millis() as u64, |buf| {
+            parse_gaia_ack_consumed(buf, cmd)
+        })
+        .map_err(|_| format!("GAIA timeout waiting for ACK 0x{:04X}", cmd | GAIA_ACK_MASK))
     }
 
     fn exchange_ok(
@@ -349,6 +352,7 @@ impl DacDriver for ShanlingGaiaDriver {
             peq_gain_min: -12.0,
             peq_gain_max: 12.0,
             peq_q_max: Some(2.0),
+            shelf_q_is_slope: false,
             filter_types: vec![FilterType::PK],
             supports_ram_preview: true,
             has_peq_toggle: true,

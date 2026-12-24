@@ -457,6 +457,7 @@ mod win_impl {
 
     pub struct SerialChannel {
         handle: HANDLE,
+        pending: std::sync::Mutex<Vec<u8>>,
     }
 
     impl Drop for SerialChannel {
@@ -530,7 +531,10 @@ mod win_impl {
                 );
             }
 
-            Ok(Self { handle })
+            Ok(Self {
+                handle,
+                pending: std::sync::Mutex::new(Vec::new()),
+            })
         }
 
         pub fn write_all(&self, data: &[u8]) -> Result<(), String> {
@@ -581,6 +585,46 @@ mod win_impl {
                 out.len()
             ))
         }
+
+        /// Reads until `extract` returns `(consumed_bytes, value)`, preserving
+        /// any trailing bytes for the next request instead of discarding them.
+        pub fn read_until_extract<T, F>(&self, timeout_ms: u64, mut extract: F) -> Result<T, String>
+        where
+            F: FnMut(&[u8]) -> Option<(usize, T)>,
+        {
+            let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+            let mut chunk = [0u8; 512];
+            loop {
+                {
+                    let mut pending = self
+                        .pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if let Some((consumed, value)) = extract(&pending) {
+                        let consumed = consumed.min(pending.len());
+                        pending.drain(..consumed);
+                        return Ok(value);
+                    }
+                }
+                if Instant::now() >= deadline {
+                    let received = self
+                        .pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .len();
+                    return Err(format!(
+                        "Serial read timed out after {timeout_ms}ms ({received} bytes received)"
+                    ));
+                }
+                let n = self.read_chunk(&mut chunk)?;
+                if n > 0 {
+                    self.pending
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .extend_from_slice(&chunk[..n]);
+                }
+            }
+        }
     }
 }
 
@@ -604,6 +648,17 @@ mod win_impl {
         pub fn read_until_pred<F>(&self, _timeout_ms: u64, _predicate: F) -> Result<Vec<u8>, String>
         where
             F: FnMut(&[u8]) -> bool,
+        {
+            Err("Serial/SPP transport is only supported on Windows".to_string())
+        }
+
+        pub fn read_until_extract<T, F>(
+            &self,
+            _timeout_ms: u64,
+            _extract: F,
+        ) -> Result<T, String>
+        where
+            F: FnMut(&[u8]) -> Option<(usize, T)>,
         {
             Err("Serial/SPP transport is only supported on Windows".to_string())
         }

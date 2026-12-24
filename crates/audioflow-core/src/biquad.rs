@@ -1,22 +1,20 @@
+use std::collections::HashMap;
 use std::f64::consts::TAU;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use audioflow_dsp::{compute_rbj_coeffs, compute_rbj_q_coeffs, BiquadCoeffs, FilterKind};
 
 use crate::model::{DriverCapabilities, FilterType, PeqBand};
 
-const FS: f64 = 96_000.0;
+/// Default sample rate used when a caller has no endpoint mix format yet.
+/// Curve math should pass the endpoint's actual rate through the `_at` helpers.
+pub const DEFAULT_SAMPLE_RATE: f64 = 96_000.0;
+const MIN_SAMPLE_RATE_HZ: f64 = 8_000.0;
+const MAX_SAMPLE_RATE_HZ: f64 = 768_000.0;
 pub const MIN_FREQ: f64 = 20.0;
 pub const MAX_FREQ: f64 = 20_000.0;
 pub const SAMPLE_POINT_COUNT: usize = 220;
 const DEFAULT_GLOBAL_GAIN_RANGE: (f32, f32) = (-12.0, 12.0);
-
-#[derive(Debug, Clone, Copy)]
-struct BiquadCoeffs {
-    b0: f64,
-    b1: f64,
-    b2: f64,
-    a1: f64,
-    a2: f64,
-}
 
 struct SampleLut {
     freqs: Vec<f64>,
@@ -28,47 +26,77 @@ struct SampleLut {
     loudness_weight_sum: f64,
 }
 
-fn lut() -> &'static SampleLut {
-    static LUT: OnceLock<SampleLut> = OnceLock::new();
-    LUT.get_or_init(|| {
+fn frequency_grid() -> &'static [f64] {
+    static FREQS: OnceLock<Vec<f64>> = OnceLock::new();
+    FREQS.get_or_init(|| {
         let log_min = MIN_FREQ.log10();
         let log_max = MAX_FREQ.log10();
-        let mut freqs = Vec::with_capacity(SAMPLE_POINT_COUNT);
-        let mut cos1 = Vec::with_capacity(SAMPLE_POINT_COUNT);
-        let mut sin1 = Vec::with_capacity(SAMPLE_POINT_COUNT);
-        let mut cos2 = Vec::with_capacity(SAMPLE_POINT_COUNT);
-        let mut sin2 = Vec::with_capacity(SAMPLE_POINT_COUNT);
-        let mut loudness_weights = Vec::with_capacity(SAMPLE_POINT_COUNT);
-        let mut loudness_weight_sum = 0.0;
-
-        for i in 0..SAMPLE_POINT_COUNT {
-            let t = i as f64 / (SAMPLE_POINT_COUNT - 1) as f64;
-            let f = 10.0_f64.powf(log_min + t * (log_max - log_min));
-            let w = TAU * f / FS;
-            freqs.push(f);
-            cos1.push(w.cos());
-            sin1.push(w.sin());
-            cos2.push((2.0 * w).cos());
-            sin2.push((2.0 * w).sin());
-            let lw = a_weight_linear(f);
-            loudness_weights.push(lw);
-            loudness_weight_sum += lw;
-        }
-
-        SampleLut {
-            freqs,
-            cos1,
-            sin1,
-            cos2,
-            sin2,
-            loudness_weights,
-            loudness_weight_sum,
-        }
+        (0..SAMPLE_POINT_COUNT)
+            .map(|i| {
+                let t = i as f64 / (SAMPLE_POINT_COUNT - 1) as f64;
+                10.0_f64.powf(log_min + t * (log_max - log_min))
+            })
+            .collect()
     })
 }
 
+fn normalized_sample_rate(sample_rate: f64) -> f64 {
+    if sample_rate.is_finite()
+        && (MIN_SAMPLE_RATE_HZ..=MAX_SAMPLE_RATE_HZ).contains(&sample_rate)
+    {
+        sample_rate
+    } else {
+        DEFAULT_SAMPLE_RATE
+    }
+}
+
+fn lut_for(sample_rate: f64) -> Arc<SampleLut> {
+    let sr = normalized_sample_rate(sample_rate);
+    static CACHE: OnceLock<Mutex<HashMap<u64, Arc<SampleLut>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    {
+        let guard = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(hit) = guard.get(&sr.to_bits()) {
+            return Arc::clone(hit);
+        }
+    }
+    let freqs = frequency_grid();
+    let mut cos1 = Vec::with_capacity(SAMPLE_POINT_COUNT);
+    let mut sin1 = Vec::with_capacity(SAMPLE_POINT_COUNT);
+    let mut cos2 = Vec::with_capacity(SAMPLE_POINT_COUNT);
+    let mut sin2 = Vec::with_capacity(SAMPLE_POINT_COUNT);
+    let mut loudness_weights = Vec::with_capacity(SAMPLE_POINT_COUNT);
+    let mut loudness_weight_sum = 0.0;
+    for &f in freqs {
+        let w = TAU * f / sr;
+        cos1.push(w.cos());
+        sin1.push(w.sin());
+        cos2.push((2.0 * w).cos());
+        sin2.push((2.0 * w).sin());
+        let lw = a_weight_linear(f);
+        loudness_weights.push(lw);
+        loudness_weight_sum += lw;
+    }
+    let lut = Arc::new(SampleLut {
+        freqs: freqs.to_vec(),
+        cos1,
+        sin1,
+        cos2,
+        sin2,
+        loudness_weights,
+        loudness_weight_sum,
+    });
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.insert(sr.to_bits(), Arc::clone(&lut));
+    lut
+}
+
 pub fn sample_freqs() -> &'static [f64] {
-    &lut().freqs
+    frequency_grid()
 }
 
 pub fn global_gain_range(caps: Option<&DriverCapabilities>) -> (f32, f32) {
@@ -82,90 +110,38 @@ pub fn global_gain_range(caps: Option<&DriverCapabilities>) -> (f32, f32) {
 
 pub fn clamp_global_gain_db(db: f32, caps: Option<&DriverCapabilities>) -> f32 {
     let (min, max) = global_gain_range(caps);
-    db.clamp(min, max)
+    if db.is_finite() {
+        db.clamp(min, max)
+    } else {
+        0.0
+    }
 }
 
-fn calc_coeffs(freq: f64, gain_db: f64, q: f64, filter_type: FilterType) -> BiquadCoeffs {
-    if !(freq.is_finite() && freq > 0.0 && q.is_finite() && q > 0.0 && gain_db.is_finite()) {
-        return BiquadCoeffs {
-            b0: 1.0,
-            b1: 0.0,
-            b2: 0.0,
-            a1: 0.0,
-            a2: 0.0,
-        };
+fn filter_kind(filter_type: FilterType) -> FilterKind {
+    match filter_type {
+        FilterType::PK => FilterKind::Peaking,
+        FilterType::LSQ => FilterKind::LowShelf,
+        FilterType::HSQ => FilterKind::HighShelf,
+        FilterType::LP => FilterKind::LowPass,
+        FilterType::HP => FilterKind::HighPass,
     }
+}
 
-    let a = 10.0_f64.powf(gain_db / 40.0);
-    let w0 = TAU * freq / FS;
-    let sin_w0 = w0.sin();
-    let cos_w0 = w0.cos();
-    let alpha = sin_w0 / (2.0 * q);
-
-    let (b0, b1, b2, a0, a1, a2) = match filter_type {
-        FilterType::LSQ | FilterType::HSQ => {
-            let inner = ((a + 1.0 / a) * (1.0 / q - 1.0) + 2.0).max(0.0);
-            let shelf_alpha = (sin_w0 / 2.0) * inner.sqrt();
-            let two_sqrt_a_alpha = 2.0 * a.sqrt() * shelf_alpha;
-            if filter_type == FilterType::LSQ {
-                (
-                    a * ((a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha),
-                    2.0 * a * ((a - 1.0) - (a + 1.0) * cos_w0),
-                    a * ((a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha),
-                    (a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha,
-                    -2.0 * ((a - 1.0) + (a + 1.0) * cos_w0),
-                    (a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha,
-                )
-            } else {
-                (
-                    a * ((a + 1.0) + (a - 1.0) * cos_w0 + two_sqrt_a_alpha),
-                    -2.0 * a * ((a - 1.0) + (a + 1.0) * cos_w0),
-                    a * ((a + 1.0) + (a - 1.0) * cos_w0 - two_sqrt_a_alpha),
-                    (a + 1.0) - (a - 1.0) * cos_w0 + two_sqrt_a_alpha,
-                    2.0 * ((a - 1.0) - (a + 1.0) * cos_w0),
-                    (a + 1.0) - (a - 1.0) * cos_w0 - two_sqrt_a_alpha,
-                )
-            }
-        }
-        FilterType::LP => {
-            let k = 1.0 - cos_w0;
-            (
-                k / 2.0,
-                k,
-                k / 2.0,
-                1.0 + alpha,
-                -2.0 * cos_w0,
-                1.0 - alpha,
-            )
-        }
-        FilterType::HP => {
-            let k = 1.0 + cos_w0;
-            (
-                k / 2.0,
-                -k,
-                k / 2.0,
-                1.0 + alpha,
-                -2.0 * cos_w0,
-                1.0 - alpha,
-            )
-        }
-        FilterType::PK => (
-            1.0 + alpha * a,
-            -2.0 * cos_w0,
-            1.0 - alpha * a,
-            1.0 + alpha / a,
-            -2.0 * cos_w0,
-            1.0 - alpha / a,
-        ),
+fn calc_coeffs(
+    freq: f64,
+    gain_db: f64,
+    q: f64,
+    filter_type: FilterType,
+    sample_rate: f64,
+    shelf_slope: bool,
+) -> BiquadCoeffs {
+    let kind = filter_kind(filter_type);
+    let coeffs = if shelf_slope {
+        compute_rbj_coeffs(freq, gain_db, q, kind, sample_rate)
+    } else {
+        compute_rbj_q_coeffs(freq, gain_db, q, kind, sample_rate)
     };
-
-    BiquadCoeffs {
-        b0: b0 / a0,
-        b1: b1 / a0,
-        b2: b2 / a0,
-        a1: a1 / a0,
-        a2: a2 / a0,
-    }
+    coeffs.unwrap_or(BiquadCoeffs::IDENTITY)
 }
 
 fn mag_db_from_trig(c: BiquadCoeffs, cos1: f64, sin1: f64, cos2: f64, sin2: f64) -> f64 {
@@ -179,9 +155,45 @@ fn mag_db_from_trig(c: BiquadCoeffs, cos1: f64, sin1: f64, cos2: f64, sin2: f64)
     10.0 * mag_sq.max(1e-12).log10()
 }
 
-fn mag_db_at_freq(c: BiquadCoeffs, freq: f64) -> f64 {
-    let w = TAU * freq / FS;
+fn mag_db_at_freq(c: BiquadCoeffs, freq: f64, sample_rate: f64) -> f64 {
+    let w = TAU * freq / sample_rate;
     mag_db_from_trig(c, w.cos(), w.sin(), (2.0 * w).cos(), (2.0 * w).sin())
+}
+
+fn combined_gain_at(active: &[BiquadCoeffs], freq: f64, sample_rate: f64) -> f64 {
+    let w = TAU * freq / sample_rate;
+    let cos1 = w.cos();
+    let sin1 = w.sin();
+    let cos2 = (2.0 * w).cos();
+    let sin2 = (2.0 * w).sin();
+    active
+        .iter()
+        .map(|c| mag_db_from_trig(*c, cos1, sin1, cos2, sin2))
+        .sum()
+}
+
+/// Gold-section maximization of the combined response on a small log-frequency
+/// bracket around a grid local maximum / band center.
+fn maximize_log_bracket(
+    active: &[BiquadCoeffs],
+    sample_rate: f64,
+    low_hz: f64,
+    high_hz: f64,
+) -> f64 {
+    let mut low = low_hz.ln();
+    let mut high = high_hz.ln();
+    for _ in 0..18 {
+        let first = low + (high - low) / 3.0;
+        let second = high - (high - low) / 3.0;
+        if combined_gain_at(active, first.exp(), sample_rate)
+            < combined_gain_at(active, second.exp(), sample_rate)
+        {
+            low = first;
+        } else {
+            high = second;
+        }
+    }
+    combined_gain_at(active, ((low + high) * 0.5).exp(), sample_rate)
 }
 
 #[derive(Debug, Clone)]
@@ -191,7 +203,18 @@ pub struct CombinedCurve {
 }
 
 pub fn compute_combined_curve(bands: &[PeqBand]) -> CombinedCurve {
-    let l = lut();
+    compute_combined_curve_at(bands, DEFAULT_SAMPLE_RATE, false)
+}
+
+/// Combined response curve. `shelf_slope` selects RBJ slope-S (`S <= 1`) for Soft
+/// EQ / slope shelves and resonant Q shelves otherwise.
+pub fn compute_combined_curve_at(
+    bands: &[PeqBand],
+    sample_rate: f64,
+    shelf_slope: bool,
+) -> CombinedCurve {
+    let sr = normalized_sample_rate(sample_rate);
+    let l = lut_for(sr);
     let active: Vec<BiquadCoeffs> = bands
         .iter()
         .filter(|b| {
@@ -199,25 +222,68 @@ pub fn compute_combined_curve(bands: &[PeqBand]) -> CombinedCurve {
                 && (matches!(b.filter_type, FilterType::LP | FilterType::HP)
                     || b.gain.abs() > 0.001)
         })
-        .map(|b| calc_coeffs(b.freq as f64, b.gain as f64, b.q as f64, b.filter_type))
+        .map(|b| {
+            calc_coeffs(
+                b.freq as f64,
+                b.gain as f64,
+                b.q as f64,
+                b.filter_type,
+                sr,
+                shelf_slope,
+            )
+        })
         .collect();
 
     let mut total_db = Vec::with_capacity(SAMPLE_POINT_COUNT);
-    let mut max_positive_db = 0.0_f64;
-
     for i in 0..SAMPLE_POINT_COUNT {
-        let mut sum = 0.0;
         let c1 = l.cos1[i];
         let s1 = l.sin1[i];
         let c2 = l.cos2[i];
         let s2 = l.sin2[i];
+        let mut sum = 0.0;
         for c in &active {
             sum += mag_db_from_trig(*c, c1, s1, c2, s2);
         }
-        if sum > max_positive_db {
-            max_positive_db = sum;
-        }
         total_db.push(sum);
+    }
+
+    let mut max_positive_db = total_db.iter().copied().fold(0.0_f64, f64::max);
+    // The 220-point grid is ~3.2% wide per step, which underestimates narrow
+    // high-Q peaks by up to ~9 dB. Refine every local maximum (and each
+    // positive band's center) before using the result for preamp/headroom.
+    if max_positive_db > 0.0 && !active.is_empty() {
+        let mut best = max_positive_db;
+        for i in 1..SAMPLE_POINT_COUNT - 1 {
+            if total_db[i] > 0.0
+                && total_db[i] >= total_db[i - 1]
+                && total_db[i] >= total_db[i + 1]
+            {
+                let center = l.freqs[i];
+                best = best.max(maximize_log_bracket(
+                    &active,
+                    sr,
+                    (center / 1.06).max(MIN_FREQ),
+                    (center * 1.06).min(MAX_FREQ),
+                ));
+            }
+        }
+        for band in bands.iter().filter(|b| {
+            b.enabled
+                && b.gain > 0.0
+                && matches!(
+                    b.filter_type,
+                    FilterType::PK | FilterType::LSQ | FilterType::HSQ
+                )
+        }) {
+            let center = (band.freq as f64).clamp(MIN_FREQ, MAX_FREQ);
+            best = best.max(maximize_log_bracket(
+                &active,
+                sr,
+                (center / 1.06).max(MIN_FREQ),
+                (center * 1.06).min(MAX_FREQ),
+            ));
+        }
+        max_positive_db = best;
     }
 
     CombinedCurve {
@@ -227,30 +293,54 @@ pub fn compute_combined_curve(bands: &[PeqBand]) -> CombinedCurve {
 }
 
 pub fn compute_band_gain_db(band: &PeqBand, freq: f64) -> f64 {
+    compute_band_gain_db_at(band, freq, DEFAULT_SAMPLE_RATE, false)
+}
+
+pub fn compute_band_gain_db_at(
+    band: &PeqBand,
+    freq: f64,
+    sample_rate: f64,
+    shelf_slope: bool,
+) -> f64 {
     if !band.enabled {
         return 0.0;
     }
+    let sr = normalized_sample_rate(sample_rate);
     mag_db_at_freq(
         calc_coeffs(
             band.freq as f64,
             band.gain as f64,
             band.q as f64,
             band.filter_type,
+            sr,
+            shelf_slope,
         ),
         freq,
+        sr,
     )
 }
 
 pub fn compute_single_band_curve(band: &PeqBand) -> Vec<f64> {
+    compute_single_band_curve_at(band, DEFAULT_SAMPLE_RATE, false)
+}
+
+pub fn compute_single_band_curve_at(
+    band: &PeqBand,
+    sample_rate: f64,
+    shelf_slope: bool,
+) -> Vec<f64> {
     if !band.enabled {
         return vec![0.0; SAMPLE_POINT_COUNT];
     }
-    let l = lut();
+    let sr = normalized_sample_rate(sample_rate);
+    let l = lut_for(sr);
     let c = calc_coeffs(
         band.freq as f64,
         band.gain as f64,
         band.q as f64,
         band.filter_type,
+        sr,
+        shelf_slope,
     );
     (0..SAMPLE_POINT_COUNT)
         .map(|i| mag_db_from_trig(c, l.cos1[i], l.sin1[i], l.cos2[i], l.sin2[i]))
@@ -288,8 +378,18 @@ fn a_weight_linear(f: f64) -> f64 {
 }
 
 pub fn compute_perceptual_loudness_db(bands: &[PeqBand], global_gain_db: f32) -> f64 {
-    let l = lut();
-    let combined = compute_combined_curve(bands);
+    compute_perceptual_loudness_db_at(bands, global_gain_db, DEFAULT_SAMPLE_RATE, false)
+}
+
+pub fn compute_perceptual_loudness_db_at(
+    bands: &[PeqBand],
+    global_gain_db: f32,
+    sample_rate: f64,
+    shelf_slope: bool,
+) -> f64 {
+    let sr = normalized_sample_rate(sample_rate);
+    let l = lut_for(sr);
+    let combined = compute_combined_curve_at(bands, sr, shelf_slope);
     let mut energy = 0.0;
     for i in 0..SAMPLE_POINT_COUNT {
         energy += l.loudness_weights[i]
@@ -382,6 +482,7 @@ mod tests {
             peq_gain_min: -12.0,
             peq_gain_max: 12.0,
             peq_q_max: Some(10.0),
+            shelf_q_is_slope: false,
             filter_types: vec![FilterType::PK],
             supports_ram_preview: true,
             has_peq_toggle: true,
@@ -446,5 +547,55 @@ mod tests {
         let l0 = compute_perceptual_loudness_db(&bands, 0.0);
         let l_minus = compute_perceptual_loudness_db(&bands, -4.5);
         assert!(((l_minus - l0) - (-4.5)).abs() < 0.05);
+    }
+
+    #[test]
+    fn narrow_high_q_peak_is_refined_between_grid_points() {
+        // 1015.1 Hz sits between the 999.2 Hz and 1031.2 Hz grid points, where the
+        // coarse grid only sees ~2.7 dB of the true +12 dB peak.
+        let band = test_band(0, 1015.1, 12.0, 64.0, FilterType::PK, true);
+        let curve = compute_combined_curve(&[band]);
+        assert!(
+            (curve.max_positive_db - 12.0).abs() < 0.15,
+            "refined peak: {}",
+            curve.max_positive_db
+        );
+    }
+
+    #[test]
+    fn shelf_curves_stay_bounded_in_slope_mode_and_stable_in_q_mode() {
+        for filter_type in [FilterType::LSQ, FilterType::HSQ] {
+            for gain in [-12.0_f32, -6.0, 6.0, 12.0] {
+                for q in [0.1_f32, 0.707, 1.0, 8.0, 64.0] {
+                    let band = test_band(0, 1000.0, gain, q, filter_type, true);
+                    let slope_curve = compute_single_band_curve_at(&band, DEFAULT_SAMPLE_RATE, true);
+                    assert!(slope_curve.iter().all(|v| v.is_finite()));
+                    let peak = slope_curve.iter().copied().fold(0.0_f64, f64::max);
+                    assert!(
+                        peak <= gain.abs() as f64 + 0.05,
+                        "slope {filter_type:?} gain={gain} q={q} peak={peak}"
+                    );
+                    // Hardware Q shelves allow Q > 1 with resonant overshoot, and
+                    // must remain finite for every Q.
+                    let q_curve = compute_single_band_curve_at(&band, DEFAULT_SAMPLE_RATE, false);
+                    assert!(q_curve.iter().all(|v| v.is_finite()));
+                }
+            }
+        }
+        let resonant = test_band(0, 1000.0, 12.0, 4.0, FilterType::LSQ, true);
+        let q_curve = compute_single_band_curve_at(&resonant, DEFAULT_SAMPLE_RATE, false);
+        assert!(q_curve.iter().copied().fold(0.0_f64, f64::max) > 12.5);
+    }
+
+    #[test]
+    fn curve_math_uses_the_requested_sample_rate() {
+        let band = test_band(0, 18_000.0, 12.0, 2.0, FilterType::PK, true);
+        let at_48k = compute_band_gain_db_at(&band, 18_000.0, 48_000.0, false);
+        let at_96k = compute_band_gain_db_at(&band, 18_000.0, 96_000.0, false);
+        assert!((at_48k - 12.0).abs() < 0.05, "48k: {at_48k}");
+        assert!((at_96k - 12.0).abs() < 0.05, "96k: {at_96k}");
+        let off_48k = compute_band_gain_db_at(&band, 14_000.0, 48_000.0, false);
+        let off_96k = compute_band_gain_db_at(&band, 14_000.0, 96_000.0, false);
+        assert!((off_48k - off_96k).abs() > 0.1);
     }
 }

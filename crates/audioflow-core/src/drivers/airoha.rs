@@ -174,6 +174,7 @@ impl DacDriver for AirohaHidDriver {
             peq_gain_min: -12.0,
             peq_gain_max: 12.0,
             peq_q_max: Some(10.0),
+            shelf_q_is_slope: false,
             // Conservative: AirohaPeqLibrary.dll::generate_cofe only implements Type 0 (PK) and XPF;
             // LSQ/HSQ return -2 and have no official DLL evidence.
             filter_types: vec![FilterType::PK],

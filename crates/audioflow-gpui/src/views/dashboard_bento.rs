@@ -1376,6 +1376,10 @@ pub fn render(
                             en,
                             108.0,
                             false,
+                            app.active_device()
+                                .and_then(|d| d.capabilities.as_ref())
+                                .is_some_and(|c| c.uses_shelf_slope()),
+                            app.active_sample_rate(),
                             pal,
                         ))
                         .child(

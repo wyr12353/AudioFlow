@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use audioflow_apo_protocol::{SharedBand, SharedEqData, SharedEqSnapshot, MAX_BANDS};
 
@@ -40,7 +40,7 @@ fn shared_data(entry: &SoftEqEntry) -> SharedEqData {
     let mut data = SharedEqData {
         enabled: u32::from(entry.enabled),
         dual_channel: u32::from(entry.dual_channel_peq),
-        global_gain_db: entry.global_gain_db as f64,
+        global_gain_db: soft_eq::clamp_global_gain_db(entry.global_gain_db) as f64,
         ..SharedEqData::default()
     };
     let left = soft_eq::normalize_bands(&entry.bands);
@@ -100,10 +100,129 @@ fn snapshot_generation() -> u64 {
 }
 
 fn publish_snapshot(endpoint_guid: &str, data: SharedEqData) -> Result<(), String> {
+    let dir = shared_state_dir();
+    ensure_shared_state_dirs(&dir)?;
     let path = snapshot_path(endpoint_guid)
         .ok_or_else(|| "invalid AudioFlow DSP endpoint GUID".to_string())?;
     let snapshot = SharedEqSnapshot::new(snapshot_generation(), data);
     crate::storage::write_bytes_atomic_volatile(&path, &snapshot.as_bytes())
+}
+
+/// Creates the shared APO state directories and best-effort restricts their
+/// DACLs so non-interactive services cannot tamper with snapshots consumed by
+/// audiodg. ACL hardening failures are logged as warnings (never fail a live
+/// Soft EQ preview just because the directory owner denies WRITE_DAC).
+fn ensure_shared_state_dirs(root: &Path) -> Result<(), String> {
+    let snapshots = root.join("snapshots");
+    let snapshots_existed = snapshots.is_dir();
+    std::fs::create_dir_all(&snapshots)
+        .map_err(|error| format!("Failed to create AudioFlow snapshot directory: {error}"))?;
+    #[cfg(windows)]
+    {
+        static HARDENED: AtomicBool = AtomicBool::new(false);
+        if snapshots_existed && HARDENED.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        // Keep parent `...\AudioFlow` on default Public Documents permissions so
+        // every local user can traverse into `Apo`; restrict `Apo` and `snapshots`
+        // to interactive users (multi-user support) + SYSTEM/Admins + LOCAL SERVICE.
+        let mut all_ok = true;
+        for dir in [root.to_path_buf(), snapshots] {
+            if dir.is_dir() {
+                if let Err(error) = harden_shared_directory(&dir) {
+                    all_ok = false;
+                    crate::logger::record(
+                        "WARN",
+                        "native_apo",
+                        &format!("best-effort ACL hardening skipped for {}: {error}", dir.display()),
+                    );
+                }
+            }
+        }
+        if all_ok {
+            HARDENED.store(true, Ordering::Release);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn harden_shared_directory(path: &Path) -> Result<(), String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let user_sid = unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
+            .map_err(|error| format!("Failed to open process token: {error}"))?;
+        let mut needed = 0u32;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
+        let mut buffer = vec![0u8; needed.max(1) as usize];
+        let result = GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buffer.as_mut_ptr().cast()),
+            needed,
+            &mut needed,
+        );
+        let _ = CloseHandle(token);
+        result.map_err(|error| format!("Failed to read process user SID: {error}"))?;
+        // `buffer` is `Vec<u8>`; read `TOKEN_USER` without assuming alignment UB.
+        let user: TOKEN_USER = std::ptr::read_unaligned(buffer.as_ptr().cast::<TOKEN_USER>());
+        let mut sid_buffer = PWSTR::null();
+        ConvertSidToStringSidW(user.User.Sid, &mut sid_buffer)
+            .map_err(|error| format!("Failed to format user SID: {error}"))?;
+        let sid = sid_buffer
+            .to_string()
+            .map_err(|error| format!("Failed to decode user SID: {error}"))?;
+        let _ = LocalFree(Some(HLOCAL(sid_buffer.0.cast())));
+        sid
+    };
+    let system_root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let icacls = system_root.join("System32").join("icacls.exe");
+    let path_text = path.display().to_string();
+    // Apply in ONE icacls invocation (no non-atomic gap between /remove and /grant).
+    // Interactive users (S-1-5-4) get Modify so multiple Windows accounts can all
+    // publish EQ snapshots; non-interactive services/batch/Everyone are stripped;
+    // LOCAL SERVICE (audiodg, S-1-5-19) keeps read access.
+    let args = vec![
+        path_text,
+        "/inheritance:r".to_string(),
+        "/remove:g".to_string(),
+        "*S-1-5-6".to_string(),
+        "*S-1-5-3".to_string(),
+        "*S-1-5-11".to_string(),
+        "*S-1-1-0".to_string(),
+        "*S-1-5-32-545".to_string(),
+        "/grant:r".to_string(),
+        format!("*{user_sid}:(OI)(CI)F"),
+        "*S-1-5-4:(OI)(CI)M".to_string(),
+        "*S-1-5-18:(OI)(CI)F".to_string(),
+        "*S-1-5-32-544:(OI)(CI)F".to_string(),
+        "*S-1-5-19:(OI)(CI)RX".to_string(),
+    ];
+    let output = Command::new(&icacls)
+        .args(&args)
+        .output()
+        .map_err(|error| format!("Failed to run icacls for {}: {error}", path.display()))?;
+    if !output.status.success() {
+        return Err(format!(
+            "icacls failed for {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn ensure_shared_state_dirs(_root: &Path) -> Result<(), String> {
+    Ok(())
 }
 
 pub fn publish_preview(entry: &SoftEqEntry) -> Result<(), String> {
@@ -215,6 +334,30 @@ fn registry_dword(subkey: &str, value: &str) -> Option<u32> {
     (status == ERROR_SUCCESS).then_some(result)
 }
 
+#[cfg(windows)]
+fn registry_qword(subkey: &str, value: &str) -> Option<u64> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_QWORD};
+
+    let subkey = subkey.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+    let value = value.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+    let mut result = 0_u64;
+    let mut size = std::mem::size_of::<u64>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR(value.as_ptr()),
+            RRF_RT_REG_QWORD,
+            None,
+            Some((&mut result as *mut u64).cast()),
+            Some(&mut size),
+        )
+    };
+    (status == ERROR_SUCCESS).then_some(result)
+}
+
 pub fn registered_dll_path() -> Option<String> {
     #[cfg(windows)]
     {
@@ -289,7 +432,17 @@ pub fn endpoint_status(endpoint_id: &str, engine_installed: bool) -> SoftEqDevic
         let runtime_key = "SOFTWARE\\AudioFlow\\ApoProbe\\Runtime";
         let engine_ready =
             registry_dword(runtime_key, &format!("Endpoint.{compact}.EngineReady")) == Some(1);
-        let runtime_active = endpoint_enabled && engine_ready;
+        let heartbeat =
+            registry_qword(runtime_key, &format!("Endpoint.{compact}.Heartbeat"));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        // EngineReady is sticky; require a heartbeat written by the live control
+        // thread within the last 5 seconds so a stale/removed APO is not reported
+        // as running.
+        let heartbeat_fresh = heartbeat.is_some_and(|at| now.saturating_sub(at) <= 5);
+        let runtime_active = endpoint_enabled && engine_ready && heartbeat_fresh;
         let child_apo_ok = registry_dword(runtime_key, &format!("Endpoint.{compact}.ChildOk"))
             .map(|value| value != 0);
         (runtime_active, child_apo_ok)
@@ -301,7 +454,7 @@ pub fn endpoint_status(endpoint_id: &str, engine_installed: bool) -> SoftEqDevic
         .and_then(|path| std::fs::read(path).ok())
         .and_then(|bytes| SharedEqSnapshot::from_bytes(&bytes))
         .map(|snapshot| snapshot.data.enabled != 0)
-        .unwrap_or(true);
+        .unwrap_or(false);
 
     #[cfg(windows)]
     let pending_verification = {
@@ -347,46 +500,109 @@ fn resource_path(packaged: &str, source: &str) -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
-const APO_DLL_STEM: &str = "AudioFlowApo";
+const EMBEDDED_APO_DLL_SHA256: &str = env!("AUDIOFLOW_APO_DLL_SHA256");
+const EMBEDDED_APO_SCRIPT_SHA256: &str = env!("AUDIOFLOW_APO_SCRIPT_SHA256");
 
-/// Parses `AudioFlowApo-<major>.<minor>.<patch>[-prerelease].dll` into a
-/// comparable key; a final release outranks a pre-release of the same version.
-/// The unversioned legacy name returns `None`.
-fn engine_version_key(stem: &str) -> Option<(Vec<u64>, bool)> {
-    let version = stem.strip_prefix(APO_DLL_STEM)?.strip_prefix('-')?;
-    let is_release = !version.contains('-') && !version.contains('+');
-    let numeric = version.split(['-', '+']).next()?;
-    let parts = numeric
-        .split('.')
-        .map(|part| part.parse::<u64>().ok())
-        .collect::<Option<Vec<_>>>()?;
-    (!parts.is_empty()).then_some((parts, is_release))
+fn protected_apo_dir() -> PathBuf {
+    std::env::var_os("ProgramData")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+        .join("AudioFlow")
+        .join("APO")
 }
 
-fn newest_versioned_dll(dir: &Path) -> Option<PathBuf> {
-    let mut best: Option<((Vec<u64>, bool), PathBuf)> = None;
-    for entry in std::fs::read_dir(dir).ok()? {
-        let path = entry.ok()?.path();
-        if !path.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("dll") {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-            continue;
-        };
-        let Some(key) = engine_version_key(stem) else {
-            continue;
-        };
-        if best
-            .as_ref()
-            .is_none_or(|(best_key, _)| key > *best_key)
-        {
-            best = Some((key, path));
-        }
+fn file_sha256_lower(path: &Path) -> Result<String, String> {
+    crate::updater::sha256_file_hex(path).map(|hash| hash.to_ascii_lowercase())
+}
+
+/// Stages verified script bytes into a fresh user-private directory and returns
+/// `(staged_path, staged_sha256_hex)`. The hash is computed on the exact staged
+/// file, so a source-file swap between checking and reading cannot slip through;
+/// the elevated PowerShell process re-verifies this digest while holding an
+/// open deny-write handle before executing it.
+fn stage_elevated_script(stage_dir: &Path, source: &Path) -> Result<(PathBuf, String), String> {
+    std::fs::create_dir(stage_dir).map_err(|error| {
+        format!(
+            "Failed to create script staging directory {}: {error}",
+            stage_dir.display()
+        )
+    })?;
+    let protected = protected_apo_dir().join("endpoint-manager.ps1");
+    let protected_bytes = file_sha256_lower(&protected)
+        .ok()
+        .filter(|hash| {
+            cfg!(debug_assertions)
+                || (!EMBEDDED_APO_SCRIPT_SHA256.is_empty()
+                    && hash.eq_ignore_ascii_case(EMBEDDED_APO_SCRIPT_SHA256))
+        })
+        .and_then(|_| std::fs::read(&protected).ok());
+    let bytes = match protected_bytes {
+        Some(bytes) => bytes,
+        None => std::fs::read(source).map_err(|error| {
+            format!(
+                "Failed to read endpoint manager script {}: {error}",
+                source.display()
+            )
+        })?,
+    };
+    let staged_path = stage_dir.join("endpoint-manager.ps1");
+    std::fs::write(&staged_path, &bytes)
+        .map_err(|error| format!("Failed to write staged endpoint manager script: {error}"))?;
+    let staged_hash = file_sha256_lower(&staged_path)?;
+    if !cfg!(debug_assertions)
+        && (EMBEDDED_APO_SCRIPT_SHA256.is_empty()
+            || !staged_hash.eq_ignore_ascii_case(EMBEDDED_APO_SCRIPT_SHA256))
+    {
+        return Err(
+            "The staged AudioFlow endpoint manager script failed its embedded SHA-256 integrity check. Reinstall AudioFlow to repair the installation."
+                .to_string(),
+        );
     }
-    best.map(|(_, path)| path)
+    Ok((staged_path, staged_hash))
 }
 
-/// Resolves the APO DLL to register/repair with: the newest versioned DLL the
+struct ScriptStageGuard(PathBuf);
+
+impl Drop for ScriptStageGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0.join("endpoint-manager.ps1"));
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+/// Verifies the engine DLL against the digest embedded at build time. The
+/// returned lower-case SHA-256 is forwarded to the elevated script, which
+/// re-checks the copy placed in the protected ProgramData directory.
+fn verify_engine_dll(dll: &Path) -> Result<String, String> {
+    let actual = file_sha256_lower(dll)?;
+    if cfg!(debug_assertions) {
+        return Ok(actual);
+    }
+    if EMBEDDED_APO_DLL_SHA256.is_empty() {
+        return Err(
+            "This AudioFlow build has no embedded APO engine digest; reinstall AudioFlow."
+                .to_string(),
+        );
+    }
+    if !actual.eq_ignore_ascii_case(EMBEDDED_APO_DLL_SHA256) {
+        return Err(format!(
+            "The AudioFlow DSP engine failed its integrity check (expected {}, got {actual}). Reinstall AudioFlow to repair the installation.",
+            EMBEDDED_APO_DLL_SHA256
+        ));
+    }
+    Ok(actual)
+}
+
+fn engine_dll_path_in_dir(dir: &Path, version: &str) -> Option<PathBuf> {
+    let current = dir.join(format!("AudioFlowApo-{version}.dll"));
+    if current.is_file() {
+        return Some(current);
+    }
+    let legacy = dir.join("AudioFlowApo.dll");
+    legacy.is_file().then_some(legacy)
+}
+
+/// Resolves the APO DLL to register/repair with: the exact versioned DLL the
 /// installer placed beside the exe, then the legacy unversioned name, then the
 /// source-tree build for `cargo run`.
 fn engine_dll_path() -> Option<PathBuf> {
@@ -394,12 +610,8 @@ fn engine_dll_path() -> Option<PathBuf> {
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
     {
-        if let Some(path) = newest_versioned_dll(&dir) {
+        if let Some(path) = engine_dll_path_in_dir(&dir, crate::APP_VERSION) {
             return Some(path);
-        }
-        let legacy = dir.join("AudioFlowApo.dll");
-        if legacy.is_file() {
-            return Some(legacy);
         }
     }
     resource_path("AudioFlowApo.dll", r"target\dist\AudioFlowApo.dll")
@@ -447,22 +659,47 @@ fn is_powershell_switch(argument: &str) -> bool {
     })
 }
 
+#[cfg(test)]
 fn build_powershell_invocation(script: &Path, arguments: &[String], log_path: &Path) -> String {
+    build_powershell_invocation_checked(script, arguments, log_path, None)
+}
+
+fn build_powershell_invocation_checked(
+    script: &Path,
+    arguments: &[String],
+    log_path: &Path,
+    expected_sha256: Option<&str>,
+) -> String {
     let log = powershell_quote(&log_path.display().to_string());
-    let mut invocation = format!(
-        "$ErrorActionPreference = 'Stop'; try {{ & {}",
-        powershell_quote(&script.display().to_string())
-    );
+    let script_expr = powershell_quote(&script.display().to_string());
+    let mut invoke_args = String::new();
     for argument in arguments {
-        invocation.push(' ');
+        invoke_args.push(' ');
         if is_powershell_switch(argument) {
             // Parameter names and switches must stay bare; quoting them makes
             // PowerShell treat them as positional values and skip the script.
-            invocation.push_str(argument);
+            invoke_args.push_str(argument);
         } else {
-            invocation.push_str(&powershell_quote(argument));
+            invoke_args.push_str(&powershell_quote(argument));
         }
     }
+    if let Some(hash) = expected_sha256 {
+        // Hold a FileStream open with FileShare::Read (no write/delete sharing)
+        // from hashing until script execution finishes: nobody can swap the
+        // file between hash verification and execution.
+        let expected = powershell_quote(&hash.to_ascii_lowercase());
+        return format!(
+            "$ErrorActionPreference = 'Stop'; $fs = $null; $code = 1; try {{ \
+             $fs = [System.IO.File]::Open({script_expr}, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read); \
+             $ms = New-Object System.IO.MemoryStream; try {{ $fs.CopyTo($ms); $bytes = $ms.ToArray() }} finally {{ $ms.Dispose() }}; \
+             $sha = [System.Security.Cryptography.SHA256]::Create(); try {{ $h = ([System.BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '').ToLowerInvariant() }} finally {{ $sha.Dispose() }}; \
+             if ($h -ne {expected}) {{ throw 'AudioFlow script integrity check failed after elevation' }}; \
+             & {script_expr}{invoke_args} *>&1 | Out-File -LiteralPath {log} -Encoding utf8; $code = $LASTEXITCODE \
+             }} catch {{ ($_ | Out-String) | Out-File -LiteralPath {log} -Encoding utf8 -Append; $code = 1 \
+             }} finally {{ if ($null -ne $fs) {{ $fs.Dispose() }} }}; exit $code"
+        );
+    }
+    let mut invocation = format!("$ErrorActionPreference = 'Stop'; try {{ & {script_expr}{invoke_args}");
     invocation.push_str(&format!(
         " *>&1 | Out-File -LiteralPath {log} -Encoding utf8 }} catch {{ ($_ | Out-String) | Out-File -LiteralPath {log} -Encoding utf8 -Append; exit 1 }}; exit $LASTEXITCODE"
     ));
@@ -514,7 +751,17 @@ fn run_elevated_script(script: &Path, arguments: &[String]) -> Result<u32, Strin
         "audioflow-apo-endpoint-{}-{nonce:016x}.log",
         std::process::id()
     ));
-    let invocation = build_powershell_invocation(script, arguments, &log_path);
+    // Never hand the elevated PowerShell a user-writable install-tree script
+    // path directly: stage verified bytes into a fresh private temp folder and
+    // let the elevated process re-verify the hash under a file lock.
+    let stage_dir = std::env::temp_dir().join(format!(
+        "audioflow-apo-script-{}-{nonce:016x}",
+        std::process::id()
+    ));
+    let _stage_guard = ScriptStageGuard(stage_dir.clone());
+    let (staged_script, staged_hash) = stage_elevated_script(&stage_dir, script)?;
+    let invocation =
+        build_powershell_invocation_checked(&staged_script, arguments, &log_path, Some(&staged_hash));
 
     let parameter_values = [
         "-NoProfile".to_string(),
@@ -736,6 +983,7 @@ pub fn manage_endpoint(endpoint_id: &str, action: &str) -> Result<(), String> {
     if !matches!(action, "Restore") {
         let dll = engine_dll_path()
             .ok_or_else(|| "AudioFlow APO engine DLL is not installed".to_string())?;
+        let dll_sha256 = verify_engine_dll(&dll)?;
         let host = resource_path(
             "audioflow-apo-host.exe",
             r"target\dist\audioflow-apo-host.exe",
@@ -744,6 +992,8 @@ pub fn manage_endpoint(endpoint_id: &str, action: &str) -> Result<(), String> {
         arguments.extend([
             "-DllPath".to_string(),
             dll.display().to_string(),
+            "-ExpectedDllSha256".to_string(),
+            dll_sha256,
             "-ProbePath".to_string(),
             host.display().to_string(),
             "-AllowOriginalWrap".to_string(),
@@ -761,6 +1011,7 @@ pub fn manage_endpoint(endpoint_id: &str, action: &str) -> Result<(), String> {
         arguments.push("-RestartAudio".to_string());
     } else if action == "Restore" {
         arguments.push("-RestartAudio".to_string());
+        arguments.push("-Force".to_string());
     }
     let exit_code = run_elevated_script(&script, &arguments)?;
     crate::logger::record(
@@ -785,7 +1036,7 @@ mod tests {
     use crate::model::DEFAULT_BAND_FREQS;
 
     #[test]
-    fn newest_versioned_engine_dll_is_selected() {
+    fn engine_dll_selection_uses_only_the_exact_packaged_version() {
         let dir = std::env::temp_dir().join(format!(
             "audioflow-apo-dll-{}-{}",
             std::process::id(),
@@ -804,10 +1055,18 @@ mod tests {
         ] {
             std::fs::write(dir.join(name), b"x").expect("write dll stub");
         }
-        let selected = newest_versioned_dll(&dir).expect("versioned dll");
+        // A maliciously dropped "newer" DLL must never be selected; only the
+        // exact packaged version (or legacy name) is eligible and is still
+        // verified against the embedded digest before use.
         assert_eq!(
-            selected.file_name().and_then(|name| name.to_str()),
-            Some("AudioFlowApo-0.10.0.dll")
+            engine_dll_path_in_dir(&dir, "9.9.9")
+                .and_then(|path| path.file_name().map(|name| name.to_os_string())),
+            Some("AudioFlowApo.dll".into())
+        );
+        assert_eq!(
+            engine_dll_path_in_dir(&dir, "0.6.6")
+                .and_then(|path| path.file_name().map(|name| name.to_os_string())),
+            Some("AudioFlowApo-0.6.6.dll".into())
         );
         std::fs::remove_dir_all(dir).expect("cleanup");
     }
@@ -842,6 +1101,26 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn shared_state_directories_get_hardened_acl() {
+        let base = std::env::temp_dir().join(format!(
+            "audioflow-acl-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        let root = base.join("AudioFlow").join("Apo");
+        std::fs::create_dir_all(root.join("snapshots")).expect("create temp dirs");
+        ensure_shared_state_dirs(&root).expect("harden temp dirs");
+        // The current user keeps write access so publishing still works.
+        std::fs::write(root.join("snapshots").join("probe.bin"), b"x").expect("write snapshot");
+        std::fs::remove_file(root.join("snapshots").join("probe.bin")).expect("remove snapshot");
+        std::fs::remove_dir_all(&base).expect("cleanup temp dirs");
+    }
+
+    #[test]
     fn elevated_invocation_keeps_parameter_names_unquoted() {
         let invocation = build_powershell_invocation(
             Path::new(r"C:\Program Files\AudioFlow\endpoint-manager.ps1"),
@@ -862,6 +1141,22 @@ mod tests {
         assert!(invocation.contains("catch {"));
         assert!(invocation.contains("-Encoding utf8"));
         assert!(!invocation.contains("unicode"));
+    }
+
+    #[test]
+    fn elevated_checked_invocation_rehashes_under_open_file_lock() {
+        let invocation = build_powershell_invocation_checked(
+            Path::new(r"C:\Temp\private\endpoint-manager.ps1"),
+            &["-Action".to_string(), "Restore".to_string()],
+            Path::new(r"C:\Temp\log.log"),
+            Some("ABCDEF012345"),
+        );
+        assert!(invocation.contains("[System.IO.FileShare]::Read"));
+        assert!(invocation.contains("ComputeHash($bytes)"));
+        assert!(invocation.contains("'abcdef012345'"));
+        assert!(invocation.contains("& 'C:\\Temp\\private\\endpoint-manager.ps1' -Action 'Restore'"));
+        assert!(invocation.contains("$fs.Dispose()"));
+        assert!(invocation.contains("exit $code"));
     }
 
     #[test]

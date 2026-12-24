@@ -340,16 +340,16 @@ pub(crate) mod win_libusb0 {
             // Official DACAMPDevice waits 50ms (`Sleep(0x32)`) before EP0 IN readback.
             thread::sleep(Duration::from_millis(50));
             let rx = self.vendor_read_vec(7)?;
-            if rx.len() < 4 || rx[0] != 0xA1 || rx[1] != 0xA5 {
+            if rx.len() != 7 || rx[0] != 0xA1 || rx[1] != 0xA5 || rx[2] != frame[2] {
                 return Err(format!(
-                    "Unexpected LUNA EP0 reply ({}B): {:02X?}",
+                    "Unexpected LUNA EP0 reply for cmd 0x{:02X} ({}B): {:02X?}",
+                    frame[2],
                     rx.len(),
                     &rx[..rx.len().min(7)]
                 ));
             }
             let mut out = [0u8; 7];
-            let n = rx.len().min(7);
-            out[..n].copy_from_slice(&rx[..n]);
+            out.copy_from_slice(&rx);
             Ok(out)
         }
     }
@@ -478,6 +478,7 @@ impl DacDriver for TanchjimLunaDriver {
             peq_gain_min: 0.0,
             peq_gain_max: 0.0,
             peq_q_max: None,
+            shelf_q_is_slope: false,
             filter_types: Vec::new(),
             supports_ram_preview: false,
             has_peq_toggle: false,

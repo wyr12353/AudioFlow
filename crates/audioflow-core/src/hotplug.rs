@@ -320,7 +320,9 @@ pub fn start_device_watcher(state: Arc<AppState>) {
                             }
                         });
                         settled = next;
-                        if upgraded {
+                        // Retry even without an upgrade: the first pass may have
+                        // failed transiently while hardware was already present.
+                        if upgraded || !still_pending.is_empty() {
                             apply_connect_actions(state, &settled, &still_pending, &mut tracker);
                             settled = lock_unpoison(&state.devices).clone();
                             last_default_hw_dac = settled

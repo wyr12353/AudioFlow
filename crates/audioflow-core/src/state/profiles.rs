@@ -37,6 +37,7 @@ fn peq_state_matches(
 impl AppState {
     pub fn save_profile(&self, mut profile: SceneProfile) -> Result<Vec<SceneProfile>, String> {
         storage::sanitize_profile(&mut profile);
+        let _write_guard = lock_unpoison(&self.settings_write_lock);
         let mut profiles = lock_unpoison(&self.profiles);
         let mut next = profiles.clone();
         if profile.auto_apply_on_connect {
@@ -61,6 +62,7 @@ impl AppState {
     }
 
     pub fn delete_profile(&self, profile_id: &str) -> Result<Vec<SceneProfile>, String> {
+        let _write_guard = lock_unpoison(&self.settings_write_lock);
         let mut profiles = lock_unpoison(&self.profiles);
         let mut next = profiles.clone();
         next.retain(|profile| profile.id != profile_id);
@@ -70,6 +72,7 @@ impl AppState {
     }
 
     pub fn move_profile(&self, profile_id: &str, delta: isize) -> Result<Vec<SceneProfile>, String> {
+        let _write_guard = lock_unpoison(&self.settings_write_lock);
         let mut profiles = lock_unpoison(&self.profiles);
         let mut next = profiles.clone();
         let Some(idx) = next.iter().position(|p| p.id == profile_id) else {
@@ -111,12 +114,30 @@ impl AppState {
     }
 
     pub fn mark_manual_device_change(&self, endpoint_id: &str) {
+        self.mark_manual_device_change_kind(
+            endpoint_id,
+            crate::process_watcher::ManualChangeKind::Hardware,
+        );
+    }
+
+    pub fn mark_manual_volume_change(&self, endpoint_id: &str) {
+        self.mark_manual_device_change_kind(
+            endpoint_id,
+            crate::process_watcher::ManualChangeKind::Volume,
+        );
+    }
+
+    pub(super) fn mark_manual_device_change_kind(
+        &self,
+        endpoint_id: &str,
+        kind: crate::process_watcher::ManualChangeKind,
+    ) {
         let device_key = lock_unpoison(&self.devices)
             .iter()
             .find(|device| device.endpoint_id == endpoint_id)
             .map(|device| device.device_key.clone());
         if let Some(device_key) = device_key {
-            self.notify_manual_profile_apply(&device_key);
+            lock_unpoison(&self.process_switch).notify_manual_override_kind(&device_key, kind);
         }
     }
 
@@ -124,6 +145,17 @@ impl AppState {
         &self,
         profile_id: &str,
         target_device_key: Option<&str>,
+    ) -> Result<ProfileApplyResult, String> {
+        self.apply_profile_internal_with_flash(profile_id, target_device_key, true)
+    }
+
+    /// `write_flash = false` is used for process auto-switching, where rapid
+    /// game start/stop cycles must not wear out the DAC's flash.
+    pub fn apply_profile_internal_with_flash(
+        &self,
+        profile_id: &str,
+        target_device_key: Option<&str>,
+        write_flash: bool,
     ) -> Result<ProfileApplyResult, String> {
         let profile = lock_unpoison(&self.profiles)
             .iter()
@@ -150,11 +182,12 @@ impl AppState {
             }
             None => target_device_key,
         };
-        self.apply_snapshot_internal(
+        self.apply_snapshot_internal_with_flash(
             key_hint,
             profile.audio_format,
             profile.volume,
             profile.hardware,
+            write_flash,
         )
     }
 
@@ -165,7 +198,17 @@ impl AppState {
         volume: Option<f32>,
         hardware: Option<HardwareSnapshot>,
     ) -> Result<ProfileApplyResult, String> {
-        let _topology_change = self.device_io.begin_topology_change();
+        self.apply_snapshot_internal_with_flash(key_hint, audio_format, volume, hardware, true)
+    }
+
+    pub fn apply_snapshot_internal_with_flash(
+        &self,
+        key_hint: Option<&str>,
+        audio_format: Option<AudioFormat>,
+        volume: Option<f32>,
+        hardware: Option<HardwareSnapshot>,
+        write_flash: bool,
+    ) -> Result<ProfileApplyResult, String> {
         if let Some(hardware) = hardware.as_ref() {
             validate_peq_parameters(hardware.global_gain_db, &hardware.bands)?;
             if hardware.dual_channel_peq && !hardware.bands_right.is_empty() {
@@ -199,6 +242,11 @@ impl AppState {
                 dev.is_hardware_dac(),
             )
         };
+        // Serialize against volume/PEQ/format operations on the target endpoint
+        // and against topology swaps, without blocking other endpoints.
+        let (_topology_guard, endpoint_lock) =
+            self.device_io.begin_endpoint(&target_endpoint_id);
+        let _endpoint_guard = lock_unpoison(&endpoint_lock);
 
         // Compute effective target system volume (respecting safe volume limit for hardware DACs)
         let target_volume = volume.filter(|volume| volume.is_finite()).map(|volume| {
@@ -311,7 +359,8 @@ impl AppState {
                 let lock = self.registry.device_lock(&resolved.hid_path);
                 let _g = lock_unpoison(&lock);
                 self.peq_epochs.invalidate_endpoint(&target_endpoint_id);
-                let patch = HardwareControlsPatch::from(&hw);
+                let mut patch = HardwareControlsPatch::from(&hw);
+                resolved.caps.filter_controls_patch(&mut patch);
                 match self.apply_patch_locked(&target_endpoint_id, &resolved, &patch) {
                     Ok(updated_hw) => {
                         let active_slot = updated_hw.peq_slot;
@@ -354,11 +403,15 @@ impl AppState {
                                 };
                                 write_res
                                     .and_then(|_| {
-                                        resolved.driver.commit_peq_flash(
-                                            &resolved.hid_path,
-                                            active_slot,
-                                            hw.peq_enabled,
-                                        )
+                                        if write_flash {
+                                            resolved.driver.commit_peq_flash(
+                                                &resolved.hid_path,
+                                                active_slot,
+                                                hw.peq_enabled,
+                                            )
+                                        } else {
+                                            Ok(())
+                                        }
                                     })
                                     .map(|_| {
                                         self.mutate_device(&target_endpoint_id, |d| {

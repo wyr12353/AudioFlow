@@ -217,6 +217,7 @@ mod tests {
             peq_gain_min: -3.0,
             peq_gain_max: 3.0,
             peq_q_max: Some(1.5),
+            shelf_q_is_slope: false,
             filter_types: vec![FilterType::PK],
             supports_ram_preview: true,
             has_peq_toggle: true,

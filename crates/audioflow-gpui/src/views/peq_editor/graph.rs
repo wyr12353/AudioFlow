@@ -23,6 +23,8 @@ pub(super) fn render_peq_canvas(
 
     let dual_mode = draft.dual_channel_peq && !draft.bands_right.is_empty();
     let edit_right = dual_mode && app.peq_channel_edit == PeqChannelEdit::Right;
+    let sample_rate = app.active_sample_rate();
+    let shelf_slope = caps.uses_shelf_slope();
     let bands = app.active_peq_bands(draft).to_vec();
     let other_channel_curve = if dual_mode {
         let other = if edit_right {
@@ -30,7 +32,7 @@ pub(super) fn render_peq_canvas(
         } else {
             &draft.bands_right
         };
-        Some(compute_combined_curve(other).total_db)
+        Some(compute_combined_curve_at(other, sample_rate, shelf_slope).total_db)
     } else {
         None
     };
@@ -49,8 +51,10 @@ pub(super) fn render_peq_canvas(
     let gain_min = caps.peq_gain_min;
     let gain_max = caps.peq_gain_max;
 
-    let combined = compute_combined_curve(&bands);
-    let selected_curve = bands.get(selected_idx).map(compute_single_band_curve);
+    let combined = compute_combined_curve_at(&bands, sample_rate, shelf_slope);
+    let selected_curve = bands
+        .get(selected_idx)
+        .map(|band| compute_single_band_curve_at(band, sample_rate, shelf_slope));
     let overlay = app.overlay.clone();
     let view_mode = app.peq_view_mode;
     let dev_stats = overlay.as_ref().map(|ov| {

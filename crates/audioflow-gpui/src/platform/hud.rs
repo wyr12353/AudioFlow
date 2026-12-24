@@ -319,7 +319,7 @@ mod win_impl {
                 }
                 dpi_x = fallback;
             }
-            let dpi_scale = (dpi_x as f32 / 96.0).clamp(1.0, 2.5);
+            let dpi_scale = (dpi_x as f32 / 96.0).clamp(1.0, 4.0);
             (work, dpi_scale)
         }
     }
@@ -508,20 +508,9 @@ mod win_impl {
             })
         });
         let was_visible = previous.is_some();
-        let can_reuse = previous
-            .as_ref()
-            .is_some_and(|prev| prev.position_bottom == msg.position_bottom);
-
-        let monitor = if can_reuse {
-            None
-        } else {
-            Some(query_active_monitor_work_and_dpi())
-        };
-        let dpi_scale = if can_reuse {
-            previous.as_ref().map(|prev| prev.dpi_scale).unwrap_or(1.0)
-        } else {
-            monitor.as_ref().map(|(_, dpi)| *dpi).unwrap_or(1.0)
-        };
+        // Always query the active monitor so a new notice on another display
+        // (different work area / DPI) never reuses the previous anchor.
+        let (work, dpi_scale) = query_active_monitor_work_and_dpi();
         let options = HudRenderOptions {
             title: msg.title,
             subtitle: msg.subtitle,
@@ -532,6 +521,22 @@ mod win_impl {
             accent_color: msg.accent_color,
         };
         let (bitmap_width, bitmap_height, pad) = hud_bitmap_dimensions(dpi_scale);
+        let work_w = (work.right - work.left).max(320);
+        let visual_w = bitmap_width as i32 - (pad as i32 * 2);
+        let visual_h = bitmap_height as i32 - (pad as i32 * 2);
+        let margin = (32.0 * dpi_scale).round() as i32;
+        let x = work.left + (work_w - visual_w) / 2 - pad as i32;
+        let y = if msg.position_bottom {
+            work.bottom - visual_h - margin - pad as i32
+        } else {
+            work.top + margin - pad as i32
+        };
+        let can_reuse = previous.as_ref().is_some_and(|prev| {
+            prev.position_bottom == msg.position_bottom
+                && (prev.dpi_scale - dpi_scale).abs() < 0.001
+                && prev.base_x == x
+                && prev.base_y == y
+        });
 
         let mut hidden_for_capture = false;
         let (base_x, base_y, captured_backdrop) = if can_reuse {
@@ -545,17 +550,6 @@ mod win_impl {
                 }
                 hidden_for_capture = true;
             }
-            let (work, _) = monitor.as_ref().expect("queried for a new anchor");
-            let work_w = (work.right - work.left).max(320);
-            let visual_w = bitmap_width as i32 - (pad as i32 * 2);
-            let visual_h = bitmap_height as i32 - (pad as i32 * 2);
-            let margin = (32.0 * dpi_scale).round() as i32;
-            let x = work.left + (work_w - visual_w) / 2 - pad as i32;
-            let y = if msg.position_bottom {
-                work.bottom - visual_h - margin - pad as i32
-            } else {
-                work.top + margin - pad as i32
-            };
             let captured = capture_hud_backdrop(x, y, bitmap_width, bitmap_height);
             (x, y, captured)
         };
@@ -777,7 +771,9 @@ mod win_impl {
                 return;
             }
             let hwnd = HWND(raw_hwnd as *mut c_void);
-            let sub = state.events.subscribe();
+            let sub = state
+                .events
+                .subscribe_matching(|ev| matches!(ev, CoreEvent::HudNotice { .. }));
             while let Ok(ev) = sub.recv() {
                 let cfg = lock_unpoison(&state.settings).clone();
                 if !cfg.hud_enabled {

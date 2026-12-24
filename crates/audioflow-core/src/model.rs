@@ -247,6 +247,9 @@ pub struct DriverCapabilities {
     pub peq_gain_max: f32,
     #[serde(default)]
     pub peq_q_max: Option<f32>,
+    /// Shelving filters store RBJ slope (0.1..=1.0) in `PeqBand::q` rather than resonant Q.
+    #[serde(default)]
+    pub shelf_q_is_slope: bool,
     pub filter_types: Vec<FilterType>,
     pub supports_ram_preview: bool,
     pub has_peq_toggle: bool,
@@ -294,9 +297,85 @@ impl DriverCapabilities {
     pub fn q_max(&self) -> f32 {
         self.peq_q_max.unwrap_or(16.0).max(0.1)
     }
+
+    /// True when `PeqBand::q` on LSQ/HSQ represents RBJ shelf slope `S` (0.1..=1.0)
+    /// rather than resonant Q. Soft EQ and hardware whose firmware takes shelf
+    /// slope directly (FiiO QX13, advertised via `shelf_q_is_slope`) use slope
+    /// semantics; other hardware takes Q.
+    pub fn uses_shelf_slope(&self) -> bool {
+        self.is_software_eq || self.shelf_q_is_slope
+    }
+
+    /// Maximum Q (or slope for slope-based shelves) allowed for a filter type.
+    pub fn q_max_for_filter(&self, filter_type: FilterType) -> f32 {
+        let q = self.q_max();
+        if self.uses_shelf_slope() && matches!(filter_type, FilterType::LSQ | FilterType::HSQ) {
+            q.min(1.0)
+        } else {
+            q
+        }
+    }
+
+    /// Drops controls a cross-model profile carries that this device cannot
+    /// represent, clamping values to the advertised ranges. Prevents one
+    /// unsupported extra/switch from failing an entire profile apply.
+    pub fn filter_controls_patch(&self, patch: &mut HardwareControlsPatch) {
+        if !self.has_gain_mode {
+            patch.gain_mode = None;
+        }
+        if !self.has_dac_work_mode {
+            patch.dac_work_mode = None;
+        }
+        if !self.has_dac_filter
+            || patch
+                .dac_filter
+                .is_some_and(|filter| !self.dac_filters.contains(&filter))
+        {
+            patch.dac_filter = None;
+        }
+        if !self.has_dac_balance {
+            patch.dac_balance = None;
+        } else if let (Some(balance), Some(max)) = (patch.dac_balance, self.balance_max) {
+            let max = max.saturating_abs();
+            patch.dac_balance = Some(balance.clamp(-max, max));
+        }
+        if !self.has_mic_gain {
+            patch.mic_gain_db = None;
+        }
+        if !self.has_led_switch {
+            patch.led_enabled = None;
+        }
+        if !self.has_dre_switch {
+            patch.dre_enabled = None;
+        }
+        if !self.has_depop_switch {
+            patch.depop_enabled = None;
+        }
+        patch.extra_values.retain(|key, value| {
+            let Some(spec) = self.extra_controls.iter().find(|spec| spec.key == *key) else {
+                return false;
+            };
+            match &spec.kind {
+                ExtraControlKind::Toggle => {
+                    *value = i32::from(*value != 0);
+                    true
+                }
+                ExtraControlKind::Select { options } => {
+                    options.iter().any(|option| option.value == *value)
+                }
+                ExtraControlKind::Slider { min, max, .. } => {
+                    *value = (*value).clamp(*min, *max);
+                    true
+                }
+                // Action entries describe momentary triggers, not state; never
+                // replay them from saved profiles / cross-model patches.
+                ExtraControlKind::Action => false,
+            }
+        });
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HardwareState {
     pub firmware_version: Option<String>,

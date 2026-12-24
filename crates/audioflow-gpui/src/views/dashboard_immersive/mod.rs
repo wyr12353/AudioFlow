@@ -162,20 +162,41 @@ fn immersive_photo_canvas(path: &Path, cx: &App) -> AnyElement {
     .into_any_element()
 }
 
-/// Cached hero backdrop + device artwork layer. It depends on app state
-/// (observed from `AudioFlowApp`) and reuses its painted subtree on animation
-/// frames triggered by unrelated hover/tween updates.
+/// Hero backdrop + device artwork layer. Rendered without `.cached()` so the
+/// worker-decoded custom photo appears immediately on completion and the shared
+/// `hero_backdrop_bounds` sampling slot stays up to date on every frame.
 pub struct HeroBackdropView {
     parent: WeakEntity<AudioFlowApp>,
     _subscription: Subscription,
+    last_signature: std::cell::Cell<Option<u64>>,
+}
+
+fn hero_backdrop_signature(app: &AudioFlowApp) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    app.palette().dark.hash(&mut hasher);
+    backdrop_blur::photo_preload_generation().hash(&mut hasher);
+    app.active_device_image_path().hash(&mut hasher);
+    app.active_device()
+        .map(|device| device.art_kind)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    hasher.finish()
 }
 
 impl HeroBackdropView {
     pub fn new(parent: Entity<AudioFlowApp>, cx: &mut Context<Self>) -> Self {
-        let subscription = cx.observe(&parent, |_, _, cx| cx.notify());
+        let subscription = cx.observe(&parent, |this: &mut Self, parent, cx| {
+            let next = hero_backdrop_signature(parent.read(cx));
+            let previous = this.last_signature.replace(Some(next));
+            if previous.is_some_and(|previous| previous != next) {
+                cx.notify();
+            }
+        });
         Self {
             parent: parent.downgrade(),
             _subscription: subscription,
+            last_signature: std::cell::Cell::new(None),
         }
     }
 }
@@ -185,20 +206,26 @@ impl Render for HeroBackdropView {
         let Some(parent) = self.parent.upgrade() else {
             return div().size_full().into_any_element();
         };
-        let (pal, active_img, art_kind) = {
+        let (pal, active_img, art_kind, bounds_slot) = {
             let app = parent.read(cx);
+            self.last_signature
+                .set(Some(hero_backdrop_signature(app)));
             (
                 app.palette(),
                 app.active_device_image_path(),
                 app.active_device()
                     .map(|dev| dev.art_kind)
                     .unwrap_or_default(),
+                Rc::clone(&app.hero_backdrop_bounds),
             )
         };
         let viewport = window.viewport_size();
         let compact_width = f32::from(viewport.width) < 1020.0;
         let layout = immersive_layout_for_viewport(f32::from(viewport.height));
-        let backdrop_tex = backdrop_blur::immersive_textures(pal.dark, active_img.as_deref(), cx);
+        let photo_aspect =
+            f32::from(viewport.width).max(1.0) / layout.photo_layer_height.max(1.0);
+        let backdrop_tex =
+            backdrop_blur::immersive_textures(pal.dark, active_img.as_deref(), photo_aspect, cx);
         let sharp_backdrop = backdrop_tex.as_ref().map(|t| t.sharp.clone());
 
         let hero_visual = if let Some(img_path) = &active_img {
@@ -270,7 +297,11 @@ impl Render for HeroBackdropView {
         div()
             .relative()
             .size_full()
-            .child(immersive_backdrop_canvas(&pal, sharp_backdrop, None))
+            .child(immersive_backdrop_canvas(
+                &pal,
+                sharp_backdrop,
+                Some(bounds_slot),
+            ))
             .child(
                 div()
                     .absolute()
@@ -328,7 +359,10 @@ pub fn render(
 
     // 1. Full-bleed Atmospheric Hero (opaque internal atmosphere inside solid workspace)
     let active_img = app.active_device_image_path();
-    let backdrop_tex = backdrop_blur::immersive_textures(pal.dark, active_img.as_deref(), cx);
+    let photo_aspect =
+        f32::from(viewport.width).max(1.0) / layout.photo_layer_height.max(1.0);
+    let backdrop_tex =
+        backdrop_blur::immersive_textures(pal.dark, active_img.as_deref(), photo_aspect, cx);
     let blur_tracks_photo = backdrop_tex.as_ref().is_some_and(|t| t.is_custom_photo);
     let blurred_backdrop = if blur_tracks_photo {
         backdrop_tex.as_ref().map(|t| t.blurred.clone())
@@ -336,11 +370,13 @@ pub fn render(
         None
     };
     let backdrop_bounds = Rc::clone(&app.hero_backdrop_bounds);
-    // Pills and glass chips sample the pre-blurred hero backdrop texture (one
-    // sprite draw) instead of running a separate GPU blur pass per control.
-    let pill_backdrop = backdrop_tex.as_ref().map(|t| crate::views::widgets::BlurBackdrop {
+    // Pills and glass chips over the hero use real-time GPU backdrop blur
+    // (`paint_backdrop_blur`, radius 20px) with `blurred: None` so they blur the
+    // sharp photo actually behind them instead of sampling a heavily pre-blurred
+    // 128x80 texture (or the unblurred fallback atmosphere).
+    let pill_backdrop = Some(crate::views::widgets::BlurBackdrop {
         bounds: Rc::clone(&backdrop_bounds),
-        blurred: Some(t.blurred.clone()),
+        blurred: None,
     });
 
     let mut badges = div().flex().flex_wrap().items_center().gap(px(8.0));
@@ -1621,6 +1657,10 @@ pub fn render(
                                 en,
                                 160.0,
                                 true,
+                                app.active_device()
+                                    .and_then(|d| d.capabilities.as_ref())
+                                    .is_some_and(|c| c.uses_shelf_slope()),
+                                app.active_sample_rate(),
                                 pal,
                             ))
                             .child(
@@ -1674,18 +1714,7 @@ pub fn render(
                         .right(px(0.0))
                         .h(px(layout.backdrop_height))
                         .overflow_hidden()
-                        .child(
-                            app.hero_backdrop_view
-                                .clone()
-                                .cached(gpui_kit::StyleRefinement::default().size_full()),
-                        )
-                        .child(div().absolute().inset_0().child(
-                            canvas(
-                                |bounds, _, _| bounds,
-                                move |bounds, _, _, _| backdrop_bounds.set(bounds),
-                            )
-                            .size_full(),
-                        )),
+                        .child(app.hero_backdrop_view.clone()),
                 )
                 .child(hero)
                 .child(body_col),

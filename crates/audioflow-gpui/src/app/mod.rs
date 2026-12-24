@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use audioflow_core::audio_meter::{AudioMeterEngine, MeterSnapshot};
 use audioflow_core::autoeq_online::{self, AutoEqIndexEntry, AutoEqSyncResult};
 use audioflow_core::biquad::{
-    clamp_global_gain_db, compute_combined_curve, compute_perceptual_loudness_db,
-    recommended_preamp_db,
+    clamp_global_gain_db, compute_combined_curve_at, compute_perceptual_loudness_db_at,
+    recommended_preamp_db, DEFAULT_SAMPLE_RATE as DEFAULT_EQ_SAMPLE_RATE,
 };
 use audioflow_core::device_images;
 use audioflow_core::diagnostics;
@@ -254,9 +254,15 @@ pub struct ToastBanner {
     pub dismissing: bool,
 }
 
+/// Tab group index shared by the modal backdrop and the keyboard focus trap.
+pub(crate) const MODAL_TAB_GROUP: isize = 9_973;
+
 pub struct AudioFlowApp {
     pub state: Arc<AppState>,
     pub(crate) root_focus: FocusHandle,
+    pub(crate) modal_focus: FocusHandle,
+    modal_focus_pending: bool,
+    modal_restore_focus_pending: bool,
     allow_quit: Arc<AtomicBool>,
     pub devices: Vec<UnifiedDevice>,
     pub selected_endpoint_id: Option<String>,
@@ -504,6 +510,9 @@ impl AudioFlowApp {
             .and_then(|id| devices.iter().find(|d| d.endpoint_id == id))
             .and_then(|d| d.hardware.clone());
         let root_focus = cx.focus_handle();
+        // Focused programmatically when a modal opens; excluded from Tab stops
+        // so Tab cycles only through interactive controls inside the group.
+        let modal_focus = cx.focus_handle().tab_stop(false);
 
         let lang = settings.language.clone();
         let autoeq_search_input = cx
@@ -606,11 +615,15 @@ impl AudioFlowApp {
             },
         );
         let band_cell_input = cx.new(|cx| InputState::new(window, cx));
-        let band_cell_sub = cx.subscribe(
+        let band_cell_sub = cx.subscribe_in(
             &band_cell_input,
-            |this: &mut Self, _, event: &InputEvent, cx| match event {
-                InputEvent::PressEnter { .. } | InputEvent::Blur => {
-                    this.commit_band_cell_edit(cx);
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.commit_band_cell_edit(true, window, cx);
+                }
+                InputEvent::Blur => {
+                    this.commit_band_cell_edit(false, window, cx);
                 }
                 _ => {}
             },
@@ -675,6 +688,10 @@ impl AudioFlowApp {
             if window.is_window_active() {
                 this.maybe_activate_soft_eq_silent();
                 this.sync_from_external_tools(cx);
+            } else if this.recording_hotkey.take().is_some() {
+                // Alt-Tab away while recording: cancel instead of capturing the
+                // next key pressed in another application.
+                cx.notify();
             }
         });
         let visibility_sub = cx.observe_window_visibility(window, |this, visibility, _, cx| {
@@ -714,6 +731,9 @@ impl AudioFlowApp {
             active_modal: ActiveModal::None,
             modal_closing: false,
             modal_progress: 0.0,
+            modal_focus,
+            modal_focus_pending: false,
+            modal_restore_focus_pending: false,
             format_menu_open: false,
             profiles_menu_open: false,
             target_menu_open: false,
@@ -1131,6 +1151,15 @@ impl AudioFlowApp {
         self.devices.iter().find(|d| d.endpoint_id == id)
     }
 
+    /// Endpoint mix sample rate used by the DSP/APO, for accurate EQ curves.
+    pub fn active_sample_rate(&self) -> f64 {
+        self.active_device()
+            .and_then(|device| device.current_format)
+            .map(|format| format.sample_rate as f64)
+            .filter(|rate| rate.is_finite() && *rate > 0.0)
+            .unwrap_or(DEFAULT_EQ_SAMPLE_RATE)
+    }
+
     pub fn visible_devices(&self) -> Vec<&UnifiedDevice> {
         let filtered: Vec<&UnifiedDevice> = self
             .devices
@@ -1174,8 +1203,23 @@ impl AudioFlowApp {
         let (Some(draft), Some(other)) = (&self.draft_hw, &self.ab_other) else {
             return 0.0;
         };
-        let cur_l = compute_perceptual_loudness_db(&draft.bands, draft.global_gain_db);
-        let oth_l = compute_perceptual_loudness_db(&other.bands, other.global_gain_db);
+        let sample_rate = self.active_sample_rate();
+        let shelf_slope = self
+            .active_device()
+            .and_then(|d| d.capabilities.as_ref())
+            .is_some_and(|c| c.uses_shelf_slope());
+        let cur_l = compute_perceptual_loudness_db_at(
+            &draft.bands,
+            draft.global_gain_db,
+            sample_rate,
+            shelf_slope,
+        );
+        let oth_l = compute_perceptual_loudness_db_at(
+            &other.bands,
+            other.global_gain_db,
+            sample_rate,
+            shelf_slope,
+        );
         let delta = (cur_l.min(oth_l) - cur_l).min(0.0);
         ((delta * 10.0).round() / 10.0) as f32
     }
@@ -1253,6 +1297,8 @@ impl AudioFlowApp {
         self.rendered_popover = None;
         self.active_modal = modal;
         self.modal_closing = false;
+        self.modal_focus_pending = true;
+        self.modal_restore_focus_pending = false;
         cx.notify();
     }
 
@@ -1280,6 +1326,7 @@ impl AudioFlowApp {
             return;
         }
         self.modal_closing = true;
+        self.modal_restore_focus_pending = true;
         cx.notify();
     }
 
@@ -1419,6 +1466,16 @@ impl Render for AudioFlowApp {
         if !modal_presence.should_render() && self.modal_closing {
             self.active_modal = ActiveModal::None;
             self.modal_closing = false;
+        }
+        // Modal focus scope: move focus into the dialog when it opens and
+        // restore the main window focus after it has fully closed.
+        if modal_open && self.modal_focus_pending {
+            self.modal_focus_pending = false;
+            self.modal_focus.focus(window, cx);
+        }
+        if matches!(self.active_modal, ActiveModal::None) && self.modal_restore_focus_pending {
+            self.modal_restore_focus_pending = false;
+            self.root_focus.focus(window, cx);
         }
 
         let current_popover = self.open_popover_slot();

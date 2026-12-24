@@ -13,6 +13,7 @@
 #include <atomic>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
@@ -391,7 +392,6 @@ public:
           transitionTotalFrames_(0),
           transitionRemainingFrames_(0),
           appliedGeneration_(0),
-          deferredRetired_(nullptr),
           dspFormatSupported_(false),
           childApo_(nullptr),
           childRealTime_(nullptr),
@@ -895,26 +895,38 @@ private:
             return nullptr;
         }
 
+        // Snapshots live in a shared folder; never trust raw values from disk.
+        const double rawGlobalGain = sharedData.globalGainDb;
+        const double globalGain =
+            std::isfinite(rawGlobalGain)
+                ? std::clamp(rawGlobalGain, -60.0, 0.0)
+                : 0.0;
+        auto sanitizeBand = [](const SharedBand &band) -> AudioFlowDspBand {
+            const double rawFreq = band.frequencyHz;
+            const double rawGain = band.gainDb;
+            const double rawQ = band.q;
+            return {
+                band.filterType <= 4U ? band.filterType : 0U,
+                band.enabled != 0U ? 1U : 0U,
+                std::isfinite(rawFreq)
+                    ? std::clamp(rawFreq, 20.0, 20000.0)
+                    : 1000.0,
+                std::isfinite(rawGain)
+                    ? std::clamp(rawGain, -12.0, 12.0)
+                    : 0.0,
+                std::isfinite(rawQ) ? std::clamp(rawQ, 0.1, 64.0) : 1.41};
+        };
+
         AudioFlowDspBand left[kMaxBands]{};
         AudioFlowDspBand right[kMaxBands]{};
         for (size_t index = 0; index < kMaxBands; ++index) {
-            left[index] = {
-                sharedData.left[index].filterType,
-                sharedData.left[index].enabled,
-                sharedData.left[index].frequencyHz,
-                sharedData.left[index].gainDb,
-                sharedData.left[index].q};
-            right[index] = {
-                sharedData.right[index].filterType,
-                sharedData.right[index].enabled,
-                sharedData.right[index].frequencyHz,
-                sharedData.right[index].gainDb,
-                sharedData.right[index].q};
+            left[index] = sanitizeBand(sharedData.left[index]);
+            right[index] = sanitizeBand(sharedData.right[index]);
         }
         return audioflow_dsp_create(
             sampleRate_,
             channels_,
-            sharedData.globalGainDb,
+            globalGain,
             left,
             static_cast<uint32_t>(kMaxBands),
             sharedData.dualChannel != 0 ? right : nullptr,
@@ -928,6 +940,12 @@ private:
             void *retired = slot.exchange(nullptr, std::memory_order_acquire);
             if (retired != nullptr) {
                 audioflow_dsp_destroy(retired);
+            }
+        }
+        for (auto &slot : overflowRetired_) {
+            void *overflow = slot.exchange(nullptr, std::memory_order_acquire);
+            if (overflow != nullptr) {
+                audioflow_dsp_destroy(overflow);
             }
         }
     }
@@ -1016,18 +1034,43 @@ private:
                 return;
             }
         }
-        if (deferredRetired_ == nullptr) {
-            deferredRetired_ = processor;
+        for (auto &slot : deferredRetired_) {
+            void *empty = nullptr;
+            if (slot.compare_exchange_strong(
+                    empty,
+                    processor,
+                    std::memory_order_release,
+                    std::memory_order_relaxed)) {
+                return;
+            }
         }
+        // Last-resort fallback slots reclaimed by DrainRetired() on the control
+        // thread. RetireProcessor is called from ProcessBuffer (RT thread), so
+        // we must NEVER call audioflow_dsp_destroy (Rust heap free) here: heap
+        // locks can cause priority inversion and audible glitches.
+        for (auto &slot : overflowRetired_) {
+            void *empty = nullptr;
+            if (slot.compare_exchange_strong(
+                    empty,
+                    processor,
+                    std::memory_order_release,
+                    std::memory_order_relaxed)) {
+                return;
+            }
+        }
+        // Beyond 100 simultaneously uncollected retirements (requires >1.5s of
+        // complete control-thread starvation at 15ms crossfade), intentionally
+        // leak the processor rather than risk freeing memory on the RT thread.
+        return;
     }
 
     void TryRetireDeferred() noexcept {
-        if (deferredRetired_ == nullptr) {
-            return;
+        for (auto &slot : deferredRetired_) {
+            void *processor = slot.exchange(nullptr, std::memory_order_acquire);
+            if (processor != nullptr) {
+                RetireProcessor(processor);
+            }
         }
-        void *processor = deferredRetired_;
-        deferredRetired_ = nullptr;
-        RetireProcessor(processor);
     }
 
 #pragma AVRT_CODE_BEGIN
@@ -1148,9 +1191,11 @@ private:
         transitionNew_ = nullptr;
         transitionRemainingFrames_ = 0;
         transitionTotalFrames_ = 0;
-        if (deferredRetired_ != nullptr) {
-            RetireProcessor(deferredRetired_);
-            deferredRetired_ = nullptr;
+        for (auto &slot : deferredRetired_) {
+            void *deferred = slot.exchange(nullptr, std::memory_order_acquire);
+            if (deferred != nullptr) {
+                RetireProcessor(deferred);
+            }
         }
         DrainRetired();
         delete[] scratchA_;
@@ -1191,8 +1236,9 @@ private:
     uint32_t transitionTotalFrames_;
     uint32_t transitionRemainingFrames_;
     uint64_t appliedGeneration_;
-    void *deferredRetired_;
+    std::atomic<void *> deferredRetired_[4]{};
     std::atomic<void *> retiredProcessors_[32]{};
+    std::atomic<void *> overflowRetired_[64]{};
     bool dspFormatSupported_;
     IAudioProcessingObject *childApo_;
     IAudioProcessingObjectRT *childRealTime_;

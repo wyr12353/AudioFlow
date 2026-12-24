@@ -41,7 +41,11 @@ struct SharedParams {
 }
 
 fn db_to_linear(db: f32) -> f32 {
-    let clamped = db.clamp(MIN_LEVEL_DB, MAX_LEVEL_DB);
+    let clamped = if db.is_finite() {
+        db.clamp(MIN_LEVEL_DB, MAX_LEVEL_DB)
+    } else {
+        MIN_LEVEL_DB
+    };
     10.0_f32.powf(clamped / 20.0)
 }
 
@@ -115,14 +119,28 @@ impl SynthState {
 
     fn next_stereo(&mut self, params: &SharedParams) -> (f32, f32) {
         let playing = params.playing.load(Ordering::Relaxed);
-        let target_gain = if playing {
-            f32::from_bits(params.level_linear_bits.load(Ordering::Relaxed))
+        let raw_gain = f32::from_bits(params.level_linear_bits.load(Ordering::Relaxed));
+        let target_gain = if playing && raw_gain.is_finite() {
+            raw_gain.clamp(0.0, 1.0)
         } else {
             0.0
         };
-        let target_freq = f32::from_bits(params.freq_hz_bits.load(Ordering::Relaxed))
-            .clamp(20.0, 20_000.0) as f64;
+        let raw_freq = f32::from_bits(params.freq_hz_bits.load(Ordering::Relaxed));
+        let target_freq = if raw_freq.is_finite() {
+            raw_freq.clamp(20.0, 20_000.0) as f64
+        } else {
+            1_000.0
+        };
         let mode = TestToneMode::from_u8(params.mode.load(Ordering::Relaxed));
+        if !self.current_freq.is_finite() {
+            self.current_freq = 1_000.0;
+        }
+        if !self.phase.is_finite() {
+            self.phase = 0.0;
+        }
+        if !self.current_gain.is_finite() {
+            self.current_gain = 0.0;
+        }
 
         // 45 ms linear ramp step to prevent clicks and ear-damaging bursts
         let gain_step = 1.0 / (self.sample_rate as f32 * RAMP_SEC).max(1.0);
@@ -161,7 +179,13 @@ impl SynthState {
             }
         };
 
-        (l * self.current_gain, r * self.current_gain)
+        let (l, r) = (l * self.current_gain, r * self.current_gain);
+        if l.is_finite() && r.is_finite() {
+            (l, r)
+        } else {
+            self.phase = 0.0;
+            (0.0, 0.0)
+        }
     }
 }
 
@@ -323,8 +347,16 @@ impl TestToneEngine {
 
     pub fn start(&mut self, mode: TestToneMode, freq_hz: f32, level_db: f32) -> Result<(), String> {
         self.params.playback_epoch.fetch_add(1, Ordering::SeqCst);
-        let freq = freq_hz.clamp(20.0, 20_000.0);
-        let level = level_db.clamp(MIN_LEVEL_DB, MAX_LEVEL_DB);
+        let freq = if freq_hz.is_finite() {
+            freq_hz.clamp(20.0, 20_000.0)
+        } else {
+            1_000.0
+        };
+        let level = if level_db.is_finite() {
+            level_db.clamp(MIN_LEVEL_DB, MAX_LEVEL_DB)
+        } else {
+            -24.0
+        };
         self.params.mode.store(mode as u8, Ordering::Relaxed);
         self.params
             .freq_hz_bits
@@ -338,6 +370,9 @@ impl TestToneEngine {
     }
 
     pub fn set_frequency(&mut self, freq_hz: f32) {
+        if !freq_hz.is_finite() {
+            return;
+        }
         let freq = freq_hz.clamp(20.0, 20_000.0);
         self.params
             .freq_hz_bits
@@ -345,6 +380,9 @@ impl TestToneEngine {
     }
 
     pub fn set_level_db(&mut self, level_db: f32) {
+        if !level_db.is_finite() {
+            return;
+        }
         let level = level_db.clamp(MIN_LEVEL_DB, MAX_LEVEL_DB);
         self.params
             .level_linear_bits
@@ -380,5 +418,29 @@ impl TestToneEngine {
 impl Drop for TestToneEngine {
     fn drop(&mut self) {
         self.release_stream();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_finite_gain_and_frequency_never_reach_the_synth() {
+        assert!(db_to_linear(f32::NAN).is_finite());
+        let params = SharedParams {
+            playing: AtomicBool::new(true),
+            playback_epoch: AtomicU64::new(1),
+            mode: AtomicU8::new(TestToneMode::Sine as u8),
+            freq_hz_bits: AtomicU32::new(f32::NAN.to_bits()),
+            level_linear_bits: AtomicU32::new(f32::NAN.to_bits()),
+        };
+        let mut synth = SynthState::new(48_000);
+        for _ in 0..128 {
+            let (left, right) = synth.next_stereo(&params);
+            assert!(left.is_finite() && right.is_finite());
+        }
+        assert!(synth.current_freq.is_finite());
+        assert!(synth.phase.is_finite());
     }
 }

@@ -33,8 +33,15 @@ jobs:
       - name: Resolve release tag
         id: meta
         shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $tag = if ($env:EVENT_NAME -eq "workflow_dispatch") { $env:INPUT_TAG } else { $env:REF_NAME }
+          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag: $tag"
+          }
           $ver = $tag.TrimStart("v")
           $isPre = $tag.Contains("-")
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -48,8 +55,10 @@ jobs:
 
       - name: Verify Workspace Version
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          $version = "${{ steps.meta.outputs.version }}"
+          $version = $env:RELEASE_VERSION
           $manifest = Get-Content Cargo.toml -Raw -Encoding UTF8
           if ($manifest -notmatch '(?m)^version = "([^"]+)"') {
             throw "Workspace version is missing from Cargo.toml"
@@ -59,15 +68,15 @@ jobs:
           }
 
       - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Setup sccache
-        uses: Mozilla-Actions/sccache-action@v0.0.11
+        uses: Mozilla-Actions/sccache-action@fd02668681acd5f960e1372061bee5e3e987195c # v0.0.11
         with:
           version: "v0.21.0"
 
       - name: Restore release Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           shared-key: windows-gpui-release
           save-if: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' }}
@@ -88,9 +97,9 @@ jobs:
           }
           Write-Host "Verified successful CI run for $sha"
 
-      - name: Build Distribution Binary (Fat LTO)
-        run: cargo build --profile dist -p audioflow-gpui
-
+      # Native assets must be built before the GPUI binary: audioflow-core's
+      # build script embeds SHA-256 digests of the packaged APO DLL and
+      # endpoint-manager script for the elevated installer's integrity checks.
       - name: Build native APO and host assets
         shell: pwsh
         run: |
@@ -105,6 +114,9 @@ jobs:
               throw "Missing native release asset: $file"
             }
           }
+
+      - name: Build Distribution Binary (Fat LTO)
+        run: cargo build --profile dist -p audioflow-gpui
 
       - name: Show sccache stats
         if: always()
@@ -128,7 +140,7 @@ jobs:
           }
           $iscc = Find-Iscc
           if (-not $iscc) {
-            choco install innosetup -y --no-progress
+            choco install innosetup --version=6.7.1 -y --no-progress --require-checksums
             $iscc = Find-Iscc
           }
           if (-not $iscc) {
@@ -194,7 +206,8 @@ jobs:
           }
 
           if ($exists) {
-            gh release upload $tag $exe $sums --clobber
+            # Published release assets are immutable; fail instead of overwriting.
+            gh release upload $tag $exe $sums
             gh release edit $tag --title "AudioFlow $tag" --notes-file $notes
           } else {
             $args = @("release", "create", $tag, $exe, $sums, "--title", "AudioFlow $tag", "--notes-file", $notes)

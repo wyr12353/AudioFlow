@@ -1,8 +1,8 @@
 ; AudioFlow Windows Installer (Inno Setup 6.3+; verified with 7.1.1)
-; Build: ISCC.exe /DAPP_VERSION=0.6.7 installer\audioflow.iss
+; Build: ISCC.exe /DAPP_VERSION=0.6.8 installer\audioflow.iss
 
 #ifndef APP_VERSION
-  #define APP_VERSION "0.6.7"
+  #define APP_VERSION "0.6.8"
 #endif
 ; Numeric quad for VersionInfoVersion; pre-release tags ("0.7.0-rc1") must
 ; still pass a numeric value here.

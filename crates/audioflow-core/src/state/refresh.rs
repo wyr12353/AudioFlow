@@ -15,7 +15,6 @@ impl AppState {
         &self,
         reprobe_hid: bool,
     ) -> Result<Vec<UnifiedDevice>, String> {
-        let _topology_change = self.device_io.begin_topology_change();
         self.refresh_devices_internal_locked(reprobe_hid)
     }
 
@@ -49,8 +48,12 @@ impl AppState {
         });
         let endpoints = endpoints_res?;
 
-        let prev_hw_by_path: HashMap<String, HardwareState> = lock_unpoison(&self.devices)
+        let initial_by_ep: HashMap<String, UnifiedDevice> = lock_unpoison(&self.devices)
             .iter()
+            .map(|d| (d.endpoint_id.clone(), d.clone()))
+            .collect();
+        let prev_hw_by_path: HashMap<String, HardwareState> = initial_by_ep
+            .values()
             .filter_map(|d| {
                 let keep = !reprobe_hid
                     || d.capabilities
@@ -269,20 +272,32 @@ impl AppState {
             });
         }
 
-        // Sort: hardware DACs first, then soft-EQ-enabled devices, then default device, then alphabetical
-        unified.sort_by(|a, b| {
-            b.is_hardware_dac()
-                .cmp(&a.is_hardware_dac())
-                .then_with(|| b.is_software_eq().cmp(&a.is_software_eq()))
-                .then_with(|| b.is_default.cmp(&a.is_default))
-                .then_with(|| {
-                    a.name
-                        .to_ascii_lowercase()
-                        .cmp(&b.name.to_ascii_lowercase())
-                })
-        });
-
-        *lock_unpoison(&self.devices) = unified.clone();
+        // Only the short device-list swap holds the exclusive topology lock;
+        // enumeration and slow USB/BLE read_state run outside it so volume and
+        // PEQ operations on other endpoints are not stalled.
+        let _topology_change = self.device_io.begin_topology_change();
+        {
+            let mut devices = lock_unpoison(&self.devices);
+            // Enumeration/read_state ran outside the lock; merge in any runtime
+            // fields written concurrently during that window instead of blind
+            // whole-table replacement (lost-update bug).
+            merge_concurrent_device_updates(&mut unified, &initial_by_ep, &devices);
+            // Sort AFTER merging so a concurrent default-device change is
+            // reflected in the ordering too: hardware DACs first, then
+            // soft-EQ-enabled devices, then default device, then alphabetical.
+            unified.sort_by(|a, b| {
+                b.is_hardware_dac()
+                    .cmp(&a.is_hardware_dac())
+                    .then_with(|| b.is_software_eq().cmp(&a.is_software_eq()))
+                    .then_with(|| b.is_default.cmp(&a.is_default))
+                    .then_with(|| {
+                        a.name
+                            .to_ascii_lowercase()
+                            .cmp(&b.name.to_ascii_lowercase())
+                    })
+            });
+            *devices = unified.clone();
+        }
 
         // Keep selected endpoint valid
         {
@@ -297,6 +312,42 @@ impl AppState {
         }
 
         Ok(unified)
+    }
+}
+
+fn merge_concurrent_device_updates(
+    unified: &mut [UnifiedDevice],
+    initial: &HashMap<String, UnifiedDevice>,
+    current: &[UnifiedDevice],
+) {
+    for dev in unified.iter_mut() {
+        let Some(cur) = current.iter().find(|d| d.endpoint_id == dev.endpoint_id) else {
+            continue;
+        };
+        let Some(init) = initial.get(&dev.endpoint_id) else {
+            continue;
+        };
+        if cur.is_default != init.is_default {
+            dev.is_default = cur.is_default;
+        }
+        if cur.volume != init.volume
+            || cur.muted != init.muted
+            || cur.volume_known != init.volume_known
+        {
+            dev.volume = cur.volume;
+            dev.muted = cur.muted;
+            dev.volume_known = cur.volume_known;
+        }
+        if cur.current_format != init.current_format {
+            dev.current_format = cur.current_format;
+            dev.supported_formats = cur.supported_formats.clone();
+        }
+        if cur.hardware != init.hardware {
+            dev.hardware = cur.hardware.clone();
+        }
+        if cur.soft_eq_status != init.soft_eq_status {
+            dev.soft_eq_status = cur.soft_eq_status;
+        }
     }
 }
 
@@ -483,6 +534,76 @@ pub fn simplify_device_name(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stub_device(ep: &str, volume: f32, hw_gain: Option<f32>) -> UnifiedDevice {
+        UnifiedDevice {
+            device_key: ep.to_string(),
+            endpoint_id: ep.to_string(),
+            name: ep.to_string(),
+            is_default: false,
+            volume,
+            muted: false,
+            volume_known: true,
+            current_format: None,
+            supported_formats: Vec::new(),
+            vid: None,
+            pid: None,
+            manufacturer: None,
+            product: None,
+            serial: None,
+            hid_path: None,
+            capabilities: None,
+            hardware: hw_gain.map(|gain| HardwareState {
+                firmware_version: None,
+                peq_slot: 0,
+                peq_enabled: true,
+                global_gain_db: gain,
+                bands: Vec::new(),
+                gain_mode: None,
+                dac_filter: None,
+                dac_work_mode: None,
+                dac_balance: None,
+                mic_gain_db: None,
+                led_enabled: None,
+                dre_enabled: None,
+                depop_enabled: None,
+                extra_values: Default::default(),
+                dual_channel_peq: false,
+                bands_right: Vec::new(),
+            }),
+            soft_eq_status: None,
+            art_kind: Default::default(),
+            legacy_image_name: None,
+            usb_pnp: None,
+            container_id: None,
+        }
+    }
+
+    #[test]
+    fn device_list_swap_preserves_concurrent_writes_during_scan() {
+        let init_ep1 = stub_device("ep1", 0.3, Some(0.0));
+        let init_ep2 = stub_device("ep2", 0.4, None);
+        let initial = HashMap::from([
+            ("ep1".to_string(), init_ep1),
+            ("ep2".to_string(), init_ep2),
+        ]);
+        // Concurrent writers changed ep1 volume and ep2 hardware cache during scan.
+        let mut current_ep1 = stub_device("ep1", 0.75, Some(0.0));
+        current_ep1.is_default = true;
+        let current = vec![
+            current_ep1,
+            stub_device("ep2", 0.4, Some(-6.0)),
+        ];
+        // Scan returned stale ep1 volume and ep1/ep2 hardware snapshots.
+        let mut unified = vec![
+            stub_device("ep1", 0.3, Some(0.0)),
+            stub_device("ep2", 0.4, Some(0.0)),
+        ];
+        merge_concurrent_device_updates(&mut unified, &initial, &current);
+        assert_eq!(unified[0].volume, 0.75);
+        assert!(unified[0].is_default, "concurrent default-device change must survive");
+        assert_eq!(unified[1].hardware.as_ref().unwrap().global_gain_db, -6.0);
+    }
 
     #[test]
     fn simplifies_known_dacs_and_windows_endpoints() {

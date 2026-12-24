@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui_kit::{App, Image, ImageFormat, RenderImage};
+use image::ImageDecoder as _;
 
 const BACKDROP_W: u32 = 128;
 const BACKDROP_H: u32 = 80;
@@ -33,8 +34,33 @@ const PHOTO_PRELOAD_MAX_HEIGHT: u32 = 1600;
 
 enum PreparedPhoto {
     Pending,
-    Ready(Arc<Vec<u8>>),
+    Ready(Arc<RenderImage>),
     Failed,
+}
+
+/// Decodes a custom photo on a worker thread straight into GPUI's BGRA `RenderImage`
+/// format (with EXIF orientation applied), avoiding a full-size BMP encode/decode round trip.
+fn decode_photo_render_image(path: &Path) -> Option<Arc<RenderImage>> {
+    let bytes = std::fs::read(path).ok()?;
+    let reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut decoder = reader.into_decoder().ok()?;
+    let orientation = decoder.orientation().ok();
+    let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
+    if let Some(orientation) = orientation {
+        image.apply_orientation(orientation);
+    }
+    let rgba = image
+        .thumbnail(PHOTO_PRELOAD_MAX_WIDTH, PHOTO_PRELOAD_MAX_HEIGHT)
+        .into_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut bgra = rgba.into_raw();
+    for pixel in bgra.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    let buffer = image::RgbaImage::from_raw(w, h, bgra)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
 struct PhotoPreloadState {
@@ -63,8 +89,9 @@ fn request_photo_preload(path: &Path) {
         let mut state = photo_preload_state()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.target.as_deref() == Some(path) && !matches!(state.prepared, PreparedPhoto::Failed)
-        {
+        // A Failed entry is terminal for this path until explicitly invalidated;
+        // otherwise every render frame would spawn a fresh failing decode thread.
+        if state.target.as_deref() == Some(path) {
             return;
         }
         state.target = Some(path.to_path_buf());
@@ -75,21 +102,13 @@ fn request_photo_preload(path: &Path) {
     if std::thread::Builder::new()
         .name("audioflow-photo-decode".into())
         .spawn(move || {
-            let prepared = std::fs::read(&worker_path)
-                .ok()
-                .and_then(|bytes| image::load_from_memory(&bytes).ok())
-                .and_then(|image| {
-                    let image = image.thumbnail(PHOTO_PRELOAD_MAX_WIDTH, PHOTO_PRELOAD_MAX_HEIGHT);
-                    let mut encoded = Cursor::new(Vec::new());
-                    image.write_to(&mut encoded, image::ImageFormat::Bmp).ok()?;
-                    Some(Arc::new(encoded.into_inner()))
-                });
+            let prepared = decode_photo_render_image(&worker_path);
             let mut state = photo_preload_state()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             if state.target.as_deref() == Some(worker_path.as_path()) {
                 state.prepared = match prepared {
-                    Some(bytes) => PreparedPhoto::Ready(bytes),
+                    Some(render) => PreparedPhoto::Ready(render),
                     None => PreparedPhoto::Failed,
                 };
             }
@@ -109,7 +128,7 @@ fn request_photo_preload(path: &Path) {
 }
 
 enum PreparedLookup {
-    Ready(Arc<Vec<u8>>),
+    Ready(Arc<RenderImage>),
     Pending,
     Failed,
 }
@@ -133,8 +152,7 @@ fn prepared_photo(path: &Path) -> PreparedLookup {
 #[derive(Default)]
 struct BackdropCache {
     atmospheres: HashMap<bool, ImmersiveBackdropTextures>,
-    sharp_photos: HashMap<PathBuf, Arc<RenderImage>>,
-    custom_photos: HashMap<(PathBuf, bool), Arc<RenderImage>>,
+    custom_photos: HashMap<(PathBuf, bool, u32), Arc<RenderImage>>,
     bento_spotlights: HashMap<bool, Arc<RenderImage>>,
     app_icon: Option<Arc<RenderImage>>,
 }
@@ -143,22 +161,40 @@ thread_local! {
     static CACHE: RefCell<BackdropCache> = RefCell::new(BackdropCache::default());
 }
 
+fn reset_preload_for_invalidation(match_path: Option<&Path>) {
+    {
+        let mut state = photo_preload_state()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let matches = match match_path {
+            Some(path) => state.target.as_deref() == Some(path),
+            None => true,
+        };
+        if matches {
+            state.target = None;
+            state.prepared = PreparedPhoto::Failed;
+        }
+    }
+    PHOTO_PRELOAD_GENERATION.fetch_add(1, Ordering::Release);
+}
+
 /// Evicts cached blurred textures for `path` (e.g. when overwriting a custom device photo in-place).
 pub fn invalidate_custom_photo(path: &Path) {
     CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
-        cache.sharp_photos.remove(path);
-        cache.custom_photos.remove(&(path.to_path_buf(), false));
-        cache.custom_photos.remove(&(path.to_path_buf(), true));
+        cache
+            .custom_photos
+            .retain(|(cached, _, _), _| cached.as_path() != path);
     });
+    reset_preload_for_invalidation(Some(path));
 }
 
 pub fn invalidate_all_custom_photos() {
     CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
-        cache.sharp_photos.clear();
         cache.custom_photos.clear();
     });
+    reset_preload_for_invalidation(None);
 }
 
 pub fn opaque_image_bottom_color(img: &RenderImage) -> Option<gpui_kit::Hsla> {
@@ -186,6 +222,7 @@ pub fn opaque_image_bottom_color(img: &RenderImage) -> Option<gpui_kit::Hsla> {
 pub fn immersive_textures(
     dark: bool,
     custom_photo: Option<&Path>,
+    photo_aspect: f32,
     cx: &App,
 ) -> Option<ImmersiveBackdropTextures> {
     let base = CACHE.with(|cell| {
@@ -205,12 +242,27 @@ pub fn immersive_textures(
     })?;
 
     if let Some(photo_path) = custom_photo {
+        let aspect_key = if photo_aspect.is_finite() && photo_aspect > 0.0 {
+            (photo_aspect.clamp(0.2, 8.0) * 1000.0).round() as u32
+        } else {
+            0
+        };
         let blurred_photo = CACHE.with(|cell| {
-            let key = (photo_path.to_path_buf(), dark);
-            if let Some(hit) = cell.borrow().custom_photos.get(&key) {
-                return Some(hit.clone());
+            let key = (photo_path.to_path_buf(), dark, aspect_key);
+            let cached = {
+                let mut cache = cell.borrow_mut();
+                // Keep only the current window aspect for this photo so resizing
+                // cannot grow the cache without bound.
+                cache.custom_photos.retain(|(cached, _, aspect), _| {
+                    cached.as_path() != photo_path || *aspect == aspect_key
+                });
+                cache.custom_photos.get(&key).cloned()
+            };
+            if cached.is_some() {
+                return cached;
             }
-            let rendered = build_blurred_photo_texture(photo_path, dark, cx)?;
+            // Build outside the cache borrow: decoding re-enters the cache.
+            let rendered = build_blurred_photo_texture(photo_path, dark, photo_aspect, cx)?;
             cell.borrow_mut()
                 .custom_photos
                 .insert(key, rendered.clone());
@@ -257,41 +309,21 @@ pub fn bento_spotlight_texture(dark: bool, cx: &App) -> Option<Arc<RenderImage>>
     })
 }
 
-/// Decodes and caches the full custom photo once so the hero can paint it with
-/// aspect-preserving cover cropping and a controllable vertical focal point.
-pub fn photo_render_image(path: &Path, cx: &App) -> Option<Arc<RenderImage>> {
-    let prepared = match prepared_photo(path) {
-        PreparedLookup::Ready(bytes) => bytes,
+/// Returns the worker-decoded custom photo `RenderImage` (cached in the preload slot).
+pub fn photo_render_image(path: &Path, _cx: &App) -> Option<Arc<RenderImage>> {
+    match prepared_photo(path) {
+        PreparedLookup::Ready(render) => Some(render),
         // Never paint another device's cached photo while this one decodes.
-        PreparedLookup::Pending => return None,
-        PreparedLookup::Failed => return None,
-    };
-    CACHE.with(|cell| {
-        let mut cache = cell.borrow_mut();
-        cache
-            .sharp_photos
-            .retain(|cached, _| cached.as_path() == path);
-        cache
-            .custom_photos
-            .retain(|(cached, _), _| cached.as_path() == path);
-    });
-    if let Some(hit) = CACHE.with(|cell| cell.borrow().sharp_photos.get(path).cloned()) {
-        return Some(hit);
+        PreparedLookup::Pending | PreparedLookup::Failed => None,
     }
-
-    let format = detect_image_format(path, &prepared)?;
-    let decoded = Image::from_bytes(format, prepared.as_ref().clone())
-        .to_image_data(cx.svg_renderer())
-        .ok()?;
-    CACHE.with(|cell| {
-        cell.borrow_mut()
-            .sharp_photos
-            .insert(path.to_path_buf(), decoded.clone());
-    });
-    Some(decoded)
 }
 
-fn build_blurred_photo_texture(path: &Path, dark: bool, cx: &App) -> Option<Arc<RenderImage>> {
+fn build_blurred_photo_texture(
+    path: &Path,
+    dark: bool,
+    photo_aspect: f32,
+    cx: &App,
+) -> Option<Arc<RenderImage>> {
     if !matches!(prepared_photo(path), PreparedLookup::Ready(_)) {
         return None;
     }
@@ -314,6 +346,7 @@ fn build_blurred_photo_texture(path: &Path, dark: bool, cx: &App) -> Option<Arc<
         src_h,
         BACKDROP_W,
         photo_h,
+        photo_aspect,
         IMMERSIVE_PHOTO_FOCAL_Y,
     );
     let mut backdrop_input = vec![0u8; (BACKDROP_W * BACKDROP_H * 4) as usize];
@@ -323,41 +356,24 @@ fn build_blurred_photo_texture(path: &Path, dark: bool, cx: &App) -> Option<Arc<
     rgba_to_padded_render_image(&blurred, BACKDROP_W, BACKDROP_H, cx)
 }
 
-fn detect_image_format(path: &Path, bytes: &[u8]) -> Option<ImageFormat> {
-    match audioflow_core::device_images::detect_image_mime(bytes).map(|(_, ext)| ext) {
-        Some("png") => return Some(ImageFormat::Png),
-        Some("jpg") => return Some(ImageFormat::Jpeg),
-        Some("webp") => return Some(ImageFormat::Webp),
-        _ => {}
-    }
-    if bytes.starts_with(b"BM") {
-        return Some(ImageFormat::Bmp);
-    }
-    match path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("png") => Some(ImageFormat::Png),
-        Some("jpg" | "jpeg") => Some(ImageFormat::Jpeg),
-        Some("webp") => Some(ImageFormat::Webp),
-        Some("bmp") => Some(ImageFormat::Bmp),
-        _ => None,
-    }
-}
-
 fn downsample_bgra_cover_to_rgba(
     src_bgra: &[u8],
     src_w: u32,
     src_h: u32,
     dst_w: u32,
     dst_h: u32,
+    cover_aspect: f32,
     focal_y: f32,
 ) -> Vec<u8> {
     let mut out = vec![0u8; (dst_w * dst_h * 4) as usize];
     let src_aspect = src_w as f32 / src_h as f32;
-    let dst_aspect = dst_w as f32 / dst_h as f32;
+    // Match the live sharp photo's cover crop, which uses the on-screen
+    // photo layer aspect (window width / photo layer height), not dst_w/dst_h.
+    let dst_aspect = if cover_aspect.is_finite() && cover_aspect > 0.0 {
+        cover_aspect
+    } else {
+        dst_w as f32 / dst_h as f32
+    };
 
     let (crop_x, crop_y, crop_w, crop_h) = if src_aspect > dst_aspect {
         let cw = src_h as f32 * dst_aspect;
@@ -728,40 +744,6 @@ fn box_blur_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
 
 /// Encodes opaque RGBA pixels as an uncompressed top-down 32-bit BGRA BMP
 /// (54-byte header + raw pixel copy — ~100x faster than PNG zlib encode/decode).
-pub fn encode_rgba_to_bmp32(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
-    let pixel_bytes = (w as usize) * (h as usize) * 4;
-    let file_size = (54 + pixel_bytes) as u32;
-    let mut bmp = Vec::with_capacity(54 + pixel_bytes);
-
-    // BITMAPFILEHEADER (14 bytes)
-    bmp.extend_from_slice(b"BM");
-    bmp.extend_from_slice(&file_size.to_le_bytes());
-    bmp.extend_from_slice(&0u32.to_le_bytes());
-    bmp.extend_from_slice(&54u32.to_le_bytes());
-
-    // BITMAPINFOHEADER (40 bytes) — negative height = top-down, 32-bit BI_RGB
-    bmp.extend_from_slice(&40u32.to_le_bytes());
-    bmp.extend_from_slice(&(w as i32).to_le_bytes());
-    bmp.extend_from_slice(&(-(h as i32)).to_le_bytes());
-    bmp.extend_from_slice(&1u16.to_le_bytes());
-    bmp.extend_from_slice(&32u16.to_le_bytes());
-    bmp.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
-    bmp.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
-    bmp.extend_from_slice(&0i32.to_le_bytes());
-    bmp.extend_from_slice(&0i32.to_le_bytes());
-    bmp.extend_from_slice(&0u32.to_le_bytes());
-    bmp.extend_from_slice(&0u32.to_le_bytes());
-
-    let (px, _) = rgba.as_chunks::<4>();
-    for p in px {
-        bmp.push(p[2]); // B
-        bmp.push(p[1]); // G
-        bmp.push(p[0]); // R
-        bmp.push(255); // X/A
-    }
-    bmp
-}
-
 /// Pads an RGBA buffer with `pad` texels of replicated edge pixels on all four sides.
 pub fn pad_rgba_border(rgba: &[u8], w: u32, h: u32, pad: u32) -> (Vec<u8>, u32, u32) {
     let pw = w + pad * 2;
@@ -807,12 +789,16 @@ pub fn padded_image_bounds(
     )
 }
 
-fn rgba_to_padded_render_image(rgba: &[u8], w: u32, h: u32, cx: &App) -> Option<Arc<RenderImage>> {
+fn rgba_to_padded_render_image(rgba: &[u8], w: u32, h: u32, _cx: &App) -> Option<Arc<RenderImage>> {
     let (padded, pw, ph) = pad_rgba_border(rgba, w, h, TEXTURE_PAD);
-    let bmp_bytes = encode_rgba_to_bmp32(&padded, pw, ph);
-    Image::from_bytes(ImageFormat::Bmp, bmp_bytes)
-        .to_image_data(cx.svg_renderer())
-        .ok()
+    // Convert RGBA -> opaque BGRA directly; RenderImage expects BGRA channel order
+    // and previously received it via an opaque BMP32 decode.
+    let mut bgra = Vec::with_capacity(padded.len());
+    for p in padded.as_chunks::<4>().0 {
+        bgra.extend_from_slice(&[p[2], p[1], p[0], 255]);
+    }
+    let buffer = image::RgbaImage::from_raw(pw, ph, bgra)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
 #[inline]
@@ -850,10 +836,16 @@ mod tests {
         // Bottom row on opaque mode stays fully opaque and blends smoothly into dark canvas
         let last_a = sharp[(40 * 64 - 1) * 4 + 3];
         assert_eq!(last_a, 255);
-        // Zero-compression BMP32 header + exact pixel payload size
-        let bmp = encode_rgba_to_bmp32(&blurred, 64, 40);
-        assert_eq!(&bmp[0..2], b"BM");
-        assert_eq!(bmp.len(), 54 + 64 * 40 * 4);
+        // Opaque BGRA conversion for RenderImage keeps alpha=255 and swaps R/B
+        let mut bgra = Vec::new();
+        for p in blurred.as_chunks::<4>().0 {
+            bgra.extend_from_slice(&[p[2], p[1], p[0], 255]);
+        }
+        let img = image::RgbaImage::from_raw(64, 40, bgra).unwrap();
+        let render = RenderImage::new(vec![image::Frame::new(img)]);
+        assert_eq!(render.size(0).width.0, 64);
+        assert_eq!(render.as_bytes(0).unwrap().len(), 64 * 40 * 4);
+        assert_eq!(render.as_bytes(0).unwrap()[3], 255);
     }
 
     #[test]

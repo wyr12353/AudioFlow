@@ -126,6 +126,49 @@ impl TabStopMap {
         self.focus_handle_for_order(node)
     }
 
+    /// Cycles focus only through tab stops nested inside `group`, wrapping at
+    /// the group boundary. Used by modal focus traps.
+    pub fn next_in_group(
+        &mut self,
+        focused_id: Option<&FocusId>,
+        group: isize,
+        forward: bool,
+    ) -> Option<FocusHandle> {
+        self.ensure_sorted();
+        let group_nodes: Vec<usize> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.path.0.contains(&group))
+            .map(|(index, _)| index)
+            .collect();
+        if group_nodes.is_empty() {
+            return None;
+        }
+        let focused_position = focused_id.and_then(|id| self.by_id.get(id).copied());
+        let current = focused_position
+            .and_then(|position| group_nodes.iter().position(|&index| index == position));
+        let count = group_nodes.len();
+        let mut position = match (current, forward) {
+            (Some(current), true) => (current + 1) % count,
+            (Some(current), false) => (current + count - 1) % count,
+            (None, true) => 0,
+            (None, false) => count - 1,
+        };
+        for _ in 0..count {
+            let node = &self.nodes[group_nodes[position]];
+            if node.tab_stop {
+                return self.focus_handle_for_order(node);
+            }
+            position = if forward {
+                (position + 1) % count
+            } else {
+                (position + count - 1) % count
+            };
+        }
+        None
+    }
+
     fn ensure_sorted(&mut self) {
         if self.sorted {
             return;

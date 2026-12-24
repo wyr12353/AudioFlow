@@ -1432,6 +1432,9 @@ impl PaintedPath {
         curves: &mut Vec<PathCurve>,
         tiles: &mut Vec<PathTile>,
     ) {
+        if self.visible_tiles.is_empty() {
+            return;
+        }
         let paint_index = paints.len() as u32;
         let curve_start = curves.len() as u32;
         paints.push(self.paint);

@@ -5,8 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::drivers::{DacDriver, HidDeviceInfo};
 use crate::model::{
-    default_band_freq, default_peq_band, DacFilter, DriverCapabilities, ExtraControlSpec,
-    FilterType, GainMode, HardwareState, PeqBand,
+    DacFilter, DriverCapabilities, ExtraControlSpec, FilterType, GainMode, HardwareState, PeqBand,
 };
 use crate::state::lock_unpoison;
 
@@ -308,6 +307,7 @@ impl DacDriver for ToppingDriver {
             peq_gain_min: -12.0,
             peq_gain_max: 12.0,
             peq_q_max: Some(20.0),
+            shelf_q_is_slope: false,
             filter_types: vec![
                 FilterType::PK,
                 FilterType::LSQ,
@@ -397,7 +397,7 @@ impl DacDriver for ToppingDriver {
     }
 
     #[cfg(windows)]
-    fn read_state(&self, path: &str, caps: &DriverCapabilities) -> Result<HardwareState, String> {
+    fn read_state(&self, path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
         let spec = self.spec_for(path);
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
 
@@ -554,29 +554,38 @@ impl DacDriver for ToppingDriver {
         }
 
         let chosen = configs.get(live_slot as usize).or_else(|| configs.first());
-
-        let (peq_enabled, global_gain_db, bands) = if let Some(words) = chosen {
-            let enabled = passive_eq_enabled
-                .or_else(|| (current_cfg_raw == Some(-1)).then_some(false))
-                .unwrap_or_else(|| words.get(&4).copied().unwrap_or(1) == 1);
-            let preamp = decode_topping_preamp(words.get(&5).copied().unwrap_or(0));
-            let mut out = Vec::with_capacity(spec.bands as usize);
-            for i in 0..spec.bands {
-                let base = 8 + i * 3;
-                let packed = words.get(&base).copied().unwrap_or(0);
-                let freq = words.get(&(base + 1)).copied().unwrap_or(1000);
-                let q_raw = words.get(&(base + 2)).copied().unwrap_or(7070);
-                out.push(decode_topping_packed_band(i, packed, freq, q_raw));
-            }
-            (enabled, preamp, out)
-        } else {
-            let fallback_bands = (0..caps.peq_bands)
-                .map(|i| {
-                    default_peq_band(i, default_band_freq(i as usize, caps.peq_bands as usize))
-                })
-                .collect();
-            (true, 0.0, fallback_bands)
+        let Some(words) = chosen else {
+            // Reporting a synthetic flat enabled curve would overwrite the
+            // user's real EQ on the next save.
+            return Err("Topping PEQ readback was incomplete; refusing to report defaults".to_string());
         };
+        let enabled = passive_eq_enabled
+            .or_else(|| (current_cfg_raw == Some(-1)).then_some(false))
+            .or_else(|| words.get(&4).map(|v| *v == 1))
+            .ok_or_else(|| "Topping PEQ readback missing enable word".to_string())?;
+        let preamp_word = words
+            .get(&5)
+            .copied()
+            .ok_or_else(|| "Topping PEQ readback missing preamp word".to_string())?;
+        let preamp = decode_topping_preamp(preamp_word);
+        let mut out = Vec::with_capacity(spec.bands as usize);
+        for i in 0..spec.bands {
+            let base = 8 + i * 3;
+            let packed = words
+                .get(&base)
+                .copied()
+                .ok_or_else(|| format!("Topping PEQ readback missing band {i} type/gain word"))?;
+            let freq = words
+                .get(&(base + 1))
+                .copied()
+                .ok_or_else(|| format!("Topping PEQ readback missing band {i} freq word"))?;
+            let q_raw = words
+                .get(&(base + 2))
+                .copied()
+                .ok_or_else(|| format!("Topping PEQ readback missing band {i} Q word"))?;
+            out.push(decode_topping_packed_band(i, packed, freq, q_raw));
+        }
+        let (peq_enabled, global_gain_db, bands) = (enabled, preamp, out);
 
         Ok(HardwareState {
             firmware_version: None,
@@ -628,23 +637,33 @@ impl DacDriver for ToppingDriver {
                     .ok()
                     .and_then(|f| (0..=2).contains(&f.data).then_some(f.data));
                 if live != Some(i32::from(slot)) {
-                    let _ = Self::send_and_ack(
+                    Self::send_and_ack(
                         &ch,
                         CMD_SWITCH_MCU_CONFIG,
                         i32::from(slot),
                         PROTO_WRITE_NACK,
                         800,
-                    );
+                    )?;
                     thread::sleep(Duration::from_millis(400));
+                    let after =
+                        Self::send_and_ack(&ch, CMD_CURRENT_CONFIG, 0, PROTO_READ_NACK, 350)
+                            .ok()
+                            .and_then(|f| (0..=2).contains(&f.data).then_some(f.data));
+                    if after != Some(i32::from(slot)) {
+                        return Err(format!(
+                            "Topping failed to activate config slot {slot} (active slot {:?})",
+                            after
+                        ));
+                    }
                 }
             }
             Self::send_heartbeat(&ch, &spec);
 
             let preamp_raw = encode_topping_preamp(global_gain_db);
-            let _ = Self::send_and_ack(&ch, CMD_PREAMP_L, preamp_raw, PROTO_WRITE_NACK, 800);
-            let _ = Self::send_and_ack(&ch, CMD_ENABLE_L, 1, PROTO_WRITE_NACK, 800);
-            let _ = Self::send_and_ack(&ch, CMD_PREAMP_R, preamp_raw, PROTO_WRITE_NACK, 800);
-            let _ = Self::send_and_ack(&ch, CMD_ENABLE_R, 1, PROTO_WRITE_NACK, 800);
+            Self::send_and_ack(&ch, CMD_PREAMP_L, preamp_raw, PROTO_WRITE_NACK, 800)?;
+            Self::send_and_ack(&ch, CMD_ENABLE_L, 1, PROTO_WRITE_NACK, 800)?;
+            Self::send_and_ack(&ch, CMD_PREAMP_R, preamp_raw, PROTO_WRITE_NACK, 800)?;
+            Self::send_and_ack(&ch, CMD_ENABLE_R, 1, PROTO_WRITE_NACK, 800)?;
             Self::send_heartbeat(&ch, &spec);
 
             for (idx, band) in bands.iter().take(spec.bands as usize).enumerate() {
@@ -670,8 +689,8 @@ impl DacDriver for ToppingDriver {
                 }
                 Self::send_heartbeat(&ch, &spec);
             }
-            let _ = Self::send_and_ack(&ch, CMD_CONFIG_SWITCH, 0, PROTO_WRITE_NACK, 1000);
-            let _ = Self::send_frame(&ch, CMD_EQ_PREVIEW, 1, PROTO_WRITE_NACK);
+            Self::send_and_ack(&ch, CMD_CONFIG_SWITCH, 0, PROTO_WRITE_NACK, 1000)?;
+            Self::send_frame(&ch, CMD_EQ_PREVIEW, 1, PROTO_WRITE_NACK)?;
             Ok(())
         }
         #[cfg(not(windows))]

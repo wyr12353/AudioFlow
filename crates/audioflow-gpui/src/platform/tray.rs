@@ -263,6 +263,13 @@ fn decode_tray_icon() -> Option<Icon> {
     Icon::from_rgba(rgba, info.width, info.height).ok()
 }
 
+fn compute_signature(state: &AppState) -> String {
+    let settings = lock_unpoison(&state.settings).clone();
+    let devices = lock_unpoison(&state.devices).clone();
+    let profiles = lock_unpoison(&state.profiles).clone();
+    compute_signature_from_parts(&settings, &devices, &profiles)
+}
+
 fn build_menu(state: &AppState) -> (Menu, String) {
     let settings = lock_unpoison(&state.settings).clone();
     let l = tray_labels(&settings.language);
@@ -535,7 +542,14 @@ fn handle_menu_action(state: Arc<AppState>, id: String, shell_tx: mpsc::Sender<S
 /// Spawns a dedicated Windows message-loop thread that owns the tray icon & dynamic popup menu,
 /// completely decoupled from GPUI's window loop so closing/hiding the main window never exits the app.
 pub fn spawn_tray_thread(state: Arc<AppState>, shell_tx: mpsc::Sender<ShellCommand>) {
-    let event_rx = state.events.subscribe();
+    let event_rx = state.events.subscribe_matching(|ev| {
+        matches!(
+            ev,
+            CoreEvent::TrayMenuChanged
+                | CoreEvent::DevicesChanged
+                | CoreEvent::HardwareSynced { .. }
+        )
+    });
     std::thread::spawn(move || {
         let (initial_menu, mut last_sig) = build_menu(&state);
         let mut builder = TrayIconBuilder::new()
@@ -597,8 +611,13 @@ pub fn spawn_tray_thread(state: Arc<AppState>, shell_tx: mpsc::Sender<ShellComma
                     }
                 }
                 if need_rebuild {
-                    let (menu, sig) = build_menu(&state);
-                    if sig != last_sig {
+                    let state = Arc::clone(&state);
+                    let signature = compute_signature(&state);
+                    if signature != last_sig {
+                        let (menu, sig) = build_menu(&state);
+                        // `sig` may legitimately differ from `signature` if hardware
+                        // state changed between the two reads; store `sig` so the
+                        // next rebuild refreshes cleanly instead of asserting.
                         tray.set_menu(Some(Box::new(menu)));
                         last_sig = sig;
                     }

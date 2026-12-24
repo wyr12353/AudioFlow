@@ -2,6 +2,39 @@
 
 All notable changes to AudioFlow are documented here. / 本项目的重要变更记录于此文件。
 
+## [0.6.8] - 2026-12-25
+
+### 🎛️ DSP、PEQ 与稳定性
+
+- 修复 Shelf（LSQ/HSQ）滤波器把 Q 当斜率导致高 Q 时极点落在单位圆、无阻尼自激的问题：统一 DSP / 曲线 / AutoEQ / 硬件系数到同一份 RBJ 计算，Shelf 斜率限制在稳定区间，并补充全参数域稳定性测试。
+- 自动前级改为在 220 点网格上做局部峰值精扫，修复窄 Q 峰被低估约 9 dB 导致的削波；EQ 曲线、响度匹配与 AutoEQ 改用端点实际采样率计算。
+- Soft EQ 前级范围明确为 -60..0 dB 并迁移历史数据；DSP 增加 NaN/Inf 输入隔离与状态重置、±1.0 输出限幅；试听音发生器所有入口与读取处增加非有限值保护。
+- 驱动回读失败不再伪造默认值（Topping/WalkPlay iBasso/FiiO/Moondrop）；Topping 切槽与写入错误不再吞掉；JDS 由增益推断启用状态；FiiO 串口匹配收紧品牌约束。
+- RME USB-MIDI 接收缓冲自动回收，支持长 SysEx 状态转储并校验完整性；多台 RME 时拒绝模糊选择端口；LUNA EP0 校验命令回显并拒绝短包。
+- 串口/BLE 传输新增保留粘包剩余字节的读取路径，统一覆盖 FiiO、Rita/Mino/ECHO/Edge/Nothing、Shanling GAIA、JDS 与 FiiO/Airoha BLE 协议。
+- 修复进程自动切换恢复状态时丢失其他类别快照的问题；带未保存 PEQ 编辑时仅暂停该设备的自动切换，其他设备不受影响。
+
+### 🔒 安全与系统
+
+- APO 安装链路加固：构建时内嵌 APO DLL 与端点脚本 SHA-256；运行时校验脚本与 DLL 哈希；DLL 复制到 `%ProgramData%\AudioFlow\APO` 仅管理员可写目录并在复制前后二次校验，注册只指向受保护副本；移除按文件名选“最高版本”逻辑。
+- 快照目录设置显式 ACL（当前用户/SYSTEM/Administrators 完全控制、LOCAL SERVICE 只读）；APO 侧对快照增益与频段参数做范围清洗；GUI 运行时状态要求心跳新鲜；卸载引擎失败时不再继续注销 COM。
+- 诊断脱敏覆盖大小写/正斜杠/裸 GUID/USB 路径；AutoEQ 请求增加超时；更新 URL 端口解析错误不再静默回退。
+
+### 🖥️ 界面与状态
+
+- 修复预模糊胶囊底图缺失、hover 被遮挡与自定义照片缩放后模糊错位；Hero 背景视图仅在必要变更时重绘，移除重复 bounds 探针。
+- 修复 Solo 预览被全量回读覆盖、跨设备 Profile 清错队列、instant_commit 缓存漂移、dirty 判定不一致、非法单元格输入卡住快捷键；进程自动切换改为 RAM-only 并保留失败重试快照；Profile 跨型号忽略不支持的控件。
+- 设置搜索框聚焦时豁免全局快捷键；Alt-Tab 取消热键录制；HUD 换显示器/DPI 不再复用旧坐标并支持 400% DPI；托盘先比较签名再构建菜单。
+- 模态框打开时自动获取焦点，Tab/Shift+Tab 焦点圈定在弹窗内，关闭动画结束后恢复主窗口焦点；设置/Profile 保存与备份导入串行化，设置拖动持久化增加合并去抖；APO 状态轮询移至后台线程并缩短设备锁持有时间。
+- 全局音量热键由独立 worker 合并处理（连续按键累积步数、不再延迟补发），其他热键使用有界队列；刷新设备与 Profile 应用仅对目标端点持锁，拓扑写锁缩短到设备列表交换阶段，不再阻塞其他设备音量/PEQ。
+- 核心事件总线改为按订阅者过滤的定长队列，避免慢消费者无限堆积或为无关事件深拷贝完整硬件状态；备份图片按内容去重并校验像素尺寸，防止压缩炸弹；备份导入失败时回滚已写入的图片与索引。
+
+### 🔧 工程
+
+- 增加 `profiling` 构建 profile（opt-level 3 + 符号）；`dist` 使用 `opt-level = 3` + fat LTO + 单 codegen unit。
+- release/APO 构建恢复 unwind 策略，DSP FFI 边界统一 `catch_unwind`，避免 Rust panic 直接终止 `audiodg`；最终 dist GUI 保留 abort 以控制分发体积；C++ APO 退休队列满时不再泄漏处理器。
+- release.yml 修复 workflow_dispatch 输入注入、移除 `--clobber`、锁定 Inno Setup 版本并要求校验和。
+
 ## [Unreleased]
 
 ### 🔧 工程与文档
