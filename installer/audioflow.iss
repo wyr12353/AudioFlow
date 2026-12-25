@@ -133,9 +133,9 @@ begin
     ewWaitUntilTerminated,
     ResultCode);
 
-  { The staged engine DLL in {app} uses a versioned file name. Current installs
-    register a verified copy under %ProgramData%\AudioFlow\APO, while legacy
-    installs may still have audiodg.exe holding {app}\AudioFlowApo-<ver>.dll.
+  { The staged engine DLL in the install directory uses a versioned file name.
+    Current installs register a verified copy under %ProgramData%\AudioFlow\APO,
+    while legacy installs may still have audiodg.exe holding the staged DLL.
     Skip overwriting if byte-identical; otherwise stop audiodg before replacing. }
   ApoTarget := ExpandConstant('{app}\AudioFlowApo-{#APP_VERSION}.dll');
   if FileExists(ApoTarget) then
@@ -179,8 +179,8 @@ begin
 
     { Current installs register a verified copy of the APO under
       %ProgramData%\AudioFlow\APO, but granting LOCAL SERVICE read/execute on
-      the staged DLL in {app} keeps legacy registrations and in-place repair
-      paths readable by audiodg. }
+      the staged DLL in the install directory keeps legacy registrations and
+      in-place repair paths readable by audiodg. }
     if FileExists(ExpandConstant('{app}\AudioFlowApo-{#APP_VERSION}.dll')) then
       Exec(ExpandConstant('{sys}\icacls.exe'),
         '"' + ExpandConstant('{app}\AudioFlowApo-{#APP_VERSION}.dll') + '" /grant *S-1-5-19:(RX)',
