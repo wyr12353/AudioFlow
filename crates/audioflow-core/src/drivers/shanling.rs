@@ -339,6 +339,7 @@ impl DacDriver for ShanlingDriver {
             peq_gain_max: DEFAULT_GAIN_MAX,
             peq_q_max: Some(DEFAULT_Q_MAX),
             shelf_q_is_slope: false,
+            peq_uses_soft_eq: false,
             filter_types: vec![
                 FilterType::PK,
                 FilterType::LSQ,
@@ -938,6 +939,7 @@ impl DacDriver for ShanlingLegacy41Driver {
             peq_gain_max: 0.0,
             peq_q_max: None,
             shelf_q_is_slope: false,
+            peq_uses_soft_eq: false,
             filter_types: Vec::new(),
             supports_ram_preview: false,
             has_peq_toggle: false,
@@ -1020,6 +1022,7 @@ impl DacDriver for ShanlingLegacy41Driver {
             extra_values,
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 
@@ -1203,6 +1206,7 @@ impl DacDriver for ShanlingBGenDriver {
             peq_gain_max: 0.0,
             peq_q_max: None,
             shelf_q_is_slope: false,
+            peq_uses_soft_eq: false,
             filter_types: Vec::new(),
             supports_ram_preview: false,
             has_peq_toggle: false,
@@ -1280,6 +1284,7 @@ impl DacDriver for ShanlingBGenDriver {
             extra_values,
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 
@@ -1577,7 +1582,7 @@ pub fn parse_filter_type_value(v: &Value) -> FilterType {
     }
 }
 
-fn format_set_band_command(band: &PeqBand, limits: &EqLimits) -> String {
+fn band_wire_tuple(band: &PeqBand, limits: &EqLimits) -> (u8, u8, i32, i32, i32) {
     let eff_type = if band.enabled {
         band.filter_type
     } else {
@@ -1592,12 +1597,17 @@ fn format_set_band_command(band: &PeqBand, limits: &EqLimits) -> String {
     };
     let gain = gain_to_hid(effective_gain, limits.gain_min, limits.gain_max);
     let q = q_to_hid(band.q, limits.q_min, limits.q_max);
-    format!("SET_NODE ID=uac_peq I={} T={ftype} G={gain} F={freq} Q={q}", band.index)
+    (band.index, ftype, gain, freq, q)
+}
+
+fn format_set_band_command(band: &PeqBand, limits: &EqLimits) -> String {
+    let (index, ftype, gain, freq, q) = band_wire_tuple(band, limits);
+    format!("SET_NODE ID=uac_peq I={index} T={ftype} G={gain} F={freq} Q={q}")
 }
 
 #[cfg(windows)]
 fn bands_wire_equal(a: &PeqBand, b: &PeqBand, limits: &EqLimits) -> bool {
-    format_set_band_command(a, limits) == format_set_band_command(b, limits)
+    band_wire_tuple(a, limits) == band_wire_tuple(b, limits)
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -1802,6 +1812,7 @@ fn parse_graph_snapshot(snapshot: &Value, fallback_band_count: usize) -> (Hardwa
             extra_values: Default::default(),
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         },
         limits,
     )

@@ -2,6 +2,64 @@
 
 All notable changes to AudioFlow are documented here. / 本项目的重要变更记录于此文件。
 
+## [Unreleased]
+
+## [0.7.0] - 2026-12-25
+
+### 🎛️ AudioFlow DSP、PEQ 与调音体验
+
+- **AudioFlow DSP 正式移除实验性标签并升级至 APO Protocol v4**：
+  - 新增立体声联动防削波软限幅器（`-0.1 dBFS` 护顶）与 PEQ 电平表实时增益衰减（`GR -X.X dB`）指示胶囊；
+  - 新增高级音频增强模块：纯衰减 L/R 声道平衡（`-12..+12 dB`）、声道模式（立体声 / 单声道 / 左右互换）、BS2B 耳机交叉馈送（Default / Chu Moy / Jan Meier）与 ISO-226 动态等响度补偿（实时跟踪系统及外部 WASAPI 音量变化）；
+  - **0-PEQ 硬件小尾巴 + AudioFlow DSP 混合融合模式**：Tanchjim / Shanling / iBasso 等无硬件 PEQ 的 DAC 在保留全部硬件控制的同时可直接挂载 10–32 段双声道 AudioFlow DSP PEQ 与音频增强。
+- **PEQ 曲线图直觉交互与智能重拟合**：
+  - 支持悬停/选中频段滚轮调 Q（按住 Shift 微调）、双击空白绘图区加段 / 双击节点归零、右键频段上下文菜单与 `Ctrl+C` / `Ctrl+V` AutoEQ 剪贴板速传；
+  - 新增**跨设备智能频段重拟合（Smart Band-Count Refit）**：当导入曲线段数或滤波器类型超出目标设备能力时，自动在 220 点对数网格上重拟合并给出 RMSE 误差提示。
+- **独立耳机调音库（Headphone Library）**：独立持久化 `headphones.json` 并升级 ConfigBackup 至 v3；支持按耳机绑定专属安全音量上限覆盖与推荐增益，跨 DAC 一键切换耳机调音而不干扰 DAC 采样率/滤波/功放模式，同步集成至仪表盘浮层、PEQ 工具栏、设置备份页与系统托盘子菜单。
+
+### 🎨 界面一致性、布局适配与架构精简
+
+- **全应用视觉与交互统一**：系统审查并统一前后端架构、控件样式、动画曲线、文字分级与间距对齐；放宽最小窗口尺寸限制以更好适配小屏/分屏；重绘 AudioFlow DSP 未安装状态引导卡片；优化 Bento 仪表盘 Hero 卡片预设按钮组、沉浸模式耳机浮层与采样率弹窗宽度对齐。
+- **前后端架构精简**：沉淀共享图形渲染与仪表盘控件模块（`render_common.rs`、`dashboard_controls.rs`、`peq_editor/meter.rs`），减少重复渲染与维护分叉。
+
+### 🔌 社区设备工具、设备库与稳定性
+
+- **社区设备探测仪、硬件实机验证器与 `custom_device_db.json` 热加载**：支持只读多传输控制接口探测与 GitHub 适配报告一键生成、无损硬件自动回读验证与人工确认清单导出，以及 `%APPDATA%\AudioFlow\custom_device_db.json` 型号识别与命名规则热加载。
+- **启动防阻塞加固**：重构 HID 枚举顺序（先读取 PreparsedData 跳过非控制集合），对 USB 字符串描述符查询增加单飞缓存与 350 ms 超时冷却，并设置启动屏最大等待上限，彻底修复部分 USB 设备（如 Misiom-Aries Pro 等慢响应固件）阻塞启动界面的问题。
+- **设备库、多语言与安装器打磨**：补齐 `tanchjim.rita-at` 蓝牙 SPP 变体；全面审校 8 国语言包、托盘、HUD、8 份 README 与支持设备文档，修复繁体中文错译、外语窄控件截断及未本地化硬编码；为安装器中日韩 `.isl` 补齐 UTF-8 BOM 并实现 8 语 UAC 取消提示。
+
+### 📦 安装包与校验
+
+- **Windows x64 安装包**：`AudioFlow_0.7.0_x64-setup.exe`
+- **SHA-256 校验文件**：`SHA256SUMS.txt`
+
+### 🎛️ AudioFlow DSP, PEQ & Tuning (English)
+
+- **AudioFlow DSP graduates from experimental & upgrades to APO Protocol v4**:
+  - Added stereo-linked soft limiter (`-0.1 dBFS` ceiling) with live Gain Reduction (`GR -X.X dB`) meter capsule;
+  - Added Soft DSP Audio Enhancements: attenuation-only L/R channel balance (`-12..+12 dB`), channel mode (Stereo / Mono / L-R Swap), BS2B headphone crossfeed (Default / Chu Moy / Jan Meier), and ISO-226 dynamic loudness compensation tracking live Windows volume;
+  - **0-PEQ Hardware DAC + AudioFlow DSP Hybrid Fusion**: 0-PEQ hardware DACs (Tanchjim / Shanling / iBasso) keep all native hardware controls while mounting 10–32-band dual-channel AudioFlow DSP PEQ and audio enhancements.
+- **Direct PEQ Graph Interactions & Smart Band-Count Refit**:
+  - Added scroll-wheel Q adjustment (Shift for fine control), double-click empty graph to add/activate bands, right-click band context menu, and `Ctrl+C` / `Ctrl+V` AutoEQ clipboard transfer;
+  - Added **Smart Band-Count Refit** to automatically refit imported curves onto 220-point log grids with RMSE feedback when source bands or filter types exceed target device limits.
+- **Independent Headphone Library**: Persists `headphones.json` (ConfigBackup v3) with per-headphone safe volume cap overrides and recommended gain, accessible from the dashboard popover, PEQ toolbar, Settings backup manager, and system tray submenu.
+
+### 🎨 UI Consistency, Responsive Layout & Architecture (English)
+
+- **Unified Visual System & Responsive Sizing**: Audited and aligned styles, animations, typography hierarchy, and spacing across all views; lowered minimum window dimensions for compact/split-screen layouts; redesigned the unbound AudioFlow DSP setup card; aligned Bento hero preset controls, Immersive headphone popover, and sample-rate format popovers.
+- **Streamlined Architecture**: Extracted shared core rendering and dashboard control modules (`render_common.rs`, `dashboard_controls.rs`, `peq_editor/meter.rs`) to eliminate duplicated code.
+
+### 🔌 Community Tools, Device DB & Reliability (English)
+
+- **Community Device Inspector, Live Hardware Verifier & `custom_device_db.json` Hot-Reload**: Read-only multi-transport descriptor scanner with GitHub issue report export, non-destructive live readback verifier with manual checklist export, and hot-reloadable custom device identity/naming overrides.
+- **Startup Hang Protection**: Reads HID PreparsedData before string descriptors, adds single-flight cached USB string queries with 350 ms timeout/cooldown, and caps splash wait time so slow HID firmware never stalls startup.
+- **Catalog, Localization & Installer Polish**: Added `tanchjim.rita-at` Bluetooth SPP variant, fixed UTF-8 BOMs on CJK/Korean `.isl` installer translations, localized installer UAC prompts across all 8 languages, and audited all 8 UI locales, tray/HUD copy, and documentation.
+
+### 📦 Installer & Verification (English)
+
+- **Windows x64 Installer**: `AudioFlow_0.7.0_x64-setup.exe`
+- **SHA-256 Checksums**: `SHA256SUMS.txt`
+
 ## [0.6.8] - 2026-12-25
 
 ### 🎛️ DSP、PEQ 与稳定性
@@ -34,22 +92,23 @@ All notable changes to AudioFlow are documented here. / 本项目的重要变更
 - 增加 `profiling` 构建 profile（opt-level 3 + 符号）；`dist` 使用 `opt-level = 3` + fat LTO + 单 codegen unit。
 - release/APO 构建恢复 unwind 策略，DSP FFI 边界统一 `catch_unwind`，避免 Rust panic 直接终止 `audiodg`；最终 dist GUI 保留 abort 以控制分发体积；C++ APO 退休队列满时不再泄漏处理器。
 - release.yml 修复 workflow_dispatch 输入注入、移除 `--clobber`、锁定 Inno Setup 版本并要求校验和。
+- CI 同步构建 Release 同款 APO 宿主产物（`AudioFlowApo.dll`、`audioflow-apo-host.exe`、`endpoint-manager.ps1`），去掉 `windows 0.62` 下多余的 `PROPVARIANT` 二次清理，安装器补齐繁体中文与韩文界面。
 
-## [Unreleased]
+### 📦 安装包与校验
 
-### 🔧 工程与文档
+- **Windows x64 安装包**：`AudioFlow_0.6.8_x64-setup.exe`
+- **SHA-256 校验文件**：`SHA256SUMS.txt`
 
-- CI 同步构建 Release 同款 APO 宿主产物（`AudioFlowApo.dll`、`audioflow-apo-host.exe`、`endpoint-manager.ps1`），避免再次出现 CI 通过但发布失败。
-- 去掉 `windows 0.62` 下多余的 `PROPVARIANT` 二次清理，改由 crate 自带的 `Drop` 释放。
-- 文档与安全说明对齐当前驱动挂载方式：先校验已验证设备允许名单，再按播放端点的 USB ContainerId 与设备实例精确挂载；设备口径写明 `device-db` 185 个具名型号，协议族匹配覆盖 300+ 机型。
-- 安装器补齐繁体中文与韩文界面，与应用内 8 种界面语言对齐。
+### 🔧 Summary (English)
 
-### 🔧 Engineering & Docs (English)
+- **DSP, PEQ & Stability**: Unified RBJ shelf-slope stability across DSP/AutoEQ/hardware, 220-point peak scan for Auto Preamp, endpoint sample-rate calculation, NaN/Inf isolation, RME USB-MIDI SysEx buffer handling, sticky-packet serial/BLE framing, and non-forged driver readbacks.
+- **Security & System**: Build-time embedded SHA-256 checks for APO DLL and endpoint script, protected `%ProgramData%\AudioFlow\APO` registration, explicit snapshot directory ACLs, and stricter diagnostic redaction.
+- **UI, Engineering & CI**: Modal focus trapping, background APO polling, coalesced global volume hotkeys, `dist` fat LTO profile, FFI `catch_unwind` boundaries, Traditional Chinese & Korean installer languages, and Release-parity CI APO builds.
 
-- CI now builds the same APO host assets as Release (`AudioFlowApo.dll`, `audioflow-apo-host.exe`, `endpoint-manager.ps1`) so a green CI run cannot hide a later Release failure.
-- Removed the extra `PROPVARIANT` cleanup that duplicated the `Drop` implementation in `windows 0.62`.
-- Docs and the security policy now describe the current driver attach path: check the verified-device allowlist first, then target the playback endpoint USB ContainerId and device instances. Device counts now state 185 named models in `device-db`, with protocol-family matching covering 300+ devices.
-- The installer now includes Traditional Chinese and Korean, matching the app's 8 UI languages.
+### 📦 Installer & Verification (English)
+
+- **Windows x64 Installer**: `AudioFlow_0.6.8_x64-setup.exe`
+- **SHA-256 Checksums**: `SHA256SUMS.txt`
 
 ## [0.6.7] - 2026-12-24
 

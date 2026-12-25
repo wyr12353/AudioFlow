@@ -236,7 +236,7 @@ impl ExtraControlSpec {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DriverCapabilities {
     pub driver_id: String,
@@ -250,6 +250,10 @@ pub struct DriverCapabilities {
     /// Shelving filters store RBJ slope (0.1..=1.0) in `PeqBand::q` rather than resonant Q.
     #[serde(default)]
     pub shelf_q_is_slope: bool,
+    /// True when PEQ is served by AudioFlow DSP Soft EQ (either pure Soft EQ or
+    /// fused onto a 0-PEQ hardware DAC such as LUNA / Shanling / iBasso).
+    #[serde(default)]
+    pub peq_uses_soft_eq: bool,
     pub filter_types: Vec<FilterType>,
     pub supports_ram_preview: bool,
     pub has_peq_toggle: bool,
@@ -288,9 +292,14 @@ pub struct DriverCapabilities {
 }
 
 impl DriverCapabilities {
+    /// True whenever PEQ runs through AudioFlow DSP (pure Soft EQ or hybrid 0-PEQ DAC).
+    pub fn uses_soft_eq_peq(&self) -> bool {
+        self.is_software_eq || self.peq_uses_soft_eq
+    }
+
     /// Returns true for backends that expose independent Left & Right PEQ filter banks.
     pub fn supports_dual_channel_peq(&self) -> bool {
-        matches!(self.driver_id.as_str(), "audioflow_apo" | "rme" | "minidsp")
+        self.uses_soft_eq_peq() || matches!(self.driver_id.as_str(), "audioflow_apo" | "rme" | "minidsp")
     }
 
     /// Q is the only numeric PEQ limit without a universal hardware range.
@@ -303,7 +312,7 @@ impl DriverCapabilities {
     /// slope directly (FiiO QX13, advertised via `shelf_q_is_slope`) use slope
     /// semantics; other hardware takes Q.
     pub fn uses_shelf_slope(&self) -> bool {
-        self.is_software_eq || self.shelf_q_is_slope
+        self.uses_soft_eq_peq() || self.shelf_q_is_slope
     }
 
     /// Maximum Q (or slope for slope-based shelves) allowed for a filter type.
@@ -327,9 +336,10 @@ impl DriverCapabilities {
             patch.dac_work_mode = None;
         }
         if !self.has_dac_filter
-            || patch
-                .dac_filter
-                .is_some_and(|filter| !self.dac_filters.contains(&filter))
+            || (!self.dac_filters.is_empty()
+                && patch
+                    .dac_filter
+                    .is_some_and(|filter| !self.dac_filters.contains(&filter)))
         {
             patch.dac_filter = None;
         }
@@ -375,7 +385,85 @@ impl DriverCapabilities {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Advanced real-time DSP modules running inside AudioFlow DSP (Soft EQ / hybrid 0-PEQ DACs).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoftDspExtras {
+    #[serde(default)]
+    pub limiter_enabled: bool,
+    /// 0 = Off, 1 = BS2B Default, 2 = Chu Moy, 3 = Jan Meier
+    #[serde(default)]
+    pub crossfeed_mode: u8,
+    /// 0 = Stereo, 1 = Mono, 2 = Swap L/R
+    #[serde(default)]
+    pub channel_mode: u8,
+    /// Soft attenuation-only L/R balance in dB (-12.0..=+12.0)
+    #[serde(default)]
+    pub balance_db: f32,
+    #[serde(default)]
+    pub loudness_enabled: bool,
+    /// Dynamic loudness strength 0.0..=1.0
+    #[serde(default = "default_loudness_strength")]
+    pub loudness_strength: f32,
+    /// Reference Windows volume 0.1..=1.0 where dynamic loudness drops to 0 dB
+    #[serde(default = "default_loudness_ref")]
+    pub loudness_ref_volume: f32,
+}
+
+fn default_loudness_strength() -> f32 {
+    0.5
+}
+
+fn default_loudness_ref() -> f32 {
+    0.75
+}
+
+impl Default for SoftDspExtras {
+    fn default() -> Self {
+        Self {
+            limiter_enabled: false,
+            crossfeed_mode: 0,
+            channel_mode: 0,
+            balance_db: 0.0,
+            loudness_enabled: false,
+            loudness_strength: default_loudness_strength(),
+            loudness_ref_volume: default_loudness_ref(),
+        }
+    }
+}
+
+impl SoftDspExtras {
+    pub fn sanitized(mut self) -> Self {
+        self.crossfeed_mode = self.crossfeed_mode.min(3);
+        self.channel_mode = self.channel_mode.min(2);
+        self.balance_db = if self.balance_db.is_finite() {
+            (self.balance_db.clamp(-12.0, 12.0) * 2.0).round() / 2.0
+        } else {
+            0.0
+        };
+        self.loudness_strength = if self.loudness_strength.is_finite() {
+            self.loudness_strength.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        self.loudness_ref_volume = if self.loudness_ref_volume.is_finite() {
+            self.loudness_ref_volume.clamp(0.10, 1.0)
+        } else {
+            0.75
+        };
+        self
+    }
+
+    pub fn has_any_active(&self) -> bool {
+        self.limiter_enabled
+            || self.crossfeed_mode != 0
+            || self.channel_mode != 0
+            || self.balance_db.abs() > 0.01
+            || self.loudness_enabled
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HardwareState {
     pub firmware_version: Option<String>,
@@ -401,6 +489,8 @@ pub struct HardwareState {
     pub dual_channel_peq: bool,
     #[serde(default)]
     pub bands_right: Vec<PeqBand>,
+    #[serde(default)]
+    pub soft_dsp_extras: SoftDspExtras,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -458,6 +548,9 @@ pub struct SoftEqDeviceStatus {
     /// should offer to finish setup after the restart.
     #[serde(default)]
     pub pending_verification: bool,
+    /// Peak limiter gain reduction reported by the APO runtime in milli-dB (1000 = 1.0 dB).
+    #[serde(default)]
+    pub limiter_gr_mdb: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -548,6 +641,20 @@ impl UnifiedDevice {
         self.capabilities
             .as_ref()
             .map(|c| c.is_software_eq)
+            .unwrap_or(false)
+    }
+
+    pub fn uses_soft_eq_peq(&self) -> bool {
+        self.capabilities
+            .as_ref()
+            .map(DriverCapabilities::uses_soft_eq_peq)
+            .unwrap_or(false)
+    }
+
+    pub fn is_hybrid_soft_eq_dac(&self) -> bool {
+        self.capabilities
+            .as_ref()
+            .map(|c| !c.is_software_eq && c.peq_uses_soft_eq)
             .unwrap_or(false)
     }
 }
@@ -653,6 +760,46 @@ pub struct GlobalHotkeysConfig {
     pub volume_down: Option<HotkeyBinding>,
     #[serde(default)]
     pub toggle_window: Option<HotkeyBinding>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeadphonePreset {
+    pub id: String,
+    pub name: String,
+    /// "iem" | "overear" | "earbud" | "speaker" | "other"
+    #[serde(default = "default_headphone_form")]
+    pub form_factor: String,
+    #[serde(default)]
+    pub preamp_db: f32,
+    #[serde(default)]
+    pub bands: Vec<PeqBand>,
+    #[serde(default)]
+    pub dual_channel_peq: bool,
+    #[serde(default)]
+    pub bands_right: Vec<PeqBand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_label: Option<String>,
+    /// Optional per-headphone safe volume ceiling (20..=100%) overriding the global limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safe_volume_limit_percent: Option<u8>,
+    /// Optional recommended amplifier gain mode applied when switching to this headphone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_gain_mode: Option<GainMode>,
+}
+
+fn default_headphone_form() -> String {
+    "iem".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeadphoneApplyResult {
+    pub device: UnifiedDevice,
+    pub refitted: bool,
+    pub refit_rmse_db: Option<f32>,
+    pub volume_clamped_to: Option<f32>,
+    pub gain_applied: Option<GainMode>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -790,6 +937,9 @@ pub struct AppSettings {
     pub skip_splash: bool,
     #[serde(default)]
     pub device_aliases: std::collections::HashMap<String, String>,
+    /// Active `HeadphonePreset::id` per `device_key`, decoupled from DAC hardware controls.
+    #[serde(default)]
+    pub active_headphone_ids: std::collections::HashMap<String, String>,
     #[serde(default)]
     pub hidden_device_keys: Vec<String>,
     #[serde(default = "default_true")]
@@ -907,6 +1057,7 @@ impl Default for AppSettings {
             sidebar_collapsed_default: false,
             skip_splash: false,
             device_aliases: std::collections::HashMap::new(),
+            active_headphone_ids: std::collections::HashMap::new(),
             hidden_device_keys: Vec::new(),
             show_system_audio_badge: true,
             hide_non_hardware_devices: false,
@@ -957,12 +1108,26 @@ impl Default for AppSettings {
 /// Clamps a Windows endpoint volume and applies the optional hardware-DAC safety
 /// ceiling. Non-finite input fails safe to silence instead of reaching WASAPI.
 pub fn effective_system_volume(volume: f32, is_hardware_dac: bool, settings: &AppSettings) -> f32 {
+    effective_system_volume_with_cap(volume, is_hardware_dac, settings, None)
+}
+
+/// Like [`effective_system_volume`], allowing an active headphone preset to specify
+/// its own safe volume ceiling (which applies regardless of global toggle when set).
+pub fn effective_system_volume_with_cap(
+    volume: f32,
+    is_hardware_dac: bool,
+    settings: &AppSettings,
+    headphone_cap_percent: Option<u8>,
+) -> f32 {
     let mut target = if volume.is_finite() {
         volume.clamp(0.0, 1.0)
     } else {
         0.0
     };
-    if is_hardware_dac && settings.safe_volume_limit_enabled {
+    if let Some(hp_cap) = headphone_cap_percent {
+        let cap = f32::from(hp_cap.clamp(20, 100)) / 100.0;
+        target = target.min(cap);
+    } else if is_hardware_dac && settings.safe_volume_limit_enabled {
         let cap = f32::from(settings.safe_volume_limit_percent.clamp(20, 100)) / 100.0;
         target = target.min(cap);
     }
@@ -1003,6 +1168,8 @@ pub struct ConfigBackup {
     pub version: u32,
     pub settings: AppSettings,
     pub profiles: Vec<SceneProfile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headphones: Vec<HeadphonePreset>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub theme_images: Vec<BackupThemeImage>,
 }

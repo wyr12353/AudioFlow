@@ -6,7 +6,7 @@
 
 use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 
 use crate::state::lock_unpoison;
@@ -204,45 +204,69 @@ fn fft_in_place(re: &mut [f32], im: &mut [f32]) {
     }
 }
 
-/// Computes 64 log-spaced normalized spectrum bins (20 Hz .. 20 kHz) from a mono FFT window.
-pub(crate) fn compute_log_spectrum(samples: &[f32; FFT_SIZE], sample_rate: f32) -> [f32; RTA_BINS] {
-    let mut re = [0.0_f32; FFT_SIZE];
-    let mut im = [0.0_f32; FFT_SIZE];
-    let denom = (FFT_SIZE - 1) as f32;
-    for i in 0..FFT_SIZE {
-        let w = 0.5 * (1.0 - (TAU * (i as f32) / denom).cos());
-        re[i] = samples[i] * w;
-    }
-    fft_in_place(&mut re, &mut im);
+fn hann_window() -> &'static [f32; FFT_SIZE] {
+    static HANN: OnceLock<[f32; FFT_SIZE]> = OnceLock::new();
+    HANN.get_or_init(|| {
+        let mut win = [0.0_f32; FFT_SIZE];
+        let denom = (FFT_SIZE - 1) as f32;
+        for (i, slot) in win.iter_mut().enumerate() {
+            *slot = 0.5 * (1.0 - (TAU * (i as f32) / denom).cos());
+        }
+        win
+    })
+}
 
+fn rta_bin_ranges(sample_rate: f32) -> [Option<(usize, usize)>; RTA_BINS] {
     let nyquist = (sample_rate * 0.5).max(1000.0);
     let bin_hz = sample_rate / (FFT_SIZE as f32);
     let half = FFT_SIZE / 2;
-    // Hann window coherent gain compensation = 2.0 / (N / 2) = 4.0 / N
-    let norm = 4.0 / (FFT_SIZE as f32);
-
     let log_min = 20.0_f32.log10();
     let log_max = 20_000.0_f32.log10();
 
-    let mut out = [0.0_f32; RTA_BINS];
-    for (i, slot) in out.iter_mut().enumerate() {
+    let mut ranges = [None; RTA_BINS];
+    for (i, slot) in ranges.iter_mut().enumerate() {
         let t0 = (i as f32) / (RTA_BINS as f32);
         let t1 = ((i + 1) as f32) / (RTA_BINS as f32);
         let f0 = 10.0_f32.powf(log_min + t0 * (log_max - log_min));
         let f1 = 10.0_f32.powf(log_min + t1 * (log_max - log_min));
-        if f0 >= nyquist {
-            *slot = 0.0;
-            continue;
+        if f0 < nyquist {
+            let b0 = ((f0 / bin_hz).floor() as usize).clamp(1, half - 1);
+            let b1 = ((f1 / bin_hz).ceil() as usize).clamp(b0 + 1, half);
+            *slot = Some((b0, b1));
         }
-        let b0 = ((f0 / bin_hz).floor() as usize).clamp(1, half - 1);
-        let b1 = ((f1 / bin_hz).ceil() as usize).clamp(b0 + 1, half);
-        let mut max_mag = 0.0_f32;
+    }
+    ranges
+}
+
+/// Computes 64 log-spaced normalized spectrum bins (20 Hz .. 20 kHz) from a mono FFT window
+/// using precomputed bin index ranges.
+fn compute_log_spectrum_with_ranges(
+    samples: &[f32; FFT_SIZE],
+    ranges: &[Option<(usize, usize)>; RTA_BINS],
+) -> [f32; RTA_BINS] {
+    let hann = hann_window();
+    let mut re = [0.0_f32; FFT_SIZE];
+    let mut im = [0.0_f32; FFT_SIZE];
+    for i in 0..FFT_SIZE {
+        re[i] = samples[i] * hann[i];
+    }
+    fft_in_place(&mut re, &mut im);
+
+    // Hann window coherent gain compensation = 2.0 / (N / 2) = 4.0 / N
+    let norm = 4.0 / (FFT_SIZE as f32);
+    let mut out = [0.0_f32; RTA_BINS];
+    for (slot, range) in out.iter_mut().zip(ranges.iter()) {
+        let Some((b0, b1)) = *range else {
+            continue;
+        };
+        let mut max_mag_sq = 0.0_f32;
         for b in b0..b1 {
-            let mag = (re[b] * re[b] + im[b] * im[b]).sqrt() * norm;
-            if mag > max_mag {
-                max_mag = mag;
+            let mag_sq = re[b] * re[b] + im[b] * im[b];
+            if mag_sq > max_mag_sq {
+                max_mag_sq = mag_sq;
             }
         }
+        let max_mag = max_mag_sq.sqrt() * norm;
         let db = if max_mag <= 1e-6 {
             RTA_MIN_DB
         } else {
@@ -251,6 +275,12 @@ pub(crate) fn compute_log_spectrum(samples: &[f32; FFT_SIZE], sample_rate: f32) 
         *slot = ((db - RTA_MIN_DB) / (-RTA_MIN_DB)).clamp(0.0, 1.0);
     }
     out
+}
+
+/// Computes 64 log-spaced normalized spectrum bins (20 Hz .. 20 kHz) from a mono FFT window.
+#[cfg(test)]
+pub(crate) fn compute_log_spectrum(samples: &[f32; FFT_SIZE], sample_rate: f32) -> [f32; RTA_BINS] {
+    compute_log_spectrum_with_ranges(samples, &rta_bin_ranges(sample_rate))
 }
 
 #[cfg(windows)]
@@ -277,8 +307,8 @@ mod win_loopback {
     use crate::state::lock_unpoison;
 
     use super::{
-        compute_log_spectrum, linear_to_db, SharedMeter, CLIP_HOLD_SECS, CLIP_THRESHOLD_LINEAR,
-        FFT_SIZE, MIN_DB, RTA_BINS,
+        compute_log_spectrum_with_ranges, linear_to_db, rta_bin_ranges, SharedMeter,
+        CLIP_HOLD_SECS, CLIP_THRESHOLD_LINEAR, FFT_SIZE, MIN_DB, RTA_BINS,
     };
 
     const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: GUID =
@@ -355,12 +385,17 @@ mod win_loopback {
                 return false;
             }
             let wf = *wf_ptr;
-            let channels = wf.nChannels.max(1) as usize;
+            let channels = wf.nChannels as usize;
+            let block_align = wf.nBlockAlign as usize;
+            if channels == 0 || block_align == 0 || !block_align.is_multiple_of(channels) {
+                CoTaskMemFree(Some(wf_ptr as *const std::ffi::c_void));
+                return false;
+            }
             let sample_rate = wf.nSamplesPerSec.max(8_000) as f32;
-            let container_bytes = (wf.nBlockAlign as usize / channels).max(1);
+            let container_bytes = block_align / channels;
             let is_float = if wf.wFormatTag == WAVE_FORMAT_IEEE_FLOAT {
                 true
-            } else if u32::from(wf.wFormatTag) == WAVE_FORMAT_EXTENSIBLE {
+            } else if u32::from(wf.wFormatTag) == WAVE_FORMAT_EXTENSIBLE && wf.cbSize >= 22 {
                 let ext = *(wf_ptr as *const WAVEFORMATEXTENSIBLE);
                 let sub = std::ptr::addr_of!(ext.SubFormat).read_unaligned();
                 sub == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
@@ -387,6 +422,7 @@ mod win_loopback {
                 return false;
             }
 
+            let bin_ranges = rta_bin_ranges(sample_rate);
             let mut ring = [0.0_f32; FFT_SIZE];
             let mut ring_pos = 0usize;
             let mut smooth_l = MIN_DB;
@@ -431,43 +467,36 @@ mod win_loopback {
                     if !silent && frames > 0 {
                         saw_audio = true;
                         let rta_on = shared.rta_enabled.load(Ordering::Relaxed);
-                        let sample_count = frames * channels;
-                        let bytes = std::slice::from_raw_parts(
-                            data_ptr as *const u8,
-                            sample_count * container_bytes,
-                        );
-                        let sample_at = |index: usize| -> f32 {
-                            let base = index * container_bytes;
-                            match (is_float, container_bytes) {
-                                (true, 4) => {
-                                    let mut raw = [0u8; 4];
-                                    raw.copy_from_slice(&bytes[base..base + 4]);
-                                    f32::from_le_bytes(raw)
-                                }
-                                (false, 1) => (bytes[base] as f32 - 128.0) / 128.0,
-                                (false, 2) => {
-                                    let mut raw = [0u8; 2];
-                                    raw.copy_from_slice(&bytes[base..base + 2]);
-                                    f32::from(i16::from_le_bytes(raw)) / 32768.0
-                                }
-                                (false, 3) => {
-                                    let b0 = bytes[base] as i32;
-                                    let b1 = bytes[base + 1] as i32;
-                                    let b2 = bytes[base + 2] as i8 as i32;
-                                    ((b2 << 16) | (b1 << 8) | b0) as f32 / 8_388_608.0
-                                }
-                                (false, 4) => {
-                                    let mut raw = [0u8; 4];
-                                    raw.copy_from_slice(&bytes[base..base + 4]);
-                                    i32::from_le_bytes(raw) as f32 / 2_147_483_648.0
-                                }
-                                _ => 0.0,
-                            }
+                        let Some(byte_len) = frames.checked_mul(block_align) else {
+                            let _ = capture.ReleaseBuffer(num_frames);
+                            continue;
+                        };
+                        let bytes = std::slice::from_raw_parts(data_ptr as *const u8, byte_len);
+                        let decode: fn(&[u8], usize) -> f32 = match (is_float, container_bytes) {
+                            (true, 4) => |b, o| {
+                                f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+                            },
+                            (false, 1) => |b, o| (b[o] as f32 - 128.0) / 128.0,
+                            (false, 2) => |b, o| {
+                                f32::from(i16::from_le_bytes([b[o], b[o + 1]])) / 32768.0
+                            },
+                            (false, 3) => |b, o| {
+                                let s = (b[o] as i32)
+                                    | ((b[o + 1] as i32) << 8)
+                                    | ((b[o + 2] as i8 as i32) << 16);
+                                s as f32 / 8_388_608.0
+                            },
+                            (false, 4) => |b, o| {
+                                i32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as f32
+                                    / 2_147_483_648.0
+                            },
+                            _ => |_, _| 0.0,
                         };
                         for frame in 0..frames {
-                            let l = sample_at(frame * channels);
+                            let frame_base = frame * block_align;
+                            let l = decode(bytes, frame_base);
                             let r = if channels > 1 {
-                                sample_at(frame * channels + 1)
+                                decode(bytes, frame_base + container_bytes)
                             } else {
                                 l
                             };
@@ -516,7 +545,7 @@ mod win_loopback {
                         let tail = FFT_SIZE - ring_pos;
                         linear_buf[..tail].copy_from_slice(&ring[ring_pos..]);
                         linear_buf[tail..].copy_from_slice(&ring[..ring_pos]);
-                        let fresh = compute_log_spectrum(&linear_buf, sample_rate);
+                        let fresh = compute_log_spectrum_with_ranges(&linear_buf, &bin_ranges);
                         for i in 0..RTA_BINS {
                             smooth_spec[i] = if fresh[i] >= smooth_spec[i] {
                                 smooth_spec[i] * 0.35 + fresh[i] * 0.65

@@ -1,10 +1,12 @@
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 use crate::model::{
     default_band_freq, default_peq_band, AppSettings, AutoEqImportResult, BackupThemeImage,
-    ConfigBackup, FilterType, PeqBand, SceneProfile,
+    ConfigBackup, FilterType, HeadphonePreset, PeqBand, SceneProfile,
 };
 use crate::process_watcher::sanitize_trigger_processes;
 
@@ -19,14 +21,17 @@ pub(crate) fn fnv1a_hex(input: &str) -> String {
 }
 
 pub fn app_data_dir() -> PathBuf {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let p = PathBuf::from(appdata).join("AudioFlow");
-        let _ = fs::create_dir_all(&p);
-        return p;
-    }
-    let fallback = PathBuf::from(".audioflow");
-    let _ = fs::create_dir_all(&fallback);
-    fallback
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = if let Ok(appdata) = std::env::var("APPDATA") {
+            PathBuf::from(appdata).join("AudioFlow")
+        } else {
+            PathBuf::from(".audioflow")
+        };
+        let _ = fs::create_dir_all(&dir);
+        dir
+    })
+    .clone()
 }
 
 pub(crate) fn write_staged_file(path: &Path, content: &[u8]) -> Result<PathBuf, String> {
@@ -77,8 +82,8 @@ pub(crate) fn restore_file_snapshot(path: &Path, prev: Option<&[u8]>) {
     }
 }
 
-pub fn write_bytes_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
-    let stage = write_staged_file(path, content)?;
+fn write_bytes_atomic_inner(path: &Path, content: &[u8], sync: bool) -> Result<(), String> {
+    let stage = write_staged_file_with_sync(path, content, sync)?;
     if let Err(e) = fs::rename(&stage, path) {
         let _ = fs::remove_file(&stage);
         return Err(format!("rename failed: {e}"));
@@ -86,13 +91,12 @@ pub fn write_bytes_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+pub fn write_bytes_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
+    write_bytes_atomic_inner(path, content, true)
+}
+
 pub(crate) fn write_bytes_atomic_volatile(path: &Path, content: &[u8]) -> Result<(), String> {
-    let stage = write_staged_file_with_sync(path, content, false)?;
-    if let Err(e) = fs::rename(&stage, path) {
-        let _ = fs::remove_file(&stage);
-        return Err(format!("rename failed: {e}"));
-    }
-    Ok(())
+    write_bytes_atomic_inner(path, content, false)
 }
 
 pub(crate) fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
@@ -100,15 +104,19 @@ pub(crate) fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
 }
 
 pub fn read_text_file_bounded(path: &str, max_bytes: u64) -> Result<String, String> {
-    let meta = fs::metadata(path).map_err(|e| format!("Failed to inspect file: {e}"))?;
-    if meta.len() > max_bytes {
+    let file = fs::File::open(path).map_err(|e| format!("Failed to open file: {e}"))?;
+    let mut raw = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("Failed to read file: {e}"))?;
+    if raw.len() as u64 > max_bytes {
         return Err(format!(
-            "File is too large ({} bytes, limit {} MB)",
-            meta.len(),
+            "File is too large (>{} bytes, limit {} MB)",
+            max_bytes,
             max_bytes / (1024 * 1024)
         ));
     }
-    fs::read_to_string(path).map_err(|e| format!("Failed to read file: {e}"))
+    String::from_utf8(raw).map_err(|e| format!("Failed to decode UTF-8 text: {e}"))
 }
 
 pub fn sanitize_settings(settings: &mut AppSettings) {
@@ -142,13 +150,16 @@ pub fn sanitize_settings(settings: &mut AppSettings) {
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| s.chars().take(64).collect());
+        .map(|s| s.chars().take(96).collect());
+    // Preserve empty-string values in `device_image_ids`: an empty string is the
+    // documented sentinel explicitly selecting built-in default artwork over legacy
+    // or global theme fallbacks.
     settings.device_image_ids = std::mem::take(&mut settings.device_image_ids)
         .into_iter()
         .filter_map(|(device_key, image_id)| {
             let device_key = device_key.trim().chars().take(64).collect::<String>();
-            let image_id = image_id.trim().chars().take(64).collect::<String>();
-            (!device_key.is_empty() && !image_id.is_empty()).then_some((device_key, image_id))
+            let image_id = image_id.trim().chars().take(96).collect::<String>();
+            (!device_key.is_empty()).then_some((device_key, image_id))
         })
         .collect();
     settings.volume_step_percent = match settings.volume_step_percent {
@@ -171,6 +182,9 @@ pub fn sanitize_settings(settings: &mut AppSettings) {
     for v in settings.device_aliases.values_mut() {
         *v = v.trim().chars().take(64).collect();
     }
+    settings.active_headphone_ids.retain(|k, v| {
+        !k.trim().is_empty() && !v.trim().is_empty()
+    });
     settings.hidden_device_keys.retain(|k| !k.trim().is_empty());
     settings.hidden_device_keys.sort();
     settings.hidden_device_keys.dedup();
@@ -273,6 +287,68 @@ pub fn merge_runtime_settings(current: &AppSettings, next: &mut AppSettings) {
     };
 }
 
+pub fn sanitize_headphone(hp: &mut HeadphonePreset) {
+    hp.id = hp.id.trim().chars().take(96).collect();
+    if hp.id.is_empty() {
+        static FALLBACK_HP_SEQ: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(1);
+        let seq = FALLBACK_HP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        hp.id = format!("hp-{ts}-{seq}");
+    }
+    hp.name = hp.name.trim().chars().take(96).collect();
+    if hp.name.is_empty() {
+        hp.name = "Headphone".to_string();
+    }
+    if !matches!(
+        hp.form_factor.as_str(),
+        "iem" | "overear" | "earbud" | "speaker" | "other"
+    ) {
+        hp.form_factor = "iem".to_string();
+    }
+    hp.preamp_db = if hp.preamp_db.is_finite() {
+        hp.preamp_db.clamp(-60.0, 24.0)
+    } else {
+        0.0
+    };
+    hp.safe_volume_limit_percent = hp.safe_volume_limit_percent.map(|v| v.clamp(20, 100));
+    hp.source_label = hp
+        .source_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(128).collect());
+    hp.bands.truncate(64);
+    hp.bands_right.truncate(64);
+    for (idx, band) in hp.bands.iter_mut().enumerate() {
+        band.index = idx as u8;
+        if !band.freq.is_finite() || !band.gain.is_finite() || !band.q.is_finite() {
+            band.enabled = false;
+            band.freq = 1_000.0;
+            band.gain = 0.0;
+            band.q = 0.75;
+        }
+        band.freq = band.freq.clamp(10.0, 30_000.0);
+        band.gain = band.gain.clamp(-24.0, 24.0);
+        band.q = band.q.clamp(0.1, 100.0);
+    }
+    for (idx, band) in hp.bands_right.iter_mut().enumerate() {
+        band.index = idx as u8;
+        if !band.freq.is_finite() || !band.gain.is_finite() || !band.q.is_finite() {
+            band.enabled = false;
+            band.freq = 1_000.0;
+            band.gain = 0.0;
+            band.q = 0.75;
+        }
+        band.freq = band.freq.clamp(10.0, 30_000.0);
+        band.gain = band.gain.clamp(-24.0, 24.0);
+        band.q = band.q.clamp(0.1, 100.0);
+    }
+}
+
 pub fn sanitize_profile(profile: &mut SceneProfile) {
     profile.volume = profile
         .volume
@@ -363,12 +439,34 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
     })
 }
 
-/// Atomically restores both `settings.json` and `profiles.json` with staged files and
-/// compensating rollback if either rename or Windows autostart sync fails.
+/// Ensures all headphone presets carry unique non-empty IDs after loading or import.
+pub fn deduplicate_headphone_ids(headphones: &mut [HeadphonePreset]) {
+    let mut seen = std::collections::HashSet::with_capacity(headphones.len());
+    for hp in headphones.iter_mut() {
+        sanitize_headphone(hp);
+        if seen.insert(hp.id.clone()) {
+            continue;
+        }
+        let base = hp.id.clone();
+        let mut suffix = 2u32;
+        loop {
+            let candidate: String = format!("{base}-{suffix}").chars().take(96).collect();
+            if seen.insert(candidate.clone()) {
+                hp.id = candidate;
+                break;
+            }
+            suffix += 1;
+        }
+    }
+}
+
+/// Atomically restores `settings.json`, `profiles.json`, and optional `headphones.json`
+/// with staged files and compensating rollback if any rename or Windows autostart sync fails.
 pub(crate) fn restore_backup_in_dir<F>(
     dir: &Path,
     settings: &AppSettings,
     profiles: &[SceneProfile],
+    headphones: Option<&[HeadphonePreset]>,
     sync_autostart: F,
 ) -> Result<(), String>
 where
@@ -376,14 +474,24 @@ where
 {
     let settings_path = dir.join("settings.json");
     let profiles_path = dir.join("profiles.json");
+    let headphones_path = dir.join("headphones.json");
 
     let settings_json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
     let profiles_json = serde_json::to_string_pretty(profiles).map_err(|e| e.to_string())?;
+    let headphones_json = match headphones {
+        Some(list) => Some(serde_json::to_string_pretty(list).map_err(|e| e.to_string())?),
+        None => None,
+    };
 
     let prev_settings = snapshot_file_bytes(&settings_path)?;
     let prev_profiles = snapshot_file_bytes(&profiles_path)?;
+    let prev_headphones = if headphones_json.is_some() {
+        snapshot_file_bytes(&headphones_path)?
+    } else {
+        None
+    };
 
-    // Stage & fsync both files before committing either live file
+    // Stage & fsync all files before committing any live file
     let settings_stage = write_staged_file(&settings_path, settings_json.as_bytes())?;
     let profiles_stage = match write_staged_file(&profiles_path, profiles_json.as_bytes()) {
         Ok(p) => p,
@@ -392,22 +500,51 @@ where
             return Err(e);
         }
     };
+    let headphones_stage = match headphones_json.as_deref() {
+        Some(json) => match write_staged_file(&headphones_path, json.as_bytes()) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                let _ = fs::remove_file(&settings_stage);
+                let _ = fs::remove_file(&profiles_stage);
+                return Err(e);
+            }
+        },
+        None => None,
+    };
 
     if let Err(e) = fs::rename(&settings_stage, &settings_path) {
         let _ = fs::remove_file(&settings_stage);
         let _ = fs::remove_file(&profiles_stage);
+        if let Some(hp_stage) = headphones_stage {
+            let _ = fs::remove_file(&hp_stage);
+        }
         return Err(format!("Failed committing settings backup: {e}"));
     }
 
     if let Err(e) = fs::rename(&profiles_stage, &profiles_path) {
         let _ = fs::remove_file(&profiles_stage);
+        if let Some(hp_stage) = headphones_stage {
+            let _ = fs::remove_file(&hp_stage);
+        }
         restore_file_snapshot(&settings_path, prev_settings.as_deref());
         return Err(format!("Failed committing profiles backup: {e}"));
+    }
+
+    if let Some(hp_stage) = headphones_stage {
+        if let Err(e) = fs::rename(&hp_stage, &headphones_path) {
+            let _ = fs::remove_file(&hp_stage);
+            restore_file_snapshot(&settings_path, prev_settings.as_deref());
+            restore_file_snapshot(&profiles_path, prev_profiles.as_deref());
+            return Err(format!("Failed committing headphones backup: {e}"));
+        }
     }
 
     if let Err(e) = sync_autostart(settings.autostart) {
         restore_file_snapshot(&settings_path, prev_settings.as_deref());
         restore_file_snapshot(&profiles_path, prev_profiles.as_deref());
+        if headphones_json.is_some() {
+            restore_file_snapshot(&headphones_path, prev_headphones.as_deref());
+        }
         return Err(e);
     }
 
@@ -417,9 +554,10 @@ where
 pub fn restore_backup_files(
     settings: &AppSettings,
     profiles: &[SceneProfile],
+    headphones: Option<&[HeadphonePreset]>,
 ) -> Result<(), String> {
     let dir = app_data_dir();
-    restore_backup_in_dir(&dir, settings, profiles, |desired| {
+    restore_backup_in_dir(&dir, settings, profiles, headphones, |desired| {
         if is_autostart_enabled() != desired {
             set_autostart_enabled(desired)?;
         }
@@ -430,6 +568,7 @@ pub fn restore_backup_files(
 pub fn export_backup_json(
     settings: &AppSettings,
     profiles: &[SceneProfile],
+    headphones: &[HeadphonePreset],
 ) -> Result<String, String> {
     let theme_images = crate::device_images::export_theme_image_files()?
         .into_iter()
@@ -439,20 +578,22 @@ pub fn export_backup_json(
             data_base64: base64_encode(&bytes),
         })
         .collect();
-    export_backup_json_with_images(settings, profiles, theme_images)
+    export_backup_json_with_images(settings, profiles, headphones, theme_images)
 }
 
 fn export_backup_json_with_images(
     settings: &AppSettings,
     profiles: &[SceneProfile],
+    headphones: &[HeadphonePreset],
     theme_images: Vec<BackupThemeImage>,
 ) -> Result<String, String> {
     let mut clean_settings = settings.clone();
     clean_settings.window_bounds = None;
     let backup = ConfigBackup {
-        version: 2,
+        version: 3,
         settings: clean_settings,
         profiles: profiles.to_vec(),
+        headphones: headphones.to_vec(),
         theme_images,
     };
     serde_json::to_string_pretty(&backup).map_err(|e| e.to_string())
@@ -461,19 +602,23 @@ fn export_backup_json_with_images(
 pub fn parse_backup_json(text: &str) -> Result<ConfigBackup, String> {
     let mut backup: ConfigBackup =
         serde_json::from_str(text).map_err(|e| format!("Invalid backup file: {e}"))?;
-    if backup.version == 0 || backup.version > 2 {
+    if backup.version == 0 || backup.version > 3 {
         return Err(format!(
-            "Unsupported backup version {} (this build supports versions 1 and 2)",
+            "Unsupported backup version {} (this build supports versions 1..=3)",
             backup.version
         ));
     }
     if backup.profiles.len() > 2_000 {
         return Err("Backup contains too many profiles".to_string());
     }
+    if backup.headphones.len() > 2_000 {
+        return Err("Backup contains too many headphone presets".to_string());
+    }
     sanitize_settings(&mut backup.settings);
     for profile in &mut backup.profiles {
         sanitize_profile(profile);
     }
+    deduplicate_headphone_ids(&mut backup.headphones);
     Ok(backup)
 }
 
@@ -635,6 +780,32 @@ pub fn save_custom_targets(targets: &[crate::model::SavedTargetCurve]) -> Result
     write_atomic(&app_data_dir().join("custom_targets.json"), &json)
 }
 
+pub struct HeadphonesLoadOutcome {
+    pub headphones: Vec<HeadphonePreset>,
+    pub warning: Option<String>,
+}
+
+pub fn load_headphones_with_recovery() -> HeadphonesLoadOutcome {
+    let path = app_data_dir().join("headphones.json");
+    let (loaded, warning) = recover_json_file::<Vec<HeadphonePreset>>(&path, "headphones");
+    let mut headphones = loaded.unwrap_or_default();
+    deduplicate_headphone_ids(&mut headphones);
+    HeadphonesLoadOutcome {
+        headphones,
+        warning,
+    }
+}
+
+pub fn save_headphones(headphones: &[HeadphonePreset]) -> Result<(), String> {
+    let path = app_data_dir().join("headphones.json");
+    let mut clean = headphones.to_vec();
+    for hp in &mut clean {
+        sanitize_headphone(hp);
+    }
+    let json = serde_json::to_string_pretty(&clean).map_err(|e| e.to_string())?;
+    write_atomic(&path, &json)
+}
+
 pub fn save_profiles(profiles: &[SceneProfile]) -> Result<(), String> {
     let path = app_data_dir().join("profiles.json");
     let mut clean = profiles.to_vec();
@@ -643,6 +814,115 @@ pub fn save_profiles(profiles: &[SceneProfile]) -> Result<(), String> {
     }
     let json = serde_json::to_string_pretty(&clean).map_err(|e| e.to_string())?;
     write_atomic(&path, &json)
+}
+
+/// Parses all valid filter lines from an AutoEQ / squig.link `.txt` file without
+/// truncating to a target device's band count (up to 64 bands), enabling smart
+/// curve refitting onto lower-band hardware.
+pub fn parse_autoeq_txt_all(text: &str) -> Result<AutoEqImportResult, String> {
+    let mut preamp_db: f32 = 0.0;
+    let mut parsed_bands: Vec<PeqBand> = Vec::new();
+    let mut truncated = false;
+
+    for raw_line in text.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("preamp:") {
+            let rest = line[7..].trim();
+            if let Some(num_tok) = rest.split_whitespace().next() {
+                if let Ok(v) = num_tok.replace(',', ".").parse::<f32>() {
+                    if v.is_finite() {
+                        preamp_db = v.clamp(-30.0, 30.0);
+                    }
+                }
+            }
+            continue;
+        }
+        if lower.starts_with("filter") {
+            let Some((_, after_colon)) = line.split_once(':') else {
+                continue;
+            };
+            let tokens: Vec<&str> = after_colon.split_whitespace().collect();
+            if tokens.len() < 4 {
+                continue;
+            }
+            let enabled = match tokens[0].to_ascii_uppercase().as_str() {
+                "ON" => true,
+                "OFF" => false,
+                _ => continue,
+            };
+            let filter_type = match tokens[1].to_ascii_uppercase().as_str() {
+                "PK" | "PEQ" | "PEAKING" => FilterType::PK,
+                "LS" | "LSC" | "LSQ" | "LOWSHELF" => FilterType::LSQ,
+                "HS" | "HSC" | "HSQ" | "HIGHSHELF" => FilterType::HSQ,
+                "LP" | "LPQ" | "LOWPASS" => FilterType::LP,
+                "HP" | "HPQ" | "HIGHPASS" => FilterType::HP,
+                _ => continue,
+            };
+            let mut freq: Option<f32> = None;
+            let mut gain: f32 = 0.0;
+            let mut q: f32 = 0.71;
+            let mut i = 2;
+            while i < tokens.len() {
+                let key = tokens[i].to_ascii_uppercase();
+                if key == "FC" && i + 1 < tokens.len() {
+                    if let Ok(v) = tokens[i + 1].replace(',', ".").parse::<f32>() {
+                        if v.is_finite() {
+                            freq = Some(v.clamp(20.0, 20000.0));
+                        }
+                    }
+                    i += 2;
+                } else if key == "GAIN" && i + 1 < tokens.len() {
+                    if let Ok(v) = tokens[i + 1].replace(',', ".").parse::<f32>() {
+                        if v.is_finite() {
+                            gain = v.clamp(-24.0, 24.0);
+                        }
+                    }
+                    i += 2;
+                } else if key == "Q" && i + 1 < tokens.len() {
+                    if let Ok(v) = tokens[i + 1].replace(',', ".").parse::<f32>() {
+                        if v.is_finite() {
+                            q = v.clamp(0.1, 64.0);
+                        }
+                    }
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if let Some(f) = freq {
+                if parsed_bands.len() >= 64 {
+                    truncated = true;
+                    continue;
+                }
+                let idx = parsed_bands.len() as u8;
+                parsed_bands.push(PeqBand {
+                    index: idx,
+                    enabled,
+                    filter_type,
+                    freq: f,
+                    gain: if matches!(filter_type, FilterType::LP | FilterType::HP) {
+                        0.0
+                    } else {
+                        gain
+                    },
+                    q,
+                });
+            }
+        }
+    }
+
+    if parsed_bands.is_empty() {
+        return Err("No valid AutoEQ filter lines found".to_string());
+    }
+    Ok(AutoEqImportResult {
+        preamp_db,
+        bands: parsed_bands,
+        truncated,
+    })
 }
 
 /// Parses standard AutoEQ / squig.link `.txt` parametric EQ files.
@@ -1029,14 +1309,15 @@ mod tests {
     #[test]
     fn backup_version_is_validated() {
         let mut backup = ConfigBackup {
-            version: 3,
+            version: 4,
             settings: AppSettings::default(),
             profiles: Vec::new(),
+            headphones: Vec::new(),
             theme_images: Vec::new(),
         };
         let unsupported = serde_json::to_string(&backup).unwrap();
         let error = parse_backup_json(&unsupported).unwrap_err();
-        assert!(error.contains("Unsupported backup version 3"), "{error}");
+        assert!(error.contains("Unsupported backup version 4"), "{error}");
 
         backup.version = 1;
         let supported = serde_json::to_string(&backup).unwrap();
@@ -1108,9 +1389,10 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
             trigger_processes: vec!["cs2.exe".into()],
             ..parsed_profile
         };
-        let json = export_backup_json_with_images(&upgraded, &[with_vol], Vec::new()).unwrap();
+        let json =
+            export_backup_json_with_images(&upgraded, &[with_vol], &[], Vec::new()).unwrap();
         let restored = parse_backup_json(&json).unwrap();
-        assert_eq!(restored.version, 2);
+        assert_eq!(restored.version, 3);
         assert_eq!(restored.settings.theme, "dark");
         assert!(restored.settings.window_bounds.is_none());
         assert_eq!(restored.profiles.len(), 1);
@@ -1262,6 +1544,7 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
             version: 1,
             settings: AppSettings::default(),
             profiles: vec![profile],
+            headphones: Vec::new(),
             theme_images: Vec::new(),
         };
         let parsed = parse_backup_json(&serde_json::to_string(&backup).unwrap()).unwrap();
@@ -1335,7 +1618,7 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
             trigger_foreground_only: false,
             hotkey: None,
         }];
-        restore_backup_in_dir(&dir, &orig_settings, &orig_profiles, |_| Ok(())).unwrap();
+        restore_backup_in_dir(&dir, &orig_settings, &orig_profiles, None, |_| Ok(())).unwrap();
 
         let new_settings = AppSettings {
             language: "fr-FR".into(),
@@ -1349,7 +1632,7 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
             ..orig_profiles[0].clone()
         }];
 
-        let err = restore_backup_in_dir(&dir, &new_settings, &new_profiles, |_| {
+        let err = restore_backup_in_dir(&dir, &new_settings, &new_profiles, None, |_| {
             Err("simulated autostart error".to_string())
         });
         assert!(err.is_err());
@@ -1403,8 +1686,11 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
             s.device_image_ids.get("dev-1").map(String::as_str),
             Some("ti-1")
         );
-        assert!(!s.device_image_ids.contains_key("dev-empty"));
-        assert_eq!(s.device_image_ids.get("dev-long").unwrap().len(), 64);
+        assert_eq!(
+            s.device_image_ids.get("dev-empty").map(String::as_str),
+            Some("")
+        );
+        assert_eq!(s.device_image_ids.get("dev-long").unwrap().len(), 96);
 
         let mut valid = AppSettings {
             accent_color: "emerald".into(),
@@ -1418,5 +1704,43 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
         assert_eq!(valid.volume_step_percent, 5);
         assert_eq!(valid.hud_duration_ms, 1200);
         assert_eq!(valid.peq_default_target_preset, "harman_ie_2019");
+    }
+
+    #[test]
+    fn headphone_preset_sanitization_and_backup_v3_roundtrip() {
+        let mut hp = crate::model::HeadphonePreset {
+            id: "  hp-1  ".into(),
+            name: "  HD 600  ".into(),
+            form_factor: "INVALID_FF".into(),
+            preamp_db: 12.0,
+            bands: vec![crate::model::PeqBand {
+                index: 0,
+                enabled: true,
+                filter_type: crate::model::FilterType::PK,
+                freq: 100.0,
+                gain: 3.5,
+                q: 1.4,
+            }],
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
+            source_label: Some("  Oratory1990  ".into()),
+            safe_volume_limit_percent: Some(5),
+            recommended_gain_mode: Some(crate::model::GainMode::High),
+        };
+        sanitize_headphone(&mut hp);
+        assert_eq!(hp.id, "hp-1");
+        assert_eq!(hp.name, "HD 600");
+        assert_eq!(hp.form_factor, "iem");
+        assert_eq!(hp.safe_volume_limit_percent, Some(20));
+
+        let json =
+            export_backup_json_with_images(&AppSettings::default(), &[], &[hp.clone()], Vec::new())
+                .unwrap();
+        let parsed = parse_backup_json(&json).unwrap();
+        assert_eq!(parsed.version, 3);
+        assert_eq!(parsed.headphones.len(), 1);
+        assert_eq!(parsed.headphones[0].id, "hp-1");
+        assert_eq!(parsed.headphones[0].name, "HD 600");
+        assert_eq!(parsed.headphones[0].safe_volume_limit_percent, Some(20));
     }
 }

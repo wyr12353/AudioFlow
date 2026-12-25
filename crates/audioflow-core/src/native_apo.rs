@@ -1,11 +1,14 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use audioflow_apo_protocol::{SharedBand, SharedEqData, SharedEqSnapshot, MAX_BANDS};
+use audioflow_apo_protocol::{
+    compact_endpoint_guid, shared_state_dir, snapshot_path, SharedBand, SharedDspOptions,
+    SharedEqData, SharedEqSnapshot, MAX_BANDS, PROTOCOL_VERSION,
+};
 
-use crate::model::FilterType;
+use crate::biquad::filter_kind;
 use crate::model::{SoftEqDeviceStatus, SoftEqEngineStatus};
 use crate::soft_eq::{self, SoftEqEntry};
 
@@ -17,75 +20,46 @@ const SFX_VALUE: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},5";
 const EFX_VALUE: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},7";
 const ENHANCEMENTS_VALUE: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
 
-fn shared_state_dir() -> PathBuf {
-    std::env::var_os("PUBLIC")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Users\Public"))
-        .join("Documents")
-        .join("AudioFlow")
-        .join("Apo")
-}
-
-fn filter_type_code(filter_type: FilterType) -> u32 {
-    match filter_type {
-        FilterType::PK => 0,
-        FilterType::LSQ => 1,
-        FilterType::HSQ => 2,
-        FilterType::LP => 3,
-        FilterType::HP => 4,
-    }
-}
-
-fn shared_data(entry: &SoftEqEntry) -> SharedEqData {
+fn shared_data(entry: &SoftEqEntry, current_volume: f32) -> SharedEqData {
+    let extras = entry.extras.sanitized();
+    let vol = if current_volume.is_finite() {
+        f64::from(current_volume.clamp(0.02, 1.0))
+    } else {
+        f64::from(extras.loudness_ref_volume)
+    };
     let mut data = SharedEqData {
         enabled: u32::from(entry.enabled),
         dual_channel: u32::from(entry.dual_channel_peq),
         global_gain_db: soft_eq::clamp_global_gain_db(entry.global_gain_db) as f64,
+        options: SharedDspOptions {
+            limiter_enabled: u32::from(extras.limiter_enabled),
+            crossfeed_mode: u32::from(extras.crossfeed_mode),
+            channel_mode: u32::from(extras.channel_mode),
+            loudness_enabled: u32::from(extras.loudness_enabled),
+            balance_db: f64::from(extras.balance_db),
+            loudness_strength: f64::from(extras.loudness_strength),
+            loudness_ref_volume: f64::from(extras.loudness_ref_volume),
+            current_volume: vol,
+        },
         ..SharedEqData::default()
     };
-    let left = soft_eq::normalize_bands(&entry.bands);
-    let right = if entry.dual_channel_peq {
-        soft_eq::normalize_bands(&entry.bands_right)
-    } else {
-        soft_eq::normalize_bands(&entry.bands)
+    let fill_bands = |dst: &mut [SharedBand; MAX_BANDS], src: &[crate::model::PeqBand]| {
+        let normalized = soft_eq::normalize_bands(src);
+        for (index, band) in normalized.iter().enumerate().take(MAX_BANDS) {
+            dst[index] = SharedBand {
+                filter_type: filter_kind(band.filter_type) as u32,
+                enabled: u32::from(band.enabled),
+                frequency_hz: band.freq as f64,
+                gain_db: band.gain as f64,
+                q: band.q as f64,
+            };
+        }
     };
-
-    for (index, band) in left.iter().enumerate().take(MAX_BANDS) {
-        data.left[index] = SharedBand {
-            filter_type: filter_type_code(band.filter_type),
-            enabled: u32::from(band.enabled),
-            frequency_hz: band.freq as f64,
-            gain_db: band.gain as f64,
-            q: band.q as f64,
-        };
-    }
-    for (index, band) in right.iter().enumerate().take(MAX_BANDS) {
-        data.right[index] = SharedBand {
-            filter_type: filter_type_code(band.filter_type),
-            enabled: u32::from(band.enabled),
-            frequency_hz: band.freq as f64,
-            gain_db: band.gain as f64,
-            q: band.q as f64,
-        };
+    fill_bands(&mut data.left, &entry.bands);
+    if entry.dual_channel_peq {
+        fill_bands(&mut data.right, &entry.bands_right);
     }
     data
-}
-
-fn compact_endpoint_guid(endpoint_guid: &str) -> Option<String> {
-    let compact = endpoint_guid
-        .chars()
-        .filter(|character| character.is_ascii_hexdigit())
-        .flat_map(char::to_lowercase)
-        .collect::<String>();
-    (compact.len() == 32).then_some(compact)
-}
-
-fn snapshot_path(endpoint_guid: &str) -> Option<PathBuf> {
-    compact_endpoint_guid(endpoint_guid).map(|compact| {
-        shared_state_dir()
-            .join("snapshots")
-            .join(format!("{compact}.bin"))
-    })
 }
 
 fn snapshot_generation() -> u64 {
@@ -119,28 +93,27 @@ fn ensure_shared_state_dirs(root: &Path) -> Result<(), String> {
         .map_err(|error| format!("Failed to create AudioFlow snapshot directory: {error}"))?;
     #[cfg(windows)]
     {
-        static HARDENED: AtomicBool = AtomicBool::new(false);
-        if snapshots_existed && HARDENED.load(Ordering::Acquire) {
+        static HARDEN_ATTEMPTED: AtomicBool = AtomicBool::new(false);
+        if snapshots_existed && HARDEN_ATTEMPTED.load(Ordering::Acquire) {
             return Ok(());
         }
-        // Keep parent `...\AudioFlow` on default Public Documents permissions so
-        // every local user can traverse into `Apo`; restrict `Apo` and `snapshots`
-        // to interactive users (multi-user support) + SYSTEM/Admins + LOCAL SERVICE.
-        let mut all_ok = true;
+        // Attempt ACL hardening once per process (and again only if the
+        // snapshots directory had to be recreated) so a non-owner failure
+        // never triggers repeated icacls spawns on every live slider drag.
+        HARDEN_ATTEMPTED.store(true, Ordering::Release);
         for dir in [root.to_path_buf(), snapshots] {
             if dir.is_dir() {
                 if let Err(error) = harden_shared_directory(&dir) {
-                    all_ok = false;
                     crate::logger::record(
                         "WARN",
                         "native_apo",
-                        &format!("best-effort ACL hardening skipped for {}: {error}", dir.display()),
+                        &format!(
+                            "best-effort ACL hardening skipped for {}: {error}",
+                            dir.display()
+                        ),
                     );
                 }
             }
-        }
-        if all_ok {
-            HARDENED.store(true, Ordering::Release);
         }
     }
     Ok(())
@@ -206,8 +179,12 @@ fn harden_shared_directory(path: &Path) -> Result<(), String> {
         "*S-1-5-32-544:(OI)(CI)F".to_string(),
         "*S-1-5-19:(OI)(CI)RX".to_string(),
     ];
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let output = Command::new(&icacls)
         .args(&args)
+        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|error| format!("Failed to run icacls for {}: {error}", path.display()))?;
     if !output.status.success() {
@@ -226,17 +203,32 @@ fn ensure_shared_state_dirs(_root: &Path) -> Result<(), String> {
 }
 
 pub fn publish_preview(entry: &SoftEqEntry) -> Result<(), String> {
-    publish_snapshot(&entry.endpoint_guid, shared_data(entry))
+    publish_preview_with_volume(entry, entry.extras.loudness_ref_volume)
+}
+
+pub fn publish_preview_with_volume(entry: &SoftEqEntry, current_volume: f32) -> Result<(), String> {
+    publish_snapshot(&entry.endpoint_guid, shared_data(entry, current_volume))
 }
 
 pub fn publish_store(store: &HashMap<String, SoftEqEntry>) -> Result<(), String> {
+    publish_store_with_volumes(store, &HashMap::new())
+}
+
+pub fn publish_store_with_volumes(
+    store: &HashMap<String, SoftEqEntry>,
+    volumes_by_guid: &HashMap<String, f32>,
+) -> Result<(), String> {
     let mut first_error = None;
     let mut active = HashSet::with_capacity(store.len());
     for entry in store.values() {
         if let Some(compact) = compact_endpoint_guid(&entry.endpoint_guid) {
             active.insert(compact);
         }
-        if let Err(error) = publish_preview(entry) {
+        let vol = volumes_by_guid
+            .get(&entry.endpoint_guid.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(entry.extras.loudness_ref_volume);
+        if let Err(error) = publish_preview_with_volume(entry, vol) {
             first_error.get_or_insert(error);
         }
     }
@@ -252,6 +244,15 @@ pub fn publish_store(store: &HashMap<String, SoftEqEntry>) -> Result<(), String>
             };
             if active.contains(stem) {
                 continue;
+            }
+            // Skip rewriting snapshots that are already cleanly inactive across
+            // both EQ and v4 DSP enhancement options.
+            if let Ok(bytes) = std::fs::read(&path) {
+                if let Some(existing) = SharedEqSnapshot::from_bytes(&bytes) {
+                    if existing.data == SharedEqData::default() {
+                        continue;
+                    }
+                }
             }
             let snapshot = SharedEqSnapshot::new(snapshot_generation(), SharedEqData::default());
             if let Err(error) =
@@ -358,11 +359,42 @@ fn registry_qword(subkey: &str, value: &str) -> Option<u64> {
     (status == ERROR_SUCCESS).then_some(result)
 }
 
+#[cfg(windows)]
+fn is_under_protected_apo_dir(path: &str) -> bool {
+    let dir = protected_apo_dir()
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    let candidate = path.replace('/', "\\").to_ascii_lowercase();
+    candidate
+        .strip_prefix(&dir)
+        .is_some_and(|rest| rest.starts_with('\\'))
+}
+
+#[cfg(windows)]
+fn registered_dll_exists(path: &str) -> bool {
+    match std::fs::metadata(path) {
+        Ok(meta) => meta.is_file(),
+        // Older installs restricted ProgramData\AudioFlow\APO to SYSTEM /
+        // Administrators / LOCAL SERVICE (no Users RX), so an unelevated
+        // metadata check hits PermissionDenied even though the DLL exists
+        // and audiodg can load it.
+        Err(error)
+            if error.kind() == std::io::ErrorKind::PermissionDenied
+                && is_under_protected_apo_dir(path) =>
+        {
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 pub fn registered_dll_path() -> Option<String> {
     #[cfg(windows)]
     {
         let subkey = format!("SOFTWARE\\Classes\\CLSID\\{APO_CLSID}\\InprocServer32");
-        registry_string(&subkey, None).filter(|path| std::path::Path::new(path).is_file())
+        registry_string(&subkey, None).filter(|path| registered_dll_exists(path))
     }
     #[cfg(not(windows))]
     {
@@ -397,6 +429,7 @@ pub fn endpoint_status(endpoint_id: &str, engine_installed: bool) -> SoftEqDevic
             eq_enabled: false,
             child_apo_ok: None,
             pending_verification: false,
+            limiter_gr_mdb: 0,
         };
     };
     #[cfg(windows)]
@@ -423,7 +456,7 @@ pub fn endpoint_status(endpoint_id: &str, engine_installed: bool) -> SoftEqDevic
     #[cfg(not(windows))]
     let enhancements_disabled = false;
     #[cfg(windows)]
-    let (runtime_active, child_apo_ok) = {
+    let (runtime_active, child_apo_ok, limiter_gr_mdb) = {
         let compact = guid
             .chars()
             .filter(|character| character.is_ascii_hexdigit())
@@ -438,17 +471,25 @@ pub fn endpoint_status(endpoint_id: &str, engine_installed: bool) -> SoftEqDevic
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_secs())
             .unwrap_or(0);
-        // EngineReady is sticky; require a heartbeat written by the live control
-        // thread within the last 5 seconds so a stale/removed APO is not reported
-        // as running.
+        // EngineReady is sticky; require a fresh heartbeat AND matching protocol
+        // version so an outdated v3 APO DLL (which silently rejects v4 snapshots)
+        // is surfaced as needing repair instead of appearing active.
         let heartbeat_fresh = heartbeat.is_some_and(|at| now.saturating_sub(at) <= 5);
-        let runtime_active = endpoint_enabled && engine_ready && heartbeat_fresh;
+        let protocol_version =
+            registry_dword(runtime_key, &format!("Endpoint.{compact}.ProtocolVersion"));
+        let protocol_matches = protocol_version == Some(PROTOCOL_VERSION);
+        let runtime_active = endpoint_enabled && engine_ready && heartbeat_fresh && protocol_matches;
         let child_apo_ok = registry_dword(runtime_key, &format!("Endpoint.{compact}.ChildOk"))
             .map(|value| value != 0);
-        (runtime_active, child_apo_ok)
+        let limiter_gr_mdb = if runtime_active {
+            registry_dword(runtime_key, &format!("Endpoint.{compact}.LimiterGrMdb")).unwrap_or(0)
+        } else {
+            0
+        };
+        (runtime_active, child_apo_ok, limiter_gr_mdb)
     };
     #[cfg(not(windows))]
-    let (runtime_active, child_apo_ok) = (false, None);
+    let (runtime_active, child_apo_ok, limiter_gr_mdb) = (false, None, 0);
 
     let eq_enabled = snapshot_path(&guid)
         .and_then(|path| std::fs::read(path).ok())
@@ -472,6 +513,42 @@ pub fn endpoint_status(endpoint_id: &str, engine_installed: bool) -> SoftEqDevic
         eq_enabled,
         child_apo_ok,
         pending_verification,
+        limiter_gr_mdb,
+    }
+}
+
+/// Lightweight registry-only read of the current Soft Limiter peak gain reduction
+/// (in milli-dB) for an endpoint. Intended for PEQ meter polling without triggering
+/// full device status diffs.
+pub fn read_endpoint_limiter_gr_mdb(endpoint_id: &str) -> u32 {
+    #[cfg(windows)]
+    {
+        let Some(guid) = soft_eq::extract_endpoint_guid(endpoint_id) else {
+            return 0;
+        };
+        let compact = guid
+            .chars()
+            .filter(|c| c.is_ascii_hexdigit())
+            .flat_map(char::to_lowercase)
+            .collect::<String>();
+        let runtime_key = "SOFTWARE\\AudioFlow\\ApoProbe\\Runtime";
+        let heartbeat = registry_qword(runtime_key, &format!("Endpoint.{compact}.Heartbeat"));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let protocol_ok =
+            registry_dword(runtime_key, &format!("Endpoint.{compact}.ProtocolVersion"))
+                == Some(PROTOCOL_VERSION);
+        if !protocol_ok || !heartbeat.is_some_and(|at| now.saturating_sub(at) <= 5) {
+            return 0;
+        }
+        registry_dword(runtime_key, &format!("Endpoint.{compact}.LimiterGrMdb")).unwrap_or(0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = endpoint_id;
+        0
     }
 }
 
@@ -1033,6 +1110,7 @@ pub fn manage_endpoint(endpoint_id: &str, action: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::FilterType;
     use crate::model::DEFAULT_BAND_FREQS;
 
     #[test]
@@ -1087,9 +1165,10 @@ mod tests {
             bands: left,
             dual_channel_peq: true,
             bands_right: right,
+            extras: crate::model::SoftDspExtras::default(),
         };
 
-        let data = shared_data(&entry);
+        let data = shared_data(&entry, 0.75);
         assert_eq!(data.enabled, 1);
         assert_eq!(data.dual_channel, 1);
         assert_eq!(data.global_gain_db, -1.5);
@@ -1171,5 +1250,17 @@ mod tests {
             quote_windows_parameter(r"C:\path with space\"),
             r#""C:\path with space\\""#
         );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn protected_apo_dir_prefix_matching_is_case_insensitive_and_bounded() {
+        let valid = protected_apo_dir()
+            .join("AudioFlowApo-2c95901d5bf0dbba.dll")
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        assert!(is_under_protected_apo_dir(&valid));
+        let sibling = format!("{}2\\AudioFlowApo.dll", protected_apo_dir().display());
+        assert!(!is_under_protected_apo_dir(&sibling));
     }
 }

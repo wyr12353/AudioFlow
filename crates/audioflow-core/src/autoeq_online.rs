@@ -111,7 +111,13 @@ pub fn parse_autoeq_index_md(md: &str) -> Vec<AutoEqIndexEntry> {
 /// Build the raw GitHub path for a profile's `ParametricEQ.txt`.
 pub fn build_parametric_eq_path(rel_path: &str) -> Result<String, String> {
     let clean = rel_path.trim().trim_matches('/');
-    if clean.is_empty() || clean.contains("..") || clean.contains('\\') {
+    if clean.is_empty()
+        || clean.contains("..")
+        || clean.contains('\\')
+        || clean
+            .bytes()
+            .any(|b| matches!(b, b'?' | b'#') || b.is_ascii_control() || b == b'\r' || b == b'\n')
+    {
         return Err("Invalid AutoEQ profile path".to_string());
     }
     let model_seg = clean
@@ -221,21 +227,43 @@ pub fn sync_index(app_version: &str, force: bool) -> Result<(AutoEqSyncResult, V
     ))
 }
 
+#[inline]
+fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
+    s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
 fn source_priority(source: &str) -> i32 {
-    let lc = source.to_ascii_lowercase();
-    if lc.starts_with("oratory1990") {
+    if starts_with_ignore_ascii_case(source, "oratory1990") {
         40
-    } else if lc.starts_with("crinacle") {
+    } else if starts_with_ignore_ascii_case(source, "crinacle") {
         35
-    } else if lc.starts_with("headphone.com") {
+    } else if starts_with_ignore_ascii_case(source, "headphone.com") {
         25
-    } else if lc.starts_with("rtings") {
+    } else if starts_with_ignore_ascii_case(source, "rtings") {
         20
-    } else if lc.starts_with("innerfidelity") {
+    } else if starts_with_ignore_ascii_case(source, "innerfidelity") {
         15
     } else {
         0
     }
+}
+
+fn top_n_entries(
+    mut scored: Vec<(i32, &AutoEqIndexEntry)>,
+    limit: usize,
+) -> Vec<AutoEqIndexEntry> {
+    if limit == 0 || scored.is_empty() {
+        return Vec::new();
+    }
+    let cmp = |a: &(i32, &AutoEqIndexEntry), b: &(i32, &AutoEqIndexEntry)| {
+        b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name))
+    };
+    if scored.len() > limit {
+        scored.select_nth_unstable_by(limit, cmp);
+        scored.truncate(limit);
+    }
+    scored.sort_by(cmp);
+    scored.into_iter().map(|(_, e)| e.clone()).collect()
 }
 
 /// Fast multi-token fuzzy search over the cached AutoEQ index.
@@ -248,13 +276,14 @@ pub fn search_entries(entries: &[AutoEqIndexEntry], query: &str, limit: usize) -
 
     if tokens.is_empty() {
         // Show popular reference headphones/IEMs when query is empty
-        let mut ranked: Vec<(i32, &AutoEqIndexEntry)> = entries
+        let ranked: Vec<(i32, &AutoEqIndexEntry)> = entries
             .iter()
-            .filter(|e| source_priority(&e.source) >= 35)
-            .map(|e| (source_priority(&e.source), e))
+            .filter_map(|e| {
+                let prio = source_priority(&e.source);
+                (prio >= 35).then_some((prio, e))
+            })
             .collect();
-        ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
-        return ranked.into_iter().take(limit).map(|(_, e)| e.clone()).collect();
+        return top_n_entries(ranked, limit);
     }
 
     let joined = tokens.join(" ");
@@ -278,9 +307,7 @@ pub fn search_entries(entries: &[AutoEqIndexEntry], query: &str, limit: usize) -
         let mut score = source_priority(&entry.source);
         if entry.name.eq_ignore_ascii_case(&joined) {
             score += 500;
-        } else if entry.name.len() >= joined.len()
-            && entry.name.as_bytes()[..joined.len()].eq_ignore_ascii_case(joined.as_bytes())
-        {
+        } else if starts_with_ignore_ascii_case(&entry.name, &joined) {
             score += 250;
         } else if contains_ascii_ci(&entry.name, &joined) {
             score += 140;
@@ -294,8 +321,7 @@ pub fn search_entries(entries: &[AutoEqIndexEntry], query: &str, limit: usize) -
         scored.push((score, entry));
     }
 
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
-    scored.into_iter().take(limit).map(|(_, e)| e.clone()).collect()
+    top_n_entries(scored, limit)
 }
 
 /// Fetch a profile's `ParametricEQ.txt`, using local disk cache when available.

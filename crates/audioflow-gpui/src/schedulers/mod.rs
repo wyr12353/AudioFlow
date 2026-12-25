@@ -5,6 +5,137 @@ use std::time::Duration;
 use audioflow_core::model::{AppSettings, HardwareControlsPatch, PeqBand};
 use audioflow_core::{lock_unpoison, AppState};
 
+struct QueueBucket<T> {
+    generation: u64,
+    epoch: u64,
+    in_flight: bool,
+    worker_active: bool,
+    pending: Option<(u64, T)>,
+}
+
+impl<T> Default for QueueBucket<T> {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            epoch: 0,
+            in_flight: false,
+            worker_active: false,
+            pending: None,
+        }
+    }
+}
+
+/// Per-endpoint single-flight coalescing queue shared by PEQ RAM, hardware
+/// control, and volume write coordinators.
+struct SingleFlightQueue<T> {
+    buckets: Mutex<HashMap<String, QueueBucket<T>>>,
+}
+
+impl<T> Default for SingleFlightQueue<T> {
+    fn default() -> Self {
+        Self {
+            buckets: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl<T> SingleFlightQueue<T> {
+    fn enqueue_with<R>(
+        &self,
+        endpoint_id: &str,
+        update: impl FnOnce(u64, u64, &mut Option<(u64, T)>) -> R,
+    ) -> (R, bool) {
+        let mut map = lock_unpoison(&self.buckets);
+        let bucket = map.entry(endpoint_id.to_string()).or_default();
+        bucket.generation += 1;
+        let result = update(bucket.generation, bucket.epoch, &mut bucket.pending);
+        let spawn_worker = !bucket.worker_active;
+        bucket.worker_active = true;
+        (result, spawn_worker)
+    }
+
+    fn invalidate(&self, endpoint_id: &str, bump_epoch: bool) {
+        let mut map = lock_unpoison(&self.buckets);
+        let bucket = map.entry(endpoint_id.to_string()).or_default();
+        bucket.pending = None;
+        if bump_epoch {
+            bucket.epoch += 1;
+        } else {
+            bucket.generation += 1;
+        }
+    }
+
+    fn has_queued_for(&self, endpoint_id: &str) -> bool {
+        lock_unpoison(&self.buckets)
+            .get(endpoint_id)
+            .is_some_and(|b| {
+                !b.in_flight && b.pending.as_ref().is_some_and(|(ep, _)| *ep == b.epoch)
+            })
+    }
+
+    fn peek_queued<R>(&self, endpoint_id: &str, f: impl FnOnce(&T) -> R) -> Option<R> {
+        lock_unpoison(&self.buckets)
+            .get(endpoint_id)
+            .filter(|b| !b.in_flight)
+            .and_then(|b| b.pending.as_ref().filter(|(ep, _)| *ep == b.epoch))
+            .map(|(_, item)| f(item))
+    }
+
+    fn try_take_next(&self, endpoint_id: &str) -> Option<T> {
+        let mut map = lock_unpoison(&self.buckets);
+        let bucket = map.get_mut(endpoint_id)?;
+        if bucket.in_flight {
+            return None;
+        }
+        let (ep, next) = bucket.pending.take()?;
+        if ep != bucket.epoch {
+            return None;
+        }
+        bucket.in_flight = true;
+        Some(next)
+    }
+
+    fn finish(&self, endpoint_id: &str, generation: u64, epoch: Option<u64>) -> (bool, bool) {
+        let mut map = lock_unpoison(&self.buckets);
+        let Some(bucket) = map.get_mut(endpoint_id) else {
+            return (false, false);
+        };
+        bucket.in_flight = false;
+        let epoch_ok = epoch.is_none_or(|ep| bucket.epoch == ep);
+        let still_current = epoch_ok && bucket.generation == generation && bucket.pending.is_none();
+        let has_more = bucket
+            .pending
+            .as_ref()
+            .is_some_and(|(ep, _)| *ep == bucket.epoch);
+        (still_current, has_more)
+    }
+
+    fn keep_worker_alive(&self, endpoint_id: &str) -> bool {
+        let mut map = lock_unpoison(&self.buckets);
+        let Some(bucket) = map.get_mut(endpoint_id) else {
+            return false;
+        };
+        let has_pending = bucket
+            .pending
+            .as_ref()
+            .is_some_and(|(ep, _)| *ep == bucket.epoch);
+        bucket.worker_active = has_pending;
+        has_pending
+    }
+
+    fn has_pending_for(&self, endpoint_id: &str) -> bool {
+        lock_unpoison(&self.buckets)
+            .get(endpoint_id)
+            .is_some_and(|bucket| bucket.in_flight || bucket.pending.is_some())
+    }
+
+    fn has_pending(&self) -> bool {
+        lock_unpoison(&self.buckets)
+            .values()
+            .any(|bucket| bucket.in_flight || bucket.pending.is_some())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PendingRamWrite {
     pub endpoint_id: String,
@@ -17,19 +148,10 @@ pub struct PendingRamWrite {
     pub is_solo_preview: bool,
 }
 
-#[derive(Default)]
-struct RamBucket {
-    generation: u64,
-    epoch: u64,
-    in_flight: bool,
-    worker_active: bool,
-    pending: Option<PendingRamWrite>,
-}
-
 /// Per-endpoint latest-wins single-flight tracker for live PEQ RAM preview writes.
 #[derive(Default)]
 pub struct PeqRamCoordinator {
-    buckets: Mutex<HashMap<String, RamBucket>>,
+    queue: SingleFlightQueue<PendingRamWrite>,
 }
 
 impl PeqRamCoordinator {
@@ -42,90 +164,55 @@ impl PeqRamCoordinator {
         instant_commit: bool,
         is_solo_preview: bool,
     ) -> (u64, u64, bool) {
-        let mut map = lock_unpoison(&self.buckets);
-        let b = map.entry(endpoint_id.to_string()).or_default();
-        b.generation += 1;
-        let gen = b.generation;
-        let epoch = b.epoch;
-        b.pending = Some(PendingRamWrite {
-            endpoint_id: endpoint_id.to_string(),
-            global_gain_db,
-            bands,
-            bands_right,
-            generation: gen,
-            epoch,
-            instant_commit,
-            is_solo_preview,
-        });
-        let spawn_worker = !b.worker_active;
-        b.worker_active = true;
+        let ((gen, epoch), spawn_worker) =
+            self.queue.enqueue_with(endpoint_id, |gen, epoch, pending| {
+                *pending = Some((
+                    epoch,
+                    PendingRamWrite {
+                        endpoint_id: endpoint_id.to_string(),
+                        global_gain_db,
+                        bands,
+                        bands_right,
+                        generation: gen,
+                        epoch,
+                        instant_commit,
+                        is_solo_preview,
+                    },
+                ));
+                (gen, epoch)
+            });
         (gen, epoch, spawn_worker)
     }
 
     pub fn invalidate(&self, endpoint_id: &str, state: Option<&AppState>) {
-        let mut map = lock_unpoison(&self.buckets);
-        let b = map.entry(endpoint_id.to_string()).or_default();
-        b.pending = None;
-        b.epoch += 1;
+        self.queue.invalidate(endpoint_id, true);
         if let Some(st) = state {
             st.peq_epochs.invalidate_endpoint(endpoint_id);
         }
     }
 
     pub fn has_queued_for(&self, endpoint_id: &str) -> bool {
-        lock_unpoison(&self.buckets)
-            .get(endpoint_id)
-            .is_some_and(|b| !b.in_flight && b.pending.as_ref().is_some_and(|p| p.epoch == b.epoch))
+        self.queue.has_queued_for(endpoint_id)
     }
 
     pub fn try_take_next(&self, endpoint_id: &str) -> Option<PendingRamWrite> {
-        let mut map = lock_unpoison(&self.buckets);
-        let b = map.get_mut(endpoint_id)?;
-        if b.in_flight {
-            return None;
-        }
-        let next = b.pending.take()?;
-        if next.epoch != b.epoch {
-            return None;
-        }
-        b.in_flight = true;
-        Some(next)
+        self.queue.try_take_next(endpoint_id)
     }
 
     pub fn finish(&self, endpoint_id: &str, gen: u64, epoch: u64) -> (bool, bool) {
-        let mut map = lock_unpoison(&self.buckets);
-        let Some(b) = map.get_mut(endpoint_id) else {
-            return (false, false);
-        };
-        b.in_flight = false;
-        let still_current = b.epoch == epoch && b.generation == gen && b.pending.is_none();
-        let has_more = b.pending.as_ref().is_some_and(|p| p.epoch == b.epoch);
-        (still_current, has_more)
+        self.queue.finish(endpoint_id, gen, Some(epoch))
     }
 
     pub fn keep_worker_alive(&self, endpoint_id: &str) -> bool {
-        let mut map = lock_unpoison(&self.buckets);
-        let Some(b) = map.get_mut(endpoint_id) else {
-            return false;
-        };
-        let has_pending = b
-            .pending
-            .as_ref()
-            .is_some_and(|pending| pending.epoch == b.epoch);
-        b.worker_active = has_pending;
-        has_pending
+        self.queue.keep_worker_alive(endpoint_id)
     }
 
     pub fn has_pending_for(&self, endpoint_id: &str) -> bool {
-        lock_unpoison(&self.buckets)
-            .get(endpoint_id)
-            .is_some_and(|bucket| bucket.in_flight || bucket.pending.is_some())
+        self.queue.has_pending_for(endpoint_id)
     }
 
     pub fn has_pending(&self) -> bool {
-        lock_unpoison(&self.buckets)
-            .values()
-            .any(|bucket| bucket.in_flight || bucket.pending.is_some())
+        self.queue.has_pending()
     }
 }
 
@@ -145,18 +232,10 @@ impl PendingHwWrite {
     }
 }
 
-#[derive(Default)]
-struct HwBucket {
-    generation: u64,
-    in_flight: bool,
-    worker_active: bool,
-    pending: Option<PendingHwWrite>,
-}
-
 /// Per-endpoint isolated hardware controls coalescing queue.
 #[derive(Default)]
 pub struct HwWriteCoordinator {
-    buckets: Mutex<HashMap<String, HwBucket>>,
+    queue: SingleFlightQueue<PendingHwWrite>,
 }
 
 fn merge_hw_patch(dst: &mut HardwareControlsPatch, src: HardwareControlsPatch) {
@@ -198,86 +277,58 @@ impl HwWriteCoordinator {
         reloads_all: bool,
         debounce: bool,
     ) -> (u64, bool) {
-        let mut map = lock_unpoison(&self.buckets);
-        let b = map.entry(endpoint_id.clone()).or_default();
-        b.generation += 1;
-        let generation = b.generation;
-        if let Some(prev) = b.pending.as_mut() {
-            merge_hw_patch(&mut prev.patch, patch);
-            prev.led_turned_on |= led_turned_on;
-            prev.reloads_all |= reloads_all;
-            // Immediate (non-debounced) toggles flush pending slider edits without waiting.
-            prev.debounce &= debounce;
-            prev.generation = generation;
-        } else {
-            b.pending = Some(PendingHwWrite {
-                endpoint_id,
-                patch,
-                led_turned_on,
-                reloads_all,
-                debounce,
-                generation,
-            });
-        }
-        let spawn_worker = !b.worker_active;
-        b.worker_active = true;
-        (generation, spawn_worker)
+        self.queue
+            .enqueue_with(&endpoint_id.clone(), |generation, epoch, pending| {
+                if let Some((_, prev)) = pending.as_mut() {
+                    merge_hw_patch(&mut prev.patch, patch);
+                    prev.led_turned_on |= led_turned_on;
+                    prev.reloads_all |= reloads_all;
+                    // Immediate (non-debounced) toggles flush pending slider edits without waiting.
+                    prev.debounce &= debounce;
+                    prev.generation = generation;
+                } else {
+                    *pending = Some((
+                        epoch,
+                        PendingHwWrite {
+                            endpoint_id,
+                            patch,
+                            led_turned_on,
+                            reloads_all,
+                            debounce,
+                            generation,
+                        },
+                    ));
+                }
+                generation
+            })
     }
 
     pub fn peek_debounce(&self, endpoint_id: &str) -> Option<bool> {
-        lock_unpoison(&self.buckets)
-            .get(endpoint_id)
-            .filter(|b| !b.in_flight)
-            .and_then(|b| b.pending.as_ref().map(|p| p.debounce))
+        self.queue.peek_queued(endpoint_id, |p| p.debounce)
     }
 
     pub fn invalidate(&self, endpoint_id: &str) {
-        let mut map = lock_unpoison(&self.buckets);
-        let bucket = map.entry(endpoint_id.to_string()).or_default();
-        bucket.generation += 1;
-        bucket.pending = None;
+        self.queue.invalidate(endpoint_id, false);
     }
 
     pub fn try_take_next(&self, endpoint_id: &str) -> Option<PendingHwWrite> {
-        let mut map = lock_unpoison(&self.buckets);
-        let b = map.get_mut(endpoint_id)?;
-        if b.in_flight {
-            return None;
-        }
-        let next = b.pending.take()?;
-        b.in_flight = true;
-        Some(next)
+        self.queue.try_take_next(endpoint_id)
     }
 
     pub fn finish(&self, endpoint_id: &str, generation: u64) -> (bool, bool) {
-        let mut map = lock_unpoison(&self.buckets);
-        let Some(b) = map.get_mut(endpoint_id) else {
-            return (false, false);
-        };
-        b.in_flight = false;
-        let still_current = b.generation == generation && b.pending.is_none();
-        (still_current, b.pending.is_some())
+        self.queue.finish(endpoint_id, generation, None)
     }
 
     pub fn keep_worker_alive(&self, endpoint_id: &str) -> bool {
-        let mut map = lock_unpoison(&self.buckets);
-        let Some(b) = map.get_mut(endpoint_id) else {
-            return false;
-        };
-        b.worker_active = b.pending.is_some();
-        b.worker_active
+        self.queue.keep_worker_alive(endpoint_id)
     }
 
     pub fn has_pending(&self) -> bool {
-        lock_unpoison(&self.buckets)
-            .values()
-            .any(|bucket| bucket.in_flight || bucket.pending.is_some())
+        self.queue.has_pending()
     }
 
     pub fn has_pending_for(&self, endpoint_id: &str) -> bool {
-        lock_unpoison(&self.buckets)
-            .get(endpoint_id)
-            .is_some_and(|bucket| bucket.in_flight || bucket.pending.is_some())
+        self.queue.has_pending_for(endpoint_id)
     }
 }
 
@@ -289,77 +340,47 @@ pub struct PendingVolumeWrite {
     pub generation: u64,
 }
 
-#[derive(Default)]
-struct VolumeBucket {
-    generation: u64,
-    in_flight: bool,
-    worker_active: bool,
-    pending: Option<PendingVolumeWrite>,
-}
-
 /// Per-endpoint latest-wins single-flight queue for endpoint volume and mute writes.
 #[derive(Default)]
 pub struct VolumeWriteCoordinator {
-    buckets: Mutex<HashMap<String, VolumeBucket>>,
+    queue: SingleFlightQueue<PendingVolumeWrite>,
 }
 
 impl VolumeWriteCoordinator {
     pub fn schedule(&self, endpoint_id: &str, volume: f32, muted: bool) -> (u64, bool) {
-        let mut map = lock_unpoison(&self.buckets);
-        let bucket = map.entry(endpoint_id.to_string()).or_default();
-        bucket.generation += 1;
-        bucket.pending = Some(PendingVolumeWrite {
-            endpoint_id: endpoint_id.to_string(),
-            volume,
-            muted,
-            generation: bucket.generation,
-        });
-        let spawn_worker = !bucket.worker_active;
-        bucket.worker_active = true;
-        (bucket.generation, spawn_worker)
+        self.queue
+            .enqueue_with(endpoint_id, |generation, epoch, pending| {
+                *pending = Some((
+                    epoch,
+                    PendingVolumeWrite {
+                        endpoint_id: endpoint_id.to_string(),
+                        volume,
+                        muted,
+                        generation,
+                    },
+                ));
+                generation
+            })
     }
 
     pub fn invalidate(&self, endpoint_id: &str) {
-        let mut map = lock_unpoison(&self.buckets);
-        let bucket = map.entry(endpoint_id.to_string()).or_default();
-        bucket.generation += 1;
-        bucket.pending = None;
+        self.queue.invalidate(endpoint_id, false);
     }
 
     pub fn has_queued_for(&self, endpoint_id: &str) -> bool {
-        lock_unpoison(&self.buckets)
-            .get(endpoint_id)
-            .is_some_and(|b| !b.in_flight && b.pending.is_some())
+        self.queue.has_queued_for(endpoint_id)
     }
 
     pub fn try_take_next(&self, endpoint_id: &str) -> Option<PendingVolumeWrite> {
-        let mut map = lock_unpoison(&self.buckets);
-        let bucket = map.get_mut(endpoint_id)?;
-        if bucket.in_flight {
-            return None;
-        }
-        let next = bucket.pending.take()?;
-        bucket.in_flight = true;
-        Some(next)
+        self.queue.try_take_next(endpoint_id)
     }
 
     pub fn finish(&self, endpoint_id: &str, generation: u64) -> (bool, bool) {
-        let mut map = lock_unpoison(&self.buckets);
-        let Some(bucket) = map.get_mut(endpoint_id) else {
-            return (false, false);
-        };
-        bucket.in_flight = false;
-        let still_current = bucket.generation == generation && bucket.pending.is_none();
-        (still_current, bucket.pending.is_some())
+        self.queue.finish(endpoint_id, generation, None)
     }
 
     pub fn keep_worker_alive(&self, endpoint_id: &str) -> bool {
-        let mut map = lock_unpoison(&self.buckets);
-        let Some(bucket) = map.get_mut(endpoint_id) else {
-            return false;
-        };
-        bucket.worker_active = bucket.pending.is_some();
-        bucket.worker_active
+        self.queue.keep_worker_alive(endpoint_id)
     }
 }
 
@@ -433,6 +454,7 @@ pub fn rollback_staged_settings(
     expected_revision: u64,
     previous: AppSettings,
 ) -> bool {
+    let _write_guard = lock_unpoison(&state.settings_write_lock);
     let mut settings = lock_unpoison(&state.settings);
     if state
         .settings_revision

@@ -727,8 +727,10 @@ mod win_net {
         version: &str,
         timeouts: Option<RequestTimeouts>,
     ) -> Result<String, String> {
-        let (host, _port, path) = parse_https_url(url)?;
-        get_https_text_timed(host, path, accept, version, timeouts)
+        let (host, port, path) = parse_https_url(url)?;
+        let resp =
+            get_https_text_with_etag_port_timed(host, port, path, accept, version, None, timeouts)?;
+        Ok(resp.body)
     }
 
     struct WinHttpHandle(*mut c_void);
@@ -813,24 +815,26 @@ mod win_net {
         )
     }
 
-    pub fn get_https_text_with_etag_timed(
+    struct OpenHttpsGet {
+        _session: WinHttpHandle,
+        _connect: WinHttpHandle,
+        request: WinHttpHandle,
+        status_code: u32,
+    }
+
+    fn open_https_get(
         host: &str,
+        port: u16,
         path: &str,
-        accept: &str,
+        raw_headers: Option<&str>,
         version: &str,
-        if_none_match: Option<&str>,
         timeouts: Option<RequestTimeouts>,
-    ) -> Result<HttpTextResponse, String> {
+        (send_err_prefix, recv_err_prefix): (&str, &str),
+    ) -> Result<OpenHttpsGet, String> {
         let agent = utf16_z(&format!("AudioFlow/{version}"));
         let host_w = utf16_z(host);
         let path_w = utf16_z(path);
-        let mut raw_headers = format!("Accept: {accept}\r\n");
-        if let Some(etag) = if_none_match {
-            if !etag.trim().is_empty() {
-                raw_headers.push_str(&format!("If-None-Match: {}\r\n", etag.trim()));
-            }
-        }
-        let headers_w = utf16_z(&raw_headers);
+        let headers_w = raw_headers.map(utf16_z);
 
         unsafe {
             let h_session = WinHttpOpen(
@@ -843,7 +847,7 @@ mod win_net {
             if h_session.is_null() {
                 return Err(format!("WinHttpOpen failed: {:?}", GetLastError()));
             }
-            let _session = WinHttpHandle(h_session);
+            let session = WinHttpHandle(h_session);
             apply_timeouts(h_session, timeouts);
 
             let redirect_policy =
@@ -854,11 +858,11 @@ mod win_net {
                 Some(&redirect_policy),
             );
 
-            let h_connect = WinHttpConnect(h_session, PCWSTR(host_w.as_ptr()), 443, 0);
+            let h_connect = WinHttpConnect(h_session, PCWSTR(host_w.as_ptr()), port, 0);
             if h_connect.is_null() {
                 return Err(format!("WinHttpConnect failed: {:?}", GetLastError()));
             }
-            let _connect = WinHttpHandle(h_connect);
+            let connect = WinHttpHandle(h_connect);
 
             let h_request = WinHttpOpenRequest(
                 h_connect,
@@ -872,14 +876,15 @@ mod win_net {
             if h_request.is_null() {
                 return Err(format!("WinHttpOpenRequest failed: {:?}", GetLastError()));
             }
-            let _request = WinHttpHandle(h_request);
+            let request = WinHttpHandle(h_request);
 
-            // Slice without trailing null for WinHttpSendRequest
-            let hdr_slice = &headers_w[..headers_w.len().saturating_sub(1)];
-            WinHttpSendRequest(h_request, Some(hdr_slice), None, 0, 0, 0)
-                .map_err(|e| format!("Network request failed: {e}"))?;
+            let hdr_slice = headers_w
+                .as_deref()
+                .map(|w| &w[..w.len().saturating_sub(1)]);
+            WinHttpSendRequest(h_request, hdr_slice, None, 0, 0, 0)
+                .map_err(|e| format!("{send_err_prefix}: {e}"))?;
             WinHttpReceiveResponse(h_request, std::ptr::null_mut())
-                .map_err(|e| format!("Response failed: {e}"))?;
+                .map_err(|e| format!("{recv_err_prefix}: {e}"))?;
 
             let mut status_code: u32 = 0;
             let mut status_len = std::mem::size_of::<u32>() as u32;
@@ -893,7 +898,64 @@ mod win_net {
             )
             .map_err(|e| format!("HTTP status query failed: {e}"))?;
 
-            let mut etag_buf = vec![0u16; 128];
+            Ok(OpenHttpsGet {
+                _session: session,
+                _connect: connect,
+                request,
+                status_code,
+            })
+        }
+    }
+
+    pub fn get_https_text_with_etag_timed(
+        host: &str,
+        path: &str,
+        accept: &str,
+        version: &str,
+        if_none_match: Option<&str>,
+        timeouts: Option<RequestTimeouts>,
+    ) -> Result<HttpTextResponse, String> {
+        get_https_text_with_etag_port_timed(
+            host,
+            443,
+            path,
+            accept,
+            version,
+            if_none_match,
+            timeouts,
+        )
+    }
+
+    fn get_https_text_with_etag_port_timed(
+        host: &str,
+        port: u16,
+        path: &str,
+        accept: &str,
+        version: &str,
+        if_none_match: Option<&str>,
+        timeouts: Option<RequestTimeouts>,
+    ) -> Result<HttpTextResponse, String> {
+        let mut raw_headers = format!("Accept: {accept}\r\n");
+        if let Some(etag) = if_none_match {
+            if !etag.trim().is_empty() {
+                raw_headers.push_str(&format!("If-None-Match: {}\r\n", etag.trim()));
+            }
+        }
+
+        let conn = open_https_get(
+            host,
+            port,
+            path,
+            Some(&raw_headers),
+            version,
+            timeouts,
+            ("Network request failed", "Response failed"),
+        )?;
+        let h_request = conn.request.0;
+        let status_code = conn.status_code;
+
+        unsafe {
+            let mut etag_buf = [0u16; 128];
             let mut etag_bytes = (etag_buf.len() * 2) as u32;
             let etag = if WinHttpQueryHeaders(
                 h_request,
@@ -995,69 +1057,19 @@ mod win_net {
             fs::create_dir_all(parent).map_err(|e| format!("create download dir failed: {e}"))?;
         }
         let (host, port, path) = parse_https_url(url)?;
-        let agent = utf16_z(&format!("AudioFlow/{version}"));
-        let host_w = utf16_z(host);
-        let path_w = utf16_z(path);
+        let conn = open_https_get(
+            host,
+            port,
+            path,
+            None,
+            version,
+            timeouts,
+            ("Update download failed", "Update response failed"),
+        )?;
+        let h_request = conn.request.0;
+        let status_code = conn.status_code;
 
         unsafe {
-            let h_session = WinHttpOpen(
-                PCWSTR(agent.as_ptr()),
-                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                PCWSTR::null(),
-                PCWSTR::null(),
-                0,
-            );
-            if h_session.is_null() {
-                return Err(format!("WinHttpOpen failed: {:?}", GetLastError()));
-            }
-            let _session = WinHttpHandle(h_session);
-            apply_timeouts(h_session, timeouts);
-
-            let redirect_policy =
-                WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP.to_ne_bytes();
-            let _ = WinHttpSetOption(
-                Some(h_session),
-                WINHTTP_OPTION_REDIRECT_POLICY,
-                Some(&redirect_policy),
-            );
-
-            let h_connect = WinHttpConnect(h_session, PCWSTR(host_w.as_ptr()), port, 0);
-            if h_connect.is_null() {
-                return Err(format!("WinHttpConnect failed: {:?}", GetLastError()));
-            }
-            let _connect = WinHttpHandle(h_connect);
-
-            let h_request = WinHttpOpenRequest(
-                h_connect,
-                w!("GET"),
-                PCWSTR(path_w.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                std::ptr::null(),
-                WINHTTP_FLAG_SECURE,
-            );
-            if h_request.is_null() {
-                return Err(format!("WinHttpOpenRequest failed: {:?}", GetLastError()));
-            }
-            let _request = WinHttpHandle(h_request);
-
-            WinHttpSendRequest(h_request, None, None, 0, 0, 0)
-                .map_err(|e| format!("Update download failed: {e}"))?;
-            WinHttpReceiveResponse(h_request, std::ptr::null_mut())
-                .map_err(|e| format!("Update response failed: {e}"))?;
-
-            let mut status_code: u32 = 0;
-            let mut status_len = std::mem::size_of::<u32>() as u32;
-            WinHttpQueryHeaders(
-                h_request,
-                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                PCWSTR::null(),
-                Some(&mut status_code as *mut u32 as *mut c_void),
-                &mut status_len,
-                std::ptr::null_mut(),
-            )
-            .map_err(|e| format!("HTTP status query failed: {e}"))?;
-
             if status_code != 200 {
                 return Err(format!("Download returned HTTP {status_code}"));
             }

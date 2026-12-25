@@ -28,6 +28,7 @@ pub const FONT_SUB: f32 = 14.0;
 pub const FONT_CAPTION: f32 = 13.0;
 pub const FONT_MICRO: f32 = 12.0;
 pub const FONT_NANO: f32 = 11.0;
+pub const LINE_HERO: f32 = 42.0;
 pub const LINE_PAGE: f32 = 32.0;
 pub const LINE_SECTION: f32 = 24.0;
 pub const LINE_BODY: f32 = 20.0;
@@ -97,10 +98,10 @@ pub fn accent_tokens(accent_name: &str, dark: bool) -> (Hsla, Hsla, Hsla, Hsla) 
             rgba(0xffffff16).into(),
         ),
         ("emerald", false) => (
-            rgb(0x059669).into(),
             rgb(0x047857).into(),
-            rgba(0x0596691c).into(),
-            rgba(0x0596691e).into(),
+            rgb(0x065f46).into(),
+            rgba(0x0478571c).into(),
+            rgba(0x0478571e).into(),
         ),
         ("amber", true) => (
             rgb(0xf59e0b).into(),
@@ -109,34 +110,34 @@ pub fn accent_tokens(accent_name: &str, dark: bool) -> (Hsla, Hsla, Hsla, Hsla) 
             rgba(0xffffff16).into(),
         ),
         ("amber", false) => (
-            rgb(0xd97706).into(),
             rgb(0xb45309).into(),
-            rgba(0xd977061c).into(),
-            rgba(0xd977061e).into(),
+            rgb(0x92400e).into(),
+            rgba(0xb453091c).into(),
+            rgba(0xb453091e).into(),
         ),
         ("rose", true) => (
+            rgb(0xe11d48).into(),
             rgb(0xf43f5e).into(),
-            rgb(0xfb7185).into(),
-            rgba(0xf43f5e2e).into(),
+            rgba(0xe11d4830).into(),
             rgba(0xffffff16).into(),
         ),
         ("rose", false) => (
-            rgb(0xe11d48).into(),
             rgb(0xbe123c).into(),
-            rgba(0xe11d481c).into(),
-            rgba(0xe11d481e).into(),
+            rgb(0x9f1239).into(),
+            rgba(0xbe123c1c).into(),
+            rgba(0xbe123c1e).into(),
         ),
         ("violet", true) => (
+            rgb(0x7c3aed).into(),
             rgb(0x8b5cf6).into(),
-            rgb(0xa78bfa).into(),
             rgba(0x8b5cf62e).into(),
             rgba(0xffffff16).into(),
         ),
         ("violet", false) => (
-            rgb(0x7c3aed).into(),
             rgb(0x6d28d9).into(),
-            rgba(0x7c3aed1c).into(),
-            rgba(0x7c3aed1e).into(),
+            rgb(0x5b21b6).into(),
+            rgba(0x6d28d91c).into(),
+            rgba(0x6d28d91e).into(),
         ),
         ("slate", true) => (
             rgb(0x94a3b8).into(),
@@ -151,8 +152,8 @@ pub fn accent_tokens(accent_name: &str, dark: bool) -> (Hsla, Hsla, Hsla, Hsla) 
             rgba(0x4755691e).into(),
         ),
         (_, true) => (
-            rgb(0x3b82f6).into(),
-            rgb(0x4f90ff).into(),
+            rgb(0x2f74f0).into(),
+            rgb(0x4485ff).into(),
             rgba(0x3b82f62e).into(),
             rgba(0xffffff16).into(),
         ),
@@ -243,7 +244,7 @@ impl AppPalette {
                 bg_recessed: rgb(0x121417).into(),
                 bg_elevated: rgb(0x272b33).into(),
                 bg_elevated_hover: rgb(0x303540).into(),
-                bg_active_rail: rgba(0xffffff16).into(),
+                bg_active_rail: active_rail,
                 // Internal frosted glass card tokens (blurs internal Hero backdrop / photo)
                 glass_surface,
                 glass_border: rgba(0xffffff22).into(),
@@ -257,8 +258,8 @@ impl AppPalette {
                 border_subtle: rgba(0xffffff15).into(),
                 border_strong: rgba(0xffffff29).into(),
                 text_primary: rgb(0xf2f4f8).into(),
-                text_secondary: rgb(0x9ca5b5).into(),
-                text_muted: rgb(0x70798b).into(),
+                text_secondary: rgb(0xa7b0c0).into(),
+                text_muted: rgb(0x8792a6).into(),
                 accent,
                 accent_hover,
                 accent_soft,
@@ -296,10 +297,10 @@ impl AppPalette {
                 bg_canvas,
                 bg_surface,
                 bg_surface_hover: rgb(0xf2f5fa).into(),
-                bg_recessed: rgb(0xf4f6fa).into(),
+                bg_recessed: rgb(0xf0f3f8).into(),
                 bg_elevated: rgb(0xedf0f5).into(),
                 bg_elevated_hover: rgb(0xe2e7f0).into(),
-                bg_active_rail: active_rail,
+                bg_active_rail: rgba(0x0f172a12).into(),
                 // Internal frosted light glass card tokens
                 glass_surface,
                 glass_border: rgba(0x0f172a1c).into(),
@@ -320,11 +321,11 @@ impl AppPalette {
                 accent_soft,
                 accent_contrast,
                 channel_right: rgb(0x0e7490).into(),
-                ok: rgb(0x16a34a).into(),
-                ok_soft: rgba(0x16a34a1f).into(),
+                ok: rgb(0x15803d).into(),
+                ok_soft: rgba(0x15803d1f).into(),
                 led_green: rgb(0x16a34a).into(),
-                warn: rgb(0xd97706).into(),
-                warn_soft: rgba(0xd977061f).into(),
+                warn: rgb(0xb45309).into(),
+                warn_soft: rgba(0xb453091f).into(),
                 danger: rgb(0xdc2626).into(),
                 danger_soft: rgba(0xdc26261f).into(),
                 soft_eq: rgb(0x7c3aed).into(),
@@ -346,6 +347,33 @@ impl AppPalette {
             hsla(0.60, 0.08, 0.95, 0.14)
         } else {
             hsla(0.60, 0.25, 0.14, 0.18)
+        }
+    }
+
+    /// Subtle translucent surface hover for chrome / frosted menus (keeps blur intact).
+    pub fn subtle_hover_bg(&self) -> Hsla {
+        if self.dark {
+            rgba(0xffffff17).into()
+        } else {
+            rgba(0x0f172a12).into()
+        }
+    }
+
+    /// Slightly stronger translucent press state for chrome / frosted controls.
+    pub fn subtle_active_bg(&self) -> Hsla {
+        if self.dark {
+            rgba(0xffffff26).into()
+        } else {
+            rgba(0x0f172a1f).into()
+        }
+    }
+
+    /// Neutral translucent badge background (system device tag, etc.).
+    pub fn badge_neutral_bg(&self) -> Hsla {
+        if self.dark {
+            rgba(0xffffff17).into()
+        } else {
+            rgba(0x0f172a12).into()
         }
     }
 }

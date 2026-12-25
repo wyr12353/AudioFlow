@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use gpui_kit::SharedString;
+
 pub const LANGUAGE_OPTIONS: &[(&str, &str)] = &[
     ("zh-CN", "简体中文"),
     ("zh-TW", "繁體中文"),
@@ -17,7 +19,7 @@ pub fn is_chinese_lang(lang: &str) -> bool {
 }
 
 struct LocaleTables {
-    by_lang: HashMap<&'static str, HashMap<String, String>>,
+    by_lang: HashMap<&'static str, HashMap<String, &'static str>>,
 }
 
 fn tables() -> &'static LocaleTables {
@@ -35,36 +37,41 @@ fn tables() -> &'static LocaleTables {
         ];
         let mut by_lang = HashMap::with_capacity(raw.len());
         for &(code, json) in raw {
-            let map: HashMap<String, String> =
+            let parsed: HashMap<String, String> =
                 serde_json::from_str(json).expect("embedded locale JSON must be valid");
-            by_lang.insert(code, map);
+            let interned: HashMap<String, &'static str> = parsed
+                .into_iter()
+                .map(|(k, v)| (k, Box::leak(v.into_boxed_str()) as &'static str))
+                .collect();
+            by_lang.insert(code, interned);
         }
         LocaleTables { by_lang }
     })
 }
 
-pub fn t(lang: &str, key: &str) -> String {
+/// Zero-allocation lookup returning a static `SharedString` for every known locale key.
+pub fn t(lang: &str, key: &str) -> SharedString {
     let tbl = tables();
     if let Some(dict) = tbl.by_lang.get(lang) {
-        if let Some(v) = dict.get(key) {
-            return v.clone();
+        if let Some(&v) = dict.get(key) {
+            return SharedString::new_static(v);
         }
     }
     if let Some(dict) = tbl.by_lang.get("en-US") {
-        if let Some(v) = dict.get(key) {
-            return v.clone();
+        if let Some(&v) = dict.get(key) {
+            return SharedString::new_static(v);
         }
     }
     if let Some(dict) = tbl.by_lang.get("zh-CN") {
-        if let Some(v) = dict.get(key) {
-            return v.clone();
+        if let Some(&v) = dict.get(key) {
+            return SharedString::new_static(v);
         }
     }
-    key.to_string()
+    SharedString::from(key.to_string())
 }
 
 pub fn t_fmt(lang: &str, key: &str, replacements: &[(&str, &str)]) -> String {
-    let mut s = t(lang, key);
+    let mut s = t(lang, key).to_string();
     for (needle, val) in replacements {
         s = s.replace(needle, val);
     }

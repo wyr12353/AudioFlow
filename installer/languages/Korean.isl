@@ -1,4 +1,4 @@
-; *** Inno Setup version 6.5.0+ Korean messages *** 
+﻿; *** Inno Setup version 6.5.0+ Korean messages *** 
  
 ; ▒ 6.3.0 ~ 6.5.0 Translator: VenusGirl (venusgirl@outlook.com) 
 ; ▒ 6.2.0 Translator: Logan.Hwang (logan.hwang@blueant.kr) 

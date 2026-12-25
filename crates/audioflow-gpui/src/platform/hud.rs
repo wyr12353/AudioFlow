@@ -597,6 +597,10 @@ mod win_impl {
         let init_alpha = (start_alpha * 255.0).round().clamp(1.0, 255.0) as u8;
         composite_hud(hwnd, &mut active, init_alpha, true);
 
+        let initial_timer_ms = match active.phase {
+            HudPhase::Hold => active.hold_ms.round().max(16.0) as u32,
+            HudPhase::FadeIn | HudPhase::FadeOut => 16,
+        };
         unsafe {
             if !was_visible || hidden_for_capture {
                 let _ = SetWindowPos(
@@ -609,7 +613,7 @@ mod win_impl {
                     SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
                 );
             }
-            let _ = SetTimer(Some(hwnd), HUD_TIMER_ID, 16, None);
+            let _ = SetTimer(Some(hwnd), HUD_TIMER_ID, initial_timer_ms, None);
             let _ = SetTimer(Some(hwnd), HUD_FULLSCREEN_TIMER_ID, FULLSCREEN_POLL_MS, None);
         }
         HUD_ACTIVE.with(|cell| {
@@ -619,6 +623,7 @@ mod win_impl {
 
     fn tick_hud(hwnd: HWND) {
         let mut hide = false;
+        let mut next_timer_ms: Option<u32> = None;
         HUD_ACTIVE.with(|cell| {
             let mut slot = cell.borrow_mut();
             let Some(hud) = slot.as_mut() else {
@@ -638,12 +643,17 @@ mod win_impl {
                         hud.phase_started = Instant::now();
                         hud.current_alpha = 1.0;
                         composite_hud(hwnd, hud, 255, false);
+                        // Switch from 60Hz animation ticks to a single timer for Hold duration.
+                        next_timer_ms = Some(hud.hold_ms.round().max(16.0) as u32);
                     }
                 }
                 HudPhase::Hold => {
                     if elapsed >= hud.hold_ms {
                         hud.phase = HudPhase::FadeOut;
                         hud.phase_started = Instant::now();
+                        next_timer_ms = Some(16);
+                    } else {
+                        next_timer_ms = Some((hud.hold_ms - elapsed).ceil().max(16.0) as u32);
                     }
                 }
                 HudPhase::FadeOut => {
@@ -670,6 +680,10 @@ mod win_impl {
                 let _ = KillTimer(Some(hwnd), HUD_TIMER_ID);
                 let _ = KillTimer(Some(hwnd), HUD_FULLSCREEN_TIMER_ID);
                 let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        } else if let Some(ms) = next_timer_ms {
+            unsafe {
+                let _ = SetTimer(Some(hwnd), HUD_TIMER_ID, ms, None);
             }
         }
     }
@@ -771,9 +785,12 @@ mod win_impl {
                 return;
             }
             let hwnd = HWND(raw_hwnd as *mut c_void);
-            let sub = state
-                .events
-                .subscribe_matching(|ev| matches!(ev, CoreEvent::HudNotice { .. }));
+            let sub = state.events.subscribe_matching(|ev| {
+                matches!(
+                    ev,
+                    CoreEvent::HudNotice { .. } | CoreEvent::ProcessProfileSwitched(_)
+                )
+            });
             while let Ok(ev) = sub.recv() {
                 let cfg = lock_unpoison(&state.settings).clone();
                 if !cfg.hud_enabled {
@@ -794,6 +811,12 @@ mod win_impl {
                         if is_auto && !cfg.hud_on_auto_switch {
                             None
                         } else {
+                            let lang = cfg.language.as_str();
+                            let subtitle = match subtitle.as_str() {
+                                "Default Output" => t(lang, "hudDefaultOutput").to_string(),
+                                "Fallback Output" => t(lang, "hudFallbackOutput").to_string(),
+                                _ => subtitle,
+                            };
                             Some(HudMessage {
                                 title,
                                 subtitle,
@@ -818,12 +841,16 @@ mod win_impl {
                                         Some("AUTO".to_string()),
                                     )
                                 } else {
-                                    (t(lang, "hudRestoredPrev"), Some("AUTO".to_string()))
+                                    (
+                                        t(lang, "hudRestoredPrev").to_string(),
+                                        Some("AUTO".to_string()),
+                                    )
                                 }
                             } else {
                                 (
-                                    sw.profile_name
-                                        .unwrap_or_else(|| t(lang, "toastProfileApplied")),
+                                    sw.profile_name.unwrap_or_else(|| {
+                                        t(lang, "toastProfileApplied").to_string()
+                                    }),
                                     Some("AUTO".to_string()),
                                 )
                             };

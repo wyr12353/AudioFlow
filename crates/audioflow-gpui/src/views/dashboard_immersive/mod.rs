@@ -6,10 +6,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use crate::smooth_scroll::SmoothScrollableElement;
-use audioflow_core::model::{
-    DacFilter, DacWorkMode, ExtraControlKind, FilterType, GainMode, HardwareControlsPatch,
-    UnifiedDevice,
-};
+use audioflow_core::model::{DacFilter, ExtraControlKind, HardwareControlsPatch, UnifiedDevice};
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -17,20 +14,32 @@ use gpui_kit::*;
 use crate::app::{ActiveModal, ActivePage, AudioFlowApp, PopoverSlot};
 use crate::backdrop_blur;
 use crate::i18n::{is_chinese_lang, t};
-use crate::theme::{AppPalette, CONTROL_HEIGHT, FONT_CAPTION, FONT_CARD_TITLE, FONT_HERO, FONT_MICRO, FONT_MONO, FONT_SECTION, FONT_SUB, FONT_BODY, RADIUS_CONTROL, RADIUS_MINI};
+use crate::theme::{
+    AppPalette, CONTROL_HEIGHT, FONT_CAPTION, FONT_CARD_TITLE, FONT_HERO, FONT_MICRO, FONT_MONO,
+    FONT_SECTION, FONT_SUB, LINE_CAPTION, LINE_HERO, RADIUS_CONTROL, RADIUS_INNER, RADIUS_MINI,
+};
+use crate::views::dashboard_controls::{
+    build_amp_control_items, build_balance_slider, build_dac_filter_segmented,
+    build_mic_gain_slider, build_peq_preview_surface, format_balance_label, format_mic_gain_label,
+    render_empty_device_state, render_photo_action_buttons,
+};
 use crate::views::widgets::{
-    action_btn, anchored_popover_shell, animated_pill_segmented, animated_toggle_switch, card_box,
-    danger_btn, device_vector_artwork_canvas, format_audio_format, format_dac_filter_desc,
-    format_dac_filter_short, format_gain_mode, format_profile_summary, format_work_mode,
-    frosted_pill, frosted_pill_with_icon, glass_btn, glass_pill_btn, immersive_backdrop_canvas,
-    immersive_glass_box_blurred, interactive_slider, interactive_slider_full,
-    interactive_slider_with_ticks, lucide_icon, peq_mini_curve_canvas_ext, pill,
+    action_btn, anchored_popover_shell, animated_pill_segmented, animated_toggle_switch,
+    animated_toggle_switch_visual, card_box, danger_btn, device_vector_artwork_canvas,
+    format_audio_format, format_dac_filter_desc, format_gain_mode, format_profile_summary,
+    frosted_pill, frosted_pill_with_icon, glass_btn, glass_pill_btn, icon_btn,
+    immersive_backdrop_canvas, immersive_glass_box_blurred, interactive_slider,
+    interactive_slider_full, interactive_slider_with_ticks, lucide_icon, pill,
     soft_eq_status_badge, text_tooltip,
 };
 
-pub use cards::{render_extra_controls_immersive, render_luna_guide_card, render_soft_eq_card};
+pub use cards::{
+    render_extra_controls_immersive, render_luna_guide_card, render_soft_dsp_extras_card,
+    render_soft_eq_card,
+};
 pub use popovers::{
-    render_format_popover_floating, render_profiles_popover_floating, GlassBackdrop,
+    render_format_popover_floating, render_headphones_popover_floating,
+    render_profiles_popover_floating, GlassBackdrop,
 };
 
 pub fn device_scheme_badge(dev: &UnifiedDevice) -> Option<String> {
@@ -109,7 +118,8 @@ struct ImmersiveLayout {
 }
 
 fn immersive_layout_for_viewport(viewport_height: f32) -> ImmersiveLayout {
-    let hero_height = (viewport_height * 0.58).clamp(390.0, 540.0);
+    // Keep hero generous on tall screens while leaving ample card visibility on compact 540-680px windows.
+    let hero_height = (viewport_height * 0.50).clamp(270.0, 520.0);
     let photo_layer_height = hero_height + 168.0;
     let ratio =
         backdrop_blur::IMMERSIVE_PHOTO_LAYER_HEIGHT / backdrop_blur::IMMERSIVE_BACKDROP_HEIGHT;
@@ -117,7 +127,7 @@ fn immersive_layout_for_viewport(viewport_height: f32) -> ImmersiveLayout {
         hero_height,
         photo_layer_height,
         backdrop_height: photo_layer_height / ratio,
-        body_overlap: (hero_height * 0.06).clamp(18.0, 32.0),
+        body_overlap: (hero_height * 0.06).clamp(16.0, 32.0),
     }
 }
 
@@ -175,6 +185,8 @@ fn hero_backdrop_signature(app: &AudioFlowApp) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     app.palette().dark.hash(&mut hasher);
+    app.settings.accent_color.hash(&mut hasher);
+    app.sidebar_collapsed.hash(&mut hasher);
     backdrop_blur::photo_preload_generation().hash(&mut hasher);
     app.active_device_image_path().hash(&mut hasher);
     app.active_device()
@@ -206,7 +218,7 @@ impl Render for HeroBackdropView {
         let Some(parent) = self.parent.upgrade() else {
             return div().size_full().into_any_element();
         };
-        let (pal, active_img, art_kind, bounds_slot) = {
+        let (pal, active_img, art_kind, bounds_slot, sidebar_collapsed) = {
             let app = parent.read(cx);
             self.last_signature
                 .set(Some(hero_backdrop_signature(app)));
@@ -217,10 +229,15 @@ impl Render for HeroBackdropView {
                     .map(|dev| dev.art_kind)
                     .unwrap_or_default(),
                 Rc::clone(&app.hero_backdrop_bounds),
+                app.sidebar_collapsed,
             )
         };
         let viewport = window.viewport_size();
-        let compact_width = f32::from(viewport.width) < 1020.0;
+        let viewport_w = f32::from(viewport.width);
+        let workspace_w = (viewport_w
+            - crate::views::sidebar::target_sidebar_width(sidebar_collapsed, viewport_w))
+        .max(320.0);
+        let compact_width = workspace_w < 780.0;
         let layout = immersive_layout_for_viewport(f32::from(viewport.height));
         let photo_aspect =
             f32::from(viewport.width).max(1.0) / layout.photo_layer_height.max(1.0);
@@ -260,19 +277,24 @@ impl Render for HeroBackdropView {
                 .child(div().absolute().inset_0().bg(top_gradient))
                 .into_any_element()
         } else {
+            let art_w = (workspace_w * 0.50).clamp(220.0, 440.0);
+            let art_h = (art_w * 0.5).min((layout.hero_height - 130.0).max(110.0));
+            let art_w = art_h * 2.0;
             div()
                 .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
-                .pl(px(if compact_width { 24.0 } else { 96.0 }))
-                .pb(px(if compact_width { 120.0 } else { 140.0 }))
-                .child(device_vector_artwork_canvas(
-                    art_kind,
-                    &pal,
-                    460.0,
-                    230.0,
-                ))
+                .pl(px(if compact_width { 16.0 } else { 72.0 }))
+                .pt(px(if layout.hero_height < 340.0 { 48.0 } else { 20.0 }))
+                .pb(px(if layout.hero_height < 340.0 {
+                    92.0
+                } else if compact_width {
+                    118.0
+                } else {
+                    136.0
+                }))
+                .child(device_vector_artwork_canvas(art_kind, &pal, art_w, art_h))
                 .into_any_element()
         };
 
@@ -324,38 +346,23 @@ pub fn render(
 ) -> AnyElement {
     let lang = app.lang();
     let Some(dev) = app.active_device().cloned() else {
-        return div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(12.0))
-            .child(lucide_icon(IconName::Volume2, 36.0, pal.text_muted))
-            .child(
-                div()
-                    .text_size(px(FONT_BODY))
-                    .text_color(pal.text_secondary)
-                    .child(t(lang, "noDevices")),
-            )
-            .child(
-                action_btn("empty-refresh", t(lang, "refresh"), true, pal).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.refresh_devices(cx);
-                    },
-                )),
-            )
-            .into_any_element();
+        return render_empty_device_state("empty-refresh", lang, pal, cx);
     };
 
     let viewport = window.viewport_size();
-    let compact_width = f32::from(viewport.width) < 1020.0;
+    let viewport_w = f32::from(viewport.width);
+    let workspace_w = (viewport_w
+        - crate::views::sidebar::target_sidebar_width(app.sidebar_collapsed, viewport_w))
+    .max(320.0);
+    let compact_width = workspace_w < 780.0;
+    let narrow_grid = workspace_w < 660.0;
     let side_padding = if compact_width { 16.0 } else { 24.0 };
     let layout = immersive_layout_for_viewport(f32::from(viewport.height));
     let ep_id = dev.endpoint_id.clone();
     let is_hw = dev.is_hardware_dac();
     let is_soft = dev.is_software_eq();
-    let meta = device_meta_line(app, &dev, " / ", "FW v");
+    let meta = device_meta_line(app, &dev, " · ", "FW v");
+    let display_name = app.device_display_name(&dev);
 
     // 1. Full-bleed Atmospheric Hero (opaque internal atmosphere inside solid workspace)
     let active_img = app.active_device_image_path();
@@ -398,7 +405,7 @@ pub fn render(
             .map(|status| soft_eq_status_badge(lang, status, pal))
             .unwrap_or_else(|| {
                 (
-                    format!("{} · AudioFlow DSP", t(lang, "softEqBadge")),
+                    format!("{} · AudioFlow DSP", t(lang, "softEqBadge")).into(),
                     pal.soft_eq_soft,
                     pal.soft_eq,
                 )
@@ -437,6 +444,7 @@ pub fn render(
         ));
     } else {
         let ep_def = ep_id.clone();
+        let def_busy = app.default_device_saving;
         badges = badges.child(
             glass_pill_btn("imm-set-default", pal, pill_backdrop.clone())
                 .h(px(26.0))
@@ -444,12 +452,17 @@ pub fn render(
                 .flex()
                 .items_center()
                 .gap(px(5.0))
-                .text_size(px(FONT_CAPTION))
+                .text_size(px(FONT_MICRO))
+                .line_height(px(LINE_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
+                .whitespace_nowrap()
                 .text_color(pal.text_primary)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_default_device(ep_def.clone(), cx);
-                }))
+                .when(!def_busy, |el| {
+                    el.on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_default_device(ep_def.clone(), cx);
+                    }))
+                })
+                .when(def_busy, |el| el.cursor_default().opacity(0.55))
                 .child(lucide_icon(IconName::Zap, 12.0, pal.text_secondary))
                 .child(t(lang, "setAsDefault")),
         );
@@ -465,67 +478,34 @@ pub fn render(
         ));
     }
 
-    let active_prof_label = app
+    let active_prof_label: SharedString = app
         .active_profile_id
         .as_deref()
         .and_then(|id| app.profiles.iter().find(|p| p.id == id))
-        .map(|p| p.name.clone())
+        .map(|p| SharedString::from(p.name.clone()))
         .unwrap_or_else(|| t(lang, "presetListTitle"));
+    let active_hp_label: SharedString = app
+        .active_headphone_for(&dev)
+        .map(|hp| SharedString::from(hp.name.clone()))
+        .unwrap_or_else(|| t(lang, "hpLibraryBtn"));
 
     // Only run per-card clipped image blur when a custom photo sits behind the cards;
     // the default smooth Hero gradient already looks identical with single-quad glass_surface
     // and avoids 3 redundant full-width texture passes per scroll frame.
 
-    let photo_reveal = app.anim.sample(
-        "hero-photo-actions",
-        if app.hero_media_hovered { 1.0 } else { 0.0 },
-        200,
+    let photo_actions = render_photo_action_buttons(
+        app,
+        active_img.is_some(),
+        "imm",
+        side_padding,
+        (layout.body_overlap + 18.0).clamp(34.0, 58.0),
+        30.0,
+        11.0,
+        12.5,
+        pill_backdrop.clone(),
+        pal,
+        cx,
     );
-    let photo_actions = if photo_reveal > 0.01 {
-        let mut actions = div()
-            .absolute()
-            .right(px(24.0))
-            .bottom(px(58.0 - (1.0 - photo_reveal) * 6.0))
-            .opacity(photo_reveal)
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .child(
-                glass_pill_btn("imm-upload-photo", pal, pill_backdrop.clone())
-                    .h(px(30.0))
-                    .px(px(11.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0))
-                    .text_size(px(FONT_CAPTION))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(pal.text_primary)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.upload_custom_device_image(cx);
-                    }))
-                    .child(lucide_icon(IconName::Image, 12.5, pal.text_primary))
-                    .child(t(lang, "devicePhotoUpload")),
-            );
-
-        if active_img.is_some() {
-            actions = actions.child(
-                glass_pill_btn("imm-reset-photo", pal, pill_backdrop.clone())
-                    .w(px(30.0))
-                    .h(px(30.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .tooltip(text_tooltip(t(lang, "devicePhotoReset")))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.reset_custom_device_image(cx);
-                    }))
-                    .child(lucide_icon(IconName::RotateCcw, 12.5, pal.text_primary)),
-            );
-        }
-        Some(actions)
-    } else {
-        None
-    };
 
     let hero =
         div()
@@ -572,12 +552,16 @@ pub fn render(
                                     .overflow_hidden()
                                     .child(
                                         div()
+                                            .id("imm-device-title")
                                             .text_size(px(FONT_HERO))
-                                            .line_height(px(46.0))
+                                            .line_height(px(LINE_HERO))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(pal.text_primary)
                                             .truncate()
-                                            .child(app.device_display_name(&dev)),
+                                            .when(display_name.chars().count() > 22, |el| {
+                                                el.tooltip(text_tooltip(display_name.clone()))
+                                            })
+                                            .child(display_name),
                                     )
                                     .child(badges)
                                     .when(!meta.is_empty(), |el| {
@@ -594,9 +578,44 @@ pub fn render(
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap(px(8.0))
-                                    .flex_shrink_0()
+                                    .max_w_full()
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .child(
+                                                glass_btn(
+                                                    "imm-headphones-btn",
+                                                    Some(IconName::Headphones),
+                                                    active_hp_label,
+                                                    true,
+                                                    pal,
+                                                    pill_backdrop.clone(),
+                                                )
+                                                .max_w(px(200.0))
+                                                .when(app.headphones_menu_open, |el| {
+                                                    el.border_1().border_color(pal.accent)
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    let opening = !this.headphones_menu_open;
+                                                    this.close_all_popovers(cx);
+                                                    this.headphones_menu_open = opening;
+                                                    cx.notify();
+                                                })),
+                                            )
+                                            .when_some(
+                                                render_headphones_popover_floating(
+                                                    app,
+                                                    pal,
+                                                    true,
+                                                    CONTROL_HEIGHT,
+                                                    cx,
+                                                ),
+                                                |el, pop| el.child(pop),
+                                            ),
+                                    )
                                     .child(
                                         div()
                                             .relative()
@@ -609,6 +628,10 @@ pub fn render(
                                                     pal,
                                                     pill_backdrop.clone(),
                                                 )
+                                                .max_w(px(220.0))
+                                                .when(app.profiles_menu_open, |el| {
+                                                    el.border_1().border_color(pal.accent)
+                                                })
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     let opening = !this.profiles_menu_open;
                                                     this.close_all_popovers(cx);
@@ -618,7 +641,11 @@ pub fn render(
                                             )
                                             .when_some(
                                                 render_profiles_popover_floating(
-                                                    app, pal, true, 38.0, cx,
+                                                    app,
+                                                    pal,
+                                                    true,
+                                                    CONTROL_HEIGHT,
+                                                    cx,
                                                 ),
                                                 |el, pop| el.child(pop),
                                             ),
@@ -668,11 +695,9 @@ pub fn render(
 
     // 2a. Slim Frosted-Glass Utility Bar (exact `.immersive-utility-bar`: min-h 60px, px 22px, py 11px)
     let vol_pct = (dev.volume * 100.0).round() as i32;
-    let safe_cap = if dev.is_hardware_dac() && app.settings.safe_volume_limit_enabled {
-        Some(app.settings.safe_volume_limit_percent as f32 / 100.0)
-    } else {
-        None
-    };
+    let safe_cap = app
+        .active_safe_volume_cap_percent(&dev)
+        .map(|pct| pct as f32 / 100.0);
     let ep_mute = ep_id.clone();
     let cur_muted = dev.muted;
     let entity_vol = cx.entity().downgrade();
@@ -696,6 +721,7 @@ pub fn render(
             .current_format
             .map(format_audio_format)
             .unwrap_or_else(|| "—".into());
+        let format_disabled = dev.supported_formats.is_empty() || app.format_saving;
         utility_bar = utility_bar.child(
             div()
                 .flex()
@@ -703,9 +729,10 @@ pub fn render(
                 .gap(px(12.0))
                 .child(
                     div()
-                        .text_size(px(FONT_BODY))
+                        .text_size(px(FONT_SUB))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)
+                        .whitespace_nowrap()
                         .child(t(lang, "formatLabel")),
                 )
                 .child(
@@ -714,18 +741,27 @@ pub fn render(
                         .child(
                             div()
                                 .id("imm-format-trigger")
-                                .cursor_pointer()
                                 .h(px(CONTROL_HEIGHT))
-                                .min_w(px(184.0))
+                                .min_w(px(196.0))
                                 .px(px(13.0))
                                 .rounded(px(RADIUS_CONTROL))
                                 .bg(pal.glass_recessed)
-                                .hover({
+                                .when(!format_disabled, |el| {
                                     let h = pal.bg_elevated;
-                                    move |s| s.bg(h)
+                                    let a = pal.bg_elevated_hover;
+                                    el.cursor_pointer()
+                                        .hover(move |s| s.bg(h))
+                                        .active(move |s| s.bg(a))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let opening = !this.format_menu_open;
+                                            this.close_all_popovers(cx);
+                                            this.format_menu_open = opening;
+                                            cx.notify();
+                                        }))
                                 })
+                                .when(format_disabled, |el| el.cursor_default().opacity(0.55))
                                 .border_1()
-                                .border_color(if app.format_menu_open {
+                                .border_color(if app.format_menu_open && !format_disabled {
                                     pal.accent
                                 } else {
                                     pal.glass_border
@@ -733,93 +769,107 @@ pub fn render(
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .gap(px(14.0))
+                                .gap(px(12.0))
                                 .font_family(FONT_MONO)
-                                .text_size(px(FONT_CARD_TITLE))
+                                .text_size(px(FONT_SUB))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_primary)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let opening = !this.format_menu_open;
-                                    this.close_all_popovers(cx);
-                                    this.format_menu_open = opening;
-                                    cx.notify();
-                                }))
-                                .child(cur_fmt)
-                                .child(lucide_icon(
-                                    IconName::ChevronDown,
-                                    13.0,
-                                    pal.text_secondary,
-                                )),
+                                .child(div().whitespace_nowrap().child(cur_fmt))
+                                .when(!dev.supported_formats.is_empty(), |el| {
+                                    el.child(lucide_icon(
+                                        IconName::ChevronDown,
+                                        13.0,
+                                        pal.text_secondary,
+                                    ))
+                                }),
                         )
                         .when_some(
-                            render_format_popover_floating(app, &dev, pal, Some(236.0), CONTROL_HEIGHT, cx),
+                            render_format_popover_floating(
+                                app,
+                                &dev,
+                                pal,
+                                Some(260.0),
+                                CONTROL_HEIGHT,
+                                cx,
+                            ),
                             |el, pop| el.child(pop),
                         ),
                 ),
         );
     }
 
-    utility_bar =
-        utility_bar.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap(px(10.0))
-                .flex_1()
-                .min_w(px(260.0))
-                .max_w(px(400.0))
-                .child(
-                    div()
-                        .text_size(px(FONT_BODY))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(pal.text_secondary)
-                        .child(t(lang, "volumeLabel")),
-                )
-                .when_some(safe_cap, |el, cap| {
-                    el.child(pill(
-                        format!(
-                            "{} {}%",
-                            t(lang, "safeVolumeChip"),
-                            (cap * 100.0).round() as i32
-                        ),
-                        pal.warn_soft,
-                        pal.warn,
-                    ))
-                })
-                .child(
-                    div()
-                        .id("imm-mute-btn")
-                        .cursor_pointer()
-                        .w(px(28.0))
-                        .h(px(28.0))
-                        .rounded(px(RADIUS_MINI))
-                        .hover({
-                            let h = pal.bg_elevated;
-                            move |s| s.bg(h)
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_mute(ep_mute.clone(), cx);
-                        }))
-                        .child(lucide_icon(
-                            if cur_muted {
-                                IconName::VolumeX
-                            } else {
-                                IconName::Volume2
-                            },
-                            16.0,
-                            if cur_muted {
-                                pal.text_muted
-                            } else {
-                                pal.text_secondary
-                            },
-                        )),
-                )
-                .child(div().flex_1().min_w(px(120.0)).max_w(px(224.0)).child(
-                    interactive_slider_full(
+    let show_format = app.settings.dashboard_show_format;
+    utility_bar = utility_bar.child(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap(px(10.0))
+            .flex_1()
+            .min_w(px(240.0))
+            .when(show_format, |el| el.max_w(px(540.0)))
+            .child(
+                div()
+                    .text_size(px(FONT_SUB))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(pal.text_secondary)
+                    .whitespace_nowrap()
+                    .child(t(lang, "volumeLabel")),
+            )
+            .when_some(safe_cap, |el, cap| {
+                el.child(pill(
+                    format!(
+                        "{} {}%",
+                        t(lang, "safeVolumeChip"),
+                        (cap * 100.0).round() as i32
+                    ),
+                    pal.warn_soft,
+                    pal.warn,
+                ))
+            })
+            .child(
+                div()
+                    .id("imm-mute-btn")
+                    .cursor_pointer()
+                    .w(px(30.0))
+                    .h(px(30.0))
+                    .flex_shrink_0()
+                    .rounded(px(RADIUS_MINI))
+                    .hover({
+                        let h = pal.bg_elevated;
+                        move |s| s.bg(h)
+                    })
+                    .active({
+                        let a = pal.bg_elevated_hover;
+                        move |s| s.bg(a)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_mute(ep_mute.clone(), cx);
+                    }))
+                    .child(lucide_icon(
+                        if cur_muted {
+                            IconName::VolumeX
+                        } else {
+                            IconName::Volume2
+                        },
+                        18.0,
+                        if cur_muted {
+                            pal.text_muted
+                        } else {
+                            pal.text_secondary
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(110.0))
+                    .when(show_format, |el| el.max_w(px(240.0)))
+                    .child(interactive_slider_full(
                         "imm-vol-slider",
                         dev.volume,
                         0.0,
@@ -839,27 +889,28 @@ pub fn render(
                                 this.commit_volume(ep_vol_commit.clone(), v, cx);
                             });
                         }),
-                    ),
-                ))
-                .child(
-                    div()
-                        .min_w(px(66.0))
-                        .text_right()
-                        .font_family(FONT_MONO)
-                        .text_size(px(FONT_CARD_TITLE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if cur_muted {
-                            pal.text_muted
-                        } else {
-                            pal.text_primary
-                        })
-                        .child(if cur_muted {
-                            "—".to_string()
-                        } else {
-                            format!("{vol_pct}%")
-                        }),
-                ),
-        );
+                    )),
+            )
+            .child(
+                div()
+                    .min_w(px(58.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .font_family(FONT_MONO)
+                    .text_size(px(FONT_CARD_TITLE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if cur_muted {
+                        pal.text_muted
+                    } else {
+                        pal.text_primary
+                    })
+                    .child(if cur_muted {
+                        "—".to_string()
+                    } else {
+                        format!("{vol_pct}%")
+                    }),
+            ),
+    );
 
     body_col = body_col.child(utility_bar);
 
@@ -868,308 +919,59 @@ pub fn render(
         let mut toggle_cols: Vec<AnyElement> = Vec::new();
 
         if app.settings.dashboard_show_amp {
-            if caps.has_gain_mode {
-                if let Some(cur) = hw.gain_mode {
-                    let modes: Vec<GainMode> = if caps.has_medium_gain {
-                        vec![GainMode::Low, GainMode::Medium, GainMode::High]
-                    } else {
-                        vec![GainMode::Low, GainMode::High]
-                    };
-                    let active_idx = modes.iter().position(|&m| m == cur).unwrap_or(0);
-                    let labels: Vec<(String, SharedString)> = modes
-                        .iter()
-                        .map(|&m| {
-                            (
-                                format!("imm-gain-{m:?}"),
-                                SharedString::from(format_gain_mode(m, lang)),
-                            )
-                        })
-                        .collect();
-                    let entity = cx.entity().downgrade();
-                    let track = animated_pill_segmented(
-                        "imm-gain-seg",
-                        &labels,
-                        active_idx,
-                        true,
-                        false,
-                        false,
-                        &app.anim,
-                        pal,
-                        move |idx, _, cx| {
-                            if let Some(&m) = modes.get(idx) {
-                                let _ = entity.update(cx, |this, cx| {
-                                    this.apply_hw_patch(
-                                        HardwareControlsPatch {
-                                            gain_mode: Some(m),
-                                            ..Default::default()
-                                        },
-                                        false,
-                                        false,
-                                        false,
-                                        cx,
-                                    );
-                                });
-                            }
-                        },
-                    );
-                    toggle_cols.push(
-                        div()
-                            .min_w(px(0.0))
-                            .overflow_hidden()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(px(FONT_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_secondary)
-                                    .truncate()
-                                    .child(t(lang, "gainMode")),
-                            )
-                            .child(track)
-                            .into_any_element(),
-                    );
-                }
-            }
-
-            if caps.has_dac_work_mode {
-                if let Some(cur) = hw.dac_work_mode {
-                    let labels = vec![
-                        (
-                            "imm-wm-ab".into(),
-                            SharedString::from(format_work_mode(DacWorkMode::ClassAB, &dev, lang)),
-                        ),
-                        (
-                            "imm-wm-h".into(),
-                            SharedString::from(format_work_mode(DacWorkMode::ClassH, &dev, lang)),
-                        ),
-                    ];
-                    let active_idx = if cur == DacWorkMode::ClassH { 1 } else { 0 };
-                    let entity = cx.entity().downgrade();
-                    let track = animated_pill_segmented(
-                        "imm-wm-seg",
-                        &labels,
-                        active_idx,
-                        true,
-                        false,
-                        false,
-                        &app.anim,
-                        pal,
-                        move |idx, _, cx| {
-                            let wm = if idx == 1 {
-                                DacWorkMode::ClassH
-                            } else {
-                                DacWorkMode::ClassAB
-                            };
-                            let _ = entity.update(cx, |this, cx| {
-                                this.apply_hw_patch(
-                                    HardwareControlsPatch {
-                                        dac_work_mode: Some(wm),
-                                        ..Default::default()
-                                    },
-                                    false,
-                                    false,
-                                    false,
-                                    cx,
-                                );
-                            });
-                        },
-                    );
-                    toggle_cols.push(
-                        div()
-                            .min_w(px(0.0))
-                            .overflow_hidden()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(px(FONT_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_secondary)
-                                    .truncate()
-                                    .child(t(lang, "dacWorkMode")),
-                            )
-                            .child(track)
-                            .into_any_element(),
-                    );
-                }
-            }
-
-            if caps.has_led_switch {
-                if let Some(cur) = hw.led_enabled {
-                    let labels = vec![
-                        ("imm-led-off".into(), SharedString::from(t(lang, "ledOff"))),
-                        ("imm-led-on".into(), SharedString::from(t(lang, "ledOn"))),
-                    ];
-                    let entity = cx.entity().downgrade();
-                    let track = animated_pill_segmented(
-                        "imm-led-seg",
-                        &labels,
-                        if cur { 1 } else { 0 },
-                        true,
-                        false,
-                        true,
-                        &app.anim,
-                        pal,
-                        move |idx, _, cx| {
-                            let enabled = idx == 1;
-                            let _ = entity.update(cx, |this, cx| {
-                                this.apply_hw_patch(
-                                    HardwareControlsPatch {
-                                        led_enabled: Some(enabled),
-                                        ..Default::default()
-                                    },
-                                    enabled,
-                                    false,
-                                    false,
-                                    cx,
-                                );
-                            });
-                        },
-                    );
-                    toggle_cols.push(
-                        div()
-                            .id("imm-led-col")
-                            .min_w(px(0.0))
-                            .overflow_hidden()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.0))
-                            .tooltip(text_tooltip(t(lang, "ledEnableTooltip")))
-                            .child(
-                                div()
-                                    .text_size(px(FONT_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_secondary)
-                                    .truncate()
-                                    .child(t(lang, "ledIndicator")),
-                            )
-                            .child(track)
-                            .into_any_element(),
-                    );
-                }
-            }
-
-            if caps.has_dre_switch {
-                if let Some(cur) = hw.dre_enabled {
-                    let labels = vec![
-                        ("imm-dre-off".into(), SharedString::from(t(lang, "ledOff"))),
-                        ("imm-dre-on".into(), SharedString::from(t(lang, "ledOn"))),
-                    ];
-                    let entity = cx.entity().downgrade();
-                    let track = animated_pill_segmented(
-                        "imm-dre-seg",
-                        &labels,
-                        if cur { 1 } else { 0 },
-                        true,
-                        false,
-                        false,
-                        &app.anim,
-                        pal,
-                        move |idx, _, cx| {
-                            let _ = entity.update(cx, |this, cx| {
-                                this.apply_hw_patch(
-                                    HardwareControlsPatch {
-                                        dre_enabled: Some(idx == 1),
-                                        ..Default::default()
-                                    },
-                                    false,
-                                    false,
-                                    false,
-                                    cx,
-                                );
-                            });
-                        },
-                    );
-                    toggle_cols.push(
-                        div()
-                            .id("imm-dre-col")
-                            .min_w(px(0.0))
-                            .overflow_hidden()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.0))
-                            .tooltip(text_tooltip(t(lang, "dreTooltip")))
-                            .child(
-                                div()
-                                    .text_size(px(FONT_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_secondary)
-                                    .truncate()
-                                    .child(t(lang, "dreSwitch")),
-                            )
-                            .child(track)
-                            .into_any_element(),
-                    );
-                }
-            }
-
-            if caps.has_depop_switch {
-                if let Some(cur) = hw.depop_enabled {
-                    let labels = vec![
-                        (
-                            "imm-depop-off".into(),
-                            SharedString::from(t(lang, "ledOff")),
-                        ),
-                        ("imm-depop-on".into(), SharedString::from(t(lang, "ledOn"))),
-                    ];
-                    let entity = cx.entity().downgrade();
-                    let track = animated_pill_segmented(
-                        "imm-depop-seg",
-                        &labels,
-                        if cur { 1 } else { 0 },
-                        true,
-                        false,
-                        false,
-                        &app.anim,
-                        pal,
-                        move |idx, _, cx| {
-                            let _ = entity.update(cx, |this, cx| {
-                                this.apply_hw_patch(
-                                    HardwareControlsPatch {
-                                        depop_enabled: Some(idx == 1),
-                                        ..Default::default()
-                                    },
-                                    false,
-                                    false,
-                                    false,
-                                    cx,
-                                );
-                            });
-                        },
-                    );
-                    toggle_cols.push(
-                        div()
-                            .id("imm-depop-col")
-                            .min_w(px(0.0))
-                            .overflow_hidden()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.0))
-                            .tooltip(text_tooltip(t(lang, "depopTooltip")))
-                            .child(
-                                div()
-                                    .text_size(px(FONT_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_secondary)
-                                    .truncate()
-                                    .child(t(lang, "depopSwitch")),
-                            )
-                            .child(track)
-                            .into_any_element(),
-                    );
-                }
+            for item in build_amp_control_items(app, &dev, caps, hw, true, pal, cx) {
+                let label_el = div()
+                    .text_size(px(FONT_SUB))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(pal.text_secondary)
+                    .truncate()
+                    .child(item.label);
+                let col = if let Some(row_id) = item.row_id {
+                    let mut el = div()
+                        .id(row_id)
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(label_el)
+                        .child(item.control);
+                    if let Some(tip) = item.tooltip {
+                        el = el.tooltip(text_tooltip(tip));
+                    }
+                    el.into_any_element()
+                } else {
+                    div()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(label_el)
+                        .child(item.control)
+                        .into_any_element()
+                };
+                toggle_cols.push(col);
             }
         }
 
         let show_filter = app.settings.dashboard_show_dac_filter && caps.has_dac_filter;
         let show_bal = app.settings.dashboard_show_balance && caps.has_dac_balance;
         let show_mic = app.settings.dashboard_show_mic_gain && caps.has_mic_gain;
-        let extras = render_extra_controls_immersive(app, &dev, pal, cx);
+        let mut has_prev_section = !toggle_cols.is_empty();
+        let extras_needs_top_border = has_prev_section || show_filter || show_bal || show_mic;
+        let extras = render_extra_controls_immersive(
+            app,
+            &dev,
+            pal,
+            true,
+            extras_needs_top_border,
+            narrow_grid,
+            cx,
+        );
+        let has_extras = extras.is_some();
 
-        if !toggle_cols.is_empty() || show_filter || show_bal || show_mic || extras.is_some() {
+        if !toggle_cols.is_empty() || show_filter || show_bal || show_mic || has_extras {
             let mut hw_card = immersive_glass_box_blurred(
                 pal,
                 Rc::clone(&backdrop_bounds),
@@ -1184,66 +986,153 @@ pub fn render(
                     .pb(px(14.0))
                     .border_b_1()
                     .border_color(pal.border_subtle)
-                    .text_size(px(FONT_SECTION))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(pal.text_primary)
-                    .child(t(lang, "hardwareTitle")),
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(lucide_icon(IconName::Cpu, 17.0, pal.text_primary))
+                    .child(
+                        div()
+                            .text_size(px(FONT_SECTION))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_primary)
+                            .child(t(lang, "hardwareTitle")),
+                    ),
             );
 
             if !toggle_cols.is_empty() {
-                let cols = toggle_cols.len().min(3) as u16;
+                let max_cols = if narrow_grid {
+                    1
+                } else if compact_width {
+                    2
+                } else {
+                    3
+                };
+                let cols = toggle_cols.len().min(max_cols) as u16;
                 let mut toggle_grid = div()
                     .grid()
                     .grid_cols(cols)
-                    .gap(px(18.0))
+                    .gap(px(16.0))
                     .pt(px(16.0))
-                    .pb(px(18.0));
+                    .pb(px(16.0));
                 for item in toggle_cols {
                     toggle_grid = toggle_grid.child(item);
                 }
                 hw_card = hw_card.child(toggle_grid);
             }
 
-            // DAC Filter row (exact 3-col grid: col 1 = title+desc, col 2+3 = 5-pill segmented bar)
+            // DAC Filter row (responsive: 3-col grid on wide, stacked on narrow)
             if show_filter {
                 let cur_f = hw.dac_filter.unwrap_or(DacFilter::FastLL);
-                let filters: Vec<DacFilter> = if caps.dac_filters.is_empty() {
-                    vec![
-                        DacFilter::FastLL,
-                        DacFilter::FastPC,
-                        DacFilter::SlowLL,
-                        DacFilter::SlowPC,
-                        DacFilter::NonOS,
-                    ]
+                let f_track = build_dac_filter_segmented(app, caps, cur_f, true, pal, cx);
+                let label_box = div()
+                    .when(!narrow_grid, |el| el.col_span(1))
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .child(
+                        div()
+                            .text_size(px(FONT_SUB))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_secondary)
+                            .truncate()
+                            .child(t(lang, "dacFilter")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_CAPTION))
+                            .text_color(pal.text_muted)
+                            .truncate()
+                            .child(format_dac_filter_desc(cur_f, lang)),
+                    );
+                let control_box = div()
+                    .when(!narrow_grid, |el| el.col_span(2))
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .child(f_track);
+                let row = if narrow_grid {
+                    div().flex().flex_col().gap(px(8.0))
                 } else {
-                    caps.dac_filters.clone()
+                    div().grid().grid_cols(3).gap(px(18.0)).items_center()
                 };
-                let active_idx = filters.iter().position(|&f| f == cur_f).unwrap_or(0);
-                let labels: Vec<(String, SharedString)> = filters
-                    .iter()
-                    .map(|&f| {
-                        (
-                            format!("imm-flt-{f:?}"),
-                            SharedString::from(format_dac_filter_short(f)),
-                        )
-                    })
-                    .collect();
-                let entity = cx.entity().downgrade();
-                let f_track = animated_pill_segmented(
-                    "imm-flt-seg",
-                    &labels,
-                    active_idx,
-                    true,
-                    true,
-                    false,
-                    &app.anim,
-                    pal,
-                    move |idx, _, cx| {
-                        if let Some(&f) = filters.get(idx) {
-                            let _ = entity.update(cx, |this, cx| {
+                hw_card = hw_card.child(
+                    row.py(px(14.0))
+                        .when(has_prev_section, |el| {
+                            el.border_t_1().border_color(pal.border_subtle)
+                        })
+                        .child(label_box)
+                        .child(control_box),
+                );
+                has_prev_section = true;
+            }
+
+            // Channel Balance row
+            if show_bal {
+                let bal = hw.dac_balance.unwrap_or(0);
+                let max_b = caps.balance_max.unwrap_or(30) as f32;
+                let label_box = div()
+                    .when(!narrow_grid, |el| el.col_span(1))
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .truncate()
+                    .text_size(px(FONT_SUB))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(pal.text_secondary)
+                    .child(t(lang, "balance"));
+                let control_box = div()
+                    .when(!narrow_grid, |el| el.col_span(2))
+                    .min_w(px(0.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .w(px(12.0))
+                            .text_center()
+                            .text_size(px(FONT_CAPTION))
+                            .text_color(pal.text_muted)
+                            .child("L"),
+                    )
+                    .child(div().flex_1().child(build_balance_slider(
+                        "imm-bal-slider",
+                        bal,
+                        max_b,
+                        true,
+                        pal,
+                        cx,
+                    )))
+                    .child(
+                        div()
+                            .w(px(12.0))
+                            .text_center()
+                            .text_size(px(FONT_CAPTION))
+                            .text_color(pal.text_muted)
+                            .child("R"),
+                    )
+                    .child(
+                        div()
+                            .id("imm-bal-center")
+                            .cursor_pointer()
+                            .h(px(30.0))
+                            .min_w(px(68.0))
+                            .px(px(6.0))
+                            .rounded(px(RADIUS_MINI))
+                            .hover({
+                                let h = pal.subtle_hover_bg();
+                                move |s| s.bg(h)
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .font_family(FONT_MONO)
+                            .text_size(px(FONT_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.accent)
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.apply_hw_patch(
                                     HardwareControlsPatch {
-                                        dac_filter: Some(f),
+                                        dac_balance: Some(0),
                                         ..Default::default()
                                     },
                                     false,
@@ -1251,249 +1140,95 @@ pub fn render(
                                     false,
                                     cx,
                                 );
-                            });
-                        }
-                    },
-                );
-                hw_card = hw_card.child(
-                    div()
-                        .grid()
-                        .grid_cols(3)
-                        .gap(px(18.0))
-                        .items_center()
-                        .py(px(14.0))
-                        .border_t_1()
-                        .border_color(pal.border_subtle)
-                        .child(
-                            div()
-                                .col_span(1)
-                                .min_w(px(0.0))
-                                .overflow_hidden()
-                                .flex()
-                                .flex_col()
-                                .gap(px(3.0))
-                                .child(
-                                    div()
-                                        .text_size(px(FONT_CARD_TITLE))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(pal.text_primary)
-                                        .truncate()
-                                        .child(t(lang, "dacFilter")),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(FONT_SUB))
-                                        .text_color(pal.text_secondary)
-                                        .truncate()
-                                        .child(format_dac_filter_desc(cur_f, lang)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .col_span(2)
-                                .min_w(px(0.0))
-                                .overflow_hidden()
-                                .child(f_track),
-                        ),
-                );
-            }
-
-            // Channel Balance row (exact 3-col grid + tick marks behind track)
-            if show_bal {
-                let bal = hw.dac_balance.unwrap_or(0);
-                let max_b = caps.balance_max.unwrap_or(30) as f32;
-                let entity_bal = cx.entity().downgrade();
-                let bal_text = if bal == 0 {
-                    t(lang, "balanceCenter")
-                } else if bal < 0 {
-                    format!("L +{}", bal.abs())
+                            }))
+                            .child(format_balance_label(bal, lang)),
+                    );
+                let row = if narrow_grid {
+                    div().flex().flex_col().gap(px(8.0))
                 } else {
-                    format!("R +{bal}")
+                    div().grid().grid_cols(3).gap(px(18.0)).items_center()
                 };
                 hw_card = hw_card.child(
-                    div()
-                        .grid()
-                        .grid_cols(3)
-                        .gap(px(18.0))
-                        .items_center()
-                        .py(px(14.0))
-                        .border_t_1()
-                        .border_color(pal.border_subtle)
-                        .child(
-                            div()
-                                .col_span(1)
-                                .min_w(px(0.0))
-                                .overflow_hidden()
-                                .truncate()
-                                .text_size(px(FONT_SUB))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(pal.text_secondary)
-                                .child(t(lang, "balance")),
-                        )
-                        .child(
-                            div()
-                                .col_span(2)
-                                .min_w(px(0.0))
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .w(px(12.0))
-                                        .text_center()
-                                        .text_size(px(FONT_CAPTION))
-                                        .text_color(pal.text_muted)
-                                        .child("L"),
-                                )
-                                .child(div().flex_1().child(interactive_slider_with_ticks(
-                                    "imm-bal-slider",
-                                    bal as f32,
-                                    -max_b,
-                                    max_b,
-                                    1.0,
-                                    pal,
-                                    move |v, _, cx| {
-                                        let _ = entity_bal.update(cx, |this, cx| {
-                                            this.apply_hw_patch(
-                                                HardwareControlsPatch {
-                                                    dac_balance: Some(v.round() as i8),
-                                                    ..Default::default()
-                                                },
-                                                false,
-                                                false,
-                                                true,
-                                                cx,
-                                            );
-                                        });
-                                    },
-                                )))
-                                .child(
-                                    div()
-                                        .w(px(12.0))
-                                        .text_center()
-                                        .text_size(px(FONT_CAPTION))
-                                        .text_color(pal.text_muted)
-                                        .child("R"),
-                                )
-                                .child(
-                                    div()
-                                        .id("imm-bal-center")
-                                        .cursor_pointer()
-                                        .h(px(38.0))
-                                        .min_w(px(72.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_center()
-                                        .text_size(px(FONT_SUB))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_secondary)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.apply_hw_patch(
-                                                HardwareControlsPatch {
-                                                    dac_balance: Some(0),
-                                                    ..Default::default()
-                                                },
-                                                false,
-                                                false,
-                                                false,
-                                                cx,
-                                            );
-                                        }))
-                                        .child(bal_text),
-                                ),
-                        ),
+                    row.py(px(14.0))
+                        .when(has_prev_section, |el| {
+                            el.border_t_1().border_color(pal.border_subtle)
+                        })
+                        .child(label_box)
+                        .child(control_box),
                 );
+                has_prev_section = true;
             }
 
-            // Mic Gain row (exact 3-col grid)
+            // Mic Gain row
             if show_mic {
                 let mic = hw.mic_gain_db.unwrap_or(0.0);
-                let entity_mic = cx.entity().downgrade();
-                let mic_str = if mic > 0.0 {
-                    format!("+{mic:.1} dB")
+                let label_box = div()
+                    .when(!narrow_grid, |el| el.col_span(1))
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .truncate()
+                    .text_size(px(FONT_SUB))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(pal.text_secondary)
+                    .child(t(lang, "micGain"));
+                let control_box = div()
+                    .when(!narrow_grid, |el| el.col_span(2))
+                    .min_w(px(0.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(div().flex_1().child(build_mic_gain_slider(
+                        "imm-mic-slider",
+                        mic,
+                        pal,
+                        cx,
+                    )))
+                    .child(
+                        div()
+                            .id("imm-mic-reset")
+                            .cursor_pointer()
+                            .h(px(30.0))
+                            .min_w(px(68.0))
+                            .px(px(6.0))
+                            .rounded(px(RADIUS_MINI))
+                            .hover({
+                                let h = pal.subtle_hover_bg();
+                                move |s| s.bg(h)
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .font_family(FONT_MONO)
+                            .text_size(px(FONT_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.accent)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.apply_hw_patch(
+                                    HardwareControlsPatch {
+                                        mic_gain_db: Some(0.0),
+                                        ..Default::default()
+                                    },
+                                    false,
+                                    false,
+                                    false,
+                                    cx,
+                                );
+                            }))
+                            .child(format_mic_gain_label(mic)),
+                    );
+                let row = if narrow_grid {
+                    div().flex().flex_col().gap(px(8.0))
                 } else {
-                    format!("{mic:.1} dB")
+                    div().grid().grid_cols(3).gap(px(18.0)).items_center()
                 };
                 hw_card = hw_card.child(
-                    div()
-                        .grid()
-                        .grid_cols(3)
-                        .gap(px(18.0))
-                        .items_center()
-                        .pt(px(14.0))
-                        .pb(px(2.0))
-                        .border_t_1()
-                        .border_color(pal.border_subtle)
-                        .child(
-                            div()
-                                .col_span(1)
-                                .min_w(px(0.0))
-                                .overflow_hidden()
-                                .truncate()
-                                .text_size(px(FONT_SUB))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(pal.text_secondary)
-                                .child(t(lang, "micGain")),
-                        )
-                        .child(
-                            div()
-                                .col_span(2)
-                                .min_w(px(0.0))
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(div().flex_1().child(interactive_slider(
-                                    "imm-mic-slider",
-                                    mic,
-                                    -15.0,
-                                    15.0,
-                                    0.5,
-                                    None,
-                                    pal,
-                                    move |v, _, cx| {
-                                        let _ = entity_mic.update(cx, |this, cx| {
-                                            this.apply_hw_patch(
-                                                HardwareControlsPatch {
-                                                    mic_gain_db: Some(v),
-                                                    ..Default::default()
-                                                },
-                                                false,
-                                                false,
-                                                true,
-                                                cx,
-                                            );
-                                        });
-                                    },
-                                )))
-                                .child(
-                                    div()
-                                        .id("imm-mic-reset")
-                                        .cursor_pointer()
-                                        .h(px(38.0))
-                                        .min_w(px(72.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_center()
-                                        .text_size(px(FONT_SUB))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.accent)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.apply_hw_patch(
-                                                HardwareControlsPatch {
-                                                    mic_gain_db: Some(0.0),
-                                                    ..Default::default()
-                                                },
-                                                false,
-                                                false,
-                                                false,
-                                                cx,
-                                            );
-                                        }))
-                                        .child(mic_str),
-                                ),
-                        ),
+                    row.pt(px(14.0))
+                        .pb(px(if has_extras { 14.0 } else { 2.0 }))
+                        .when(has_prev_section, |el| {
+                            el.border_t_1().border_color(pal.border_subtle)
+                        })
+                        .child(label_box)
+                        .child(control_box),
                 );
             }
 
@@ -1510,28 +1245,7 @@ pub fn render(
         if let (Some(caps), Some(hw)) = (dev.capabilities.as_ref(), app.draft_hw.as_ref()) {
             if caps.peq_bands > 0 {
                 let en = hw.peq_enabled;
-                let active_count = hw
-                    .bands
-                    .iter()
-                    .filter(|b| {
-                        b.enabled && (b.gain.abs() >= 0.05 || b.filter_type != FilterType::PK)
-                    })
-                    .count();
-                let band_summary = if en {
-                    format!(
-                        "{}/{} {}",
-                        active_count,
-                        hw.bands.len(),
-                        t(lang, "bentoBandsActive")
-                    )
-                } else {
-                    t(lang, "bentoPeqBypassed")
-                };
-                let preamp_str = if hw.global_gain_db > 0.0 {
-                    format!("Preamp +{:.1} dB", hw.global_gain_db)
-                } else {
-                    format!("Preamp {:.1} dB", hw.global_gain_db)
-                };
+                let peq_busy = app.peq_saving || app.switching_slot || app.peq_toggling_enabled;
                 let active_slot = if caps.peq_slots.len() > 1 {
                     caps.peq_slots
                         .iter()
@@ -1548,14 +1262,14 @@ pub fn render(
                         blurred_backdrop.clone(),
                     )
                     .px(px(22.0))
-                    .pt(px(18.0))
-                    .pb(px(20.0))
+                    .py(px(18.0))
                     .flex()
                     .flex_col()
                     .gap(px(14.0))
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap(px(12.0))
@@ -1574,7 +1288,11 @@ pub fn render(
                                             .text_size(px(FONT_SECTION))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)
-                                            .child(t(lang, "peqTitle")),
+                                            .child(if caps.uses_soft_eq_peq() {
+                                                t(lang, "peqTitleSoft")
+                                            } else {
+                                                t(lang, "peqTitle")
+                                            }),
                                     )
                                     .when(app.is_peq_dirty(), |el| {
                                         el.child(pill(
@@ -1590,36 +1308,53 @@ pub fn render(
                                     .items_center()
                                     .gap(px(10.0))
                                     .when(caps.has_peq_toggle, |el| {
-                                        el.child(animated_toggle_switch(
-                                            "imm-peq-switch",
-                                            en,
-                                            &app.anim,
-                                            pal,
-                                            cx.listener(move |this, next, _, cx| {
-                                                this.toggle_peq_enabled(*next, cx);
-                                            }),
-                                        ))
+                                        if peq_busy {
+                                            el.child(
+                                                animated_toggle_switch_visual(
+                                                    "imm-peq-switch",
+                                                    en,
+                                                    &app.anim,
+                                                    pal,
+                                                )
+                                                .opacity(0.5),
+                                            )
+                                        } else {
+                                            el.child(animated_toggle_switch(
+                                                "imm-peq-switch",
+                                                en,
+                                                &app.anim,
+                                                pal,
+                                                cx.listener(move |this, next, _, cx| {
+                                                    this.toggle_peq_enabled(*next, cx);
+                                                }),
+                                            ))
+                                        }
                                     })
                                     .child(
                                         div()
                                             .id("imm-open-peq")
                                             .cursor_pointer()
-                                            .h(px(38.0))
+                                            .h(px(CONTROL_HEIGHT))
                                             .px(px(13.0))
                                             .rounded(px(RADIUS_CONTROL))
-                                            .bg(pal.bg_elevated)
+                                            .bg(pal.glass_btn_bg)
                                             .hover({
-                                                let h = pal.bg_elevated_hover;
+                                                let h = pal.glass_btn_hover;
                                                 let b = pal.border_strong;
                                                 move |s| s.bg(h).border_color(b)
                                             })
+                                            .active({
+                                                let a = pal.subtle_active_bg();
+                                                move |s| s.bg(a)
+                                            })
                                             .border_1()
-                                            .border_color(pal.border_subtle)
+                                            .border_color(pal.glass_btn_border)
                                             .flex()
                                             .items_center()
                                             .gap(px(5.0))
                                             .text_size(px(FONT_SUB))
                                             .font_weight(FontWeight::MEDIUM)
+                                            .whitespace_nowrap()
                                             .text_color(pal.text_primary)
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.navigate_to(ActivePage::Peq, cx);
@@ -1633,55 +1368,31 @@ pub fn render(
                                     ),
                             ),
                     )
-                    .child(
-                        div()
-                            .id("imm-peq-preview-click")
-                            .cursor_pointer()
-                            .rounded(px(RADIUS_CONTROL))
-                            .bg(pal.glass_recessed)
-                            .border_1()
-                            .border_color(pal.border_subtle)
-                            .hover({
-                                let b = pal.accent.opacity(0.55);
-                                move |s| s.border_color(b)
-                            })
-                            .overflow_hidden()
-                            .flex()
-                            .flex_col()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.navigate_to(ActivePage::Peq, cx);
-                            }))
-                            .child(peq_mini_curve_canvas_ext(
-                                hw.bands.clone(),
-                                hw.global_gain_db,
-                                en,
-                                160.0,
-                                true,
-                                app.active_device()
-                                    .and_then(|d| d.capabilities.as_ref())
-                                    .is_some_and(|c| c.uses_shelf_slope()),
-                                app.active_sample_rate(),
-                                pal,
-                            ))
-                            .child(
-                                div()
-                                    .h(px(30.0))
-                                    .px(px(12.0))
-                                    .border_t_1()
-                                    .border_color(pal.border_subtle)
-                                    .bg(pal.bg_surface.opacity(0.55))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .text_size(px(FONT_MICRO))
-                                    .text_color(pal.text_secondary)
-                                    .child(band_summary)
-                                    .when(caps.has_global_gain, |el| el.child(preamp_str))
-                                    .when_some(active_slot, |el, slot| el.child(slot)),
-                            ),
-                    ),
+                    .child(build_peq_preview_surface(
+                        "imm-peq-preview-click",
+                        app,
+                        caps,
+                        hw,
+                        160.0,
+                        true,
+                        RADIUS_INNER,
+                        pal.glass_recessed,
+                        active_slot,
+                        pal,
+                        cx,
+                    )),
                 );
             }
+        }
+        if let Some(soft_dsp_card) = render_soft_dsp_extras_card(
+            app,
+            &dev,
+            pal,
+            Some((Rc::clone(&backdrop_bounds), blurred_backdrop.clone())),
+            narrow_grid,
+            cx,
+        ) {
+            body_col = body_col.child(soft_dsp_card);
         }
         if let Some(soft_eq_card) = render_soft_eq_card(
             app,
@@ -1756,20 +1467,20 @@ mod tests {
 
     #[test]
     fn immersive_layout_moves_card_area_down_with_viewport_height() {
-        let compact = immersive_layout_for_viewport(600.0);
+        let compact = immersive_layout_for_viewport(540.0);
         let regular = immersive_layout_for_viewport(720.0);
         let tall = immersive_layout_for_viewport(1080.0);
 
-        assert_eq!(compact.hero_height, 390.0);
-        assert!((regular.hero_height - 417.6).abs() < 0.01);
-        assert_eq!(tall.hero_height, 540.0);
+        assert_eq!(compact.hero_height, 270.0);
+        assert!((regular.hero_height - 360.0).abs() < 0.01);
+        assert_eq!(tall.hero_height, 520.0);
         assert!(compact.hero_height < regular.hero_height);
         assert!(regular.hero_height < tall.hero_height);
 
         let regular_body_top = regular.hero_height - regular.body_overlap;
-        assert!(regular_body_top > 390.0);
+        assert!(regular_body_top > 330.0);
         assert!((regular.photo_layer_height - regular.hero_height - 168.0).abs() < 0.01);
         assert!(regular.backdrop_height > regular.photo_layer_height);
-        assert!((regular.body_overlap - 25.056).abs() < 0.01);
+        assert!((regular.body_overlap - 21.6).abs() < 0.01);
     }
 }

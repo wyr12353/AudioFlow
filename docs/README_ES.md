@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Centro de control nativo de Windows en Rust + GPUI acelerado por GPU para DAC USB, dongles, amplificadores y auriculares inalámbricos</strong><br />
-  Sin WebView2 ni Electron · PEQ por hardware, controles de chip y audio del sistema para 20+ marcas; 185 modelos con nombre en device-db y cobertura de protocolo para 300+ dispositivos
+  Sin WebView2 ni Electron · PEQ por hardware, controles de chip y audio del sistema para 31 marcas; 185 modelos con nombre en device-db y cobertura de protocolo para 300+ dispositivos
 </p>
 
 <p align="center">
@@ -71,10 +71,10 @@
 
 ## ✨ Características principales
 
-- **Estudio PEQ interactivo (Doble canal I/D)**: editor logarítmico con arrastre y rueda para Q, modo Solo por banda, espectro en tiempo real WASAPI (RTA), Deshacer/Rehacer, Auto Preamp, vista previa RAM + guardado en Flash, ranuras de hardware, comparación A/B con igualación de sonoridad, generador de tonos de prueba, biblioteca AutoEQ 8.850+, ajuste automático FR y tarjetas PNG.
-- **Control multimarca y controlador `libusb-win32` WHQL integrado**: USB HID, USB-MIDI (RME ADI-2), USB Serie, Bluetooth SPP, WinRT BLE y EP0. Instalación y desinstalación en un clic para Tanchjim (LUNA AT / LUNA / SPACE) y Shanling / ONIX / EarFun A-Gen, sin permisos de administrador en uso normal. El asistente comprueba primero la lista de DAC verificados y luego adjunta el filtro al ContainerId USB y a las instancias del endpoint de reproducción seleccionado.
-- **Atajos globales, HUD sin robo de foco y automatización**: 7 atajos globales + atajos por perfil, HUD flotante nativo Win32, cambio automático por aplicación/primer plano, límite de volumen seguro exclusivo para DAC y EQ del sistema AudioFlow DSP integrado (experimental y sin firmar; requiere aprobación de administrador la primera vez y un conmutador de compatibilidad reversible).
-- **Personalización y 8 idiomas**: 6 colores de acento, materiales Windows 11 Mica/Acrylic, alias y ocultación individual de dispositivos, barra lateral contraída recordada, opción para omitir animación de inicio, respaldo JSON y actualizaciones verificadas con SHA-256.
+- **Consola PEQ interactiva y Biblioteca de auriculares**: editor logarítmico con arrastre, rueda para Q (Mayús fino), doble clic para añadir banda, menú contextual clic derecho, copiar/pegar AutoEQ (`Ctrl+C/V`), reajuste inteligente de bandas, biblioteca independiente de auriculares (`headphones.json` + submenú de bandeja + límite de volumen por auricular), doble canal I/D, RTA en tiempo real WASAPI, comparación A/B de igual sonoridad, tonos de prueba, biblioteca AutoEQ 8.850+, ajuste automático FR y tarjetas PNG.
+- **Control multimarca y controlador `libusb-win32` WHQL integrado**: USB HID, USB-MIDI (RME ADI-2), USB Serie, Bluetooth SPP, WinRT BLE y EP0. Instalación y desinstalación en un clic para Tanchjim (LUNA AT / LUNA / SPACE) y Shanling / ONIX / EarFun A-Gen, sin permisos de administrador en uso normal.
+- **AudioFlow DSP — EQ de sistema y mejoras de audio (APO v4)**: PEQ estéreo de 10–32 bandas, limitador suave (`-0,1 dBFS` + GR en vivo), balance I/D, modo Estéreo/Mono/Intercambio, crossfeed BS2B, sonoridad dinámica ISO-226 y **fusión híbrida en DAC de hardware sin PEQ** (APO sin firmar; requiere permiso de administrador la primera vez y conmutador de compatibilidad reversible).
+- **Atajos globales, HUD, herramientas comunitarias y 8 idiomas**: 7 atajos globales (cambiar salida, activar PEQ, ganancia, silenciar, volumen +/- con paso configurable, mostrar/ocultar ventana) + atajos por perfil, HUD flotante Win32, cambio automático por aplicación, **Inspector de dispositivos**, **Verificador de hardware**, recarga en caliente `custom_device_db.json`, respaldo JSON y actualizaciones verificadas con SHA-256.
 
 ---
 
@@ -86,8 +86,9 @@ Descarga `AudioFlow_x.x.x_x64-setup.exe` desde [Releases](https://github.com/wyr
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release -p audioflow-gpui
+./native/audioflow-apo/build-release.ps1
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.6.8" installer\audioflow.iss
+iscc /DAPP_VERSION="0.7.0" installer\audioflow.iss
 ```
 
 ---

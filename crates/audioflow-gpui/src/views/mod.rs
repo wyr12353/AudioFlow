@@ -1,4 +1,5 @@
 pub mod dashboard_bento;
+pub mod dashboard_controls;
 pub mod dashboard_immersive;
 pub mod device_context_menu;
 pub mod modals;

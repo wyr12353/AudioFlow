@@ -38,6 +38,17 @@ struct SharedBand {
     double q;
 };
 
+struct SharedDspOptions {
+    uint32_t limiterEnabled;
+    uint32_t crossfeedMode;
+    uint32_t channelMode;
+    uint32_t loudnessEnabled;
+    double balanceDb;
+    double loudnessStrength;
+    double loudnessRefVolume;
+    double currentVolume;
+};
+
 struct SharedEqData {
     uint32_t enabled;
     uint32_t dualChannel;
@@ -45,6 +56,7 @@ struct SharedEqData {
     double globalGainDb;
     SharedBand left[32];
     SharedBand right[32];
+    SharedDspOptions options;
 };
 
 struct SharedEqSnapshot {
@@ -53,6 +65,11 @@ struct SharedEqSnapshot {
     uint64_t generation;
     SharedEqData data;
 };
+
+static_assert(sizeof(SharedBand) == 32);
+static_assert(sizeof(SharedDspOptions) == 48);
+static_assert(sizeof(SharedEqData) == 2120);
+static_assert(sizeof(SharedEqSnapshot) == 2136);
 
 class FakeEndpointProperties final : public IPropertyStore {
 public:
@@ -147,7 +164,7 @@ public:
         path_ = snapshotsRoot +
                 L"\\aaaaaaaabbbbccccddddeeeeeeeeeeee.bin";
         snapshot_.magic = 0x51454641;
-        snapshot_.version = 3;
+        snapshot_.version = 4;
         snapshot_.generation = 1;
         snapshot_.data.enabled = 1;
         snapshot_.data.dualChannel = 1;

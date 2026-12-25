@@ -1,6 +1,9 @@
+use std::time::Instant;
+
+use crate::drivers::{HidDeviceInfo, TransportKind};
 use crate::logger;
-use crate::model::{AppDiagnostics, DriverBrandInfo};
-use crate::state::{lock_unpoison, AppState};
+use crate::model::{AppDiagnostics, DriverBrandInfo, UnifiedDevice};
+use crate::state::{hardware_states_match_for_sync, lock_unpoison, AppState};
 use crate::storage;
 
 fn find_ascii_case_insensitive(hay: &str, needle: &str) -> Option<usize> {
@@ -120,7 +123,7 @@ fn redact_user_profile_paths(mut line: String) -> String {
             .map(|length| name_start + length)
             .unwrap_or(line.len());
         let advance = if line[name_start..name_end].is_empty() {
-            name_start + 1
+            name_start + line[name_start..].chars().next().map_or(1, char::len_utf8)
         } else if &line[name_start..name_end] == "<user>" {
             name_start + 6
         } else {
@@ -178,15 +181,15 @@ pub fn build_diagnostics(state: &AppState) -> AppDiagnostics {
         DriverBrandInfo {
             id: "walkplay".into(),
             name: "WalkPlay (19 VIDs / 10 Schemes)".into(),
-            brands_zh: "EPZ (TP35 Pro 等)、天使吉米 (SPACE II / SPACE PRO / SPACE PRO AT / STARGATE II / OLA II / PINTO / BUNNY Gaming / DSP+ / RITA DSP / DSP M)、CrinEar (Protocol Max)、NiceHCK (Octave)、水月雨 (DAWN PRO 2)、Truthear (KEYX)、ddHiFi、JCally、Hi-Max / TTGK".into(),
-            brands_en: "EPZ (TP35 Pro), Tanchjim (SPACE II / SPACE PRO / SPACE PRO AT / STARGATE II / OLA II / PINTO / BUNNY Gaming / DSP+ / RITA DSP / DSP M), CrinEar (Protocol Max), NiceHCK (Octave), Moondrop (DAWN PRO 2), Truthear (KEYX), ddHiFi, JCally, Hi-Max / TTGK".into(),
+            brands_zh: "EPZ (TP35 Pro 等)、天使吉米 (SPACE II / SPACE PRO / SPACE PRO AT / STARGATE II / OLA II / PINTO / BUNNY Gaming / DSP+ / RITA DSP / DSP M)、CrinEar (Protocol Max)、NICEHCK (Octave)、水月雨 (DAWN PRO 2)、Truthear (KEYX)、ddHiFi、JCally、Hi-Max / TTGK".into(),
+            brands_en: "EPZ (TP35 Pro), Tanchjim (SPACE II / SPACE PRO / SPACE PRO AT / STARGATE II / OLA II / PINTO / BUNNY Gaming / DSP+ / RITA DSP / DSP M), CrinEar (Protocol Max), NICEHCK (Octave), Moondrop (DAWN PRO 2), Truthear (KEYX), ddHiFi, JCally, Hi-Max / TTGK".into(),
             protocol: "USB HID 0x4B · 5–10B PEQ + HW + DRE + LED".into(),
         },
         DriverBrandInfo {
             id: "tanchjim_luna".into(),
             name: "Tanchjim LUNA / SPACE (libusb0 EP0)".into(),
-            brands_zh: "天使吉米 LUNA AT「银之剑」 / LUNA / SPACE（被动检测本机 libusb0 过滤驱动，支持滤波 / 增益 / Class AB·H / 平衡 / LED / DRE / DEPOP）".into(),
-            brands_en: "Tanchjim LUNA AT / LUNA / SPACE (passive libusb0 filter detection: Filter / Gain / Class AB·H / Balance / LED / DRE / DEPOP)".into(),
+            brands_zh: "天使吉米 LUNA AT「银之剑」 / LUNA / SPACE（内置 WHQL 签名 libusb0 过滤驱动一键安装，支持滤波 / 增益 / Class AB·H / 平衡 / LED / DRE / DEPOP）".into(),
+            brands_en: "Tanchjim LUNA AT / LUNA / SPACE (built-in WHQL-signed libusb0 filter driver with one-click setup: Filter / Gain / Class AB·H / Balance / LED / DRE / DEPOP)".into(),
             protocol: "USB EP0 Vendor Control (libusb0) · HW Only".into(),
         },
         DriverBrandInfo {
@@ -194,14 +197,14 @@ pub fn build_diagnostics(state: &AppState) -> AppDiagnostics {
             name: "FiiO / JadeAudio / Snowsky".into(),
             brands_zh: "飞傲 KA15 / KA17 / QX13 / QX11 / BTR13 / BTR17 / K13 R2R / K15 / K17 / K19、翡声 JA11 / JIEZI、雪漫天 Melody / Tiny".into(),
             brands_en: "FiiO KA15 / KA17 / QX13 / QX11 / BTR13 / BTR17 / K13 R2R / K15 / K17 / K19, JadeAudio JA11 / JIEZI, Snowsky Melody / Tiny".into(),
-            protocol: "USB HID · 5–31B PEQ + Gain".into(),
+            protocol: "USB HID · 5–31B PEQ + HW".into(),
         },
         DriverBrandInfo {
             id: "moondrop".into(),
             name: "Moondrop (HID 0x4B & Conexant)".into(),
             brands_zh: "水月雨 FreeDSP Pro / Mini / DAWN PRO2 / MOONRIVER 3 / Rays / Marigold / Echo A / FreeDSP / ECHO-B".into(),
             brands_en: "Moondrop FreeDSP Pro / Mini / DAWN PRO2 / MOONRIVER 3 / Rays / Marigold / Echo A / FreeDSP / ECHO-B".into(),
-            protocol: "USB HID 0x4B & 0x01 · 8–9B PEQ + HW + LED".into(),
+            protocol: "USB HID 0x4B & 0x01 · 8–32B PEQ + HW + LED".into(),
         },
         DriverBrandInfo {
             id: "ktmicro".into(),
@@ -226,15 +229,15 @@ pub fn build_diagnostics(state: &AppState) -> AppDiagnostics {
         },
         DriverBrandInfo {
             id: "shanling".into(),
-            name: "Shanling / ONIX / YBA (全系适配 Beta)".into(),
-            brands_zh: "C 代 31段PEQ+硬件 (EH50 / YBA P1)；Legacy41 HID 硬件控制 (UA6 / UA6 II / UA7 / ONIX Beta XI2 / UA1 II)；B 代 HID 硬件控制 (EH3 / H0 / H2 / H5 / H7 / ONIX XP1 / XP10)；蓝牙 GAIA 5–10段GEQ+硬件 (UP2 / UP4 / UP4(22) / UP5 / UP6 / MW200 / BA1 / ONIX BT10)；A 代被动 libusb0 硬件控制 (UA1 / UA1 Pro / UA1s / UA1 Plus / UA2 / UA2 Plus / UA3 / UA4 / ONIX Alpha XI1 / UA5 / EarFun UA100)".into(),
-            brands_en: "C-Gen 31B PEQ+HW (EH50 / YBA P1); Legacy41 HID HW (UA6 / UA6 II / UA7 / ONIX Beta XI2 / UA1 II); B-Gen HID HW (EH3 / H0 / H2 / H5 / H7 / ONIX XP1 / XP10); Bluetooth GAIA 5–10B GEQ+HW (UP2 / UP4 / UP4(22) / UP5 / UP6 / MW200 / BA1 / ONIX BT10); A-Gen passive libusb0 HW (UA1 / UA1 Pro / UA1s / UA1 Plus / UA2 / UA2 Plus / UA3 / UA4 / ONIX Alpha XI1 / UA5 / EarFun UA100)".into(),
-            protocol: "USB HID (CBOR/41B/C7A3) · BT GAIA · Passive libusb0".into(),
+            name: "Shanling / ONIX / YBA".into(),
+            brands_zh: "C 代 31段PEQ+硬件 (EH50 / YBA P1)；Legacy41 HID 硬件控制 (UA6 / UA6 II / UA7 / ONIX Beta XI2 / UA1 II)；B 代 HID 硬件控制 (EH3 / H0 / H2 / H5 / H7 / ONIX XP1 / XP10)；蓝牙 GAIA 5–10段GEQ+硬件 (UP2 / UP4 / UP4(22) / UP5 / UP6 / MW200 / BA1 / ONIX BT10)；A 代内置 libusb0 硬件控制 (UA1 / UA1 Pro / UA1s / UA1 Plus / UA2 / UA2 Plus / UA3 / UA4 / ONIX Alpha XI1 / UA5 / EarFun UA100)".into(),
+            brands_en: "C-Gen 31B PEQ+HW (EH50 / YBA P1); Legacy41 HID HW (UA6 / UA6 II / UA7 / ONIX Beta XI2 / UA1 II); B-Gen HID HW (EH3 / H0 / H2 / H5 / H7 / ONIX XP1 / XP10); Bluetooth GAIA 5–10B GEQ+HW (UP2 / UP4 / UP4(22) / UP5 / UP6 / MW200 / BA1 / ONIX BT10); A-Gen built-in libusb0 HW (UA1 / UA1 Pro / UA1s / UA1 Plus / UA2 / UA2 Plus / UA3 / UA4 / ONIX Alpha XI1 / UA5 / EarFun UA100)".into(),
+            protocol: "USB HID (CBOR/41B/C7A3) · BT GAIA · Built-in libusb0".into(),
         },
         DriverBrandInfo {
             id: "ibasso".into(),
             name: "iBasso (Family A / B / C)".into(),
-            brands_zh: "艾巴索 DC04 Ultra / Macchiato (10段 PEQ + PreAmp)；Nunchaku / Tonfa R2R / DC07 Pro / DC-Elite / Macaron / DC04 Pro (硬件滤波/增益/平衡)".into(),
+            brands_zh: "艾巴索 DC04 Ultra / Macchiato (10段 PEQ + PreAmp)；Nunchaku / DC-Tonfa R2R / DC07 Pro / DC-Elite / Macaron / DC04 Pro (硬件滤波/增益/平衡)".into(),
             brands_en: "iBasso DC04 Ultra / Macchiato (10B PEQ + PreAmp); Nunchaku / DC-Tonfa R2R / DC07 Pro / DC-Elite / Macaron / DC04 Pro (HW Filter/Gain/Balance)".into(),
             protocol: "USB HID 0x4B / 0x00 · 10B PEQ or HW Only".into(),
         },
@@ -311,6 +314,531 @@ pub fn build_diagnostics(state: &AppState) -> AppDiagnostics {
         devices,
         recent_logs: logger::recent_entries(40),
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct InspectedControlInterface {
+    pub transport: String,
+    pub vid: u16,
+    pub pid: u16,
+    pub manufacturer: Option<String>,
+    pub product: Option<String>,
+    pub usage_page: u16,
+    pub usage: u16,
+    pub input_report_len: u16,
+    pub output_report_len: u16,
+    pub feature_report_len: u16,
+    pub input_report_ids: Vec<u8>,
+    pub output_report_ids: Vec<u8>,
+    pub bt_service_uuid: Option<String>,
+    pub matched_driver: Option<String>,
+    pub protocol_hint: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct InspectedDeviceReport {
+    pub device_name: String,
+    pub vid_pid: Option<String>,
+    pub matched_driver: Option<String>,
+    pub peq_bands: u8,
+    pub interfaces: Vec<InspectedControlInterface>,
+    pub protocol_hint: String,
+}
+
+fn transport_label(t: TransportKind) -> &'static str {
+    match t {
+        TransportKind::Hid => "USB HID",
+        TransportKind::Midi => "USB-MIDI",
+        TransportKind::Serial => "USB Serial",
+        TransportKind::BluetoothSpp => "Bluetooth SPP",
+        TransportKind::BluetoothBle => "Bluetooth BLE",
+        TransportKind::LibUsb0 => "libusb0 EP0",
+    }
+}
+
+fn guess_protocol_hint(h: &HidDeviceInfo, matched: Option<&str>) -> String {
+    if let Some(drv) = matched {
+        return format!("Matched driver: {drv}");
+    }
+    let has_4b = h.output_report_ids.contains(&0x4B) || h.input_report_ids.contains(&0x4B);
+    match h.transport {
+        TransportKind::Hid => {
+            if has_4b {
+                "Likely WalkPlay / Moondrop / KT Micro (HID 0x4B)".to_string()
+            } else if h.vid == 0x2972 {
+                "Likely FiiO / JadeAudio / Snowsky HID".to_string()
+            } else if h.vid == 0x152A {
+                "Likely Topping / Fosi / XMOS HID".to_string()
+            } else if h.vid == 0x20B1 || h.vid == 0x2E3C || h.vid == 0x26B6 {
+                "Likely Shanling / ONIX HID".to_string()
+            } else if h.vid == 0x32BB || h.vid == 0x22E1 {
+                "Likely HiBy HID".to_string()
+            } else if h.vid == 0x3329 || h.vid == 0x0ECB {
+                "Likely Airoha RACE HID".to_string()
+            } else if h.usage_page >= 0xFF00 {
+                format!("Vendor-defined HID (0x{:04X}, out={}B)", h.usage_page, h.output_report_len)
+            } else {
+                "Standard HID / unknown vendor protocol".to_string()
+            }
+        }
+        TransportKind::LibUsb0 => "USB EP0 Vendor Control (Tanchjim ComTrue / Shanling A-Gen)".to_string(),
+        TransportKind::Midi => "USB-MIDI SysEx (RME ADI-2 / MIDI DSP)".to_string(),
+        TransportKind::Serial => "USB CDC-ACM Serial (JDS Labs / FiiO Serial)".to_string(),
+        TransportKind::BluetoothSpp => "Classic Bluetooth SPP (GAIA / FiiO / Tanchjim / Nothing)".to_string(),
+        TransportKind::BluetoothBle => "Bluetooth LE GATT (Qudelix / FiiO / Airoha / WalkPlay)".to_string(),
+    }
+}
+
+/// Safe read-only descriptor inspector for all connected audio endpoints and their
+/// associated HID/BLE/SPP/Serial/MIDI/libusb0 control interfaces.
+pub fn inspect_connected_devices(state: &AppState) -> Vec<InspectedDeviceReport> {
+    let devices: Vec<UnifiedDevice> = lock_unpoison(&state.devices).clone();
+    let containers = crate::audio_win::enumerate_render_endpoint_containers();
+    let all_ctrl = crate::drivers::enumerate_all_control_devices_for_containers(containers.as_ref());
+
+    let mut reports = Vec::with_capacity(devices.len());
+    for dev in &devices {
+        let mut matched_ifaces = Vec::new();
+        for h in &all_ctrl {
+            let same_container = dev.container_id.as_deref().is_some()
+                && h.container_id.as_deref() == dev.container_id.as_deref();
+            let same_vid_pid = dev.vid.is_some()
+                && dev.pid.is_some()
+                && h.vid == dev.vid.unwrap_or(0)
+                && h.pid == dev.pid.unwrap_or(0)
+                && h.vid != 0;
+            let same_pnp = dev
+                .usb_pnp
+                .as_ref()
+                .is_some_and(|p| p.vid == h.vid && p.pid == h.pid && h.vid != 0);
+            let same_path = dev
+                .hid_path
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(&h.path));
+            if same_container || same_vid_pid || same_pnp || same_path {
+                let matched_drv = state
+                    .registry
+                    .match_device(h)
+                    .map(|(drv, _)| drv.id().to_string());
+                let hint = guess_protocol_hint(h, matched_drv.as_deref());
+                matched_ifaces.push(InspectedControlInterface {
+                    transport: transport_label(h.transport).to_string(),
+                    vid: h.vid,
+                    pid: h.pid,
+                    manufacturer: h.manufacturer.clone(),
+                    product: h.product.clone(),
+                    usage_page: h.usage_page,
+                    usage: h.usage,
+                    input_report_len: h.input_report_len,
+                    output_report_len: h.output_report_len,
+                    feature_report_len: h.feature_report_len,
+                    input_report_ids: h.input_report_ids.clone(),
+                    output_report_ids: h.output_report_ids.clone(),
+                    bt_service_uuid: h.bt_service_uuid.clone(),
+                    matched_driver: matched_drv,
+                    protocol_hint: hint,
+                });
+            }
+        }
+        let vid_pid = match (dev.vid, dev.pid) {
+            (Some(v), Some(p)) => Some(format!("{v:04X}:{p:04X}")),
+            _ => dev
+                .usb_pnp
+                .as_ref()
+                .map(|p| format!("{:04X}:{:04X}", p.vid, p.pid)),
+        };
+        let matched_driver = dev
+            .capabilities
+            .as_ref()
+            .filter(|c| !c.is_software_eq)
+            .map(|c| c.driver_id.clone());
+        let protocol_hint = matched_ifaces
+            .first()
+            .map(|i| i.protocol_hint.clone())
+            .unwrap_or_else(|| {
+                if let Some(ref pnp) = dev.usb_pnp {
+                    if matches!(pnp.vid, 0x2FC6 | 0x20B1 | 0x26B6) {
+                        "USB audio device (may need built-in libusb0 EP0 filter)".to_string()
+                    } else {
+                        "No vendor HID/BLE/SPP control interface exposed".to_string()
+                    }
+                } else {
+                    "System / Bluetooth endpoint without matched control channel".to_string()
+                }
+            });
+        reports.push(InspectedDeviceReport {
+            device_name: dev.name.clone(),
+            vid_pid,
+            matched_driver,
+            peq_bands: dev.capabilities.as_ref().map_or(0, |c| c.peq_bands),
+            interfaces: matched_ifaces,
+            protocol_hint,
+        });
+    }
+    reports
+}
+
+fn sanitize_markdown_cell(text: &str) -> String {
+    let cleaned = sanitize_log_line(text);
+    cleaned
+        .replace(['\r', '\n'], " ")
+        .replace('|', "\\|")
+}
+
+/// Formats a sanitized GitHub `device-request.yml`-compatible Markdown report.
+pub fn format_device_request_markdown(report: &InspectedDeviceReport) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let safe_name = sanitize_markdown_cell(&report.device_name).replace('`', "'");
+    let _ = writeln!(out, "### AudioFlow Device Inspection Report");
+    let _ = writeln!(out, "- **AudioFlow Version**: `{}`", crate::APP_VERSION);
+    let _ = writeln!(out, "- **Device Name**: `{safe_name}`");
+    let _ = writeln!(
+        out,
+        "- **USB VID:PID**: `{}`",
+        report.vid_pid.as_deref().unwrap_or("N/A")
+    );
+    let _ = writeln!(
+        out,
+        "- **Matched Driver**: `{}`",
+        report.matched_driver.as_deref().unwrap_or("None")
+    );
+    let _ = writeln!(
+        out,
+        "- **Protocol Hint**: {}",
+        sanitize_markdown_cell(&report.protocol_hint)
+    );
+    if !report.interfaces.is_empty() {
+        let _ = writeln!(out, "\n#### Control Interfaces ({})", report.interfaces.len());
+        let _ = writeln!(
+            out,
+            "| Transport | VID:PID | UsagePage:Usage | In/Out/Feat (B) | Report IDs (Out) | Hint |"
+        );
+        let _ = writeln!(out, "|---|---|---|---|---|---|");
+        for iface in &report.interfaces {
+            let rids = if iface.output_report_ids.is_empty() {
+                "—".to_string()
+            } else {
+                iface
+                    .output_report_ids
+                    .iter()
+                    .map(|r| format!("0x{r:02X}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let _ = writeln!(
+                out,
+                "| {} | `{:04X}:{:04X}` | `0x{:04X}:0x{:04X}` | `{}/{}/{}` | {} | {} |",
+                sanitize_markdown_cell(&iface.transport),
+                iface.vid,
+                iface.pid,
+                iface.usage_page,
+                iface.usage,
+                iface.input_report_len,
+                iface.output_report_len,
+                iface.feature_report_len,
+                rids,
+                sanitize_markdown_cell(&iface.protocol_hint)
+            );
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyCheckStatus {
+    Pass,
+    Fail,
+    Skip,
+}
+
+#[derive(Debug, Clone)]
+pub struct HardwareVerifyCheck {
+    pub name: String,
+    pub status: VerifyCheckStatus,
+    pub duration_ms: u64,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct HardwareVerificationReport {
+    pub device_name: String,
+    pub vid_pid: String,
+    pub driver_id: String,
+    pub firmware_version: Option<String>,
+    pub checks: Vec<HardwareVerifyCheck>,
+}
+
+/// Runs a safe, non-destructive verification suite against a connected hardware DAC:
+/// descriptor/capabilities, double state-readback consistency, live control snapshot,
+/// and non-destructive RAM roundtrip (zero flash wear, zero audible disruption).
+pub fn run_hardware_verification(
+    state: &AppState,
+    endpoint_id: &str,
+) -> Result<HardwareVerificationReport, String> {
+    let (_topology, endpoint_lock) = state.device_io.begin_endpoint(endpoint_id);
+    let _endpoint_guard = lock_unpoison(&endpoint_lock);
+    let dev = lock_unpoison(&state.devices)
+        .iter()
+        .find(|d| d.endpoint_id == endpoint_id)
+        .cloned()
+        .ok_or_else(|| "Device not found".to_string())?;
+    let resolved = state.resolve_driver(endpoint_id)?;
+    let lock = state.registry.device_lock(&resolved.hid_path);
+    let _g = lock_unpoison(&lock);
+
+    let vid_pid = match (dev.vid, dev.pid) {
+        (Some(v), Some(p)) => format!("{v:04X}:{p:04X}"),
+        _ => "N/A".to_string(),
+    };
+    let mut checks = Vec::new();
+    let mut fw_version = dev
+        .hardware
+        .as_ref()
+        .and_then(|h| h.firmware_version.clone());
+    let mut fresh_hw_state: Option<crate::model::HardwareState> = None;
+
+    // 1. Descriptor & capabilities check
+    checks.push(HardwareVerifyCheck {
+        name: "Driver & Capabilities".to_string(),
+        status: VerifyCheckStatus::Pass,
+        duration_ms: 0,
+        detail: format!(
+            "driver={} peq_bands={} ram_preview={} instant_commit={} write_only={}",
+            resolved.caps.driver_id,
+            resolved.caps.peq_bands,
+            resolved.caps.supports_ram_preview,
+            resolved.caps.instant_commit,
+            resolved.caps.write_only
+        ),
+    });
+
+    // 2. State readback consistency (two back-to-back reads)
+    if resolved.caps.write_only {
+        checks.push(HardwareVerifyCheck {
+            name: "State Readback Consistency".to_string(),
+            status: VerifyCheckStatus::Skip,
+            duration_ms: 0,
+            detail: "Driver is write-only".to_string(),
+        });
+    } else {
+        let t0 = Instant::now();
+        match resolved.driver.read_state(&resolved.hid_path, &resolved.caps) {
+            Ok(first) => {
+                if first.firmware_version.is_some() {
+                    fw_version = first.firmware_version.clone();
+                }
+                match resolved.driver.read_state(&resolved.hid_path, &resolved.caps) {
+                    Ok(second) => {
+                        let ms = t0.elapsed().as_millis() as u64;
+                        let consistent = hardware_states_match_for_sync(&first, &second);
+                        checks.push(HardwareVerifyCheck {
+                            name: "State Readback Consistency".to_string(),
+                            status: if consistent {
+                                VerifyCheckStatus::Pass
+                            } else {
+                                VerifyCheckStatus::Fail
+                            },
+                            duration_ms: ms,
+                            detail: if consistent {
+                                format!(
+                                    "2x read_state matched (slot={} bands={} enabled={})",
+                                    first.peq_slot,
+                                    first.bands.len(),
+                                    first.peq_enabled
+                                )
+                            } else {
+                                "Two consecutive read_state snapshots differed".to_string()
+                            },
+                        });
+                        if consistent {
+                            fresh_hw_state = Some(second);
+                        }
+                    }
+                    Err(e) => {
+                        checks.push(HardwareVerifyCheck {
+                            name: "State Readback Consistency".to_string(),
+                            status: VerifyCheckStatus::Fail,
+                            duration_ms: t0.elapsed().as_millis() as u64,
+                            detail: format!(
+                                "2nd read_state failed: {}",
+                                sanitize_log_line(&e)
+                            ),
+                        });
+                    }
+                }
+            }
+            Err(e) => {
+                checks.push(HardwareVerifyCheck {
+                    name: "State Readback Consistency".to_string(),
+                    status: VerifyCheckStatus::Fail,
+                    duration_ms: t0.elapsed().as_millis() as u64,
+                    detail: format!("read_state failed: {}", sanitize_log_line(&e)),
+                });
+            }
+        }
+    }
+
+    // 3. Fast live controls snapshot
+    if resolved.caps.write_only {
+        checks.push(HardwareVerifyCheck {
+            name: "Live Controls Snapshot".to_string(),
+            status: VerifyCheckStatus::Skip,
+            duration_ms: 0,
+            detail: "Driver is write-only".to_string(),
+        });
+    } else {
+        let t0 = Instant::now();
+        let snap = resolved
+            .driver
+            .read_live_controls_snapshot(&resolved.hid_path, &resolved.caps);
+        let ms = t0.elapsed().as_millis() as u64;
+        checks.push(HardwareVerifyCheck {
+            name: "Live Controls Snapshot".to_string(),
+            status: if snap.is_some() {
+                VerifyCheckStatus::Pass
+            } else {
+                VerifyCheckStatus::Fail
+            },
+            duration_ms: ms,
+            detail: if let Some(patch) = snap {
+                format!(
+                    "gain={:?} filter={:?} work={:?} extras={}",
+                    patch.gain_mode,
+                    patch.dac_filter,
+                    patch.dac_work_mode,
+                    patch.extra_values.len()
+                )
+            } else {
+                "read_live_controls_snapshot returned None".to_string()
+            },
+        });
+    }
+
+    // 4. Non-destructive PEQ RAM roundtrip (re-applies fresh live curve without flash wear).
+    //    Strictly skipped on `instant_commit` DACs (whose RAM writes commit straight to
+    //    flash/EEPROM) and when PEQ is currently OFF (avoiding un-bypassing stashed EQ).
+    if resolved.caps.peq_bands > 0
+        && !resolved.caps.uses_soft_eq_peq()
+        && resolved.caps.supports_ram_preview
+        && !resolved.caps.instant_commit
+        && !resolved.caps.write_only
+    {
+        if let Some(hw) = fresh_hw_state.as_ref() {
+            if !hw.peq_enabled {
+                checks.push(HardwareVerifyCheck {
+                    name: "Safe PEQ RAM Write (No Flash Wear)".to_string(),
+                    status: VerifyCheckStatus::Skip,
+                    duration_ms: 0,
+                    detail: "Skipped while PEQ is disabled (avoids altering bypass state)"
+                        .to_string(),
+                });
+            } else {
+                let t0 = Instant::now();
+                let res = if hw.dual_channel_peq
+                    && !hw.bands_right.is_empty()
+                    && resolved.caps.supports_dual_channel_peq()
+                {
+                    resolved.driver.apply_dual_peq_ram(
+                        &resolved.hid_path,
+                        hw.peq_slot,
+                        hw.global_gain_db,
+                        &hw.bands,
+                        &hw.bands_right,
+                    )
+                } else {
+                    resolved.driver.apply_peq_ram(
+                        &resolved.hid_path,
+                        hw.peq_slot,
+                        hw.global_gain_db,
+                        &hw.bands,
+                    )
+                };
+                let ms = t0.elapsed().as_millis() as u64;
+                checks.push(HardwareVerifyCheck {
+                    name: "Safe PEQ RAM Write (No Flash Wear)".to_string(),
+                    status: if res.is_ok() {
+                        VerifyCheckStatus::Pass
+                    } else {
+                        VerifyCheckStatus::Fail
+                    },
+                    duration_ms: ms,
+                    detail: match res {
+                        Ok(()) => format!("Re-applied {} bands to RAM cleanly", hw.bands.len()),
+                        Err(e) => format!("RAM write failed: {}", sanitize_log_line(&e)),
+                    },
+                });
+            }
+        } else {
+            checks.push(HardwareVerifyCheck {
+                name: "Safe PEQ RAM Write (No Flash Wear)".to_string(),
+                status: VerifyCheckStatus::Skip,
+                duration_ms: 0,
+                detail: "Skipped (no consistent fresh read_state baseline)".to_string(),
+            });
+        }
+    } else {
+        checks.push(HardwareVerifyCheck {
+            name: "Safe PEQ RAM Write (No Flash Wear)".to_string(),
+            status: VerifyCheckStatus::Skip,
+            duration_ms: 0,
+            detail: "Skipped (0-band / Soft EQ / instant-commit / write-only / no RAM preview)"
+                .to_string(),
+        });
+    }
+
+    Ok(HardwareVerificationReport {
+        device_name: dev.name,
+        vid_pid,
+        driver_id: resolved.caps.driver_id,
+        firmware_version: fw_version,
+        checks,
+    })
+}
+
+/// Formats a GitHub `hardware-verification.yml`-ready Markdown report including manual checklists.
+pub fn format_hardware_verification_markdown(
+    report: &HardwareVerificationReport,
+    manual_gain_ok: bool,
+    manual_filter_ok: bool,
+    manual_peq_ok: bool,
+    manual_led_ok: bool,
+) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let safe_name = sanitize_markdown_cell(&report.device_name).replace('`', "'");
+    let _ = writeln!(out, "### AudioFlow Hardware Verification Report");
+    let _ = writeln!(out, "- **AudioFlow Version**: `{}`", crate::APP_VERSION);
+    let _ = writeln!(out, "- **Device**: `{safe_name}` (`{}`)", report.vid_pid);
+    let _ = writeln!(out, "- **Driver**: `{}`", report.driver_id);
+    if let Some(ref fw) = report.firmware_version {
+        let safe_fw = sanitize_markdown_cell(fw).replace('`', "'");
+        let _ = writeln!(out, "- **Firmware**: `{safe_fw}`");
+    }
+    let _ = writeln!(out, "\n#### Automated Checks");
+    let _ = writeln!(out, "| Check | Status | Latency | Detail |");
+    let _ = writeln!(out, "|---|---|---|---|");
+    for c in &report.checks {
+        let st = match c.status {
+            VerifyCheckStatus::Pass => "PASS",
+            VerifyCheckStatus::Fail => "FAIL",
+            VerifyCheckStatus::Skip => "SKIP",
+        };
+        let _ = writeln!(
+            out,
+            "| {} | **{}** | {} ms | {} |",
+            sanitize_markdown_cell(&c.name),
+            st,
+            c.duration_ms,
+            sanitize_markdown_cell(&c.detail)
+        );
+    }
+    let _ = writeln!(out, "\n#### Manual Hardware Confirmation");
+    let _ = writeln!(out, "- [{}] Gain mode / Amp switch audible & synced", if manual_gain_ok { "x" } else { " " });
+    let _ = writeln!(out, "- [{}] DAC filter / extra hardware controls respond", if manual_filter_ok { "x" } else { " " });
+    let _ = writeln!(out, "- [{}] PEQ curve adjustment & toggle audible", if manual_peq_ok { "x" } else { " " });
+    let _ = writeln!(out, "- [{}] LED / display switch responds", if manual_led_ok { "x" } else { " " });
+    out
 }
 
 #[cfg(test)]

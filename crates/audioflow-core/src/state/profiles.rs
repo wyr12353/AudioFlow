@@ -1,8 +1,10 @@
 use crate::audio_win;
+use crate::eq_fit::refit_peq_bands_for_device;
 use crate::logger;
 use crate::model::{
-    effective_system_volume, AudioFormat, ConfigBackup, HardwareControlsPatch, HardwareSnapshot,
-    HardwareState, PeqBand, ProfileApplyResult, SceneProfile,
+    effective_system_volume_with_cap, AudioFormat, ConfigBackup, HardwareControlsPatch,
+    HardwareSnapshot, HardwareState, HeadphoneApplyResult, HeadphonePreset, PeqBand,
+    ProfileApplyResult, SceneProfile,
 };
 use crate::storage;
 
@@ -88,18 +90,288 @@ impl AppState {
         Ok(next)
     }
 
+    pub fn save_headphone(
+        &self,
+        mut headphone: HeadphonePreset,
+    ) -> Result<Vec<HeadphonePreset>, String> {
+        storage::sanitize_headphone(&mut headphone);
+        let _write_guard = lock_unpoison(&self.settings_write_lock);
+        let mut list = lock_unpoison(&self.headphones);
+        let mut next = list.clone();
+        if let Some(existing) = next.iter_mut().find(|h| h.id == headphone.id) {
+            *existing = headphone;
+        } else {
+            next.push(headphone);
+        }
+        storage::save_headphones(&next)?;
+        *list = next.clone();
+        Ok(next)
+    }
+
+    pub fn delete_headphone(&self, headphone_id: &str) -> Result<Vec<HeadphonePreset>, String> {
+        let _write_guard = lock_unpoison(&self.settings_write_lock);
+        let next = {
+            let mut list = lock_unpoison(&self.headphones);
+            let mut next = list.clone();
+            next.retain(|h| h.id != headphone_id);
+            storage::save_headphones(&next)?;
+            *list = next.clone();
+            next
+        };
+        // Clean dangling active_headphone_ids references after releasing `self.headphones`
+        // to preserve canonical lock order (`settings -> profiles -> headphones`).
+        let mut settings = lock_unpoison(&self.settings);
+        let prev_len = settings.active_headphone_ids.len();
+        settings
+            .active_headphone_ids
+            .retain(|_, id| id != headphone_id);
+        if settings.active_headphone_ids.len() != prev_len {
+            if let Err(err) = storage::save_settings(&settings) {
+                logger::record(
+                    "WARN",
+                    "profiles",
+                    &format!("failed to save settings after headphone delete: {err}"),
+                );
+            } else {
+                let rev = self
+                    .settings_revision
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+                    + 1;
+                self.settings_saved_revision
+                    .store(rev, std::sync::atomic::Ordering::Release);
+            }
+        }
+        Ok(next)
+    }
+
+    /// Applies a HeadphonePreset to `endpoint_id` WITHOUT touching DAC sample rate,
+    /// DAC filter, work mode, or LED. Automatically smart-refits the curve if the
+    /// target device has fewer bands or narrower filter support, enforces the
+    /// headphone's optional safe volume cap, and optionally applies its recommended gain.
+    pub fn apply_headphone_internal(
+        &self,
+        headphone_id: &str,
+        endpoint_id: &str,
+    ) -> Result<HeadphoneApplyResult, String> {
+        let hp = lock_unpoison(&self.headphones)
+            .iter()
+            .find(|h| h.id == headphone_id)
+            .cloned()
+            .ok_or_else(|| "Headphone preset not found".to_string())?;
+        let (_topology, endpoint_lock) = self.device_io.begin_endpoint(endpoint_id);
+        let _endpoint_guard = lock_unpoison(&endpoint_lock);
+
+        let (device_key, is_hw_dac, caps, cur_vol, vol_known, sample_rate) = {
+            let devs = lock_unpoison(&self.devices);
+            let dev = devs
+                .iter()
+                .find(|d| d.endpoint_id == endpoint_id)
+                .ok_or_else(|| "Device not found".to_string())?;
+            let sr = dev
+                .current_format
+                .map(|f| f64::from(f.sample_rate))
+                .unwrap_or(crate::biquad::DEFAULT_SAMPLE_RATE);
+            (
+                dev.device_key.clone(),
+                dev.is_hardware_dac(),
+                dev.capabilities.clone(),
+                dev.volume,
+                dev.volume_known,
+                sr,
+            )
+        };
+        let caps = caps.ok_or_else(|| {
+            "Target device has no PEQ capability (enable AudioFlow DSP first)".to_string()
+        })?;
+        if caps.peq_bands == 0 {
+            return Err(
+                "Target device has 0 PEQ bands (enable AudioFlow DSP first)".to_string(),
+            );
+        }
+
+        // 1. Enforce effective safe volume ceiling (per-headphone override OR global
+        //    safe limit fallback when switching from a high-cap preset back to None)
+        //    BEFORE raising EQ/gain.
+        let mut volume_clamped_to = None;
+        let settings_snap = lock_unpoison(&self.settings).clone();
+        let effective_vol = crate::model::effective_system_volume_with_cap(
+            cur_vol,
+            is_hw_dac,
+            &settings_snap,
+            hp.safe_volume_limit_percent,
+        );
+        if (is_hw_dac || hp.safe_volume_limit_percent.is_some())
+            && vol_known
+            && cur_vol > effective_vol + 0.002
+        {
+            audio_win::set_endpoint_volume(endpoint_id, effective_vol)?;
+            self.mutate_device(endpoint_id, |d| {
+                d.volume = effective_vol;
+                d.volume_known = true;
+            });
+            self.sync_soft_eq_volume(endpoint_id, effective_vol);
+            volume_clamped_to = Some(effective_vol);
+        }
+
+        // 2. Smart refit curve (L, and R if dual-channel) to device caps
+        let fit_l = refit_peq_bands_for_device(&hp.bands, hp.preamp_db, &caps, sample_rate);
+        let (dual_right, effective_preamp_db, refitted, rmse_db) = if hp.dual_channel_peq
+            && !hp.bands_right.is_empty()
+            && caps.supports_dual_channel_peq()
+        {
+            let fit_r =
+                refit_peq_bands_for_device(&hp.bands_right, hp.preamp_db, &caps, sample_rate);
+            let combined_preamp = crate::biquad::clamp_global_gain_db(
+                fit_l.recommended_preamp_db.min(fit_r.recommended_preamp_db),
+                Some(&caps),
+            );
+            let rmse = fit_l
+                .rmse_db
+                .into_iter()
+                .chain(fit_r.rmse_db)
+                .fold(None, |acc: Option<f32>, v| Some(acc.map_or(v, |a| a.max(v))));
+            (
+                Some(fit_r.bands),
+                combined_preamp,
+                fit_l.refitted || fit_r.refitted,
+                rmse,
+            )
+        } else {
+            (
+                None,
+                fit_l.recommended_preamp_db,
+                fit_l.refitted,
+                fit_l.rmse_db,
+            )
+        };
+
+        // 3. Write PEQ (Soft EQ or Hardware)
+        self.peq_epochs.invalidate_endpoint(endpoint_id);
+        if caps.uses_soft_eq_peq() {
+            self.commit_soft_eq(
+                endpoint_id,
+                true,
+                effective_preamp_db,
+                fit_l.bands,
+                dual_right,
+            )?;
+        } else {
+            let resolved = self.resolve_driver(endpoint_id)?;
+            let lock = self.registry.device_lock(&resolved.hid_path);
+            let _g = lock_unpoison(&lock);
+            let write_res = if let Some(ref rb) = dual_right {
+                resolved.driver.apply_dual_peq_ram(
+                    &resolved.hid_path,
+                    resolved.peq_slot,
+                    effective_preamp_db,
+                    &fit_l.bands,
+                    rb,
+                )
+            } else {
+                resolved.driver.apply_peq_ram(
+                    &resolved.hid_path,
+                    resolved.peq_slot,
+                    effective_preamp_db,
+                    &fit_l.bands,
+                )
+            }
+            .and_then(|_| {
+                resolved
+                    .driver
+                    .commit_peq_flash(&resolved.hid_path, resolved.peq_slot, true)
+            });
+            if let Err(err) = write_res {
+                self.reconcile_failed_hardware_write(endpoint_id, &resolved);
+                return Err(err);
+            }
+            self.peq_epochs.take_live_preview(endpoint_id);
+            let dual = dual_right.is_some();
+            self.mutate_device(endpoint_id, |d| {
+                if let Some(hw) = d.hardware.as_mut() {
+                    hw.peq_enabled = true;
+                    hw.global_gain_db = effective_preamp_db;
+                    hw.bands = fit_l.bands;
+                    hw.dual_channel_peq = dual;
+                    hw.bands_right = dual_right.unwrap_or_default();
+                }
+            });
+        }
+
+        // 4. Optional recommended gain mode (only if hardware supports gain mode)
+        let mut gain_applied = None;
+        if let Some(gm) = hp.recommended_gain_mode {
+            if caps.has_gain_mode && (gm != crate::model::GainMode::Medium || caps.has_medium_gain)
+            {
+                if let Ok(resolved) = self.resolve_driver(endpoint_id) {
+                    let lock = self.registry.device_lock(&resolved.hid_path);
+                    let _g = lock_unpoison(&lock);
+                    let patch = HardwareControlsPatch {
+                        gain_mode: Some(gm),
+                        ..Default::default()
+                    };
+                    if self
+                        .apply_patch_locked(endpoint_id, &resolved, &patch)
+                        .is_ok()
+                    {
+                        gain_applied = Some(gm);
+                    }
+                }
+            }
+        }
+
+        // 5. Persist active headphone binding for this device_key
+        {
+            let _write_guard = lock_unpoison(&self.settings_write_lock);
+            let mut settings = lock_unpoison(&self.settings);
+            settings
+                .active_headphone_ids
+                .insert(device_key, hp.id.clone());
+            let _ = storage::save_settings(&settings);
+            let rev = self
+                .settings_revision
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+                + 1;
+            self.settings_saved_revision
+                .store(rev, std::sync::atomic::Ordering::Release);
+        }
+
+        self.mark_manual_device_change(endpoint_id);
+        let device = lock_unpoison(&self.devices)
+            .iter()
+            .find(|d| d.endpoint_id == endpoint_id)
+            .cloned()
+            .ok_or_else(|| "Device disconnected during headphone apply".to_string())?;
+        Ok(HeadphoneApplyResult {
+            device,
+            refitted,
+            refit_rmse_db: rmse_db,
+            volume_clamped_to,
+            gain_applied,
+        })
+    }
+
     pub fn import_backup(&self, mut backup: ConfigBackup) -> Result<ConfigBackup, String> {
         storage::sanitize_settings(&mut backup.settings);
         for profile in &mut backup.profiles {
             storage::sanitize_profile(profile);
         }
+        storage::deduplicate_headphone_ids(&mut backup.headphones);
         let _write_guard = lock_unpoison(&self.settings_write_lock);
         backup.settings.window_bounds = lock_unpoison(&self.settings).window_bounds.clone();
-        storage::restore_backup_files(&backup.settings, &backup.profiles)?;
+        let include_headphones = backup.version >= 3 || !backup.headphones.is_empty();
+        storage::restore_backup_files(
+            &backup.settings,
+            &backup.profiles,
+            include_headphones.then_some(backup.headphones.as_slice()),
+        )?;
         let mut settings = lock_unpoison(&self.settings);
         let mut profiles = lock_unpoison(&self.profiles);
+        let mut headphones = lock_unpoison(&self.headphones);
         *settings = backup.settings.clone();
         *profiles = backup.profiles.clone();
+        if include_headphones {
+            *headphones = backup.headphones.clone();
+        }
         let revision = self
             .settings_revision
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
@@ -217,6 +489,7 @@ impl AppState {
         }
         let (
             target_endpoint_id,
+            target_device_key,
             prev_format,
             prev_volume,
             prev_volume_known,
@@ -235,6 +508,7 @@ impl AppState {
                 .ok_or_else(|| "No connected audio device".to_string())?;
             (
                 dev.endpoint_id.clone(),
+                dev.device_key.clone(),
                 dev.current_format,
                 dev.volume,
                 dev.volume_known,
@@ -248,15 +522,21 @@ impl AppState {
             self.device_io.begin_endpoint(&target_endpoint_id);
         let _endpoint_guard = lock_unpoison(&endpoint_lock);
 
-        // Compute effective target system volume (respecting safe volume limit for hardware DACs)
+        // Compute effective target system volume (respecting headphone/global safe volume limit)
+        let hp_cap = self.active_headphone_safe_cap(&target_device_key);
         let target_volume = volume.filter(|volume| volume.is_finite()).map(|volume| {
-            effective_system_volume(volume, is_hw_dac, &lock_unpoison(&self.settings))
+            effective_system_volume_with_cap(
+                volume,
+                is_hw_dac,
+                &lock_unpoison(&self.settings),
+                hp_cap,
+            )
         });
 
         // Pre-flight capability check before mutating Windows audio format or hardware registers
         let mut skipped_parts: Vec<String> = Vec::new();
         let is_soft_eq = self.is_soft_eq_endpoint(&target_endpoint_id);
-        let resolved_driver = if hardware.is_some() && !is_soft_eq {
+        let resolved_driver = if hardware.is_some() {
             self.resolve_driver(&target_endpoint_id).ok()
         } else {
             None
@@ -317,6 +597,7 @@ impl AppState {
                     d.volume = vol;
                     d.volume_known = true;
                 });
+                self.sync_soft_eq_volume(&target_endpoint_id, vol);
                 volume_changed = true;
             }
         }
@@ -331,6 +612,14 @@ impl AppState {
                 None
             };
             if is_soft_eq {
+                // Hybrid 0-PEQ hardware DACs also apply non-PEQ hardware controls first!
+                if let Some(ref resolved) = resolved_driver {
+                    let lock = self.registry.device_lock(&resolved.hid_path);
+                    let _g = lock_unpoison(&lock);
+                    let mut patch = HardwareControlsPatch::from(&hw);
+                    resolved.caps.filter_controls_patch(&mut patch);
+                    self.apply_patch_locked(&target_endpoint_id, resolved, &patch)?;
+                }
                 let target_dual = dual_right.is_some();
                 let right_slice = dual_right.as_deref().unwrap_or(&[]);
                 let already_matches = !had_live_preview
@@ -344,7 +633,14 @@ impl AppState {
                             right_slice,
                         )
                     });
-                if already_matches {
+                // Pre-hybrid 0-PEQ DAC profiles have empty bands & disabled PEQ;
+                // do not wipe the user's active Hybrid Soft EQ curve when applying them.
+                let is_empty_legacy_hybrid = resolved_driver.is_some()
+                    && hw.bands.is_empty()
+                    && !hw.peq_enabled
+                    && hw.global_gain_db.abs() < 0.01
+                    && !hw.dual_channel_peq;
+                if already_matches || is_empty_legacy_hybrid {
                     Ok(())
                 } else {
                     self.commit_soft_eq(
@@ -409,6 +705,14 @@ impl AppState {
                                                 active_slot,
                                                 hw.peq_enabled,
                                             )
+                                        } else if resolved.caps.has_peq_toggle
+                                            && updated_hw.peq_enabled != hw.peq_enabled
+                                        {
+                                            resolved.driver.set_peq_enabled(
+                                                &resolved.hid_path,
+                                                active_slot,
+                                                hw.peq_enabled,
+                                            )
                                         } else {
                                             Ok(())
                                         }
@@ -454,6 +758,7 @@ impl AppState {
                     d.volume = prev_volume;
                     d.volume_known = true;
                 });
+                self.sync_soft_eq_volume(&target_endpoint_id, prev_volume);
             }
             if format_changed {
                 if let Some(prev_fmt) = prev_format {
@@ -478,6 +783,7 @@ impl AppState {
                             d.volume = vol;
                             d.volume_known = true;
                         });
+                        self.sync_soft_eq_volume(&target_endpoint_id, vol);
                     }
                     Err(error) => {
                         logger::record(

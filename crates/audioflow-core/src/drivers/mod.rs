@@ -40,7 +40,7 @@ pub enum TransportKind {
     LibUsb0,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 #[allow(dead_code)]
 pub struct HidDeviceInfo {
     pub path: String,
@@ -511,8 +511,11 @@ pub fn enumerate_all_control_devices_for_containers(
 #[cfg(windows)]
 pub mod win_hid {
     use super::{HidDeviceInfo, TransportKind};
+    use std::collections::HashMap;
     use std::ffi::{c_void, OsStr};
     use std::os::windows::ffi::OsStrExt;
+    use std::sync::{mpsc, Mutex, OnceLock};
+    use std::time::{Duration, Instant};
     use windows::core::{GUID, PCWSTR};
     use windows::Win32::Devices::DeviceAndDriverInstallation::{
         SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW,
@@ -592,6 +595,172 @@ pub mod win_hid {
             }
         }
         ids
+    }
+
+    type HidStringTriple = (Option<String>, Option<String>, Option<String>);
+    type HidStringCacheKey = (u16, u16, String);
+    type HidStringCacheMap = HashMap<HidStringCacheKey, HidStringCacheEntry>;
+
+    enum HidStringCacheEntry {
+        Ready(HidStringTriple),
+        InFlight,
+        TimedOut(Instant),
+    }
+
+    const HID_STRING_QUERY_TIMEOUT: Duration = Duration::from_millis(350);
+    const HID_STRING_RETRY_COOLDOWN: Duration = Duration::from_secs(60);
+    const LOCAL_COMPUTER_CONTAINER_GUID: &str = "{00000000-0000-0000-ffff-ffffffffffff}";
+
+    fn hid_string_cache() -> &'static Mutex<HidStringCacheMap> {
+        static CACHE: OnceLock<Mutex<HidStringCacheMap>> = OnceLock::new();
+        CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn hid_string_cache_key(
+        path: &str,
+        vid: u16,
+        pid: u16,
+        container_id: Option<&str>,
+    ) -> HidStringCacheKey {
+        let scope = container_id
+            .filter(|cid| {
+                !cid.is_empty()
+                    && !cid.eq_ignore_ascii_case(LOCAL_COMPUTER_CONTAINER_GUID)
+                    && !cid.eq_ignore_ascii_case(crate::libusb0_driver::NULL_CONTAINER_GUID)
+            })
+            .map(|cid| cid.to_ascii_lowercase())
+            .unwrap_or_else(|| path.to_ascii_lowercase());
+        (vid, pid, scope)
+    }
+
+    /// Queries USB Manufacturer/Product/Serial descriptors with a bounded wait.
+    ///
+    /// Windows `hidclass.sys` executes `IOCTL_HID_GET_*_STRING` synchronously on USB EP0 even
+    /// when the handle uses `FILE_FLAG_OVERLAPPED`, so a stalled USB audio device firmware can
+    /// block the calling thread for tens of seconds or indefinitely. Running the query in a
+    /// single-flight cached worker guarantees enumeration never hangs and never leaks extra
+    /// threads across repeated collections (`col01`/`col02`) or hotplug scans.
+    fn query_hid_strings_bounded(
+        path: &str,
+        vid: u16,
+        pid: u16,
+        container_id: Option<&str>,
+    ) -> HidStringTriple {
+        let key = hid_string_cache_key(path, vid, pid, container_id);
+        {
+            let mut cache = crate::state::lock_unpoison(hid_string_cache());
+            match cache.get(&key) {
+                Some(HidStringCacheEntry::Ready(strings)) => return strings.clone(),
+                Some(HidStringCacheEntry::InFlight) => return (None, None, None),
+                Some(HidStringCacheEntry::TimedOut(at))
+                    if at.elapsed() < HID_STRING_RETRY_COOLDOWN =>
+                {
+                    return (None, None, None);
+                }
+                _ => {}
+            }
+            cache.insert(key.clone(), HidStringCacheEntry::InFlight);
+        }
+
+        let (tx, rx) = mpsc::channel::<HidStringTriple>();
+        let worker_path = path.to_string();
+        let worker_key = key.clone();
+        let spawn_res = std::thread::Builder::new()
+            .name("hid-str-query".into())
+            .spawn(move || {
+                let result = unsafe {
+                    let wide_path = utf16_z(&worker_path);
+                    match CreateFileW(
+                        PCWSTR(wide_path.as_ptr()),
+                        0,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        None,
+                        OPEN_EXISTING,
+                        FILE_ATTRIBUTE_NORMAL,
+                        None,
+                    ) {
+                        Ok(handle) if handle != INVALID_HANDLE_VALUE => {
+                            let mut str_buf = [0u16; 128];
+                            let str_bytes = (str_buf.len() * 2) as u32;
+                            let manufacturer = if HidD_GetManufacturerString(
+                                handle,
+                                str_buf.as_mut_ptr() as *mut _,
+                                str_bytes,
+                            ) {
+                                read_wide_z(&str_buf)
+                            } else {
+                                None
+                            };
+
+                            str_buf.fill(0);
+                            let product = if HidD_GetProductString(
+                                handle,
+                                str_buf.as_mut_ptr() as *mut _,
+                                str_bytes,
+                            ) {
+                                read_wide_z(&str_buf)
+                            } else {
+                                None
+                            };
+
+                            str_buf.fill(0);
+                            let serial = if HidD_GetSerialNumberString(
+                                handle,
+                                str_buf.as_mut_ptr() as *mut _,
+                                str_bytes,
+                            ) {
+                                read_wide_z(&str_buf)
+                            } else {
+                                None
+                            };
+
+                            let _ = CloseHandle(handle);
+                            Some((manufacturer, product, serial))
+                        }
+                        _ => None,
+                    }
+                };
+
+                {
+                    let mut cache = crate::state::lock_unpoison(hid_string_cache());
+                    match &result {
+                        Some((None, None, None)) => {
+                            cache.insert(worker_key, HidStringCacheEntry::TimedOut(Instant::now()));
+                        }
+                        Some(strings) => {
+                            cache.insert(worker_key, HidStringCacheEntry::Ready(strings.clone()));
+                        }
+                        None => {
+                            cache.remove(&worker_key);
+                        }
+                    }
+                }
+                let _ = tx.send(result.unwrap_or((None, None, None)));
+            });
+
+        if spawn_res.is_err() {
+            let mut cache = crate::state::lock_unpoison(hid_string_cache());
+            cache.remove(&key);
+            return (None, None, None);
+        }
+
+        match rx.recv_timeout(HID_STRING_QUERY_TIMEOUT) {
+            Ok(strings) => strings,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                crate::logger::record(
+                    "WARN",
+                    "hid",
+                    &format!(
+                        "HID USB string descriptor query timed out (>{}ms) for {:04x}:{:04x}; continuing without USB strings",
+                        HID_STRING_QUERY_TIMEOUT.as_millis(),
+                        vid,
+                        pid
+                    ),
+                );
+                (None, None, None)
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => (None, None, None),
+        }
     }
 
     pub fn enumerate_filtered(
@@ -718,40 +887,6 @@ pub mod win_hid {
                     continue;
                 }
 
-                let mut str_buf = [0u16; 128];
-                let str_bytes = (str_buf.len() * 2) as u32;
-                let manufacturer = if HidD_GetManufacturerString(
-                    handle,
-                    str_buf.as_mut_ptr() as *mut _,
-                    str_bytes,
-                )
-                {
-                    read_wide_z(&str_buf)
-                } else {
-                    None
-                };
-
-                str_buf.fill(0);
-                let product =
-                    if HidD_GetProductString(handle, str_buf.as_mut_ptr() as *mut _, str_bytes)
-                    {
-                        read_wide_z(&str_buf)
-                    } else {
-                        None
-                    };
-
-                str_buf.fill(0);
-                let serial = if HidD_GetSerialNumberString(
-                    handle,
-                    str_buf.as_mut_ptr() as *mut _,
-                    str_bytes,
-                )
-                {
-                    read_wide_z(&str_buf)
-                } else {
-                    None
-                };
-
                 let mut ppd = PHIDP_PREPARSED_DATA::default();
                 let mut usage_page = 0u16;
                 let mut usage = 0u16;
@@ -777,6 +912,21 @@ pub mod win_hid {
 
                 let _ = CloseHandle(handle);
 
+                // Skip Generic Desktop (keyboard/mouse) and pure input-only Consumer media keys
+                // before issuing any USB EP0 string descriptor queries.
+                if usage_page == 0x0001
+                    || (usage_page == 0x000C && output_len < 8 && feature_len < 8)
+                {
+                    continue;
+                }
+
+                let (manufacturer, product, serial) = query_hid_strings_bounded(
+                    &path,
+                    attrs.VendorID,
+                    attrs.ProductID,
+                    container_id.as_deref(),
+                );
+
                 results.push(HidDeviceInfo {
                     path,
                     transport: TransportKind::Hid,
@@ -801,6 +951,11 @@ pub mod win_hid {
             let _ = SetupDiDestroyDeviceInfoList(dev_info);
         }
         results
+    }
+
+    enum OverlappedErr {
+        TimedOut,
+        Other(String),
     }
 
     pub struct HidChannel {
@@ -879,22 +1034,22 @@ pub mod win_hid {
             transferred: &mut u32,
             timeout_ms: u32,
             op: &str,
-        ) -> Result<usize, String> {
+        ) -> Result<usize, OverlappedErr> {
             if io_res.is_ok() {
                 Ok(*transferred as usize)
             } else {
                 let err = GetLastError();
                 if err != ERROR_IO_PENDING {
-                    Err(format!("HID {op} error: {err:?}"))
+                    Err(OverlappedErr::Other(format!("HID {op} error: {err:?}")))
                 } else if WaitForSingleObject(self.io_event, timeout_ms) != WAIT_OBJECT_0 {
                     let _ = CancelIo(self.handle);
                     // Wait until the kernel finishes cancelling so `ov` and buffer are no longer referenced
                     let _ = GetOverlappedResult(self.handle, ov, transferred, true);
-                    Err(format!("HID {op} timed out"))
+                    Err(OverlappedErr::TimedOut)
                 } else {
                     GetOverlappedResult(self.handle, ov, transferred, false)
                         .map(|()| *transferred as usize)
-                        .map_err(|e| format!("HID {op} overlapped error: {e}"))
+                        .map_err(|e| OverlappedErr::Other(format!("HID {op} overlapped error: {e}")))
                 }
             }
         }
@@ -908,12 +1063,16 @@ pub mod win_hid {
                 };
                 let mut written = 0u32;
                 let res = WriteFile(self.handle, Some(report), Some(&mut written), Some(&mut ov));
-                self.finish_overlapped(res, &mut ov, &mut written, timeout_ms, "write")
-                    .map(|_| ())
+                match self.finish_overlapped(res, &mut ov, &mut written, timeout_ms, "write") {
+                    Ok(_) => Ok(()),
+                    Err(OverlappedErr::TimedOut) => Err("HID write timed out".to_string()),
+                    Err(OverlappedErr::Other(msg)) => Err(msg),
+                }
             }
         }
 
         /// Formats `[report_id, payload...]` padded to the HID descriptor's `output_len` and sends it.
+        /// Uses a stack buffer fast path for standard <=65-byte HID reports to avoid heap allocations.
         pub fn send_output_payload(
             &self,
             report_id: u8,
@@ -921,14 +1080,26 @@ pub mod win_hid {
             timeout_ms: u32,
         ) -> Result<(), String> {
             let len = self.output_len.max(payload.len() + 1);
-            let mut tx = vec![0u8; len];
-            tx[0] = report_id;
-            let n = payload.len().min(len - 1);
-            tx[1..1 + n].copy_from_slice(&payload[..n]);
-            self.write_report(&tx, timeout_ms)
+            if len <= 65 {
+                let mut tx = [0u8; 65];
+                tx[0] = report_id;
+                let n = payload.len().min(len - 1);
+                tx[1..1 + n].copy_from_slice(&payload[..n]);
+                self.write_report(&tx[..len], timeout_ms)
+            } else {
+                let mut tx = vec![0u8; len];
+                tx[0] = report_id;
+                let n = payload.len().min(len - 1);
+                tx[1..1 + n].copy_from_slice(&payload[..n]);
+                self.write_report(&tx, timeout_ms)
+            }
         }
 
-        pub fn read_report(&self, buf: &mut [u8], timeout_ms: u32) -> Result<usize, String> {
+        fn read_report_inner(
+            &self,
+            buf: &mut [u8],
+            timeout_ms: u32,
+        ) -> Result<usize, OverlappedErr> {
             unsafe {
                 let _ = ResetEvent(self.io_event);
                 let mut ov = OVERLAPPED {
@@ -938,6 +1109,14 @@ pub mod win_hid {
                 let mut read_len = 0u32;
                 let res = ReadFile(self.handle, Some(buf), Some(&mut read_len), Some(&mut ov));
                 self.finish_overlapped(res, &mut ov, &mut read_len, timeout_ms, "read")
+            }
+        }
+
+        pub fn read_report(&self, buf: &mut [u8], timeout_ms: u32) -> Result<usize, String> {
+            match self.read_report_inner(buf, timeout_ms) {
+                Ok(n) => Ok(n),
+                Err(OverlappedErr::TimedOut) => Err("HID read timed out".to_string()),
+                Err(OverlappedErr::Other(msg)) => Err(msg),
             }
         }
 
@@ -957,10 +1136,38 @@ pub mod win_hid {
             buf: &mut [u8],
             timeout_ms: u32,
         ) -> Result<Option<usize>, String> {
-            match self.read_report(buf, timeout_ms) {
+            match self.read_report_inner(buf, timeout_ms) {
                 Ok(got) => Ok(Some(got)),
-                Err(error) if error.ends_with("timed out") => Ok(None),
-                Err(error) => Err(error),
+                Err(OverlappedErr::TimedOut) => Ok(None),
+                Err(OverlappedErr::Other(error)) => Err(error),
+            }
+        }
+
+        /// Reads one input report sized to `input_len` into a fixed 64-byte slice
+        /// (handling descriptors whose `InputReportByteLength` is 64 or 65 without
+        /// failing with `ERROR_INVALID_USER_BUFFER` or allocating per poll).
+        pub fn read_input_until_fixed64(
+            &self,
+            timeout_ms: u32,
+        ) -> Result<Option<([u8; 64], usize)>, String> {
+            let req_len = self.input_len.max(64);
+            if req_len <= 65 {
+                let mut raw = [0u8; 65];
+                let Some(got) = self.read_report_until(&mut raw[..req_len], timeout_ms)? else {
+                    return Ok(None);
+                };
+                let mut out = [0u8; 64];
+                let n = got.min(64);
+                out[..n].copy_from_slice(&raw[..n]);
+                Ok(Some((out, n)))
+            } else {
+                let Some(vec) = self.read_input_until(timeout_ms)? else {
+                    return Ok(None);
+                };
+                let mut out = [0u8; 64];
+                let n = vec.len().min(64);
+                out[..n].copy_from_slice(&vec[..n]);
+                Ok(Some((out, n)))
             }
         }
 

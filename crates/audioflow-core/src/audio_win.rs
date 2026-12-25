@@ -479,7 +479,7 @@ mod win_impl {
 
     pub fn enumerate_render_endpoints() -> Result<Vec<WinAudioEndpoint>, String> {
         let _com = ComGuard::init()?;
-        let (default_id, ids) = unsafe {
+        let (default_id, devices) = unsafe {
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
                     .map_err(|e| format!("MMDeviceEnumerator failed: {e}"))?;
@@ -498,7 +498,7 @@ mod win_impl {
                 .EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)
                 .map_err(|e| format!("EnumAudioEndpoints failed: {e}"))?;
             let count = collection.GetCount().unwrap_or(0);
-            let mut ids = Vec::with_capacity(count as usize);
+            let mut devices = Vec::with_capacity(count as usize);
 
             for i in 0..count {
                 let Ok(dev) = collection.Item(i) else {
@@ -508,24 +508,38 @@ mod win_impl {
                 let _id_guard = CoTaskMemGuard(id_pwstr.as_ptr());
                 let id = id_pwstr.to_string().unwrap_or_default();
                 if !id.is_empty() {
-                    ids.push(id);
+                    devices.push((id, dev));
                 }
             }
-            (default_id, ids)
+            (default_id, devices)
         };
 
-        if ids.len() <= 1 {
-            let mut out = Vec::with_capacity(ids.len());
-            for id in ids {
-                if let Ok(dev) = unsafe { get_device_by_id(&_com, &id) } {
-                    out.push(probe_single_endpoint(&dev, id, &default_id));
-                }
+        // Fast path: when only 1 endpoint exists or every endpoint already has a
+        // warm format cache entry, reuse the IMMDevice handles on this thread
+        // without spawning N OS threads + N COM initializations.
+        let cold_count = {
+            let cache = format_cache().lock().ok();
+            devices
+                .iter()
+                .filter(|(id, _)| {
+                    !cache
+                        .as_ref()
+                        .is_some_and(|map| map.keys().any(|(cached_id, _)| cached_id == id))
+                })
+                .count()
+        };
+
+        if cold_count <= 1 {
+            let mut out = Vec::with_capacity(devices.len());
+            for (id, dev) in devices {
+                out.push(probe_single_endpoint(&dev, id, &default_id));
             }
             return Ok(out);
         }
 
-        // Probe multiple audio endpoints concurrently so 24x WASAPI IsFormatSupported
-        // kernel calls overlap across devices instead of serializing.
+        // Cold multi-endpoint path: probe concurrently so 24x WASAPI
+        // IsFormatSupported kernel calls overlap across devices.
+        let ids: Vec<String> = devices.into_iter().map(|(id, _)| id).collect();
         let out = std::thread::scope(|scope| {
             let handles: Vec<_> = ids
                 .into_iter()

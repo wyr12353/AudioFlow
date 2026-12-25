@@ -8,7 +8,7 @@ use crate::anim::SpringPreset;
 use crate::app::AudioFlowApp;
 use crate::i18n::t;
 use crate::platform::dwm;
-use crate::theme::AppPalette;
+use crate::theme::{AppPalette, CONTROL_HEIGHT};
 use crate::views::widgets::text_tooltip;
 
 /// Animated vector pushpin: tilts upright and smoothly fills solid when `pin_t` springs `0 -> 1`.
@@ -212,26 +212,13 @@ pub fn render(
     } else {
         t(lang, "pinWindow")
     };
-    let max_tip = if is_maximized {
-        t(lang, "restore")
-    } else {
-        t(lang, "maximize")
-    };
     let hover_bg: Hsla = if pal.translucent {
-        if pal.dark {
-            rgba(0xffffff1a).into()
-        } else {
-            rgba(0x0f172a12).into()
-        }
+        pal.subtle_hover_bg()
     } else {
         pal.bg_elevated
     };
     let active_bg: Hsla = if pal.translucent {
-        if pal.dark {
-            rgba(0xffffff29).into()
-        } else {
-            rgba(0x0f172a1f).into()
-        }
+        pal.subtle_active_bg()
     } else {
         pal.bg_elevated_hover
     };
@@ -251,17 +238,22 @@ pub fn render(
     );
 
     // Unified 46x36 button strip matching native Windows titlebar buttons
-    let tool_btn = |id: &'static str, icon_el: AnyElement| {
+    let tool_btn = |id: &'static str, icon_el: AnyElement, active_tint: bool| {
+        let base_bg = if active_tint {
+            pal.accent_soft
+        } else {
+            transparent_black()
+        };
         div()
             .id(id)
             .cursor_pointer()
             .w(px(46.0))
-            .h(px(36.0))
+            .h(px(CONTROL_HEIGHT))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
-            .bg(transparent_black())
+            .bg(base_bg)
             .hover(move |s| s.bg(hover_bg))
             .active(move |s| s.bg(active_bg))
             .child(icon_el)
@@ -283,7 +275,7 @@ pub fn render(
             .id(id)
             .cursor_pointer()
             .w(px(46.0))
-            .h(px(36.0))
+            .h(px(CONTROL_HEIGHT))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -292,14 +284,20 @@ pub fn render(
             .text_color(icon_fg)
             .hover(move |s| s.bg(hbg).text_color(hfg))
             .active(move |s| s.bg(abg).text_color(hfg))
-            .child(Icon::new(icon).size(px(14.5)))
+            .child(Icon::new(icon).size(px(15.0)))
+    };
+
+    let pin_color = if app.pinned_on_top {
+        pal.accent
+    } else {
+        pal.text_primary
     };
 
     // Custom 36px chrome bar (avoids gpui-component TitleBar's wrapper which nests
     // children inside WindowControlArea::Drag and intercepts mouse-down events).
     div()
         .id("app-titlebar")
-        .h(px(36.0))
+        .h(px(CONTROL_HEIGHT))
         .w_full()
         .flex_shrink_0()
         .flex()
@@ -325,59 +323,64 @@ pub fn render(
                 .child(
                     tool_btn(
                         "quick-theme",
-                        theme_icon_canvas(sun_t, 16.0, pal.text_primary),
+                        theme_icon_canvas(sun_t, 15.5, pal.text_primary),
+                        false,
                     )
                     .tooltip(text_tooltip(theme_tip))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            let next = if AudioFlowApp::is_dark_mode(&this.settings.theme) {
-                                "light"
-                            } else {
-                                "dark"
-                            };
-                            let (accent, _, _, _) = crate::theme::accent_tokens(
-                                &this.settings.accent_color,
-                                next == "dark",
-                            );
-                            this.anim.trigger_theme_ripple(
-                                f32::from(ev.position.x),
-                                f32::from(ev.position.y),
-                                old_canvas_bg,
-                                accent,
-                            );
-                            this.update_settings_with(|s| s.theme = next.to_string(), window, cx);
-                        }),
-                    ),
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                        let next = if AudioFlowApp::is_dark_mode(&this.settings.theme) {
+                            "light"
+                        } else {
+                            "dark"
+                        };
+                        let (accent, _, _, _) = crate::theme::accent_tokens(
+                            &this.settings.accent_color,
+                            next == "dark",
+                        );
+                        let pos = ev.position();
+                        this.anim.trigger_theme_ripple(
+                            f32::from(pos.x),
+                            f32::from(pos.y),
+                            old_canvas_bg,
+                            accent,
+                        );
+                        this.update_settings_with(|s| s.theme = next.to_string(), window, cx);
+                    })),
                 )
                 .child(
-                    tool_btn("quick-pin", pin_icon_canvas(pin_t, 15.5, pal.text_primary))
-                        .tooltip(text_tooltip(pin_tip))
-                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let pinned = !this.pinned_on_top;
-                            this.pinned_on_top = pinned;
-                            if let Some(hwnd) = dwm::window_hwnd_raw(window) {
-                                dwm::set_always_on_top(hwnd, pinned);
-                            }
-                            this.update_settings_with(
-                                |settings| settings.start_always_on_top = pinned,
-                                window,
-                                cx,
-                            );
-                            let msg = if pinned {
-                                t(this.lang(), "pinWindow")
-                            } else {
-                                t(this.lang(), "unpinWindow")
-                            };
-                            this.notify(msg, false, cx);
-                            cx.notify();
-                        })),
+                    tool_btn(
+                        "quick-pin",
+                        pin_icon_canvas(pin_t, 15.5, pin_color),
+                        app.pinned_on_top,
+                    )
+                    .tooltip(text_tooltip(pin_tip))
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let pinned = !this.pinned_on_top;
+                        this.pinned_on_top = pinned;
+                        if let Some(hwnd) = dwm::window_hwnd_raw(window) {
+                            dwm::set_always_on_top(hwnd, pinned);
+                        }
+                        this.update_settings_with(
+                            |settings| settings.start_always_on_top = pinned,
+                            window,
+                            cx,
+                        );
+                        let msg = if pinned {
+                            t(this.lang(), "pinWindow")
+                        } else {
+                            t(this.lang(), "unpinWindow")
+                        };
+                        this.notify(msg, false, cx);
+                        cx.notify();
+                    })),
                 )
                 .child(
                     sys_btn(
@@ -388,19 +391,18 @@ pub fn render(
                     )
                     .tooltip(text_tooltip(t(lang, "minimize"))),
                 )
-                .child(
-                    sys_btn(
-                        "win-max",
-                        if is_maximized {
-                            IconName::WindowRestore
-                        } else {
-                            IconName::WindowMaximize
-                        },
-                        WindowControlArea::Max,
-                        false,
-                    )
-                    .tooltip(text_tooltip(max_tip)),
-                )
+                // Omit GPUI tooltip on Maximize so it does not collide with the
+                // native Windows 11 Snap Layouts flyout on HTMAXBUTTON hover.
+                .child(sys_btn(
+                    "win-max",
+                    if is_maximized {
+                        IconName::WindowRestore
+                    } else {
+                        IconName::WindowMaximize
+                    },
+                    WindowControlArea::Max,
+                    false,
+                ))
                 .child(
                     sys_btn(
                         "win-close",

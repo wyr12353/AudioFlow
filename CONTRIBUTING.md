@@ -25,7 +25,7 @@ cargo run -p audioflow-gpui
    - 任何涉及硬件写入的逻辑不得在未校验范围/有限性（`is_finite()`）的情况下下发到设备。
    - 保持 `audioflow.exe` 平时以非管理员权限运行。
 3. **提交实机验证 / 新设备适配**：
-   - 如无编程环境，也可以直接通过 **设置 → 诊断与兼容 → 复制诊断报告**，使用 [Issue 模板](https://github.com/wyr12353/AudioFlow/issues/new/choose) 提交实机测试结果或新设备抓包资料。
+   - 如无编程环境，也可以直接通过 **设置 → 诊断与兼容** 使用内置的 **设备探测仪（复制 GitHub 报告）** 或 **硬件实机验证器（运行实机验证 → 复制 GitHub 验证报告）**，在 [Issue 模板](https://github.com/wyr12353/AudioFlow/issues/new/choose) 提交结果；也可以先在 `%APPDATA%\AudioFlow\custom_device_db.json` 中本地测试自定义设备识别规则并一键热加载。
 
 ## 如何新增设备 / Adding a New Device
 

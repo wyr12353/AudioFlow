@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Natives Rust + GPUI GPU-beschleunigtes Windows-Kontrollzentrum für USB-DACs, Dongles, Desktop-Amps & kabellose Kopfhörer</strong><br />
-  Ohne WebView2 / Electron · Hardware-PEQ, Chip-Steuerung & Systemaudio für 20+ Marken; 185 benannte Modelle in device-db, Protokollabdeckung für 300+ Geräte
+  Ohne WebView2 / Electron · Hardware-PEQ, Chip-Steuerung & Systemaudio für 31 Marken; 185 benannte Modelle in device-db, Protokollabdeckung für 300+ Geräte
 </p>
 
 <p align="center">
@@ -71,10 +71,10 @@
 
 ## ✨ Hauptfunktionen
 
-- **Interaktives PEQ-Studio (Dual-Channel L/R)**: Logarithmischer Kurveneditor mit Drag & Mausrad-Q, Band-Solo, WASAPI Live-Spektrum (RTA), Undo/Redo, Auto-Preamp, RAM-Live-Vorschau + Flash-Speicherung, Hardware-Slot-Wechsel, Lautheits-abgeglichener A/B-Vergleich, integrierte Testtöne, 8.850+ AutoEQ-Bibliothek, FR-Auto-Fit & PNG-Share-Cards.
-- **Multi-Brand-Steuerung & integrierter WHQL-`libusb-win32`-Treiber**: Nativ über USB HID, USB-MIDI (RME ADI-2), USB Serial, Bluetooth SPP, WinRT BLE & EP0. Ein-Klick-Installation/-Deinstallation des Filtertreibers für Tanchjim (LUNA AT / LUNA / SPACE) und Shanling / ONIX / EarFun A-Gen — ohne Administratorrechte im Normalbetrieb. Der Helper prüft zuerst die Allowlist verifizierter DACs und hängt den Filter dann an ContainerId und Geräteinstanzen des gewählten Wiedergabe-Endpunkts.
-- **Globale Hotkeys, fokusfreies HUD & Automatisierung**: 7 globale Hotkeys (Ausgang wechseln, PEQ, Gain, Mute, Lautstärke +/- mit Schrittweite, Hauptfenster ein-/ausblenden) + Profil-Hotkeys, natives Win32-Layered-HUD, App-/Vordergrund-Auto-Profilwechsel, DAC-Lautstärkelimit und AudioFlow-DSP-System-EQ (experimentell, unsigniert; einmalige Admin-Bestätigung und umkehrbarer Kompatibilitätsschalter).
-- **Personalisierung & 8 Sprachen**: 6 Akzentfarben, Windows-11-Mica/Acrylic-Materialien, Geräte-Aliase & Ausblenden einzelner Geräte, eingeklappte Seitenleiste merken, Startanimation überspringen, JSON-Backup und SHA-256-verifizierte Updates.
+- **Interaktive PEQ-Konsole & Kopfhörer-Bibliothek**: Logarithmischer Kurveneditor mit Drag, Mausrad-Q (Shift fein), Doppelklick-Bandanlage, Rechtsklick-Kontextmenü, `Strg+C/V` AutoEQ-Zwischenablage, Smart-Band-Refit, eigenständiger Kopfhörer-Bibliothek (`headphones.json` + Tray-Untermenü + kopfhörerspezifisches Lautstärkelimit), Dual-Channel L/R, WASAPI Live-RTA, A/B-Lautheitsabgleich, Testtönen, 8.850+ AutoEQ-Bibliothek, FR-Auto-Fit & PNG-Share-Cards.
+- **Multi-Brand-Steuerung & integrierter WHQL-`libusb-win32`-Treiber**: Nativ über USB HID, USB-MIDI (RME ADI-2), USB Serial, Bluetooth SPP, WinRT BLE & EP0. Ein-Klick-Installation/-Deinstallation des Filtertreibers für Tanchjim (LUNA AT / LUNA / SPACE) und Shanling / ONIX / EarFun A-Gen — ohne Administratorrechte im Normalbetrieb.
+- **AudioFlow DSP System-EQ & Audioverbesserungen (APO v4)**: 10–32-Band-Dual-PEQ, Soft-Limiter (`-0,1 dBFS` + Live-GR), L/R-Balance, Stereo/Mono/Swap, BS2B-Crossfeed, dynamische ISO-226-Loudness sowie **Hybrid-Fusion für 0-PEQ-Hardware-DACs** (noch unsigniert; einmalige Admin-Bestätigung und umkehrbarer Kompatibilitätsschalter).
+- **Globale Hotkeys, HUD, Community-Tools & 8 Sprachen**: 7 globale Hotkeys (Ausgang wechseln, PEQ, Gain, Mute, Lautstärke +/- mit Schrittweite, Hauptfenster ein-/ausblenden) + Profil-Hotkeys, natives Win32-Layered-HUD, App-Auto-Profilwechsel, **Geräte-Inspektor**, **Live-Hardware-Verifizierer**, `custom_device_db.json`-Hot-Reload, JSON-Backup & SHA-256-verifizierte Updates.
 
 ---
 
@@ -86,8 +86,9 @@ Laden Sie `AudioFlow_x.x.x_x64-setup.exe` aus den [Releases](https://github.com/
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release -p audioflow-gpui
+./native/audioflow-apo/build-release.ps1
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.6.8" installer\audioflow.iss
+iscc /DAPP_VERSION="0.7.0" installer\audioflow.iss
 ```
 
 ---

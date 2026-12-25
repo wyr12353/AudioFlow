@@ -4,7 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::events::{CoreEvent, HudNoticeKind};
-use crate::model::effective_system_volume;
+use crate::model::effective_system_volume_with_cap;
 use crate::state::{lock_unpoison, AppState};
 
 /// Tracks active endpoints and carries unhandled newly-connected endpoints across
@@ -94,9 +94,12 @@ pub fn start_device_watcher(state: Arc<AppState>) {
                     let hw_ready = is_hw_dac && dev.hardware.is_some();
                     let mut actions_ok = true;
 
-                    // 1. Ear-safety volume clamp on newly plugged hardware DACs
-                    let safe_volume = effective_system_volume(dev.volume, is_hw_dac, &cfg);
-                    if is_hw_dac
+                    // 1. Ear-safety volume clamp on newly plugged hardware DACs or endpoints
+                    //    with an active per-headphone safe volume cap.
+                    let hp_cap = state.active_headphone_safe_cap(&dev.device_key);
+                    let safe_volume =
+                        effective_system_volume_with_cap(dev.volume, is_hw_dac, &cfg, hp_cap);
+                    if (is_hw_dac || hp_cap.is_some())
                         && dev.volume_known
                         && (dev.volume - safe_volume).abs() >= 0.0001
                     {
@@ -130,8 +133,14 @@ pub fn start_device_watcher(state: Arc<AppState>) {
                                 ),
                             );
                         } else {
+                            let display_title = cfg
+                                .device_aliases
+                                .get(&dev.device_key)
+                                .filter(|s| !s.trim().is_empty())
+                                .cloned()
+                                .unwrap_or_else(|| dev.name.clone());
                             state.events.emit(CoreEvent::HudNotice {
-                                title: dev.name.clone(),
+                                title: display_title,
                                 subtitle: "Default Output".to_string(),
                                 badge: Some("DAC".to_string()),
                                 kind: HudNoticeKind::Output,
@@ -262,8 +271,14 @@ pub fn start_device_watcher(state: Arc<AppState>) {
                                             );
                                         } else {
                                             settled = lock_unpoison(&state.devices).clone();
+                                            let display_title = cfg
+                                                .device_aliases
+                                                .get(&target.device_key)
+                                                .filter(|s| !s.trim().is_empty())
+                                                .cloned()
+                                                .unwrap_or_else(|| target.name.clone());
                                             state.events.emit(CoreEvent::HudNotice {
-                                                title: target.name.clone(),
+                                                title: display_title,
                                                 subtitle: "Fallback Output".to_string(),
                                                 badge: Some("AUTO".to_string()),
                                                 kind: HudNoticeKind::Auto,
@@ -308,21 +323,10 @@ pub fn start_device_watcher(state: Arc<AppState>) {
                         let next_eps: HashSet<String> =
                             next.iter().map(|d| d.endpoint_id.clone()).collect();
                         let still_pending = tracker.reconcile(next_eps);
-                        let upgraded = still_pending.iter().any(|ep_id| {
-                            let prev = settled.iter().find(|d| &d.endpoint_id == ep_id);
-                            let curr = next.iter().find(|d| &d.endpoint_id == ep_id);
-                            match (prev, curr) {
-                                (Some(p), Some(c)) => {
-                                    (!p.is_hardware_dac() && c.is_hardware_dac())
-                                        || (p.hardware.is_none() && c.hardware.is_some())
-                                }
-                                _ => false,
-                            }
-                        });
                         settled = next;
                         // Retry even without an upgrade: the first pass may have
                         // failed transiently while hardware was already present.
-                        if upgraded || !still_pending.is_empty() {
+                        if !still_pending.is_empty() {
                             apply_connect_actions(state, &settled, &still_pending, &mut tracker);
                             settled = lock_unpoison(&state.devices).clone();
                             last_default_hw_dac = settled
@@ -359,7 +363,7 @@ pub fn start_device_watcher(state: Arc<AppState>) {
 /// AppState keeps WalkPlay fast without polling slow serial/BLE links too often.
 pub fn start_live_hardware_sync(state: Arc<AppState>) {
     thread::spawn(move || loop {
-        thread::sleep(Duration::from_millis(250));
+        state.wait_for_live_sync_tick(Duration::from_millis(250));
         if lock_unpoison(&state.settings).live_hardware_sync_enabled {
             state.sync_live_hardware();
         }
@@ -451,6 +455,7 @@ mod win_watch {
     struct VolumeNotifyClient {
         endpoint_id: String,
         state: Arc<AppState>,
+        soft_eq_vol_tx: Sender<(String, f32)>,
     }
 
     impl IAudioEndpointVolumeCallback_Impl for VolumeNotifyClient_Impl {
@@ -469,6 +474,11 @@ mod win_watch {
                 d.muted = muted;
                 d.volume_known = true;
             });
+            // Never perform blocking disk I/O or APO snapshot writes on the COM RPC callback
+            // thread; coalesce rapid volume slider drags on a dedicated debounced worker.
+            let _ = self
+                .soft_eq_vol_tx
+                .send((self.endpoint_id.clone(), volume));
             self.state.events.emit(CoreEvent::VolumeChanged {
                 endpoint_id: self.endpoint_id.clone(),
                 volume,
@@ -561,6 +571,7 @@ mod win_watch {
         enumerator: &IMMDeviceEnumerator,
         subs: &mut HashMap<String, VolumeSub>,
         state: &Arc<AppState>,
+        soft_eq_vol_tx: &Sender<(String, f32)>,
     ) {
         let Ok(collection) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else {
             return;
@@ -587,6 +598,7 @@ mod win_watch {
                 let callback: IAudioEndpointVolumeCallback = VolumeNotifyClient {
                     endpoint_id: id.clone(),
                     state: Arc::clone(state),
+                    soft_eq_vol_tx: soft_eq_vol_tx.clone(),
                 }
                 .into();
                 if endpoint_vol.RegisterControlChangeNotify(&callback).is_ok() {
@@ -605,6 +617,36 @@ mod win_watch {
     }
 
     pub fn run_notification_loop(state: Arc<AppState>, refresh_tx: Sender<()>) {
+        // Dedicated debounced worker for Dynamic Equal-Loudness volume snapshot updates.
+        // Coalesces 30-60Hz OS volume slider drags into <=22Hz updates with a 0.5% deadband
+        // so the APO does not repeatedly cold-rebuild filters mid-drag.
+        let (soft_eq_vol_tx, soft_eq_vol_rx) = mpsc::channel::<(String, f32)>();
+        {
+            let vol_state = Arc::clone(&state);
+            std::thread::spawn(move || {
+                let mut last_sent: HashMap<String, f32> = HashMap::new();
+                while let Ok((ep_id, vol)) = soft_eq_vol_rx.recv() {
+                    let mut pending: HashMap<String, f32> = HashMap::new();
+                    pending.insert(ep_id, vol);
+                    let deadline =
+                        std::time::Instant::now() + std::time::Duration::from_millis(45);
+                    while let Ok((next_ep, next_vol)) = soft_eq_vol_rx
+                        .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    {
+                        pending.insert(next_ep, next_vol);
+                    }
+                    for (endpoint_id, latest_vol) in pending {
+                        let prev = last_sent.get(&endpoint_id).copied();
+                        if prev.is_some_and(|p| (p - latest_vol).abs() < 0.005) {
+                            continue;
+                        }
+                        last_sent.insert(endpoint_id.clone(), latest_vol);
+                        vol_state.sync_soft_eq_volume(&endpoint_id, latest_vol);
+                    }
+                }
+            });
+        }
+
         unsafe {
             let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
             if hr.is_err() && hr != RPC_E_CHANGED_MODE {
@@ -630,12 +672,12 @@ mod win_watch {
             }
 
             let mut volume_subs: HashMap<String, VolumeSub> = HashMap::new();
-            sync_volume_watchers(&enumerator, &mut volume_subs, &state);
+            sync_volume_watchers(&enumerator, &mut volume_subs, &state, &soft_eq_vol_tx);
 
             // Re-sync volume subscriptions whenever audio devices arrive or depart
             while resync_vol_rx.recv().is_ok() {
                 while resync_vol_rx.try_recv().is_ok() {}
-                sync_volume_watchers(&enumerator, &mut volume_subs, &state);
+                sync_volume_watchers(&enumerator, &mut volume_subs, &state, &soft_eq_vol_tx);
             }
         }
     }

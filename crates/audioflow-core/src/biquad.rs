@@ -2,28 +2,29 @@ use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use audioflow_dsp::{compute_rbj_coeffs, compute_rbj_q_coeffs, BiquadCoeffs, FilterKind};
+use audioflow_dsp::{
+    compute_rbj_coeffs, compute_rbj_q_coeffs, BiquadCoeffs, FilterKind, MAX_SAMPLE_RATE,
+    MIN_SAMPLE_RATE,
+};
 
 use crate::model::{DriverCapabilities, FilterType, PeqBand};
 
 /// Default sample rate used when a caller has no endpoint mix format yet.
 /// Curve math should pass the endpoint's actual rate through the `_at` helpers.
 pub const DEFAULT_SAMPLE_RATE: f64 = 96_000.0;
-const MIN_SAMPLE_RATE_HZ: f64 = 8_000.0;
-const MAX_SAMPLE_RATE_HZ: f64 = 768_000.0;
 pub const MIN_FREQ: f64 = 20.0;
 pub const MAX_FREQ: f64 = 20_000.0;
 pub const SAMPLE_POINT_COUNT: usize = 220;
 const DEFAULT_GLOBAL_GAIN_RANGE: (f32, f32) = (-12.0, 12.0);
 
-struct SampleLut {
-    freqs: Vec<f64>,
-    cos1: Vec<f64>,
-    sin1: Vec<f64>,
-    cos2: Vec<f64>,
-    sin2: Vec<f64>,
-    loudness_weights: Vec<f64>,
-    loudness_weight_sum: f64,
+pub(crate) struct SampleLut {
+    pub(crate) freqs: &'static [f64],
+    pub(crate) cos1: Vec<f64>,
+    pub(crate) sin1: Vec<f64>,
+    pub(crate) cos2: Vec<f64>,
+    pub(crate) sin2: Vec<f64>,
+    pub(crate) loudness_weights: Vec<f64>,
+    pub(crate) loudness_weight_sum: f64,
 }
 
 fn frequency_grid() -> &'static [f64] {
@@ -40,17 +41,15 @@ fn frequency_grid() -> &'static [f64] {
     })
 }
 
-fn normalized_sample_rate(sample_rate: f64) -> f64 {
-    if sample_rate.is_finite()
-        && (MIN_SAMPLE_RATE_HZ..=MAX_SAMPLE_RATE_HZ).contains(&sample_rate)
-    {
+pub(crate) fn normalized_sample_rate(sample_rate: f64) -> f64 {
+    if sample_rate.is_finite() && (MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate) {
         sample_rate
     } else {
         DEFAULT_SAMPLE_RATE
     }
 }
 
-fn lut_for(sample_rate: f64) -> Arc<SampleLut> {
+pub(crate) fn lut_for(sample_rate: f64) -> Arc<SampleLut> {
     let sr = normalized_sample_rate(sample_rate);
     static CACHE: OnceLock<Mutex<HashMap<u64, Arc<SampleLut>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -80,7 +79,7 @@ fn lut_for(sample_rate: f64) -> Arc<SampleLut> {
         loudness_weight_sum += lw;
     }
     let lut = Arc::new(SampleLut {
-        freqs: freqs.to_vec(),
+        freqs,
         cos1,
         sin1,
         cos2,
@@ -117,7 +116,7 @@ pub fn clamp_global_gain_db(db: f32, caps: Option<&DriverCapabilities>) -> f32 {
     }
 }
 
-fn filter_kind(filter_type: FilterType) -> FilterKind {
+pub(crate) fn filter_kind(filter_type: FilterType) -> FilterKind {
     match filter_type {
         FilterType::PK => FilterKind::Peaking,
         FilterType::LSQ => FilterKind::LowShelf,
@@ -127,7 +126,7 @@ fn filter_kind(filter_type: FilterType) -> FilterKind {
     }
 }
 
-fn calc_coeffs(
+pub(crate) fn calc_coeffs(
     freq: f64,
     gain_db: f64,
     q: f64,
@@ -144,7 +143,14 @@ fn calc_coeffs(
     coeffs.unwrap_or(BiquadCoeffs::IDENTITY)
 }
 
-fn mag_db_from_trig(c: BiquadCoeffs, cos1: f64, sin1: f64, cos2: f64, sin2: f64) -> f64 {
+#[inline]
+pub(crate) fn mag_db_from_trig(
+    c: BiquadCoeffs,
+    cos1: f64,
+    sin1: f64,
+    cos2: f64,
+    sin2: f64,
+) -> f64 {
     let num_re = c.b0 + c.b1 * cos1 + c.b2 * cos2;
     let num_im = -(c.b1 * sin1 + c.b2 * sin2);
     let den_re = 1.0 + c.a1 * cos1 + c.a2 * cos2;
@@ -172,7 +178,7 @@ fn combined_gain_at(active: &[BiquadCoeffs], freq: f64, sample_rate: f64) -> f64
         .sum()
 }
 
-/// Gold-section maximization of the combined response on a small log-frequency
+/// Golden-section maximization of the combined response on a small log-frequency
 /// bracket around a grid local maximum / band center.
 fn maximize_log_bracket(
     active: &[BiquadCoeffs],
@@ -180,20 +186,67 @@ fn maximize_log_bracket(
     low_hz: f64,
     high_hz: f64,
 ) -> f64 {
+    const INV_PHI: f64 = 0.618_033_988_749_894_9;
     let mut low = low_hz.ln();
     let mut high = high_hz.ln();
-    for _ in 0..18 {
-        let first = low + (high - low) / 3.0;
-        let second = high - (high - low) / 3.0;
-        if combined_gain_at(active, first.exp(), sample_rate)
-            < combined_gain_at(active, second.exp(), sample_rate)
-        {
-            low = first;
+    let mut c = high - (high - low) * INV_PHI;
+    let mut d = low + (high - low) * INV_PHI;
+    let mut fc = combined_gain_at(active, c.exp(), sample_rate);
+    let mut fd = combined_gain_at(active, d.exp(), sample_rate);
+    for _ in 0..20 {
+        if fc < fd {
+            low = c;
+            c = d;
+            fc = fd;
+            d = low + (high - low) * INV_PHI;
+            fd = combined_gain_at(active, d.exp(), sample_rate);
         } else {
-            high = second;
+            high = d;
+            d = c;
+            fd = fc;
+            c = high - (high - low) * INV_PHI;
+            fc = combined_gain_at(active, c.exp(), sample_rate);
         }
     }
-    combined_gain_at(active, ((low + high) * 0.5).exp(), sample_rate)
+    fc.max(fd)
+        .max(combined_gain_at(active, ((low + high) * 0.5).exp(), sample_rate))
+}
+
+fn active_coeffs(bands: &[PeqBand], sr: f64, shelf_slope: bool) -> Vec<BiquadCoeffs> {
+    bands
+        .iter()
+        .filter(|b| {
+            b.enabled
+                && (matches!(b.filter_type, FilterType::LP | FilterType::HP)
+                    || b.gain.abs() > 0.001)
+        })
+        .map(|b| {
+            calc_coeffs(
+                b.freq as f64,
+                b.gain as f64,
+                b.q as f64,
+                b.filter_type,
+                sr,
+                shelf_slope,
+            )
+        })
+        .collect()
+}
+
+fn eval_combined_grid(active: &[BiquadCoeffs], l: &SampleLut) -> Vec<f64> {
+    let mut total_db = Vec::with_capacity(SAMPLE_POINT_COUNT);
+    for i in 0..SAMPLE_POINT_COUNT {
+        let c1 = l.cos1[i];
+        let s1 = l.sin1[i];
+        let c2 = l.cos2[i];
+        let s2 = l.sin2[i];
+        let mut sum = 0.0;
+        for c in active {
+            sum += mag_db_from_trig(*c, c1, s1, c2, s2);
+        }
+        total_db.push(sum);
+    }
+    total_db
 }
 
 #[derive(Debug, Clone)]
@@ -215,37 +268,8 @@ pub fn compute_combined_curve_at(
 ) -> CombinedCurve {
     let sr = normalized_sample_rate(sample_rate);
     let l = lut_for(sr);
-    let active: Vec<BiquadCoeffs> = bands
-        .iter()
-        .filter(|b| {
-            b.enabled
-                && (matches!(b.filter_type, FilterType::LP | FilterType::HP)
-                    || b.gain.abs() > 0.001)
-        })
-        .map(|b| {
-            calc_coeffs(
-                b.freq as f64,
-                b.gain as f64,
-                b.q as f64,
-                b.filter_type,
-                sr,
-                shelf_slope,
-            )
-        })
-        .collect();
-
-    let mut total_db = Vec::with_capacity(SAMPLE_POINT_COUNT);
-    for i in 0..SAMPLE_POINT_COUNT {
-        let c1 = l.cos1[i];
-        let s1 = l.sin1[i];
-        let c2 = l.cos2[i];
-        let s2 = l.sin2[i];
-        let mut sum = 0.0;
-        for c in &active {
-            sum += mag_db_from_trig(*c, c1, s1, c2, s2);
-        }
-        total_db.push(sum);
-    }
+    let active = active_coeffs(bands, sr, shelf_slope);
+    let total_db = eval_combined_grid(&active, &l);
 
     let mut max_positive_db = total_db.iter().copied().fold(0.0_f64, f64::max);
     // The 220-point grid is ~3.2% wide per step, which underestimates narrow
@@ -389,11 +413,12 @@ pub fn compute_perceptual_loudness_db_at(
 ) -> f64 {
     let sr = normalized_sample_rate(sample_rate);
     let l = lut_for(sr);
-    let combined = compute_combined_curve_at(bands, sr, shelf_slope);
+    let active = active_coeffs(bands, sr, shelf_slope);
+    let total_db = eval_combined_grid(&active, &l);
     let mut energy = 0.0;
     for i in 0..SAMPLE_POINT_COUNT {
         energy += l.loudness_weights[i]
-            * 10.0_f64.powf((combined.total_db[i] + global_gain_db as f64) / 10.0);
+            * 10.0_f64.powf((total_db[i] + global_gain_db as f64) / 10.0);
     }
     10.0 * (energy / l.loudness_weight_sum).max(1e-12).log10()
 }
@@ -483,6 +508,7 @@ mod tests {
             peq_gain_max: 12.0,
             peq_q_max: Some(10.0),
             shelf_q_is_slope: false,
+            peq_uses_soft_eq: false,
             filter_types: vec![FilterType::PK],
             supports_ram_preview: true,
             has_peq_toggle: true,

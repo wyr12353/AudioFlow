@@ -14,8 +14,8 @@ pub(super) fn collect_update_groups(
     let chan_ctrl = settings_dropdown(
         "set-dd-channel",
         vec![
-            ("stable", SharedString::from(t(lang, "aboutChannelStable"))),
-            ("beta", SharedString::from(t(lang, "aboutChannelBeta"))),
+            ("stable", t(lang, "aboutChannelStable")),
+            ("beta", t(lang, "aboutChannelBeta")),
         ],
         if s.update_channel == "prerelease" {
             1
@@ -71,26 +71,39 @@ pub(super) fn render_updates(
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
     let has_update = app.latest_update.as_ref().is_some_and(|u| u.has_update);
-    let chan_ctrl = settings_dropdown(
-        "set-dd-channel",
-        vec![
-            ("stable", SharedString::from(t(lang, "aboutChannelStable"))),
-            ("beta", SharedString::from(t(lang, "aboutChannelBeta"))),
-        ],
-        if s.update_channel == "prerelease" {
-            1
-        } else {
-            0
-        },
-        200.0,
-        app,
-        pal,
-        |this, idx, window, cx| {
-            let val = if idx == 1 { "prerelease" } else { "stable" };
-            this.set_update_channel(val, window, cx);
-        },
-        cx,
-    );
+    let is_updating = app
+        .state
+        .app_updating
+        .load(std::sync::atomic::Ordering::Acquire);
+    let chan_label = if s.update_channel == "prerelease" {
+        t(lang, "aboutChannelBeta")
+    } else {
+        t(lang, "aboutChannelStable")
+    };
+    let chan_ctrl = if is_updating {
+        disabled_choice_display(chan_label, 200.0, pal)
+    } else {
+        settings_dropdown(
+            "set-dd-channel",
+            vec![
+                ("stable", t(lang, "aboutChannelStable")),
+                ("beta", t(lang, "aboutChannelBeta")),
+            ],
+            if s.update_channel == "prerelease" {
+                1
+            } else {
+                0
+            },
+            200.0,
+            app,
+            pal,
+            |this, idx, window, cx| {
+                let val = if idx == 1 { "prerelease" } else { "stable" };
+                this.set_update_channel(val, window, cx);
+            },
+            cx,
+        )
+    };
 
     let about_icon = backdrop_blur::app_icon_image(cx).map(|icon_img| {
         div()
@@ -125,7 +138,7 @@ pub(super) fn render_updates(
         lucide_icon(IconName::RefreshCw, 15.0, pal.text_primary)
     };
 
-    let about_col = div().flex().flex_col().gap(px(SPACE_5)).child(
+    let about_col = div().flex().flex_col().gap(px(18.0)).child(
         div()
             .flex()
             .flex_col()
@@ -173,19 +186,22 @@ pub(super) fn render_updates(
                     .justify_center()
                     .gap(px(8.0))
                     .mt(px(6.0))
-                    .child(
+                    .child({
+                        let check_disabled = app.checking_updates || is_updating;
                         action_btn_frame("upd-check", false, pal)
-                            .when(app.checking_updates, |el| el.opacity(0.8))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.check_updates_now(cx);
-                            }))
+                            .when(check_disabled, |el| el.opacity(0.55).cursor_default())
+                            .when(!check_disabled, |el| {
+                                el.on_click(cx.listener(|this, _, _, cx| {
+                                    this.check_updates_now(cx);
+                                }))
+                            })
                             .child(check_icon)
                             .child(if app.checking_updates {
                                 t(lang, "aboutCheckingUpdate")
                             } else {
                                 t(lang, "aboutCheckUpdate")
-                            }),
-                    )
+                            })
+                    })
                     .when(has_update, |el| {
                         let update = app.latest_update.as_ref();
                         let mut row = el.child(
@@ -199,9 +215,12 @@ pub(super) fn render_updates(
                                 true,
                                 pal,
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.download_and_install_update(cx);
-                            })),
+                            .when(is_updating, |b| b.opacity(0.55).cursor_default())
+                            .when(!is_updating, |b| {
+                                b.on_click(cx.listener(|this, _, window, cx| {
+                                    this.download_and_install_update(window, cx);
+                                }))
+                            }),
                         );
                         if let Some(url) = update
                             .map(|u| u.release_url.clone())
@@ -222,7 +241,7 @@ pub(super) fn render_updates(
             .when_some(app.update_progress.as_ref(), |el, prog| {
                 let stage = prog.stage.as_str();
                 let is_error = stage == "error";
-                let label = match stage {
+                let label: SharedString = match stage {
                     "downloading" => t(lang, "updateModalDownloading"),
                     "verifying" => t(lang, "updateModalVerifying"),
                     "launching" => t(lang, "updateModalStarting"),
@@ -230,8 +249,9 @@ pub(super) fn render_updates(
                     "error" => prog
                         .message
                         .clone()
+                        .map(SharedString::from)
                         .unwrap_or_else(|| t(lang, "aboutUpdateFailed")),
-                    other => other.to_string(),
+                    other => SharedString::from(other.to_string()),
                 };
                 let percent = prog.percent.unwrap_or(0).min(100);
                 el.child(
@@ -292,8 +312,11 @@ pub(super) fn render_updates(
             }),
     );
 
-    let about_icon_row =
-        |icon: IconName, title: String, desc: Option<String>, control: AnyElement, first: bool| {
+    let about_icon_row = |icon: IconName,
+                          title: SharedString,
+                          desc: Option<SharedString>,
+                          control: AnyElement,
+                          first: bool| {
             div()
                 .py(px(14.0))
                 .when(!first, |el| el.border_t_1().border_color(pal.border_subtle))
@@ -312,15 +335,15 @@ pub(super) fn render_updates(
                         .gap(px(SPACE_3))
                         .child(
                             div()
-                                .w(px(34.0))
-                                .h(px(34.0))
+                                .w(px(36.0))
+                                .h(px(36.0))
                                 .rounded(px(RADIUS_PILL))
                                 .bg(pal.bg_elevated)
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .flex_shrink_0()
-                                .child(lucide_icon(icon, 15.0, pal.text_secondary)),
+                                .child(lucide_icon(icon, 16.0, pal.text_secondary)),
                         )
                         .child(
                             div()
@@ -450,7 +473,8 @@ pub(super) fn render_updates(
                                                 .child(
                                                     div()
                                                         .text_size(px(FONT_CAPTION))
-                                                        .text_color(pal.text_muted)
+                                                        .line_height(px(LINE_CAPTION))
+                                                        .text_color(pal.text_secondary)
                                                         .child(t(lang, "aboutStarDesc")),
                                                 ),
                                         ),
@@ -519,7 +543,8 @@ pub(super) fn render_updates(
                                                     div()
                                                         .font_family(FONT_MONO)
                                                         .text_size(px(FONT_CAPTION))
-                                                        .text_color(pal.text_muted)
+                                                        .line_height(px(LINE_CAPTION))
+                                                        .text_color(pal.text_secondary)
                                                         .child("github.com/wyr12353/AudioFlow"),
                                                 ),
                                         ),

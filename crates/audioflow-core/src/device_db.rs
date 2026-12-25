@@ -4,8 +4,8 @@
 //! multi-transport variants, deterministic descriptor matching, and explicit `art_kind`
 //! classification. Never performs device I/O and never alters driver selection order.
 
-use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::path::PathBuf;
+use std::sync::{OnceLock, RwLock};
 
 use serde::de::{self, Deserializer};
 use serde::Deserialize;
@@ -535,13 +535,16 @@ impl DeviceDb {
             .map(normalize_match_text)
             .unwrap_or_default();
 
-        // Keep best match per unique model_id so multi-rule matches on the same model don't self-tie.
-        let mut best_by_model: HashMap<&str, DeviceIdentityMatch> = HashMap::new();
+        // Each `DeviceModel` has a unique `id`, so track the best matching variant
+        // per model inline without allocating an intermediate HashMap or cloning Strings.
+        let mut best: Option<(&DeviceModel, &DeviceVariant, u32)> = None;
+        let mut tied = false;
 
         for model in &self.models {
             if model.status != ModelStatus::Runtime {
                 continue;
             }
+            let mut model_best: Option<(&DeviceVariant, u32)> = None;
             for variant in &model.variants {
                 if !variant.transport.matches_transport(hid.transport) {
                     continue;
@@ -557,48 +560,40 @@ impl DeviceDb {
                     .filter_map(|r| evaluate_rule(r, hid, &norm_prod, &norm_mfg))
                     .max();
                 if let Some(score) = best_rule_score {
-                    let candidate = DeviceIdentityMatch {
-                        model_id: model.id.clone(),
-                        canonical_name: model.name.clone(),
-                        art_kind: model.art_kind.into(),
-                        driver_id: variant.driver_id.clone(),
-                        variant_id: variant.id.clone(),
-                        score,
-                    };
-                    match best_by_model.get(model.id.as_str()) {
-                        Some(prev) if prev.score >= score => {}
-                        _ => {
-                            best_by_model.insert(model.id.as_str(), candidate);
-                        }
+                    if model_best.is_none_or(|(_, prev_score)| score > prev_score) {
+                        model_best = Some((variant, score));
                     }
                 }
             }
-        }
-
-        let mut best: Option<DeviceIdentityMatch> = None;
-        let mut tied = false;
-
-        for cand in best_by_model.into_values() {
-            match &best {
-                None => {
-                    best = Some(cand);
-                    tied = false;
+            if let Some((variant, score)) = model_best {
+                match best {
+                    None => {
+                        best = Some((model, variant, score));
+                        tied = false;
+                    }
+                    Some((_, _, cur_score)) if score > cur_score => {
+                        best = Some((model, variant, score));
+                        tied = false;
+                    }
+                    Some((_, _, cur_score)) if score == cur_score => {
+                        tied = true;
+                    }
+                    _ => {}
                 }
-                Some(cur) if cand.score > cur.score => {
-                    best = Some(cand);
-                    tied = false;
-                }
-                Some(cur) if cand.score == cur.score => {
-                    tied = true;
-                }
-                _ => {}
             }
         }
 
         if tied {
             None
         } else {
-            best
+            best.map(|(model, variant, score)| DeviceIdentityMatch {
+                model_id: model.id.clone(),
+                canonical_name: model.name.clone(),
+                art_kind: model.art_kind.into(),
+                driver_id: variant.driver_id.clone(),
+                variant_id: variant.id.clone(),
+                score,
+            })
         }
     }
 }
@@ -606,6 +601,191 @@ impl DeviceDb {
 pub fn global() -> &'static DeviceDb {
     static DB: OnceLock<DeviceDb> = OnceLock::new();
     DB.get_or_init(|| DeviceDb::load_embedded().expect("embedded device-db JSON must be valid"))
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CustomDeviceDbStatus {
+    pub path: String,
+    pub loaded_count: usize,
+    pub error: Option<String>,
+}
+
+struct CustomDbState {
+    db: Option<DeviceDb>,
+    status: CustomDeviceDbStatus,
+}
+
+fn custom_db_cell() -> &'static RwLock<CustomDbState> {
+    static CUSTOM: OnceLock<RwLock<CustomDbState>> = OnceLock::new();
+    CUSTOM.get_or_init(|| {
+        let state = load_custom_db_state();
+        RwLock::new(state)
+    })
+}
+
+pub fn custom_device_db_path() -> PathBuf {
+    crate::storage::app_data_dir().join("custom_device_db.json")
+}
+
+fn validate_custom_catalog(models: &[DeviceModel]) -> Result<(), String> {
+    const MAX_CUSTOM_MODELS: usize = 512;
+    const MAX_CUSTOM_VARIANTS_PER_MODEL: usize = 16;
+    const MAX_CUSTOM_RULES_PER_VARIANT: usize = 32;
+    if models.len() > MAX_CUSTOM_MODELS {
+        return Err(format!(
+            "custom_device_db.json exceeds maximum of {MAX_CUSTOM_MODELS} models"
+        ));
+    }
+    let mut seen_ids = std::collections::HashSet::with_capacity(models.len());
+    for model in models {
+        let id = model.id.trim();
+        if id.is_empty() {
+            return Err("custom_device_db.json contains a model with an empty id".to_string());
+        }
+        if !seen_ids.insert(id.to_ascii_lowercase()) {
+            return Err(format!(
+                "custom_device_db.json contains duplicate model id '{id}'"
+            ));
+        }
+        if model.name.trim().is_empty() {
+            return Err(format!(
+                "custom_device_db.json model '{id}' has an empty name"
+            ));
+        }
+        if model.variants.is_empty() || model.variants.len() > MAX_CUSTOM_VARIANTS_PER_MODEL {
+            return Err(format!(
+                "custom_device_db.json model '{id}' must have 1..={MAX_CUSTOM_VARIANTS_PER_MODEL} variants"
+            ));
+        }
+        for variant in &model.variants {
+            if variant.match_rules.is_empty()
+                || variant.match_rules.len() > MAX_CUSTOM_RULES_PER_VARIANT
+            {
+                return Err(format!(
+                    "custom_device_db.json model '{id}' variant '{}' must have 1..={MAX_CUSTOM_RULES_PER_VARIANT} match_rules",
+                    variant.id
+                ));
+            }
+            for rule in &variant.match_rules {
+                if !rule.has_positive_criterion() {
+                    return Err(format!(
+                        "custom_device_db.json model '{id}' has a match_rule with no positive criteria"
+                    ));
+                }
+                if !rule.pids.is_empty() && rule.vids.is_empty() {
+                    return Err(format!(
+                        "custom_device_db.json model '{id}' specifies pids without vids"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn load_custom_db_state() -> CustomDbState {
+    const MAX_CUSTOM_DB_BYTES: u64 = 4 * 1024 * 1024;
+    let path = custom_device_db_path();
+    let path_str = path.display().to_string();
+    if !path.exists() {
+        return CustomDbState {
+            db: None,
+            status: CustomDeviceDbStatus {
+                path: path_str,
+                loaded_count: 0,
+                error: None,
+            },
+        };
+    }
+    let raw = match crate::storage::read_text_file_bounded(&path_str, MAX_CUSTOM_DB_BYTES) {
+        Ok(text) => text,
+        Err(e) => {
+            return CustomDbState {
+                db: None,
+                status: CustomDeviceDbStatus {
+                    path: path_str,
+                    loaded_count: 0,
+                    error: Some(format!("Failed to read custom_device_db.json: {e}")),
+                },
+            };
+        }
+    };
+    match serde_json::from_str::<DeviceCatalogFile>(&raw) {
+        Ok(file) if file.schema_version == 1 => {
+            if let Err(err) = validate_custom_catalog(&file.models) {
+                return CustomDbState {
+                    db: None,
+                    status: CustomDeviceDbStatus {
+                        path: path_str,
+                        loaded_count: 0,
+                        error: Some(err),
+                    },
+                };
+            }
+            let count = file.models.len();
+            CustomDbState {
+                db: Some(DeviceDb::from_models(file.models)),
+                status: CustomDeviceDbStatus {
+                    path: path_str,
+                    loaded_count: count,
+                    error: None,
+                },
+            }
+        }
+        Ok(file) => CustomDbState {
+            db: None,
+            status: CustomDeviceDbStatus {
+                path: path_str,
+                loaded_count: 0,
+                error: Some(format!(
+                    "Unsupported schema_version {} in custom_device_db.json",
+                    file.schema_version
+                )),
+            },
+        },
+        Err(e) => CustomDbState {
+            db: None,
+            status: CustomDeviceDbStatus {
+                path: path_str,
+                loaded_count: 0,
+                error: Some(format!("Invalid custom_device_db.json: {e}")),
+            },
+        },
+    }
+}
+
+pub fn custom_device_db_status() -> CustomDeviceDbStatus {
+    custom_db_cell()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .status
+        .clone()
+}
+
+pub fn reload_custom_device_db() -> CustomDeviceDbStatus {
+    static RELOAD_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+    let _guard = crate::state::lock_unpoison(RELOAD_LOCK.get_or_init(|| std::sync::Mutex::new(())));
+    let next = load_custom_db_state();
+    let status = next.status.clone();
+    *custom_db_cell().write().unwrap_or_else(|e| e.into_inner()) = next;
+    status
+}
+
+/// Checks custom sideloaded `custom_device_db.json` first, then the embedded catalog.
+pub fn classify_hid_with_custom(
+    hid: &HidDeviceInfo,
+    matched_driver_id: Option<&str>,
+) -> Option<DeviceIdentityMatch> {
+    if let Some(custom_match) = custom_db_cell()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .db
+        .as_ref()
+        .and_then(|db| db.classify_hid(hid, matched_driver_id))
+    {
+        return Some(custom_match);
+    }
+    global().classify_hid(hid, matched_driver_id)
 }
 
 /// Pure Windows platform fallback when no hardware catalog entry matches:
@@ -675,7 +855,7 @@ pub fn resolve_device_identity(
     form_factor: Option<u32>,
 ) -> (DeviceArtworkKind, Option<String>) {
     if let Some(h) = hid {
-        if let Some(identity) = global().classify_hid(h, matched_driver_id) {
+        if let Some(identity) = classify_hid_with_custom(h, matched_driver_id) {
             return (identity.art_kind, Some(identity.canonical_name));
         }
         // Matched hardware control device not explicitly cataloged (e.g. unnamed WalkPlay OEM PID)
@@ -711,6 +891,8 @@ pub fn lookup_canonical_name_by_vid_pid(vid: u16, pid: u16) -> Option<&'static s
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
     use std::collections::HashSet;
     use crate::drivers::serial_io::{GAIA_SPP_UUID, NOTHING_SPP_UUID, STANDARD_SPP_UUID};

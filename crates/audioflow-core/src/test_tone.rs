@@ -96,28 +96,16 @@ fn generate_pink_buffer(sample_rate: u32, seconds: usize) -> Vec<f32> {
     data
 }
 
-struct SynthState {
-    sample_rate: f64,
-    phase: f64,
-    current_freq: f64,
-    current_gain: f32,
-    pink_buf: Vec<f32>,
-    pink_idx: usize,
+#[derive(Clone, Copy)]
+struct BlockParams {
+    playing: bool,
+    target_gain: f32,
+    target_freq: f64,
+    mode: TestToneMode,
 }
 
-impl SynthState {
-    fn new(sample_rate: u32) -> Self {
-        Self {
-            sample_rate: sample_rate.max(8000) as f64,
-            phase: 0.0,
-            current_freq: 1000.0,
-            current_gain: 0.0,
-            pink_buf: generate_pink_buffer(sample_rate.max(8000), 4),
-            pink_idx: 0,
-        }
-    }
-
-    fn next_stereo(&mut self, params: &SharedParams) -> (f32, f32) {
+impl BlockParams {
+    fn snapshot(params: &SharedParams) -> Self {
         let playing = params.playing.load(Ordering::Relaxed);
         let raw_gain = f32::from_bits(params.level_linear_bits.load(Ordering::Relaxed));
         let target_gain = if playing && raw_gain.is_finite() {
@@ -132,6 +120,46 @@ impl SynthState {
             1_000.0
         };
         let mode = TestToneMode::from_u8(params.mode.load(Ordering::Relaxed));
+        Self {
+            playing,
+            target_gain,
+            target_freq,
+            mode,
+        }
+    }
+}
+
+struct SynthState {
+    sample_rate: f64,
+    gain_step: f32,
+    freq_coeff: f64,
+    phase: f64,
+    current_freq: f64,
+    current_gain: f32,
+    pink_buf: Vec<f32>,
+    pink_idx: usize,
+}
+
+impl SynthState {
+    fn new(sample_rate: u32) -> Self {
+        let sr = sample_rate.max(8000);
+        let sr_f64 = sr as f64;
+        Self {
+            sample_rate: sr_f64,
+            // 45 ms linear ramp step to prevent clicks and ear-damaging bursts
+            gain_step: 1.0 / (sr as f32 * RAMP_SEC).max(1.0),
+            // Smooth frequency glide (~15 ms time constant)
+            freq_coeff: 1.0 - (-1.0 / (sr_f64 * 0.015)).exp(),
+            phase: 0.0,
+            current_freq: 1000.0,
+            current_gain: 0.0,
+            pink_buf: generate_pink_buffer(sr, 4),
+            pink_idx: 0,
+        }
+    }
+
+    #[inline]
+    fn next_stereo(&mut self, block: BlockParams) -> (f32, f32) {
         if !self.current_freq.is_finite() {
             self.current_freq = 1_000.0;
         }
@@ -142,25 +170,21 @@ impl SynthState {
             self.current_gain = 0.0;
         }
 
-        // 45 ms linear ramp step to prevent clicks and ear-damaging bursts
-        let gain_step = 1.0 / (self.sample_rate as f32 * RAMP_SEC).max(1.0);
-        if (target_gain - self.current_gain).abs() <= gain_step {
-            self.current_gain = target_gain;
-        } else if target_gain > self.current_gain {
-            self.current_gain += gain_step;
+        if (block.target_gain - self.current_gain).abs() <= self.gain_step {
+            self.current_gain = block.target_gain;
+        } else if block.target_gain > self.current_gain {
+            self.current_gain += self.gain_step;
         } else {
-            self.current_gain -= gain_step;
+            self.current_gain -= self.gain_step;
         }
 
-        if self.current_gain <= 1e-6 && !playing {
+        if self.current_gain <= 1e-6 && !block.playing {
             return (0.0, 0.0);
         }
 
-        // Smooth frequency glide (~15ms time constant)
-        let freq_coeff = 1.0 - (-1.0 / (self.sample_rate * 0.015)).exp();
-        self.current_freq += (target_freq - self.current_freq) * freq_coeff;
+        self.current_freq += (block.target_freq - self.current_freq) * self.freq_coeff;
 
-        let (l, r) = match mode {
+        let (l, r) = match block.mode {
             TestToneMode::Sine => {
                 let s = (self.phase).sin() as f32;
                 self.phase = (self.phase + TAU * self.current_freq / self.sample_rate) % TAU;
@@ -169,7 +193,7 @@ impl SynthState {
             TestToneMode::Pink | TestToneMode::Left | TestToneMode::Right | TestToneMode::Phase => {
                 let p = self.pink_buf[self.pink_idx];
                 self.pink_idx = (self.pink_idx + 1) % self.pink_buf.len();
-                match mode {
+                match block.mode {
                     TestToneMode::Pink => (p, p),
                     TestToneMode::Left => (p, 0.0),
                     TestToneMode::Right => (0.0, p),
@@ -279,8 +303,9 @@ impl TestToneEngine {
                 .build_output_stream(
                     config,
                     move |data: &mut [f32], _| {
+                        let block = BlockParams::snapshot(&params);
                         for frame in data.chunks_mut(channels) {
-                            let (l, r) = synth.next_stereo(&params);
+                            let (l, r) = synth.next_stereo(block);
                             frame[0] = l;
                             if channels > 1 {
                                 frame[1] = r;
@@ -298,8 +323,9 @@ impl TestToneEngine {
                 .build_output_stream(
                     config,
                     move |data: &mut [i16], _| {
+                        let block = BlockParams::snapshot(&params);
                         for frame in data.chunks_mut(channels) {
-                            let (l, r) = synth.next_stereo(&params);
+                            let (l, r) = synth.next_stereo(block);
                             frame[0] = (l.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
                             if channels > 1 {
                                 frame[1] = (r.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
@@ -317,8 +343,9 @@ impl TestToneEngine {
                 .build_output_stream(
                     config,
                     move |data: &mut [u16], _| {
+                        let block = BlockParams::snapshot(&params);
                         for frame in data.chunks_mut(channels) {
-                            let (l, r) = synth.next_stereo(&params);
+                            let (l, r) = synth.next_stereo(block);
                             frame[0] = ((l.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32) as u16;
                             if channels > 1 {
                                 frame[1] =
@@ -436,8 +463,9 @@ mod tests {
             level_linear_bits: AtomicU32::new(f32::NAN.to_bits()),
         };
         let mut synth = SynthState::new(48_000);
+        let block = BlockParams::snapshot(&params);
         for _ in 0..128 {
-            let (left, right) = synth.next_stereo(&params);
+            let (left, right) = synth.next_stereo(block);
             assert!(left.is_finite() && right.is_finite());
         }
         assert!(synth.current_freq.is_finite());

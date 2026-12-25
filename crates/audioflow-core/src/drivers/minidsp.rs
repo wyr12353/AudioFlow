@@ -96,7 +96,7 @@ impl MiniDspDriver {
                 .saturating_duration_since(Instant::now())
                 .as_millis()
                 .clamp(20, 150) as u32;
-            let Ok(rx) = ch.read_input_vec(rem) else {
+            let Some(rx) = ch.read_input_until(rem)? else {
                 continue;
             };
             let Some(unframed) = minidsp_unframe(&rx) else {
@@ -208,6 +208,7 @@ impl DacDriver for MiniDspDriver {
             peq_gain_max: 12.0,
             peq_q_max: Some(20.0),
             shelf_q_is_slope: false,
+            peq_uses_soft_eq: false,
             filter_types: vec![
                 FilterType::PK,
                 FilterType::LSQ,
@@ -337,6 +338,7 @@ impl DacDriver for MiniDspDriver {
             extra_values,
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 
@@ -478,7 +480,9 @@ pub fn minidsp_frame(payload: &[u8]) -> Vec<u8> {
 
 /// Extracts payload from a miniDSP HID input report (stripping optional leading Report ID `0x00`).
 pub fn minidsp_unframe(rx: &[u8]) -> Option<&[u8]> {
-    let body = if rx.len() > 64 && rx[0] == REPORT_ID {
+    // A valid miniDSP frame length is always >= 1, so a leading 0x00 is always the HID Report ID
+    // (on both 64-byte and 65-byte input descriptors).
+    let body = if rx.first() == Some(&REPORT_ID) {
         &rx[1..]
     } else {
         rx

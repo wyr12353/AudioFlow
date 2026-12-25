@@ -65,6 +65,23 @@ fn is_non_peq_topping_model(upper: &str) -> bool {
         || (upper.contains("E50") && !upper.contains("E50 II"))
 }
 
+const DEFAULT_TOPPING_SPEC: ToppingSpec = ToppingSpec {
+    bands: 11,
+    has_hw_controls: false,
+    profile_switch: true,
+    heartbeat_cmd: CMD_HEARTBEAT,
+    model_label: "Topping HID",
+};
+
+#[cfg(windows)]
+fn strip_topping_report_prefix(rx: &[u8]) -> &[u8] {
+    if rx.len() >= 16 && rx[0] == REPORT_ID && rx[1] == 0x22 && rx[2] == 0x33 {
+        &rx[1..]
+    } else {
+        rx
+    }
+}
+
 fn match_topping_spec(hid: &HidDeviceInfo) -> Option<ToppingSpec> {
     if hid.vid != TOPPING_VID || hid.pid == 0x88FA {
         return None;
@@ -84,74 +101,55 @@ fn match_topping_spec(hid: &HidDeviceInfo) -> Option<ToppingSpec> {
     if p.contains("E50 II") {
         return Some(ToppingSpec {
             bands: 10,
-            has_hw_controls: false,
             profile_switch: false,
             heartbeat_cmd: CMD_E50II_HEARTBEAT,
             model_label: "Topping E50 II",
+            ..DEFAULT_TOPPING_SPEC
         });
     }
     if p.contains("D50 III") {
         return Some(ToppingSpec {
             bands: 10,
-            has_hw_controls: false,
-            profile_switch: true,
-            heartbeat_cmd: CMD_HEARTBEAT,
             model_label: "Topping D50 III",
+            ..DEFAULT_TOPPING_SPEC
         });
     }
     if p.contains("D90 III") {
         return Some(ToppingSpec {
             bands: 10,
-            has_hw_controls: false,
-            profile_switch: true,
-            heartbeat_cmd: CMD_HEARTBEAT,
             model_label: "Topping D90 III",
+            ..DEFAULT_TOPPING_SPEC
         });
     }
     if p.contains("CENTAURUS") {
         return Some(ToppingSpec {
             bands: 10,
-            has_hw_controls: false,
-            profile_switch: true,
-            heartbeat_cmd: CMD_HEARTBEAT,
             model_label: "Topping Centaurus",
+            ..DEFAULT_TOPPING_SPEC
         });
     }
     if p.contains("DX9") {
         return Some(ToppingSpec {
             bands: 10,
-            has_hw_controls: false,
-            profile_switch: true,
-            heartbeat_cmd: CMD_HEARTBEAT,
             model_label: "Topping DX9",
+            ..DEFAULT_TOPPING_SPEC
         });
     }
     if p.contains("DX1 II") {
         return Some(ToppingSpec {
-            bands: 11,
             has_hw_controls: true,
-            profile_switch: true,
-            heartbeat_cmd: CMD_HEARTBEAT,
             model_label: "Topping DX1 II",
+            ..DEFAULT_TOPPING_SPEC
         });
     }
     if p.contains("DX5 II") {
         return Some(ToppingSpec {
-            bands: 11,
-            has_hw_controls: false,
-            profile_switch: true,
-            heartbeat_cmd: CMD_HEARTBEAT,
             model_label: "Topping DX5 II",
+            ..DEFAULT_TOPPING_SPEC
         });
     }
     if hid.pid == TOPPING_LEGACY_PID {
-        return Some(ToppingSpec {
-            bands: 11,
-            has_hw_controls: false,
-            profile_switch: true,
-            heartbeat_cmd: CMD_HEARTBEAT,
-            model_label: "Topping HID",
-        });
+        return Some(DEFAULT_TOPPING_SPEC);
     }
     None
 }
@@ -171,13 +169,7 @@ impl ToppingDriver {
         lock_unpoison(&self.specs)
             .get(&path.to_ascii_lowercase())
             .copied()
-            .unwrap_or(ToppingSpec {
-                bands: 11,
-                has_hw_controls: false,
-                profile_switch: true,
-                heartbeat_cmd: CMD_HEARTBEAT,
-                model_label: "Topping HID",
-            })
+            .unwrap_or(DEFAULT_TOPPING_SPEC)
     }
 
     #[cfg(windows)]
@@ -214,15 +206,11 @@ impl ToppingDriver {
             let Some(rx) = ch.read_input_until(rem)? else {
                 continue;
             };
-            let body = if rx.len() >= 16 && rx[0] == REPORT_ID && rx[1] == 0x22 && rx[2] == 0x33 {
-                &rx[1..]
-            } else {
-                &rx[..]
+            let Some(frame) = parse_topping_frame(strip_topping_report_prefix(&rx)) else {
+                continue;
             };
-            if let Some(frame) = parse_topping_frame(body) {
-                if frame.cmd == cmd {
-                    return Ok(frame);
-                }
+            if frame.cmd == cmd {
+                return Ok(frame);
             }
         }
         Err(format!("Timeout waiting for Topping CMD 0x{cmd:04X}"))
@@ -251,12 +239,7 @@ impl ToppingDriver {
             let Some(rx) = ch.read_input_until(rem)? else {
                 continue;
             };
-            let body = if rx.len() >= 16 && rx[0] == REPORT_ID && rx[1] == 0x22 && rx[2] == 0x33 {
-                &rx[1..]
-            } else {
-                &rx[..]
-            };
-            let Some(frame) = parse_topping_frame(body) else {
+            let Some(frame) = parse_topping_frame(strip_topping_report_prefix(&rx)) else {
                 continue;
             };
             if frame.cmd == CMD_SWITCH_MCU_CONFIG {
@@ -307,7 +290,6 @@ impl DacDriver for ToppingDriver {
             peq_gain_min: -12.0,
             peq_gain_max: 12.0,
             peq_q_max: Some(20.0),
-            shelf_q_is_slope: false,
             filter_types: vec![
                 FilterType::PK,
                 FilterType::LSQ,
@@ -316,23 +298,11 @@ impl DacDriver for ToppingDriver {
                 FilterType::HP,
             ],
             // Full L+R push sends ~110 frames; apply explicitly on Save
-            supports_ram_preview: false,
             has_peq_toggle: true,
             has_global_gain: true,
-            global_gain_range_db: None,
             has_gain_mode: spec.has_hw_controls,
-            has_medium_gain: false,
             // DX1 II exposes full 8-mode DAC filter in `extra_controls` (`dx1_filter`) to avoid truncating modes 5..7.
-            has_dac_filter: false,
-            dac_filters: Vec::new(),
-            has_dac_work_mode: false,
-            dac_work_mode_labels: None,
             has_dac_balance: spec.has_hw_controls,
-            balance_max: None,
-            has_mic_gain: false,
-            has_led_switch: false,
-            has_dre_switch: false,
-            has_depop_switch: false,
             peq_slots: if spec.profile_switch {
                 (0..3)
                     .map(|i| crate::model::ExtraControlOption {
@@ -390,9 +360,7 @@ impl DacDriver for ToppingDriver {
             } else {
                 Vec::new()
             },
-            is_software_eq: false,
-            write_only: false,
-            instant_commit: false,
+            ..Default::default()
         })
     }
 
@@ -455,12 +423,7 @@ impl DacDriver for ToppingDriver {
                 Err(err) if err.contains("timed out") => continue,
                 Err(_) => break,
             };
-            let body = if rx.len() >= 16 && rx[0] == REPORT_ID && rx[1] == 0x22 && rx[2] == 0x33 {
-                &rx[1..]
-            } else {
-                &rx[..]
-            };
-            let Some(frame) = parse_topping_frame(body) else {
+            let Some(frame) = parse_topping_frame(strip_topping_report_prefix(&rx)) else {
                 continue;
             };
             if frame.cmd == CMD_MCU_EQ_ENABLE_STATE {
@@ -588,7 +551,6 @@ impl DacDriver for ToppingDriver {
         let (peq_enabled, global_gain_db, bands) = (enabled, preamp, out);
 
         Ok(HardwareState {
-            firmware_version: None,
             peq_slot: live_slot,
             peq_enabled,
             global_gain_db,
@@ -599,19 +561,13 @@ impl DacDriver for ToppingDriver {
                 None
             },
             dac_filter: passive_filter,
-            dac_work_mode: None,
             dac_balance: if spec.has_hw_controls {
                 passive_balance.or(Some(0))
             } else {
                 None
             },
-            mic_gain_db: None,
-            led_enabled: None,
-            dre_enabled: None,
-            depop_enabled: None,
             extra_values,
-            dual_channel_peq: false,
-            bands_right: Vec::new(),
+            ..Default::default()
         })
     }
 

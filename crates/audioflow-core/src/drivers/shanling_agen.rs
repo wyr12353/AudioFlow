@@ -320,6 +320,7 @@ impl DacDriver for ShanlingAGenDriver {
             peq_gain_max: 0.0,
             peq_q_max: None,
             shelf_q_is_slope: false,
+            peq_uses_soft_eq: false,
             filter_types: Vec::new(),
             supports_ram_preview: false,
             has_peq_toggle: false,
@@ -416,6 +417,7 @@ impl DacDriver for ShanlingAGenDriver {
             extra_values,
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 

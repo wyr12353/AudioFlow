@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Native Rust + GPUI GPU-accelerated control center for USB DACs, dongles, desktop amps, DSP IEMs & wireless headphones on Windows</strong><br />
-  No bloated vendor suites · Zero WebView2 / Electron runtime · Hardware PEQ, chip controls & system audio for 20+ brands; 185 named models in device-db, with protocol coverage for 300+ devices
+  No bloated vendor suites · Zero WebView2 / Electron runtime · Hardware PEQ, chip controls & system audio for 31 brands; 185 named models in device-db, with protocol coverage for 300+ devices
 </p>
 
 <p align="center">
@@ -81,21 +81,23 @@ Portable dongles, desktop DAC/amps, and DSP IEMs each come with fragmented tools
 
 ## ✨ Key Features
 
-### 🎛️ Interactive Hardware PEQ Studio
-- **Direct-Manipulation Frequency Graph**: Drag nodes for frequency and gain, scroll wheel for Q, double-click to reset, per-band **Solo audition**, inline table editing, and `PK / LSQ / HSQ / LP / HP` filters. Bands start enabled, with one-click select-all / clear.
+### 🎛️ Interactive PEQ Console & Independent Headphone Library
+- **Direct-Manipulation Frequency Graph**: Drag nodes for frequency and gain, **scroll wheel for Q (Shift for fine control)**, **double-click empty graph to add / node to zero**, **right-click band context menu**, per-band **Solo audition**, `Ctrl+C` / `Ctrl+V` AutoEQ clipboard transfer, inline table editing, and `PK / LSQ / HSQ / LP / HP` filters.
+- **Smart Band-Count Refit**: When an imported AutoEQ curve, pasted preset, or headphone tuning exceeds the target device's band count or filter types, AudioFlow automatically refits it onto a 220-point log grid with RMSE feedback.
+- **Independent Headphone Library**: Persists `headphones.json` (included in JSON backups) with per-headphone safe volume cap overrides and recommended gain; switch headphone tunings across any DAC without altering DAC filters, sample rate, or amp mode — available from the dashboard popover, PEQ toolbar, Settings, and system tray submenu.
 - **Independent Dual-Channel (L/R) PEQ**: Switch between Linked, Left, and Right channels with one-click L↔R copy on supported devices (such as RME ADI-2 and AudioFlow DSP).
-- **Live Spectrum (RTA) & Peak Meter**: Real-time WASAPI loopback FFT spectrum overlay and peak meter, with an option to enable RTA by default when entering PEQ Studio.
-- **Studio Workflow**: **Undo / Redo (`Ctrl+Z` / `Ctrl+Y`)**, frequency sorting, Auto Preamp anti-clipping, **Live RAM Preview + Flash Commit**, and hardware multi-slot switching (FiiO `USER 1–3`, Topping `Profile 1–3`, Airoha `Custom 1–4`, iBasso Family A).
+- **Live Spectrum (RTA) & Peak / GR Meter**: Real-time WASAPI loopback FFT spectrum overlay, peak meter, and live Soft Limiter Gain Reduction (`GR -X.X dB`) readout under AudioFlow DSP.
+- **Console Workflow**: **Undo / Redo (`Ctrl+Z` / `Ctrl+Y`)**, frequency sorting, Auto Preamp anti-clipping, **Live RAM Preview + Flash Commit**, and hardware multi-slot switching (FiiO `USER 1–3`, Topping `Profile 1–3`, Airoha `Custom 1–4`, iBasso Family A).
 - **Loudness-Matched A/B Compare**: Perceptually level-match curve A vs. B (or flat bypass) so louder curves never bias your listening test, with configurable default loudness matching.
 - **Built-In Acoustic Test Tone Generator**: **Sine Sweep (20 Hz–20 kHz)** with a live graph frequency cursor and one-click `-3 dB` notch creation, **Pink Noise**, **Left/Right isolation**, and **Out-of-Phase Polarity Check** — starting safely at `-24 dBFS` with smooth gain ramping.
-- **8,850+ Online AutoEQ Library & Measured FR Auto-Fit**: Instant offline search once cached; full AutoEQ `.txt` import/export; auto-fit REW / `squig.link` CSV measurements (`6 / 8 / 10 / 16 kHz` ceiling) to Harman IE/OE, IEF Neutral, JM-1, B&K 5128 DF, IEF 2025, or custom saved target curves (with configurable default PEQ target overlay).
+- **8,850+ Online AutoEQ Library & Measured FR Auto-Fit**: Instant offline search once cached; full AutoEQ `.txt` import/export; auto-fit REW / `squig.link` CSV measurements (`6 / 8 / 10 / 16 kHz` ceiling) to Harman IE/OE, IEF Neutral, JM-1, B&K 5128 DF, IEF 2025, or custom saved target curves.
 - **One-Click PNG Share Cards**: Copy directly to clipboard or export clean curve & parameter summary PNGs.
 
-### 🔌 Multi-Brand Hardware Control & Built-In WHQL EP0 Driver
+### 🔌 Multi-Brand Hardware Control, AudioFlow DSP & Built-In WHQL EP0 Driver
 - **Dynamic Hardware Controls**: 2/3-step gain, DAC digital filters, amp/work modes (Class AB / Class H / Tube / Solid-State / Boost / Single-Dual DAC), channel balance, mic gain & ENC, LED switch, DRE, DEPOP, RME Crossfeed & Loudness, HPF, S/PDIF output, display brightness, and auto-standby.
 - **Built-In WHQL-Signed `libusb-win32` Filter Driver**: One-click install & uninstall directly inside AudioFlow for Tanchjim (LUNA AT / LUNA / SPACE) and Shanling / ONIX / EarFun A-Gen dongles. The main app stays non-elevated; only the single-shot driver helper requests UAC. It first checks an allowlist of verified DACs, then attaches the filter to the selected playback endpoint's USB ContainerId and device instances so shared PIDs are not touched.
 - **Adaptive Live Hardware Sync**: Automatically reflects physical DAC button/knob changes while pausing when hidden, backing off when idle, and boosting briefly after external changes (can also be toggled off in Settings).
-- **Native AudioFlow DSP System EQ (experimental)**: Unlocks customizable dual-channel PEQ (10 bands by default, up to 32 with per-band add/remove), live parameter changes and a 15 ms smoothed transition for pure DACs, dongles, onboard audio and Bluetooth headphones. The APO is not signed yet; installation requires administrator approval and may enable a reversible audio-protection compatibility switch on protected systems. Restoring the endpoint or uninstalling AudioFlow restores the original setting.
+- **Native AudioFlow DSP System EQ & Audio Enhancements (APO Protocol v4)**: Unlocks 10–32-band dual-channel PEQ with 15 ms smoothed transitions plus a **stereo-linked Soft Limiter (`-0.1 dBFS` + live GR)**, **attenuation-only L/R channel balance (`-12..+12 dB`)**, **channel mode (Stereo / Mono / L-R Swap)**, **BS2B headphone crossfeed**, and **ISO-226 dynamic loudness**. Also supports **Hybrid Fusion on 0-PEQ hardware DACs** (Tanchjim / Shanling / iBasso), keeping all native hardware controls alongside full Soft DSP. The APO is not WHQL-signed yet; initial setup requires administrator approval and enables a reversible compatibility switch on protected systems (automatically restored on endpoint restore or uninstall).
 
 ### ⚡ Global Hotkeys, Floating HUD & Automation
 - **Global Hotkeys (7 System Actions + Per-Profile Hotkeys)**: Bind Cycle Output, Toggle PEQ, Cycle Gain, Toggle Mute, Volume Up / Down (custom `1% / 2% / 5%` step), Show / Hide Main Window, and any scene profile — with live system conflict detection.
@@ -123,7 +125,15 @@ Portable dongles, desktop DAC/amps, and DSP IEMs each come with fragmented tools
 | **Desktop DAC / DSP** | **Topping / FiiO / Shanling / Pro** | Topping DX1 II / DX5 II / E50 II / D50 III / D90 III / Centaurus / DX9; FiiO K13 R2R / K15 / K17 / K19; Shanling EH3 / EH50 / H2·H5·H7; Qudelix 5K / 5K+ / T71; RME ADI-2 DAC / Pro / 2/4 Pro SE; JDS Labs Element IV; miniDSP 2x4 HD / Flex; Fosi DS3 |
 | **DSP IEMs & Wireless** | **Multi-Brand** | Tanchjim ONE / ZERO / BUNNY / FISSION / RITA / MINO / ECHO; Moondrop Chu II DSP / FreeDSP / Rays / Edge ANC / Old Fashioned; FiiO EH11 / EH13; Audeze Maxwell; AKG N9 Hybrid; Nothing Headphone (1); EarFun Tune Pro; Edifier W830NB |
 
-> **Help Verify Hardware**: Own a protocol-adapted (🟡) model? Open **Settings → Diagnostics → Copy Diagnostic Report** (automatically redacted for privacy) and share your test via [GitHub Issues](https://github.com/wyr12353/AudioFlow/issues/new/choose)!
+| Transport | Protocols / Representative Devices |
+|---|---|
+| **USB HID** | WalkPlay, FiiO, Moondrop, Topping, iBasso, HiBy, Qudelix, miniDSP, Fosi, KT Micro, Airoha |
+| **USB EP0 (`libusb0`)** | Tanchjim ComTrue (LUNA / LUNA AT / SPACE), Shanling / ONIX / EarFun A-Gen (built-in WHQL one-click driver) |
+| **USB-MIDI SysEx** | RME ADI-2 DAC / Pro / 2/4 Pro SE (dual-channel EQ, Crossfeed, dynamic Loudness) |
+| **USB Serial** | JDS Labs Element IV, FiiO USB DSP serial models |
+| **Bluetooth SPP / BLE** | Classic Bluetooth SPP & Windows WinRT BLE GATT (Airoha, FiiO, Qudelix, WalkPlay, Shanling GAIA, Tanchjim) |
+
+> **Community Device Tools & Verification**: Under **Settings → Diagnostics**, use the built-in **Device Inspector** (read-only interface scan + GitHub request report), **Hardware Verifier** (non-destructive live readback checks + manual checklist export), and **`custom_device_db.json` hot-reload** to test or submit devices via [GitHub Issues](https://github.com/wyr12353/AudioFlow/issues/new/choose)!
 
 ---
 
@@ -132,7 +142,7 @@ Portable dongles, desktop DAC/amps, and DSP IEMs each come with fragmented tools
 1. Download the latest Windows x64 installer (`AudioFlow_x.x.x_x64-setup.exe`, with SHA-256 verified auto-updates) from [GitHub Releases](https://github.com/wyr12353/AudioFlow/releases/latest). It installs per-user to `%LOCALAPPDATA%\AudioFlow`; installation, updates and normal use require no administrator rights. UAC is requested only when enabling soft EQ or installing the built-in compatibility driver.
 2. Plug in your USB DAC / dongle or connect your Bluetooth headphones — AudioFlow automatically detects the device and reads its current hardware state.
 3. For Tanchjim LUNA AT / LUNA / SPACE or Shanling A-Gen devices, click **Install Built-in Driver** on the device card to unlock hardware control in one click.
-4. For devices without built-in hardware EQ, install **AudioFlow DSP (experimental)** on the current output from the device card to unlock the dual-channel PEQ studio with 10 bands by default and up to 32 adjustable bands. Treat it as experimental until the APO signing work is complete; the system must already have the Microsoft Visual C++ 2015–2022 Redistributable (x64).
+4. For devices without built-in hardware EQ (pure DACs, 0-PEQ dongles, onboard audio, Bluetooth headphones), install **AudioFlow DSP** from the device card to unlock 10–32-band dual-channel PEQ, soft limiter, BS2B crossfeed, L/R balance, and dynamic loudness (requires Microsoft Visual C++ 2015–2022 Redistributable (x64)).
 
 ---
 
@@ -141,7 +151,7 @@ Portable dongles, desktop DAC/amps, and DSP IEMs each come with fragmented tools
 ### Prerequisites
 - Windows 10 / 11 (x64)
 - [Rust](https://www.rust-lang.org/) (stable MSVC toolchain)
-- Optional: [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`ISCC.exe`) for packaging the installer
+- Optional: Visual Studio C++ Build Tools (for native APO DLL) & [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`ISCC.exe`) for packaging the installer
 
 ```powershell
 # Lint & workspace unit tests
@@ -154,9 +164,10 @@ cargo run -p audioflow-gpui
 # Build native Release binary
 cargo build --release -p audioflow-gpui
 
-# Optional: build Inno Setup installer (uses the Fat LTO dist binary)
+# Optional: build full release assets & Inno Setup installer (build native APO first)
+./native/audioflow-apo/build-release.ps1
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.6.8" installer\audioflow.iss
+iscc /DAPP_VERSION="0.7.0" installer\audioflow.iss
 ```
 
 ### Workspace Layout
@@ -164,24 +175,24 @@ iscc /DAPP_VERSION="0.6.8" installer\audioflow.iss
 ```text
 AudioFlow/
 ├── crates/
-│   ├── audioflow-core/         # Hardware drivers, transports, Windows Core Audio, PEQ algorithms, RTA & storage
+│   ├── audioflow-core/         # Hardware drivers, transports, Windows Core Audio, PEQ refit, RTA, Headphone Library & storage
 │   ├── audioflow-gpui/         # Native GPUI UI, theming, global hotkeys, floating HUD, tray & async coordinators
-│   ├── audioflow-apo-protocol/ # Snapshot protocol shared by the app and the APO
-│   ├── audioflow-dsp/          # Real-time PEQ core loaded by the APO
-│   └── audioflow-apo-host/     # APO endpoint diagnostics and probe CLI
+│   ├── audioflow-apo-protocol/ # v4 snapshot protocol shared by the app and the APO
+│   ├── audioflow-dsp/          # Real-time DSP core (PEQ, soft limiter, BS2B crossfeed, balance & ISO-226 loudness)
+│   └── audioflow-apo-host/     # On-demand APO endpoint probe and snapshot inspection CLI
 ├── native/               # APO DLL, endpoint manager script and build scripts
 ├── device-db/            # 185 named-model matching rules & capability specs (protocol families cover 300+ devices)
-├── installer/            # Windows Inno Setup installer script & language files
+├── installer/            # Windows Inno Setup installer script & 8 language files
 └── docs/                 # Localized READMEs, protocol notes & screenshots
 ```
 
-No Node.js, pnpm, Tauri CLI, or WebView2 runtime is required. User data is stored in `%APPDATA%\AudioFlow` and stays backwards-compatible across versions.
+No Node.js, pnpm, Tauri CLI, or WebView2 runtime is required. User data (`settings.json`, `profiles.json`, `headphones.json`, custom targets, and optional `custom_device_db.json`) is stored in `%APPDATA%\AudioFlow` and stays backwards-compatible across versions.
 
 ---
 
 ## 🔒 Security & Privacy
 
-- **Least Privilege**: AudioFlow always runs non-elevated; only the single-shot built-in `libusb0` filter helper requests UAC. The helper checks a verified-device allowlist and attaches the filter to the selected playback endpoint's ContainerId / device instances. Elevated files are staged in a protected System32 temporary directory.
+- **Least Privilege**: AudioFlow always runs non-elevated; only the single-shot built-in `libusb0` filter and APO endpoint helpers request UAC. The driver helper checks a verified-device allowlist and attaches only to the selected playback endpoint's ContainerId / device instances. The APO DLL is verified against build-time embedded SHA-256 digests and registered from an admin-only `%ProgramData%\AudioFlow\APO` copy, with hardened ACLs on the snapshot directory.
 - **Verified Updates**: The built-in updater verifies `SHA256SUMS.txt` using Windows CNG SHA-256 before launching any update installer.
 - **Privacy-Safe Diagnostics**: Diagnostic reports automatically redact serial numbers, HID instance paths, endpoint GUIDs, and local user paths.
 - See [SECURITY.md](./SECURITY.md) and [CONTRIBUTING.md](./CONTRIBUTING.md) for details.

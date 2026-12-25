@@ -2,6 +2,7 @@ use super::*;
 
 impl AudioFlowApp {
     pub fn record_peq_history(&mut self) {
+        self.peq_wheel_last_edit = None;
         if let Some(hw) = &self.draft_hw {
             self.undo_stack.push(PeqSlotSnapshot {
                 bands: hw.bands.clone(),
@@ -81,6 +82,7 @@ impl AudioFlowApp {
             return;
         }
         self.solo_band_idx = None;
+        self.peq_wheel_last_edit = None;
         let prev_mode = self.peq_channel_edit;
         if prev_mode == mode {
             return;
@@ -180,7 +182,7 @@ impl AudioFlowApp {
         let supports_custom_bands = self
             .active_device()
             .and_then(|device| device.capabilities.as_ref())
-            .is_some_and(|caps| caps.is_software_eq);
+            .is_some_and(|caps| caps.uses_soft_eq_peq());
         if !supports_custom_bands
             || self.is_peq_locked()
             || self.peq_saving
@@ -206,7 +208,7 @@ impl AudioFlowApp {
         let supports_custom_bands = self
             .active_device()
             .and_then(|device| device.capabilities.as_ref())
-            .is_some_and(|caps| caps.is_software_eq);
+            .is_some_and(|caps| caps.uses_soft_eq_peq());
         if !supports_custom_bands
             || self.is_peq_locked()
             || self.peq_saving
@@ -235,6 +237,17 @@ impl AudioFlowApp {
             remap_surviving(self.selected_band_idx).unwrap_or(index.min(len - 1));
         self.solo_band_idx = self.solo_band_idx.and_then(remap_surviving);
         self.band_type_menu_idx = self.band_type_menu_idx.and_then(remap_surviving);
+        self.band_node_context_menu = self
+            .band_node_context_menu
+            .and_then(|(band_index, x, y)| remap_surviving(band_index).map(|next| (next, x, y)));
+        self.rendered_band_node_context_menu = self
+            .rendered_band_node_context_menu
+            .and_then(|(band_index, x, y)| remap_surviving(band_index).map(|next| (next, x, y)));
+        if self.band_node_context_menu.is_none()
+            && matches!(self.rendered_popover, Some(PopoverSlot::BandNodeContext(_)))
+        {
+            self.rendered_popover = None;
+        }
         self.editing_band_cell = self
             .editing_band_cell
             .and_then(|(band_index, field)| remap_surviving(band_index).map(|next| (next, field)));
@@ -258,7 +271,10 @@ impl AudioFlowApp {
                 }
                 let rec = recommended_preamp_db(max_pos, caps.as_ref());
                 if (rec - draft.global_gain_db).abs() > 0.01 {
-                    draft.global_gain_db = rec;
+                    self.record_peq_history();
+                    if let Some(d) = self.draft_hw.as_mut() {
+                        d.global_gain_db = rec;
+                    }
                     self.schedule_live_ram_preview(cx);
                 }
             }
@@ -422,6 +438,12 @@ impl AudioFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(prev) = self.editing_band_cell {
+            if prev == (idx, field) {
+                return;
+            }
+            self.commit_band_cell_edit(false, window, cx);
+        }
         let Some(band) = self
             .draft_hw
             .as_ref()
@@ -468,7 +490,7 @@ impl AudioFlowApp {
             Ok(parsed) if parsed.is_finite() => parsed,
             _ => {
                 self.reject_band_cell_value(
-                    t(self.lang(), "peqInvalidNumber"),
+                    t(self.lang(), "peqInvalidNumber").to_string(),
                     from_enter,
                     window,
                     cx,
@@ -551,6 +573,7 @@ impl AudioFlowApp {
 
     pub fn cancel_band_cell_edit(&mut self, cx: &mut Context<Self>) {
         if self.editing_band_cell.take().is_some() {
+            self.root_focus_pending = true;
             cx.notify();
         }
     }
@@ -666,6 +689,7 @@ impl AudioFlowApp {
 
     pub fn request_quit(&mut self, cx: &mut Context<Self>) {
         if self.is_peq_dirty() || self.solo_band_idx.is_some() || self.quit_after_peq_save {
+            self.reveal_window_pending = true;
             self.open_modal(ActiveModal::ConfirmQuitUnsavedPeq, cx);
             return;
         }
@@ -846,7 +870,7 @@ impl AudioFlowApp {
             && self
                 .active_device()
                 .and_then(|d| d.capabilities.as_ref())
-                .is_some_and(|c| c.supports_ram_preview && !c.write_only && !c.is_software_eq);
+                .is_some_and(|c| c.supports_ram_preview && !c.write_only && !c.uses_soft_eq_peq());
 
         self.peq_ram.invalidate(&ep_id, Some(&self.state));
 
@@ -866,6 +890,8 @@ impl AudioFlowApp {
 
         let mut restore_ram_payload: Option<(f32, Vec<PeqBand>, Option<Vec<PeqBand>>)> = None;
         if !enabled {
+            self.test_tone.stop();
+            self.test_tone_open = false;
             self.solo_band_idx = None;
             self.editing_band_cell = None;
             self.dragging_band_idx = None;
@@ -1019,7 +1045,37 @@ impl AudioFlowApp {
         .detach();
     }
 
+    fn sanitize_band_selection_after_history(&mut self) {
+        self.solo_band_idx = None;
+        self.editing_band_cell = None;
+        self.dragging_band_idx = None;
+        self.peq_wheel_last_edit = None;
+        self.band_type_menu_idx = None;
+        self.band_node_context_menu = None;
+        self.rendered_band_node_context_menu = None;
+        if matches!(self.rendered_popover, Some(PopoverSlot::BandNodeContext(_))) {
+            self.rendered_popover = None;
+        }
+        let len = self
+            .draft_hw
+            .as_ref()
+            .map(|h| self.active_peq_bands(h).len())
+            .unwrap_or(0);
+        if len == 0 {
+            self.selected_band_idx = 0;
+        } else if self.selected_band_idx >= len {
+            self.selected_band_idx = len - 1;
+        }
+    }
+
     pub fn peq_undo(&mut self, cx: &mut Context<Self>) {
+        if self.is_peq_locked()
+            || self.peq_saving
+            || self.switching_slot
+            || self.peq_toggling_enabled
+        {
+            return;
+        }
         let Some(prev) = self.undo_stack.pop() else {
             return;
         };
@@ -1042,11 +1098,19 @@ impl AudioFlowApp {
                 self.peq_channel_edit = PeqChannelEdit::Left;
             }
         }
+        self.sanitize_band_selection_after_history();
         self.schedule_live_ram_preview(cx);
         cx.notify();
     }
 
     pub fn peq_redo(&mut self, cx: &mut Context<Self>) {
+        if self.is_peq_locked()
+            || self.peq_saving
+            || self.switching_slot
+            || self.peq_toggling_enabled
+        {
+            return;
+        }
         let Some(next) = self.redo_stack.pop() else {
             return;
         };
@@ -1069,6 +1133,7 @@ impl AudioFlowApp {
                 self.peq_channel_edit = PeqChannelEdit::Left;
             }
         }
+        self.sanitize_band_selection_after_history();
         self.schedule_live_ram_preview(cx);
         cx.notify();
     }
@@ -1091,7 +1156,7 @@ impl AudioFlowApp {
         let bands =
             audioflow_core::eq_presets::build_bands_for_device(preset, band_count, caps.as_ref());
         let name = t(self.lang(), preset.name_key);
-        self.share_curve_label = Some(name.clone());
+        self.share_curve_label = Some(name.to_string());
         self.update_peq_bands(bands, None, true, cx);
         self.notify(
             format!("{}: {name}", t(self.lang(), "toastEqPresetApplied")),
@@ -1120,6 +1185,7 @@ impl AudioFlowApp {
         let Some(bands) = self.active_peq_bands_cloned() else {
             return;
         };
+        let dual_channel = self.draft_hw.as_ref().is_some_and(|d| d.dual_channel_peq);
         let flat_bands: Vec<PeqBand> = bands
             .into_iter()
             .map(|mut b| {
@@ -1129,7 +1195,9 @@ impl AudioFlowApp {
                 b
             })
             .collect();
-        self.update_peq_bands(flat_bands, Some(0.0), true, cx);
+        // In dual-channel mode, preserve/recalculate shared preamp for the opposite channel.
+        let explicit_gain = if dual_channel { None } else { Some(0.0) };
+        self.update_peq_bands(flat_bands, explicit_gain, true, cx);
     }
 
     pub fn peq_revert(&mut self, cx: &mut Context<Self>) {
@@ -1201,6 +1269,8 @@ impl AudioFlowApp {
         });
         self.ab_other = Some(cur_snap);
         self.ab_slot = target;
+        std::mem::swap(&mut self.undo_stack, &mut self.ab_other_undo);
+        std::mem::swap(&mut self.redo_stack, &mut self.ab_other_redo);
         if let Some(d) = self.draft_hw.as_mut() {
             d.bands = next_snap.bands;
             d.dual_channel_peq = next_snap.dual_channel_peq;
@@ -1212,6 +1282,7 @@ impl AudioFlowApp {
                 self.peq_channel_edit = PeqChannelEdit::Left;
             }
         }
+        self.sanitize_band_selection_after_history();
         self.schedule_live_ram_preview(cx);
         cx.notify();
     }
@@ -1224,6 +1295,8 @@ impl AudioFlowApp {
                 bands_right: cur.bands_right.clone(),
                 global_gain_db: cur.global_gain_db,
             });
+            self.ab_other_undo.clear();
+            self.ab_other_redo.clear();
             self.notify(t(self.lang(), "toastCopiedToOtherSlot"), false, cx);
         }
     }
@@ -1256,14 +1329,17 @@ impl AudioFlowApp {
         };
         if self.ab_slot == AbSlot::A {
             self.ab_other = Some(flat);
+            self.ab_other_undo.clear();
+            self.ab_other_redo.clear();
         } else {
+            self.record_peq_history();
             if let Some(d) = self.draft_hw.as_mut() {
                 if d.dual_channel_peq {
                     d.bands = flat.bands.clone();
                     d.bands_right = flat.bands_right;
                 }
             }
-            self.update_peq_bands(flat.bands, Some(0.0), true, cx);
+            self.update_peq_bands(flat.bands, Some(0.0), false, cx);
         }
         cx.notify();
     }
@@ -1457,6 +1533,37 @@ impl AudioFlowApp {
         .detach();
     }
 
+    pub fn copy_peq_to_clipboard(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = &self.draft_hw else {
+            return;
+        };
+        let bands = self.active_peq_bands(draft);
+        let text = storage::export_autoeq_txt(draft.global_gain_db, bands);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.notify(t(self.lang(), "toastAutoEqCopied"), false, cx);
+    }
+
+    pub fn paste_peq_from_clipboard(&mut self, cx: &mut Context<Self>) {
+        if self.is_peq_locked()
+            || self.peq_saving
+            || self.switching_slot
+            || self.peq_toggling_enabled
+            || self.autoeq_pasting
+            || self.draft_hw.is_none()
+        {
+            return;
+        }
+        let Some(text) = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .filter(|s| !s.trim().is_empty())
+        else {
+            self.notify(t(self.lang(), "toastClipboardEmpty"), true, cx);
+            return;
+        };
+        self.apply_autoeq_text_str(&text, cx);
+    }
+
     pub fn apply_online_autoeq(&mut self, entry: AutoEqIndexEntry, cx: &mut Context<Self>) {
         if self.autoeq_applying_path.is_some() || self.is_peq_locked() {
             return;
@@ -1465,23 +1572,18 @@ impl AudioFlowApp {
             return;
         };
         let target_endpoint_id = dev.endpoint_id.clone();
+        let caps = dev.capabilities.clone();
+        let sample_rate = self.active_sample_rate();
+        let smart_refit = self.autoeq_smart_refit;
         let band_count = self
             .draft_hw
             .as_ref()
             .map(|h| self.active_peq_bands(h).len())
             .filter(|&n| n > 0)
-            .or_else(|| dev.capabilities.as_ref().map(|c| c.peq_bands as usize))
+            .or_else(|| caps.as_ref().map(|c| c.peq_bands as usize))
             .unwrap_or(10);
-        let gain_min = dev
-            .capabilities
-            .as_ref()
-            .map(|c| c.peq_gain_min)
-            .unwrap_or(-12.0);
-        let gain_max = dev
-            .capabilities
-            .as_ref()
-            .map(|c| c.peq_gain_max)
-            .unwrap_or(12.0);
+        let gain_min = caps.as_ref().map(|c| c.peq_gain_min).unwrap_or(-12.0);
+        let gain_max = caps.as_ref().map(|c| c.peq_gain_max).unwrap_or(12.0);
 
         self.autoeq_applying_path = Some(entry.rel_path.clone());
         cx.notify();
@@ -1494,20 +1596,66 @@ impl AudioFlowApp {
                 .spawn(async move {
                     let txt =
                         autoeq_online::fetch_profile_text(&path, audioflow_core::APP_VERSION)?;
-                    storage::parse_autoeq_txt(&txt, band_count, gain_min, gain_max)
+                    if smart_refit {
+                        if let Some(ref c) = caps {
+                            let all = storage::parse_autoeq_txt_all(&txt)?;
+                            let fit = eq_fit::refit_peq_bands_for_device(
+                                &all.bands,
+                                all.preamp_db,
+                                c,
+                                sample_rate,
+                            );
+                            return Ok::<(Vec<PeqBand>, f32, bool, Option<f32>), String>((
+                                fit.bands,
+                                fit.recommended_preamp_db,
+                                fit.refitted,
+                                fit.rmse_db,
+                            ));
+                        }
+                    }
+                    let parsed = storage::parse_autoeq_txt(&txt, band_count, gain_min, gain_max)?;
+                    Ok((parsed.bands, parsed.preamp_db, false, None))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.autoeq_applying_path = None;
                 match res {
-                    Ok(parsed) => {
+                    Ok((bands, preamp_db, refitted, rmse_db)) => {
                         if this.selected_endpoint_id.as_deref() == Some(target_endpoint_id.as_str())
                             && !this.is_peq_locked()
+                            && !this.peq_saving
+                            && !this.switching_slot
+                            && !this.peq_toggling_enabled
+                            && this.draft_hw.is_some()
                         {
                             this.share_curve_label = Some(format!("AutoEQ · {name}"));
-                            this.update_peq_bands(parsed.bands, Some(parsed.preamp_db), true, cx);
+                            let n = bands.len();
+                            let dual_active = this
+                                .draft_hw
+                                .as_ref()
+                                .is_some_and(|h| h.dual_channel_peq);
+                            let explicit_gain = if dual_active || this.auto_preamp {
+                                None
+                            } else {
+                                Some(preamp_db)
+                            };
+                            this.update_peq_bands(bands, explicit_gain, true, cx);
+                            this.sanitize_band_selection_after_history();
                             this.close_modal(cx);
-                            this.notify(format!("AutoEQ: {name}"), false, cx);
+                            if refitted {
+                                let msg = t_fmt(
+                                    this.lang(),
+                                    "toastAutoEqRefitted",
+                                    &[
+                                        ("{name}", &name),
+                                        ("{bands}", &n.to_string()),
+                                        ("{rmse}", &format!("{:.2}", rmse_db.unwrap_or(0.0))),
+                                    ],
+                                );
+                                this.notify(msg, false, cx);
+                            } else {
+                                this.notify(format!("AutoEQ: {name}"), false, cx);
+                            }
                         }
                     }
                     Err(e) => this.notify(e, true, cx),
@@ -1524,10 +1672,92 @@ impl AudioFlowApp {
     }
 
     pub fn apply_autoeq_text_str(&mut self, raw: &str, cx: &mut Context<Self>) {
-        if self.is_peq_locked() {
+        if self.is_peq_locked()
+            || self.peq_saving
+            || self.switching_slot
+            || self.peq_toggling_enabled
+            || self.autoeq_pasting
+            || self.draft_hw.is_none()
+        {
             return;
         }
+        let Some(target_endpoint_id) = self.selected_endpoint_id.clone() else {
+            return;
+        };
         let caps = self.active_device().and_then(|d| d.capabilities.clone());
+        let sample_rate = self.active_sample_rate();
+        if self.autoeq_smart_refit {
+            if let Some(c) = caps.clone() {
+                let raw_owned = raw.to_string();
+                self.autoeq_pasting = true;
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let all = storage::parse_autoeq_txt_all(&raw_owned)?;
+                            let fit = eq_fit::refit_peq_bands_for_device(
+                                &all.bands,
+                                all.preamp_db,
+                                &c,
+                                sample_rate,
+                            );
+                            Ok::<_, String>(fit)
+                        })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.autoeq_pasting = false;
+                        match res {
+                            Ok(fit) => {
+                                if this.selected_endpoint_id.as_deref()
+                                    == Some(target_endpoint_id.as_str())
+                                    && !this.is_peq_locked()
+                                    && !this.peq_saving
+                                    && !this.switching_slot
+                                    && !this.peq_toggling_enabled
+                                    && this.draft_hw.is_some()
+                                {
+                                    let n = fit.bands.len();
+                                    let dual_active = this
+                                        .draft_hw
+                                        .as_ref()
+                                        .is_some_and(|h| h.dual_channel_peq);
+                                    let explicit_gain = if dual_active || this.auto_preamp {
+                                        None
+                                    } else {
+                                        Some(fit.recommended_preamp_db)
+                                    };
+                                    this.update_peq_bands(fit.bands, explicit_gain, true, cx);
+                                    this.sanitize_band_selection_after_history();
+                                    this.close_modal(cx);
+                                    if fit.refitted {
+                                        let msg = t_fmt(
+                                            this.lang(),
+                                            "toastAutoEqRefitted",
+                                            &[
+                                                ("{name}", "AutoEQ"),
+                                                ("{bands}", &n.to_string()),
+                                                (
+                                                    "{rmse}",
+                                                    &format!("{:.2}", fit.rmse_db.unwrap_or(0.0)),
+                                                ),
+                                            ],
+                                        );
+                                        this.notify(msg, false, cx);
+                                    } else {
+                                        this.notify(t(this.lang(), "toastAutoEqApplied"), false, cx);
+                                    }
+                                }
+                            }
+                            Err(e) => this.notify(e, true, cx),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+                return;
+            }
+        }
         let band_count = self
             .draft_hw
             .as_ref()
@@ -1539,7 +1769,14 @@ impl AudioFlowApp {
         let gain_max = caps.as_ref().map(|c| c.peq_gain_max).unwrap_or(12.0);
         match storage::parse_autoeq_txt(raw, band_count, gain_min, gain_max) {
             Ok(parsed) => {
-                self.update_peq_bands(parsed.bands, Some(parsed.preamp_db), true, cx);
+                let dual_active = self.draft_hw.as_ref().is_some_and(|h| h.dual_channel_peq);
+                let explicit_gain = if dual_active || self.auto_preamp {
+                    None
+                } else {
+                    Some(parsed.preamp_db)
+                };
+                self.update_peq_bands(parsed.bands, explicit_gain, true, cx);
+                self.sanitize_band_selection_after_history();
                 self.close_modal(cx);
                 self.notify(t(self.lang(), "toastImported"), false, cx);
             }

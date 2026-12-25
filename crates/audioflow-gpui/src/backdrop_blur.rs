@@ -63,9 +63,10 @@ fn decode_photo_render_image(path: &Path) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
+const PHOTO_PRELOAD_CACHE_CAP: usize = 4;
+
 struct PhotoPreloadState {
-    target: Option<PathBuf>,
-    prepared: PreparedPhoto,
+    entries: Vec<(PathBuf, PreparedPhoto)>,
 }
 
 static PHOTO_PRELOAD: OnceLock<Mutex<PhotoPreloadState>> = OnceLock::new();
@@ -74,8 +75,7 @@ static PHOTO_PRELOAD_GENERATION: AtomicU64 = AtomicU64::new(0);
 fn photo_preload_state() -> &'static Mutex<PhotoPreloadState> {
     PHOTO_PRELOAD.get_or_init(|| {
         Mutex::new(PhotoPreloadState {
-            target: None,
-            prepared: PreparedPhoto::Failed,
+            entries: Vec::with_capacity(PHOTO_PRELOAD_CACHE_CAP),
         })
     })
 }
@@ -91,11 +91,13 @@ fn request_photo_preload(path: &Path) {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         // A Failed entry is terminal for this path until explicitly invalidated;
         // otherwise every render frame would spawn a fresh failing decode thread.
-        if state.target.as_deref() == Some(path) {
+        if state.entries.iter().any(|(p, _)| p.as_path() == path) {
             return;
         }
-        state.target = Some(path.to_path_buf());
-        state.prepared = PreparedPhoto::Pending;
+        if state.entries.len() >= PHOTO_PRELOAD_CACHE_CAP {
+            state.entries.remove(0);
+        }
+        state.entries.push((path.to_path_buf(), PreparedPhoto::Pending));
     }
     let path = path.to_path_buf();
     let worker_path = path.clone();
@@ -106,8 +108,12 @@ fn request_photo_preload(path: &Path) {
             let mut state = photo_preload_state()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if state.target.as_deref() == Some(worker_path.as_path()) {
-                state.prepared = match prepared {
+            if let Some((_, slot)) = state
+                .entries
+                .iter_mut()
+                .find(|(p, _)| p.as_path() == worker_path.as_path())
+            {
+                *slot = match prepared {
                     Some(render) => PreparedPhoto::Ready(render),
                     None => PreparedPhoto::Failed,
                 };
@@ -120,8 +126,12 @@ fn request_photo_preload(path: &Path) {
         let mut state = photo_preload_state()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if state.target.as_deref() == Some(path.as_path()) {
-            state.prepared = PreparedPhoto::Failed;
+        if let Some((_, slot)) = state
+            .entries
+            .iter_mut()
+            .find(|(p, _)| p.as_path() == path.as_path())
+        {
+            *slot = PreparedPhoto::Failed;
         }
         PHOTO_PRELOAD_GENERATION.fetch_add(1, Ordering::Release);
     }
@@ -134,15 +144,20 @@ enum PreparedLookup {
 }
 
 fn prepared_photo(path: &Path) -> PreparedLookup {
-    let state = photo_preload_state()
+    let mut state = photo_preload_state()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if state.target.as_deref() != Some(path) {
+    let Some(pos) = state.entries.iter().position(|(p, _)| p.as_path() == path) else {
         drop(state);
         request_photo_preload(path);
         return PreparedLookup::Pending;
+    };
+    // Touch LRU position on hit.
+    if pos + 1 < state.entries.len() {
+        let entry = state.entries.remove(pos);
+        state.entries.push(entry);
     }
-    match &state.prepared {
+    match &state.entries.last().unwrap().1 {
         PreparedPhoto::Ready(bytes) => PreparedLookup::Ready(Arc::clone(bytes)),
         PreparedPhoto::Pending => PreparedLookup::Pending,
         PreparedPhoto::Failed => PreparedLookup::Failed,
@@ -153,6 +168,7 @@ fn prepared_photo(path: &Path) -> PreparedLookup {
 struct BackdropCache {
     atmospheres: HashMap<bool, ImmersiveBackdropTextures>,
     custom_photos: HashMap<(PathBuf, bool, u32), Arc<RenderImage>>,
+    bottom_colors: HashMap<usize, Option<gpui_kit::Hsla>>,
     bento_spotlights: HashMap<bool, Arc<RenderImage>>,
     app_icon: Option<Arc<RenderImage>>,
 }
@@ -166,13 +182,9 @@ fn reset_preload_for_invalidation(match_path: Option<&Path>) {
         let mut state = photo_preload_state()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let matches = match match_path {
-            Some(path) => state.target.as_deref() == Some(path),
-            None => true,
-        };
-        if matches {
-            state.target = None;
-            state.prepared = PreparedPhoto::Failed;
+        match match_path {
+            Some(path) => state.entries.retain(|(p, _)| p.as_path() != path),
+            None => state.entries.clear(),
         }
     }
     PHOTO_PRELOAD_GENERATION.fetch_add(1, Ordering::Release);
@@ -185,6 +197,7 @@ pub fn invalidate_custom_photo(path: &Path) {
         cache
             .custom_photos
             .retain(|(cached, _, _), _| cached.as_path() != path);
+        cache.bottom_colors.clear();
     });
     reset_preload_for_invalidation(Some(path));
 }
@@ -193,28 +206,43 @@ pub fn invalidate_all_custom_photos() {
     CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
         cache.custom_photos.clear();
+        cache.bottom_colors.clear();
     });
     reset_preload_for_invalidation(None);
 }
 
 pub fn opaque_image_bottom_color(img: &RenderImage) -> Option<gpui_kit::Hsla> {
-    let size = img.size(0);
-    let width = size.width.0.max(1) as usize;
-    let height = size.height.0.max(1) as usize;
-    let bytes = img.as_bytes(0)?;
-    let x = width / 2;
-    let y = height.saturating_sub(TEXTURE_PAD as usize + 1);
-    let index = (y * width + x) * 4;
-    let pixel = bytes.get(index..index + 4)?;
-    Some(
-        gpui_kit::Rgba {
-            r: pixel[2] as f32 / 255.0,
-            g: pixel[1] as f32 / 255.0,
-            b: pixel[0] as f32 / 255.0,
-            a: pixel[3] as f32 / 255.0,
+    let key = img as *const RenderImage as usize;
+    CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some(&hit) = cache.bottom_colors.get(&key) {
+            return hit;
         }
-        .into(),
-    )
+        let color = (|| {
+            let size = img.size(0);
+            let width = size.width.0.max(1) as usize;
+            let height = size.height.0.max(1) as usize;
+            let bytes = img.as_bytes(0)?;
+            let x = width / 2;
+            let y = height.saturating_sub(TEXTURE_PAD as usize + 1);
+            let index = (y * width + x) * 4;
+            let pixel = bytes.get(index..index + 4)?;
+            Some(
+                gpui_kit::Rgba {
+                    r: pixel[2] as f32 / 255.0,
+                    g: pixel[1] as f32 / 255.0,
+                    b: pixel[0] as f32 / 255.0,
+                    a: pixel[3] as f32 / 255.0,
+                }
+                .into(),
+            )
+        })();
+        if cache.bottom_colors.len() >= 32 {
+            cache.bottom_colors.clear();
+        }
+        cache.bottom_colors.insert(key, color);
+        color
+    })
 }
 
 /// Returns cached silky-smooth Immersive backdrop + its real Gaussian-blurred

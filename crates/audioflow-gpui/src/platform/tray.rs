@@ -2,7 +2,9 @@ use std::io::Cursor;
 use std::sync::{mpsc, Arc};
 
 use audioflow_core::events::CoreEvent;
-use audioflow_core::model::{AppSettings, AudioFormat, GainMode, SceneProfile, UnifiedDevice};
+use audioflow_core::model::{
+    AppSettings, AudioFormat, GainMode, HeadphonePreset, SceneProfile, UnifiedDevice,
+};
 use audioflow_core::{lock_unpoison, AppState};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -15,6 +17,7 @@ fn compute_signature_from_parts(
     settings: &AppSettings,
     devs: &[UnifiedDevice],
     profs: &[SceneProfile],
+    headphones: &[HeadphonePreset],
 ) -> String {
     use std::fmt::Write as _;
 
@@ -40,9 +43,14 @@ fn compute_signature_from_parts(
             .map(String::as_str)
             .unwrap_or(&dev.name);
         let hidden = settings.hidden_device_keys.contains(&dev.device_key);
+        let active_hp = settings
+            .active_headphone_ids
+            .get(&dev.device_key)
+            .map(String::as_str)
+            .unwrap_or("");
         let _ = write!(
             sig,
-            "{}:{}:{}:{}:{}{}{};",
+            "{}:{}:{}:{}:{}{}{}:{};",
             dev.endpoint_id,
             display_name,
             u8::from(dev.is_default),
@@ -50,6 +58,7 @@ fn compute_signature_from_parts(
             u8::from(caps.is_some_and(|c| c.has_gain_mode)),
             u8::from(caps.is_some_and(|c| c.has_medium_gain)),
             u8::from(caps.is_some_and(|c| c.has_led_switch)),
+            active_hp,
         );
     }
     sig.push('|');
@@ -70,12 +79,20 @@ fn compute_signature_from_parts(
         sig.push_str(&p.name);
         sig.push(';');
     }
+    sig.push('|');
+    for h in headphones {
+        sig.push_str(&h.id);
+        sig.push('=');
+        sig.push_str(&h.name);
+        sig.push(';');
+    }
     sig
 }
 
 struct TrayLabels {
     no_audio: &'static str,
     profiles: &'static str,
+    headphones: &'static str,
     gain: &'static str,
     low_gain: &'static str,
     med_gain: &'static str,
@@ -94,6 +111,7 @@ fn tray_labels(lang: &str) -> TrayLabels {
         "zh-TW" => TrayLabels {
             no_audio: "未偵測到音訊裝置",
             profiles: "場景預設",
+            headphones: "耳機調音庫",
             gain: "推力增益",
             low_gain: "低增益",
             med_gain: "中增益",
@@ -109,6 +127,7 @@ fn tray_labels(lang: &str) -> TrayLabels {
         "en-US" => TrayLabels {
             no_audio: "No Audio Device",
             profiles: "Scene Profiles",
+            headphones: "Headphone Library",
             gain: "Output Gain",
             low_gain: "Low Gain",
             med_gain: "Medium Gain",
@@ -124,6 +143,7 @@ fn tray_labels(lang: &str) -> TrayLabels {
         "ja-JP" => TrayLabels {
             no_audio: "オーディオデバイスなし",
             profiles: "シーンプリセット",
+            headphones: "ヘッドホンライブラリ",
             gain: "出力ゲイン",
             low_gain: "ローゲイン",
             med_gain: "ミドルゲイン",
@@ -139,6 +159,7 @@ fn tray_labels(lang: &str) -> TrayLabels {
         "ko-KR" => TrayLabels {
             no_audio: "오디오 장치 없음",
             profiles: "장면 프리셋",
+            headphones: "헤드폰 라이브러리",
             gain: "출력 게인",
             low_gain: "로우 게인",
             med_gain: "미디엄 게인",
@@ -154,6 +175,7 @@ fn tray_labels(lang: &str) -> TrayLabels {
         "de-DE" => TrayLabels {
             no_audio: "Kein Audiogerät",
             profiles: "Szenenprofile",
+            headphones: "Kopfhörer-Bibliothek",
             gain: "Ausgangsverstärkung",
             low_gain: "Niedrig",
             med_gain: "Mittel",
@@ -169,14 +191,15 @@ fn tray_labels(lang: &str) -> TrayLabels {
         "fr-FR" => TrayLabels {
             no_audio: "Aucun périphérique audio",
             profiles: "Profils de scène",
+            headphones: "Bibliothèque de casques",
             gain: "Gain de sortie",
-            low_gain: "Gain faible",
-            med_gain: "Gain moyen",
-            high_gain: "Gain élevé",
+            low_gain: "Faible",
+            med_gain: "Moyen",
+            high_gain: "Élevé",
             led: "Indicateur LED",
             on: "Activé",
             off: "Désactivé",
-            sample_rate: "Fréquence d'échantillonnage",
+            sample_rate: "Fréquence d’échantillonnage",
             active_output: "Sortie active",
             open_main: "Ouvrir la fenêtre principale",
             quit: "Quitter",
@@ -184,13 +207,14 @@ fn tray_labels(lang: &str) -> TrayLabels {
         "es-ES" => TrayLabels {
             no_audio: "Sin dispositivo de audio",
             profiles: "Perfiles de escena",
+            headphones: "Biblioteca de auriculares",
             gain: "Ganancia de salida",
             low_gain: "Baja",
             med_gain: "Media",
             high_gain: "Alta",
             led: "Indicador LED",
-            on: "Activado",
-            off: "Desactivado",
+            on: "Encendido",
+            off: "Apagado",
             sample_rate: "Frecuencia de muestreo",
             active_output: "Salida activa",
             open_main: "Abrir ventana principal",
@@ -199,6 +223,7 @@ fn tray_labels(lang: &str) -> TrayLabels {
         _ => TrayLabels {
             no_audio: "未检测到音频设备",
             profiles: "场景预设",
+            headphones: "耳机调音库",
             gain: "推力增益",
             low_gain: "低增益",
             med_gain: "中增益",
@@ -208,7 +233,7 @@ fn tray_labels(lang: &str) -> TrayLabels {
             off: "关闭",
             sample_rate: "采样率 / 位深",
             active_output: "当前输出设备",
-            open_main: "打开主页面",
+            open_main: "打开主窗口",
             quit: "退出",
         },
     }
@@ -267,7 +292,8 @@ fn compute_signature(state: &AppState) -> String {
     let settings = lock_unpoison(&state.settings).clone();
     let devices = lock_unpoison(&state.devices).clone();
     let profiles = lock_unpoison(&state.profiles).clone();
-    compute_signature_from_parts(&settings, &devices, &profiles)
+    let headphones = lock_unpoison(&state.headphones).clone();
+    compute_signature_from_parts(&settings, &devices, &profiles, &headphones)
 }
 
 fn build_menu(state: &AppState) -> (Menu, String) {
@@ -275,7 +301,8 @@ fn build_menu(state: &AppState) -> (Menu, String) {
     let l = tray_labels(&settings.language);
     let devices = lock_unpoison(&state.devices).clone();
     let profiles = lock_unpoison(&state.profiles).clone();
-    let sig = compute_signature_from_parts(&settings, &devices, &profiles);
+    let headphones = lock_unpoison(&state.headphones).clone();
+    let sig = compute_signature_from_parts(&settings, &devices, &profiles, &headphones);
 
     let active_dev = devices
         .iter()
@@ -336,6 +363,28 @@ fn build_menu(state: &AppState) -> (Menu, String) {
                 format!("profile:{}", p.id),
                 label,
                 true,
+                None,
+            ));
+        }
+        let _ = menu.append(&sub);
+        has_middle = true;
+    }
+
+    let active_has_peq = active_dev
+        .and_then(|d| d.capabilities.as_ref())
+        .is_some_and(|c| c.peq_bands > 0);
+    if settings.tray_show_profiles && !headphones.is_empty() && active_has_peq {
+        let active_hp_id = active_dev
+            .and_then(|d| settings.active_headphone_ids.get(&d.device_key))
+            .map(String::as_str);
+        let sub = Submenu::new(l.headphones, true);
+        for hp in &headphones {
+            let label = truncate_menu_text(&hp.name, 24);
+            let _ = sub.append(&CheckMenuItem::with_id(
+                format!("headphone:{}", hp.id),
+                label,
+                true,
+                active_hp_id == Some(hp.id.as_str()),
                 None,
             ));
         }
@@ -530,6 +579,19 @@ fn handle_menu_action(state: Arc<AppState>, id: String, shell_tx: mpsc::Sender<S
                     let _ = state.set_device_format(parts[3], fmt);
                 }
             }
+        } else if let Some(hp_id) = id.strip_prefix("headphone:") {
+            let devices = lock_unpoison(&state.devices).clone();
+            if let Some(dev) = devices
+                .iter()
+                .find(|d| d.is_default)
+                .or_else(|| devices.first())
+            {
+                state.events.emit(CoreEvent::HeadphoneApplyRequested {
+                    headphone_id: hp_id.to_string(),
+                    endpoint_id: dev.endpoint_id.clone(),
+                });
+            }
+            return;
         } else if let Some(ep) = id.strip_prefix("default_dev:") {
             let _ = state.set_default_output(ep);
         }

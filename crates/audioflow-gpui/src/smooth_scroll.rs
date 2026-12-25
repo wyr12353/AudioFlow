@@ -145,6 +145,7 @@ pub struct SmoothScrollable<E: InteractiveElement + Styled + ParentElement + Ele
     scrollbar_inset_y: Pixels,
     scrollbar_right: Pixels,
     scrollbar_compact: bool,
+    reset_token: Option<u64>,
 }
 
 impl<E> SmoothScrollable<E>
@@ -159,11 +160,18 @@ where
             scrollbar_inset_y: px(4.0),
             scrollbar_right: px(0.0),
             scrollbar_compact: false,
+            reset_token: None,
         }
     }
 
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
         self.id = id.into();
+        self
+    }
+
+    /// Resets scroll offset to top whenever `token` changes (e.g. tab switch).
+    pub fn reset_on_change(mut self, token: u64) -> Self {
+        self.reset_token = Some(token);
         self
     }
 
@@ -237,6 +245,21 @@ where
             .read(cx)
             .clone();
 
+        if let Some(token) = self.reset_token {
+            let last_token = window
+                .use_keyed_state((self.id.clone(), "smooth-reset-token"), cx, |_, _| {
+                    Rc::new(RefCell::new(token))
+                })
+                .read(cx)
+                .clone();
+            let mut prev = last_token.borrow_mut();
+            if *prev != token {
+                *prev = token;
+                smooth_state.borrow_mut().cancel();
+                scroll_handle.set_offset(point(px(0.0), px(0.0)));
+            }
+        }
+
         // Advance active smooth-wheel animation before scroll area & scrollbar
         // prepaint so content and thumb stay in lockstep with zero 1-frame lag.
         {
@@ -297,7 +320,6 @@ where
                 );
                 if consumed {
                     cx.stop_propagation();
-                    cx.notify(current_view);
                     window.on_next_frame(move |_, cx| cx.notify(current_view));
                 }
             }
@@ -321,6 +343,7 @@ where
             .axis(ScrollbarAxis::Vertical)
             .viewport_from_layout();
         if self.scrollbar_compact {
+            let pill_r = px(crate::theme::RADIUS_PILL);
             scrollbar = scrollbar.styles(|styles| {
                 styles
                     .track(|s| s.width(px(10.0)))
@@ -329,11 +352,11 @@ where
                     .thumb(|s| {
                         s.width(px(3.5))
                             .inset(px(2.0))
-                            .radius(px(999.0))
+                            .radius(pill_r)
                             .min_length(px(24.0))
                     })
-                    .thumb_hover(|s| s.width(px(5.0)).inset(px(1.5)).radius(px(999.0)))
-                    .thumb_active(|s| s.width(px(5.5)).inset(px(1.5)).radius(px(999.0)))
+                    .thumb_hover(|s| s.width(px(5.0)).inset(px(1.5)).radius(pill_r))
+                    .thumb_active(|s| s.width(px(5.5)).inset(px(1.5)).radius(pill_r))
             });
         }
 
@@ -368,10 +391,11 @@ where
 #[inline]
 fn root_style_from<E: Styled>(element: &mut E) -> StyleRefinement {
     let style = element.style();
-    StyleRefinement {
+    let root = StyleRefinement {
         size: style.size.clone(),
         min_size: style.min_size.clone(),
         max_size: style.max_size.clone(),
+        margin: style.margin.clone(),
         flex_grow: style.flex_grow,
         flex_shrink: style.flex_shrink,
         flex_basis: style.flex_basis,
@@ -381,7 +405,13 @@ fn root_style_from<E: Styled>(element: &mut E) -> StyleRefinement {
             y: Some(Overflow::Hidden),
         },
         ..Default::default()
-    }
+    };
+    style.margin = Default::default();
+    style.min_size = Default::default();
+    style.max_size.width = None;
+    style.size.width = None;
+    style.align_self = None;
+    root
 }
 
 #[cfg(test)]

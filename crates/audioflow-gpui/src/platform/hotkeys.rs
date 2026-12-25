@@ -394,7 +394,7 @@ mod win_impl {
                     state.events.emit(CoreEvent::TrayMenuChanged);
                     state.events.emit(CoreEvent::HudNotice {
                         title: display_name(next),
-                        subtitle: t(&lang, "toastDefaultSet"),
+                        subtitle: t(&lang, "toastDefaultSet").to_string(),
                         badge: Some("OUTPUT".to_string()),
                         kind: HudNoticeKind::Output,
                         is_auto: false,
@@ -445,7 +445,8 @@ mod win_impl {
                     state.events.emit(CoreEvent::DevicesChanged);
                     state.events.emit(CoreEvent::HudNotice {
                         title: display_name(dev),
-                        subtitle: t(&lang, if next_enabled { "peqOn" } else { "peqOff" }),
+                        subtitle: t(&lang, if next_enabled { "peqOn" } else { "peqOff" })
+                            .to_string(),
                         badge: Some(if next_enabled { "PEQ ON" } else { "PEQ OFF" }.into()),
                         kind: if next_enabled {
                             HudNoticeKind::PeqOn
@@ -503,8 +504,8 @@ mod win_impl {
                     state.events.emit(CoreEvent::TrayMenuChanged);
                     state.events.emit(CoreEvent::HudNotice {
                         title: display_name(dev),
-                        subtitle: t(&lang, "gainMode"),
-                        badge: Some(badge),
+                        subtitle: t(&lang, "gainMode").to_string(),
+                        badge: Some(badge.to_string()),
                         kind: HudNoticeKind::Gain,
                         is_auto: false,
                     });
@@ -539,11 +540,14 @@ mod win_impl {
                     state.events.emit(CoreEvent::HudNotice {
                         title: display_name(dev),
                         subtitle: format!("{}%", (vol * 100.0).round() as u32),
-                        badge: Some(if muted {
-                            t(&lang, "mute")
-                        } else {
-                            t(&lang, "unmute")
-                        }),
+                        badge: Some(
+                            if muted {
+                                t(&lang, "mute")
+                            } else {
+                                t(&lang, "unmute")
+                            }
+                            .to_string(),
+                        ),
                         kind: if muted {
                             HudNoticeKind::Muted
                         } else {

@@ -321,6 +321,7 @@ impl DacDriver for KtMicroDriver {
             peq_gain_max: spec.gain_max,
             peq_q_max: None,
             shelf_q_is_slope: false,
+            peq_uses_soft_eq: false,
             filter_types: if spec.supports_shelves {
                 vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ]
             } else {
@@ -451,6 +452,7 @@ impl DacDriver for KtMicroDriver {
             extra_values,
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 

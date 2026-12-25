@@ -1,8 +1,8 @@
 # AudioFlow 内部设备库实现方案与维护规范
 
-> 状态：已落地核心架构（2026-12-15），已适配纯 Rust GPUI 工作区架构
+> 状态：已落地核心架构并扩展支持 `custom_device_db.json` 热加载（2026-12-25）
 > 适用项目：AudioFlow，纯 Rust 原生应用（`audioflow-core` + `audioflow-gpui` / GPUI + `gpui-kit`）
-> 设备库仅存在于源码、后端与开发者参考表格中，不新增任何面向用户的“设备库”或“兼容性中心”页面。
+> 内置设备库服务于源码、后端识别、规范命名与开发者参考表格；用户也可通过 `%APPDATA%\AudioFlow\custom_device_db.json` 在设置 → 诊断页热加载自定义覆盖规则。
 
 ---
 
@@ -10,15 +10,16 @@
 
 为避免同一型号在驱动、`state`、界面矢量图与外部表格间重复维护并漂移，AudioFlow 采用**极简单一事实来源**架构：
 
-1. **结构化源数据 `device-db/*.json`**：按协议/品牌生态分组存放所有已核实的具名硬件型号，使用稳定 `model_id`（如 `epz.tp35-pro`、`qudelix.5k`、`fiio.eh11`），统一多传输变体（USB HID / USB-MIDI / USB 串口 / 被动 libusb0 / 蓝牙 SPP / 蓝牙 BLE）。
-2. **Rust 内置静态引擎 `crates/audioflow-core/src/device_db.rs`**：
-   - 通过编译期 `include_str!` 直接打包进二进制并缓存于 `OnceLock<DeviceDb>`，运行时零磁盘读取、无需中间代码生成器、零生成文件漂移。
+1. **结构化源数据 `device-db/*.json`**：按协议/品牌生态分组存放所有已核实的具名硬件型号，使用稳定 `model_id`（如 `epz.tp35-pro`、`qudelix.5k`、`fiio.eh11`），统一多传输变体（USB HID / USB-MIDI / USB 串口 / 内置 libusb0 EP0 / 蓝牙 SPP / 蓝牙 BLE）。
+2. **Rust 内置静态引擎 + 可选热加载层 `crates/audioflow-core/src/device_db.rs`**：
+   - 内置 8 份家族 JSON 通过编译期 `include_str!` 打包进二进制，零中间代码生成器、零生成文件漂移。
+   - 运行时可选读取 `%APPDATA%\AudioFlow\custom_device_db.json`（单文件上限 4 MB、严格校验规则）作为优先覆盖层，并支持在「设置 → 诊断与兼容」中点击热重载。
    - 使用 `#[serde(deny_unknown_fields)]` 严格反序列化校验，并由 `cargo test` 守卫唯一 ID、合法十六进制、非空规则、无精确碰撞、共享 VID:PID 消歧、驱动矛盾回退与多传输夹具。
 3. **核心层与 UI 最小契约**：
-   - `audioflow-core` 通过 `UnifiedDevice.art_kind` 下发最终矢量图分类（`dongle` / `desktop` / `overear` / `iem` / `wireless` / `system` / `unknown`），不暴露 `model_id`、匹配规则或验证状态给普通界面。
+   - `audioflow-core` 通过 `UnifiedDevice.art_kind` 下发最终矢量图分类（`dongle` / `desktop` / `overear` / `iem` / `wireless` / `system` / `unknown`），并由 `device_db` 辅助生成规范展示名。
    - `audioflow-gpui` 界面彻底移除型号与品牌正则，只渲染 `device.art_kind`。
 4. **一键导出参考表格 `scripts/export_device_table.py`**：
-   - 直接读取 `device-db/*.json`，一键生成规范的 `docs/AudioFlow_支持设备列表.xlsx`（一型号一行，带 `型号 ID`、品牌、型号、形态、连接方式、PEQ 段数、驱动模块、验证状态），替代固定日期目录与合并单元格 CSV。
+   - 直接读取 `device-db/*.json`，一键生成规范的 `docs/AudioFlow_支持设备列表.xlsx`（9 列：型号 ID、品牌、型号、常见别名、形态分类、矢量图、连接方式与驱动、PEQ 段数、验证状态），替代固定日期目录与合并单元格 CSV。
 
 ---
 

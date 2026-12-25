@@ -79,20 +79,21 @@ handle. The original Windows `WMALFXGFXDSP.dll` remained in the chain:
 - `Restore` returned the endpoint to its original MFX CLSID and default output
   was switched back to the USB endpoint.
 
-Still required for release distribution: production signing, endpoint backup
-rotation, driver updates, sleep/wake, rapid parameter changes, Bluetooth, HDMI, multi-channel and broader OEM APO coverage.
+Still required for production signing: WHQL certification, endpoint backup
 rotation, driver updates, sleep/wake, rapid parameter changes, Bluetooth, HDMI,
 multi-channel and broader OEM APO coverage.
 
 ## Dynamic configuration protocol
 
-`crates/audioflow-apo-protocol` defines the fixed 2088-byte snapshot used across
-the interactive user session and the LocalService audio graph:
+`crates/audioflow-apo-protocol` defines the fixed 2112-byte v4 snapshot used
+across the interactive user session and the LocalService audio graph:
 
 - Path:
   `C:\Users\Public\Documents\AudioFlow\Apo\snapshots\<32 lowercase endpoint hex>.bin`.
-- Payload: protocol magic/version, generation, global gain, enabled/dual flags
-  and up to 32 left plus 32 right bands. Disabled trailing slots preserve the
+- Payload: protocol magic/version (v4), generation, global gain, enabled/dual
+  flags, up to 32 left plus 32 right bands, plus soft limiter, L/R channel
+  balance, channel mode (Stereo / Mono / Swap), BS2B crossfeed preset, and
+  ISO-226 dynamic loudness state. Disabled trailing slots preserve the
   user-selected band count without changing the fixed ABI.
 - Synchronization: the host writes a complete versioned snapshot to a unique
   temporary file and atomically replaces the destination. The APO watches the

@@ -56,6 +56,7 @@ fn spp_caps(
         peq_gain_max: gain_max,
         peq_q_max: Some(q_max),
         shelf_q_is_slope: false,
+        peq_uses_soft_eq: false,
         filter_types,
         supports_ram_preview: true,
         has_peq_toggle,
@@ -332,6 +333,7 @@ impl DacDriver for TanchjimRitaDriver {
             extra_values: Default::default(),
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 
@@ -523,6 +525,7 @@ impl DacDriver for TanchjimMinoDriver {
             extra_values: Default::default(),
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 
@@ -762,6 +765,7 @@ impl DacDriver for TanchjimEchoDriver {
             extra_values: Default::default(),
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 
@@ -1013,6 +1017,7 @@ impl DacDriver for MoondropEdgeDriver {
             extra_values: Default::default(),
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 
@@ -1158,6 +1163,7 @@ impl DacDriver for EarFunTuneProDriver {
             extra_values: Default::default(),
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 
@@ -1327,6 +1333,7 @@ impl DacDriver for EdifierSppDriver {
             extra_values: Default::default(),
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 
@@ -1549,6 +1556,7 @@ impl DacDriver for FiioSppDriver {
             extra_values: Default::default(),
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 
@@ -1866,6 +1874,7 @@ impl DacDriver for NothingHeadphoneDriver {
             extra_values: Default::default(),
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 

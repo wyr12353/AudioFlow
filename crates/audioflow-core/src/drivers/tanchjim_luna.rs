@@ -205,10 +205,10 @@ pub(crate) mod win_libusb0 {
         out
     }
 
-    struct LibUsb0Handle(HANDLE);
+    pub struct LibUsb0Handle(HANDLE);
 
     impl LibUsb0Handle {
-        fn open(path: &str) -> Result<Self, String> {
+        pub fn open(path: &str) -> Result<Self, String> {
             let wide = utf16_z(path);
             let h = unsafe {
                 CreateFileW(
@@ -284,9 +284,19 @@ pub(crate) mod win_libusb0 {
                 0,
                 WINDEX_TANCHJIM,
             ]);
-            let mut in_buf = Vec::with_capacity(24 + frame.len());
-            in_buf.extend_from_slice(&hdr);
-            in_buf.extend_from_slice(frame);
+            let total = 24 + frame.len();
+            let mut stack_buf = [0u8; 64];
+            let mut heap_buf;
+            let in_buf: &[u8] = if total <= stack_buf.len() {
+                stack_buf[..24].copy_from_slice(&hdr);
+                stack_buf[24..total].copy_from_slice(frame);
+                &stack_buf[..total]
+            } else {
+                heap_buf = Vec::with_capacity(total);
+                heap_buf.extend_from_slice(&hdr);
+                heap_buf.extend_from_slice(frame);
+                &heap_buf
+            };
             let mut returned = 0u32;
             unsafe {
                 DeviceIoControl(
@@ -421,11 +431,6 @@ pub(crate) mod win_libusb0 {
         h.vendor_write(&frame)
     }
 
-    pub fn query_cmd(path: &str, frame: [u8; 7]) -> Result<[u8; 7], String> {
-        let h = LibUsb0Handle::open(path)?;
-        h.vendor_query(&frame)
-    }
-
     pub fn send_raw(path: &str, payload: &[u8]) -> Result<(), String> {
         let h = LibUsb0Handle::open(path)?;
         h.vendor_write_slice(payload)
@@ -479,6 +484,7 @@ impl DacDriver for TanchjimLunaDriver {
             peq_gain_max: 0.0,
             peq_q_max: None,
             shelf_q_is_slope: false,
+            peq_uses_soft_eq: false,
             filter_types: Vec::new(),
             supports_ram_preview: false,
             has_peq_toggle: false,
@@ -518,11 +524,16 @@ impl DacDriver for TanchjimLunaDriver {
 
     #[cfg(windows)]
     fn read_state(&self, path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
-        let firmware_version = win_libusb0::query_cmd(path, build_cmd(CMD_GET_FW_VER, 0, 0))
+        // Reuse a single libusb0 device handle across all 4 queries instead of
+        // opening and closing the kernel device 4 separate times.
+        let handle = win_libusb0::LibUsb0Handle::open(path)?;
+        let query = |cmd: [u8; 7]| handle.vendor_query(&cmd);
+
+        let firmware_version = query(build_cmd(CMD_GET_FW_VER, 0, 0))
             .ok()
             .map(|rx| format!("V{}", rx[3]));
 
-        let volume_balance = win_libusb0::query_cmd(path, build_cmd(CMD_GET_VOL_BAL, 0, 0)).ok();
+        let volume_balance = query(build_cmd(CMD_GET_VOL_BAL, 0, 0)).ok();
         let dac_balance = volume_balance
             .as_ref()
             .map(|rx| decode_balance(rx[6], rx[5]));
@@ -534,17 +545,16 @@ impl DacDriver for TanchjimLunaDriver {
             extra_values.insert("hw_volume".to_string(), i32::from(level));
         }
 
-        let fgld = win_libusb0::query_cmd(path, build_cmd(CMD_GET_FGLD, 0, 0))?;
+        let fgld = query(build_cmd(CMD_GET_FGLD, 0, 0))?;
         let dac_filter = decode_filter(fgld[3]);
         let gain_mode = Some(decode_gain(fgld[4]));
         let led_enabled = Some(decode_led(fgld[5]));
         let depop_enabled = Some(decode_depop(fgld[6]));
 
-        let (dac_work_mode, dre_enabled) =
-            match win_libusb0::query_cmd(path, build_cmd(CMD_GET_DAC_DRE, 0, 0)) {
-                Ok(rx) => (Some(decode_dac_mode(rx[3])), Some(decode_dre(rx[4]))),
-                Err(_) => (None, None),
-            };
+        let (dac_work_mode, dre_enabled) = match query(build_cmd(CMD_GET_DAC_DRE, 0, 0)) {
+            Ok(rx) => (Some(decode_dac_mode(rx[3])), Some(decode_dre(rx[4]))),
+            Err(_) => (None, None),
+        };
 
         Ok(HardwareState {
             firmware_version,
@@ -563,6 +573,7 @@ impl DacDriver for TanchjimLunaDriver {
             extra_values,
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 

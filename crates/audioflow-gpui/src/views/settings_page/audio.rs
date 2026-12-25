@@ -119,16 +119,16 @@ pub(super) fn collect_audio_groups(
     );
     if s.auto_fallback_on_dac_unplug && show_fallback {
         let is_open = app.settings_menu_open == Some("set-dd-fallback-dev");
-        let cur_label = s
+        let cur_label: SharedString = s
             .fallback_output_device_key
             .as_deref()
             .and_then(|k| {
                 app.devices
                     .iter()
                     .find(|d| d.device_key == k || d.endpoint_id == k)
-                    .map(|d| app.device_display_name(d))
+                    .map(|d| SharedString::from(app.device_display_name(d)))
             })
-            .or_else(|| s.fallback_output_device_name.clone())
+            .or_else(|| s.fallback_output_device_name.clone().map(SharedString::from))
             .unwrap_or_else(|| t(lang, "fallbackDeviceUnset"));
         let fallback_available = s.fallback_output_device_key.as_deref().is_some_and(|key| {
             app.devices
@@ -326,7 +326,14 @@ pub(super) fn collect_audio_groups(
             "device alias rename hide show visibility {} {} 设备 别名 重命名 隐藏 显示 管理",
             dev.name, display_name
         );
-        g_devs.push_hint(query, display_name, desc, &kw, ctrl.into_any_element(), pal);
+        g_devs.push_hint(
+            query,
+            display_name,
+            desc.map(SharedString::from),
+            &kw,
+            ctrl.into_any_element(),
+            pal,
+        );
     }
     for (idx, hidden_key) in s.hidden_device_keys.iter().enumerate() {
         if app.devices.iter().any(|d| &d.device_key == hidden_key) {
@@ -379,18 +386,18 @@ pub(super) fn collect_audio_groups(
     }
 
     let mut target_options: Vec<(String, SharedString)> = vec![
-        ("none".into(), SharedString::from(t(lang, "targetNone"))),
+        ("none".into(), t(lang, "targetNone")),
         (
             "harman_ie_2019".into(),
-            SharedString::from(t(lang, "targetHarmanIe")),
+            t(lang, "targetHarmanIe"),
         ),
         (
             "harman_oe_2018".into(),
-            SharedString::from(t(lang, "targetHarmanOe")),
+            t(lang, "targetHarmanOe"),
         ),
         (
             "ief_neutral_2023".into(),
-            SharedString::from(t(lang, "targetIefNeutral")),
+            t(lang, "targetIefNeutral"),
         ),
         ("jm1_5128".into(), SharedString::from("JM-1 (5128 Meta)")),
         ("bk5128_df".into(), SharedString::from("B&K 5128 DF")),
@@ -398,7 +405,7 @@ pub(super) fn collect_audio_groups(
             "ief_pref_2025".into(),
             SharedString::from("IEF Preference 2025"),
         ),
-        ("flat".into(), SharedString::from(t(lang, "targetFlat"))),
+        ("flat".into(), t(lang, "targetFlat")),
     ];
     for ct in &app.custom_targets {
         target_options.push((
@@ -410,7 +417,7 @@ pub(super) fn collect_audio_groups(
         .iter()
         .find(|(id, _)| id == &s.peq_default_target_preset)
         .map(|(_, l)| l.clone())
-        .unwrap_or_else(|| SharedString::from(t(lang, "targetNone")));
+        .unwrap_or_else(|| t(lang, "targetNone"));
     let is_target_open = app.settings_menu_open == Some("set-dd-peq-target");
     let target_popover = if app.rendered_popover == Some(PopoverSlot::Settings("set-dd-peq-target"))
     {
@@ -492,11 +499,14 @@ pub(super) fn collect_audio_groups(
     g_peq.push_row(
         query,
         t(lang, "peqLoudnessDefLabel"),
-        Some(format!(
-            "{} {}",
-            t(lang, "peqLoudnessDefDesc"),
-            t(lang, "appliesNowAndStartupDefault")
-        )),
+        Some(
+            format!(
+                "{} {}",
+                t(lang, "peqLoudnessDefDesc"),
+                t(lang, "appliesNowAndStartupDefault")
+            )
+            .into(),
+        ),
         "peq ab loudness match default compare 响度 匹配 对比 默认",
         switch_ctrl(
             "set-peq-loudness-def",
@@ -513,11 +523,14 @@ pub(super) fn collect_audio_groups(
     g_peq.push_row(
         query,
         t(lang, "peqRtaDefLabel"),
-        Some(format!(
-            "{} {}",
-            t(lang, "peqRtaDefDesc"),
-            t(lang, "appliesNowAndStartupDefault")
-        )),
+        Some(
+            format!(
+                "{} {}",
+                t(lang, "peqRtaDefDesc"),
+                t(lang, "appliesNowAndStartupDefault")
+            )
+            .into(),
+        ),
         "peq rta spectrum analyzer default 频谱 实时 默认",
         switch_ctrl(
             "set-peq-rta-def",
@@ -534,11 +547,14 @@ pub(super) fn collect_audio_groups(
     g_peq.push_row(
         query,
         t(lang, "autoPreampDefLabel"),
-        Some(format!(
-            "{} {}",
-            t(lang, "autoPreampDefDesc"),
-            t(lang, "appliesNowAndStartupDefault")
-        )),
+        Some(
+            format!(
+                "{} {}",
+                t(lang, "autoPreampDefDesc"),
+                t(lang, "appliesNowAndStartupDefault")
+            )
+            .into(),
+        ),
         "auto preamp clipping headroom peq eq 防削波 前级 均衡器",
         switch_ctrl(
             "set-auto-preamp-def",
@@ -651,8 +667,11 @@ pub(super) fn collect_audio_groups(
     }
 
     let mut g_soft = FilteredGroup::new();
+    let soft_eq_busy = app.soft_eq_progress.is_some();
     let engine_desc = if let Some(prog) = &app.soft_eq_progress {
         Some(soft_eq_progress_label(lang, prog))
+    } else if let Some(err) = &app.soft_eq_last_error {
+        Some(SharedString::from(err.clone()))
     } else {
         Some(t(lang, "softEqEngineDesc"))
     };
@@ -668,6 +687,12 @@ pub(super) fn collect_audio_groups(
             bg,
             fg,
         ));
+    } else if app.soft_eq_last_error.is_some() {
+        engine_controls = engine_controls.child(pill(
+            t(lang, "softEqBadgeFailed"),
+            pal.danger_soft,
+            pal.danger,
+        ));
     } else if apo_status.installed {
         engine_controls =
             engine_controls.child(pill(t(lang, "softEqInstalledBadge"), pal.ok_soft, pal.ok));
@@ -678,7 +703,7 @@ pub(super) fn collect_audio_groups(
             pal.text_muted,
         ));
     }
-    if apo_status.installed && app.soft_eq_progress.is_none() {
+    if apo_status.installed && !soft_eq_busy {
         engine_controls = engine_controls.child(
             danger_btn(
                 "settings-apo-uninstall-engine",
@@ -729,20 +754,25 @@ pub(super) fn collect_audio_groups(
                         false,
                         pal,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.install_soft_eq_for(install_endpoint.clone(), cx);
-                    })),
+                    .when(soft_eq_busy, |el| el.opacity(0.45).cursor_default())
+                    .when(!soft_eq_busy, |el| {
+                        el.on_click(cx.listener(move |this, _, _, cx| {
+                            this.install_soft_eq_for(install_endpoint.clone(), cx);
+                        }))
+                    }),
                 )
                 .child(
-                    action_btn(
+                    danger_btn(
                         format!("settings-apo-remove-{index}"),
                         t(lang, "softEqRemoveDevice"),
-                        false,
                         pal,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.remove_soft_eq_device_for(remove_endpoint.clone(), cx);
-                    })),
+                    .when(soft_eq_busy, |el| el.opacity(0.45).cursor_default())
+                    .when(!soft_eq_busy, |el| {
+                        el.on_click(cx.listener(move |this, _, _, cx| {
+                            this.remove_soft_eq_device_for(remove_endpoint.clone(), cx);
+                        }))
+                    }),
                 );
             if status.child_apo_ok == Some(false) {
                 let disable_endpoint = endpoint_id.clone();
@@ -753,9 +783,12 @@ pub(super) fn collect_audio_groups(
                         false,
                         pal,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.disable_original_apo_for(disable_endpoint.clone(), cx);
-                    })),
+                    .when(soft_eq_busy, |el| el.opacity(0.45).cursor_default())
+                    .when(!soft_eq_busy, |el| {
+                        el.on_click(cx.listener(move |this, _, _, cx| {
+                            this.disable_original_apo_for(disable_endpoint.clone(), cx);
+                        }))
+                    }),
                 );
             }
         } else {
@@ -767,9 +800,12 @@ pub(super) fn collect_audio_groups(
                     true,
                     pal,
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.install_soft_eq_for(install_endpoint.clone(), cx);
-                })),
+                .when(soft_eq_busy, |el| el.opacity(0.45).cursor_default())
+                .when(!soft_eq_busy, |el| {
+                    el.on_click(cx.listener(move |this, _, _, cx| {
+                        this.install_soft_eq_for(install_endpoint.clone(), cx);
+                    }))
+                }),
             );
         }
         g_soft.push_row(

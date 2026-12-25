@@ -5,15 +5,15 @@ mod refresh;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 use std::time::Instant;
 
 use crate::audio_win;
 use crate::drivers::{DacDriver, DriverRegistry};
 use crate::events::EventHub;
 use crate::model::{
-    effective_system_volume, AppSettings, DriverCapabilities, HardwareState, PeqBand, SceneProfile,
-    UnifiedDevice, UpdateCheckResult,
+    effective_system_volume_with_cap, AppSettings, DriverCapabilities, HardwareState,
+    HeadphonePreset, PeqBand, SceneProfile, UnifiedDevice, UpdateCheckResult,
 };
 use crate::soft_eq;
 use crate::storage;
@@ -30,29 +30,6 @@ pub(super) fn read_unpoison<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
 
 pub(super) fn write_unpoison<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(|error| error.into_inner())
-}
-
-#[cfg(test)]
-pub(super) fn commit_with_rollback<A, P, R>(
-    apply_runtime: A,
-    persist: P,
-    rollback_runtime: R,
-) -> Result<(), String>
-where
-    A: FnOnce() -> Result<(), String>,
-    P: FnOnce() -> Result<(), String>,
-    R: FnOnce() -> Result<(), String>,
-{
-    apply_runtime()?;
-    if let Err(save_error) = persist() {
-        return match rollback_runtime() {
-            Ok(()) => Err(save_error),
-            Err(rollback_error) => Err(format!(
-                "{save_error}; additionally failed to restore runtime configuration: {rollback_error}"
-            )),
-        };
-    }
-    Ok(())
 }
 
 pub(super) fn validate_peq_parameters(
@@ -210,6 +187,12 @@ impl PeqEpochTracker {
             .unwrap_or(false)
     }
 
+    pub fn has_live_preview(&self, endpoint_id: &str) -> bool {
+        let key = endpoint_id.to_ascii_lowercase();
+        let guard = lock_unpoison(&self.inner);
+        guard.get(&key).is_some_and(|entry| entry.2)
+    }
+
     pub fn invalidate_endpoint(&self, endpoint_id: &str) -> u64 {
         let key = endpoint_id.to_ascii_lowercase();
         let mut guard = lock_unpoison(&self.inner);
@@ -217,6 +200,17 @@ impl PeqEpochTracker {
         entry.0 = entry.0.wrapping_add(1);
         entry.0
     }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct LiveSyncEndpointState {
+    pub(super) last_sync: Option<Instant>,
+    pub(super) last_full_sync: Option<Instant>,
+    pub(super) idle_polls: u8,
+    pub(super) boost_until: Option<Instant>,
+    /// Earliest retry after a failed read, so failures back off instead of
+    /// hammering every 250 ms but still recover before the 60 s idle interval.
+    pub(super) retry_at: Option<Instant>,
 }
 
 pub struct AppState {
@@ -230,23 +224,19 @@ pub struct AppState {
     pub settings_revision: AtomicU64,
     pub settings_saved_revision: AtomicU64,
     pub profiles: Mutex<Vec<SceneProfile>>,
+    pub headphones: Mutex<Vec<HeadphonePreset>>,
     pub soft_eq_store: Mutex<HashMap<String, soft_eq::SoftEqEntry>>,
+    pub(super) live_soft_eq_previews: Mutex<HashMap<String, soft_eq::SoftEqEntry>>,
     pub soft_eq_installing: AtomicBool,
     pub soft_eq_activating: AtomicBool,
-    pub soft_eq_cancel: AtomicBool,
     pub latest_update: Mutex<Option<UpdateCheckResult>>,
     pub update_channel_revision: AtomicU64,
     pub app_updating: AtomicBool,
     pub autoeq_index: Mutex<Vec<crate::autoeq_online::AutoEqIndexEntry>>,
     pub peq_epochs: PeqEpochTracker,
-    pub(super) live_sync_last: Mutex<HashMap<String, Instant>>,
-    pub(super) full_live_sync_last: Mutex<HashMap<String, Instant>>,
-    pub(super) live_sync_idle: Mutex<HashMap<String, u8>>,
-    pub(super) live_sync_boost_until: Mutex<HashMap<String, Instant>>,
-    /// Earliest retry after a failed read, so failures back off instead of
-    /// hammering every 250 ms but still recover before the 60 s idle interval.
-    pub(super) live_sync_retry_at: Mutex<HashMap<String, Instant>>,
+    pub(super) live_sync_state: Mutex<HashMap<String, LiveSyncEndpointState>>,
     pub(super) live_sync_window_visible: AtomicBool,
+    pub(super) live_sync_wake: (Mutex<()>, Condvar),
     pub process_switch: Mutex<crate::process_watcher::ProcessAutoSwitchState>,
     pub start_minimized: bool,
     pub single_instance_active: bool,
@@ -262,12 +252,15 @@ impl AppState {
     pub fn new(cli_minimized: bool, single_instance_active: bool) -> Self {
         let settings_load = storage::load_settings_with_recovery();
         let profiles_load = storage::load_profiles_with_recovery();
+        let headphones_load = storage::load_headphones_with_recovery();
         let settings = settings_load.settings;
         let profiles = profiles_load.profiles;
+        let headphones = headphones_load.headphones;
         let mut startup_notices = settings_load
             .warning
             .into_iter()
             .chain(profiles_load.warning)
+            .chain(headphones_load.warning)
             .collect::<Vec<_>>();
         let (soft_eq_store, soft_eq_warning) = soft_eq::load_store_with_recovery();
         startup_notices.extend(soft_eq_warning);
@@ -291,21 +284,19 @@ impl AppState {
             settings_revision: AtomicU64::new(0),
             settings_saved_revision: AtomicU64::new(0),
             profiles: Mutex::new(profiles),
+            headphones: Mutex::new(headphones),
             soft_eq_store: Mutex::new(soft_eq_store),
+            live_soft_eq_previews: Mutex::new(HashMap::new()),
             soft_eq_installing: AtomicBool::new(false),
             soft_eq_activating: AtomicBool::new(false),
-            soft_eq_cancel: AtomicBool::new(false),
             latest_update: Mutex::new(None),
             update_channel_revision: AtomicU64::new(0),
             app_updating: AtomicBool::new(false),
             autoeq_index: Mutex::new(crate::autoeq_online::load_cached_index().entries),
             peq_epochs: PeqEpochTracker::default(),
-            live_sync_last: Mutex::new(HashMap::new()),
-            full_live_sync_last: Mutex::new(HashMap::new()),
-            live_sync_idle: Mutex::new(HashMap::new()),
-            live_sync_boost_until: Mutex::new(HashMap::new()),
-            live_sync_retry_at: Mutex::new(HashMap::new()),
+            live_sync_state: Mutex::new(HashMap::new()),
             live_sync_window_visible: AtomicBool::new(!start_minimized),
+            live_sync_wake: (Mutex::new(()), Condvar::new()),
             process_switch: Mutex::new(crate::process_watcher::ProcessAutoSwitchState::default()),
             start_minimized,
             single_instance_active,
@@ -330,6 +321,18 @@ impl AppState {
         }
     }
 
+    /// Resolves the active headphone preset's optional safe volume cap for `device_key`.
+    pub fn active_headphone_safe_cap(&self, device_key: &str) -> Option<u8> {
+        let hp_id = lock_unpoison(&self.settings)
+            .active_headphone_ids
+            .get(device_key)
+            .cloned()?;
+        lock_unpoison(&self.headphones)
+            .iter()
+            .find(|hp| hp.id == hp_id)
+            .and_then(|hp| hp.safe_volume_limit_percent)
+    }
+
     pub fn set_endpoint_audio_state(
         &self,
         endpoint_id: &str,
@@ -341,12 +344,13 @@ impl AppState {
         if !volume.is_finite() {
             return Err("Invalid non-finite volume value".to_string());
         }
-        let (is_hardware_dac, current_volume, current_volume_known, current_muted) =
+        let (device_key, is_hardware_dac, current_volume, current_volume_known, current_muted) =
             lock_unpoison(&self.devices)
                 .iter()
                 .find(|device| device.endpoint_id == endpoint_id)
                 .map(|device| {
                     (
+                        device.device_key.clone(),
                         device.is_hardware_dac(),
                         device.volume,
                         device.volume_known,
@@ -354,8 +358,13 @@ impl AppState {
                     )
                 })
                 .ok_or_else(|| "Device not found".to_string())?;
-        let target_volume =
-            effective_system_volume(volume, is_hardware_dac, &lock_unpoison(&self.settings));
+        let hp_cap = self.active_headphone_safe_cap(&device_key);
+        let target_volume = effective_system_volume_with_cap(
+            volume,
+            is_hardware_dac,
+            &lock_unpoison(&self.settings),
+            hp_cap,
+        );
         let volume_changed = (current_volume - target_volume).abs() >= 0.0001;
         let mute_changed = current_muted != muted;
 
@@ -388,6 +397,7 @@ impl AppState {
                 device.volume = target_volume;
                 device.volume_known = true;
             });
+            self.sync_soft_eq_volume(endpoint_id, target_volume);
         }
         if mute_changed {
             self.mutate_device(endpoint_id, |device| device.muted = muted);
@@ -436,39 +446,6 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("topology change should resume after endpoint I/O releases its lock");
         writer.join().unwrap();
-    }
-
-    #[test]
-    fn two_phase_persistence_rolls_runtime_config_back_when_store_save_fails() {
-        let steps = std::cell::RefCell::new(Vec::new());
-        let result = commit_with_rollback(
-            || {
-                steps.borrow_mut().push("apply");
-                Ok(())
-            },
-            || {
-                steps.borrow_mut().push("persist");
-                Err("disk full".to_string())
-            },
-            || {
-                steps.borrow_mut().push("rollback");
-                Ok(())
-            },
-        );
-        assert_eq!(result.unwrap_err(), "disk full");
-        assert_eq!(*steps.borrow(), ["apply", "persist", "rollback"]);
-
-        let rollback_attempted = std::cell::Cell::new(false);
-        let result = commit_with_rollback(
-            || Ok(()),
-            || Err("save failed".to_string()),
-            || {
-                rollback_attempted.set(true);
-                Err("locked".to_string())
-            },
-        );
-        assert!(rollback_attempted.get());
-        assert!(result.unwrap_err().contains("locked"));
     }
 
     #[test]

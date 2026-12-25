@@ -51,33 +51,58 @@ const FT_PEAKING: u8 = 2;
 const FT_LOW_SHELF: u8 = 9;
 const FT_HIGH_SHELF: u8 = 10;
 
+#[derive(Debug, Clone, Copy, Default)]
+struct FosiDeviceMeta {
+    slot: Option<u8>,
+    mode_count: Option<(u8, u8)>,
+    band_count: Option<u8>,
+}
+
 pub struct FosiDriver {
-    slots: Mutex<HashMap<String, u8>>,
-    mode_counts: Mutex<HashMap<String, (u8, u8)>>,
-    band_counts: Mutex<HashMap<String, u8>>,
+    devices: Mutex<HashMap<String, FosiDeviceMeta>>,
 }
 
 impl FosiDriver {
     pub fn new() -> Self {
         Self {
-            slots: Mutex::new(HashMap::new()),
-            mode_counts: Mutex::new(HashMap::new()),
-            band_counts: Mutex::new(HashMap::new()),
+            devices: Mutex::new(HashMap::new()),
         }
     }
 
-    fn slot_for(&self, path: &str) -> u8 {
-        lock_unpoison(&self.slots)
+    fn meta_for(&self, path: &str) -> FosiDeviceMeta {
+        lock_unpoison(&self.devices)
             .get(&path.to_ascii_lowercase())
             .copied()
-            .unwrap_or(CUSTOM_SLOT_1)
+            .unwrap_or_default()
     }
 
-    fn band_count_for(&self, path: &str) -> u8 {
-        lock_unpoison(&self.band_counts)
-            .get(&path.to_ascii_lowercase())
-            .copied()
-            .unwrap_or(8)
+    #[cfg(windows)]
+    fn set_peq_enabled_on_channel(
+        &self,
+        ch: &crate::drivers::win_hid::HidChannel,
+        path: &str,
+        slot: u8,
+        enabled: bool,
+    ) -> Result<(), String> {
+        ch.send_output_payload(
+            REPORT_ID,
+            &fosi_cmd(CMD_SET_EQ_ENABLE, &[u8::from(enabled)]),
+            600,
+        )?;
+        thread::sleep(Duration::from_millis(25));
+        if let Ok(ack) = ch.get_feature_report(REPORT_ID) {
+            validate_fosi_enable_ack(&ack)?;
+        }
+        if enabled {
+            let mode_count = self.meta_for(path).mode_count;
+            let preset = if is_fosi_custom_mode(slot, mode_count) {
+                slot
+            } else {
+                CUSTOM_SLOT_1
+            };
+            let _ = ch.set_feature_payload(REPORT_ID, &fosi_cmd(CMD_SET_EQ_MODE, &[preset]));
+        }
+        Ok(())
     }
 }
 
@@ -229,34 +254,15 @@ impl DacDriver for FosiDriver {
             peq_gain_min: -12.0,
             peq_gain_max: 12.0,
             peq_q_max: Some(10.0),
-            shelf_q_is_slope: false,
             filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
-            supports_ram_preview: false,
             has_peq_toggle: true,
-            has_global_gain: false,
-            global_gain_range_db: None,
-            has_gain_mode: false,
-            has_medium_gain: false,
-            has_dac_filter: false,
-            dac_filters: Vec::new(),
-            has_dac_work_mode: false,
-            dac_work_mode_labels: None,
-            has_dac_balance: false,
-            balance_max: None,
-            has_mic_gain: false,
-            has_led_switch: false,
-            has_dre_switch: false,
-            has_depop_switch: false,
             peq_slots: (CUSTOM_SLOT_MIN..=CUSTOM_SLOT_MAX)
                 .map(|slot| ExtraControlOption {
                     value: i32::from(slot),
                     label: format!("Custom {}", slot - CUSTOM_SLOT_MIN + 1),
                 })
                 .collect(),
-            extra_controls: Vec::new(),
-            is_software_eq: false,
-            write_only: false,
-            instant_commit: false,
+            ..Default::default()
         })
     }
 
@@ -268,16 +274,10 @@ impl DacDriver for FosiDriver {
             .unwrap_or(48_000.0);
         let firmware_version = read_fosi_firmware_version(&ch);
         let mode_count = read_fosi_mode_count(&ch);
-        if let Some(mc) = mode_count {
-            lock_unpoison(&self.mode_counts).insert(path.to_ascii_lowercase(), mc);
-        }
 
         // Query EQ enable status & active preset mode (0x9E: [0x77, 0x9E, enable, mode])
         let (peq_enabled, reported_mode) = {
-            let mut req = [0u8; 63];
-            req[0] = HEADER;
-            req[1] = CMD_GET_EQ_ENABLE;
-            let _ = ch.send_output_payload(REPORT_ID, &req, 600);
+            let _ = ch.send_output_payload(REPORT_ID, &fosi_cmd(CMD_GET_EQ_ENABLE, &[]), 600);
             ch.get_feature_report(REPORT_ID)
                 .ok()
                 .and_then(|raw| {
@@ -290,27 +290,31 @@ impl DacDriver for FosiDriver {
         // read_state must stay side-effect free: never switch the active preset
         // while polling. A built-in (non-custom) preset stays selected; readback
         // uses the cached custom slot until the user explicitly picks a slot.
-        let active_slot = if let Some(mode) =
-            reported_mode.filter(|&m| is_fosi_custom_mode(m, mode_count))
-        {
-            lock_unpoison(&self.slots).insert(path.to_ascii_lowercase(), mode);
-            mode
-        } else {
-            self.slot_for(path)
+        let (active_slot, band_count) = {
+            let mut guard = lock_unpoison(&self.devices);
+            let meta = guard.entry(path.to_ascii_lowercase()).or_default();
+            if let Some(mc) = mode_count {
+                meta.mode_count = Some(mc);
+            }
+            let active_slot = if let Some(mode) =
+                reported_mode.filter(|&m| is_fosi_custom_mode(m, mode_count))
+            {
+                meta.slot = Some(mode);
+                mode
+            } else {
+                meta.slot.unwrap_or(CUSTOM_SLOT_1)
+            };
+            let band_count =
+                fosi_eq_band_count(active_slot, mode_count, firmware_version.as_deref());
+            meta.band_count = Some(band_count);
+            (active_slot, band_count)
         };
-
-        let band_count = fosi_eq_band_count(active_slot, mode_count, firmware_version.as_deref());
-        lock_unpoison(&self.band_counts).insert(path.to_ascii_lowercase(), band_count);
 
         let mut bands = Vec::with_capacity(band_count as usize);
         let mut bands_complete = true;
         for i in 0..band_count {
             let default_band = fosi_default_band(i, band_count);
-            let mut req = [0u8; 63];
-            req[0] = HEADER;
-            req[1] = CMD_GET_EQ_PARAMS;
-            req[2] = active_slot;
-            req[3] = i;
+            let req = fosi_cmd(CMD_GET_EQ_PARAMS, &[active_slot, i]);
             if ch.set_feature_payload(REPORT_ID, &req).is_ok() {
                 if let Ok(raw) = ch.get_feature_report(REPORT_ID) {
                     if let Some(band) = parse_fosi_band_with_fs(&raw, i, default_band.freq, fs) {
@@ -333,19 +337,8 @@ impl DacDriver for FosiDriver {
             firmware_version,
             peq_slot: active_slot,
             peq_enabled,
-            global_gain_db: 0.0,
             bands,
-            gain_mode: None,
-            dac_filter: None,
-            dac_work_mode: None,
-            dac_balance: None,
-            mic_gain_db: None,
-            led_enabled: None,
-            dre_enabled: None,
-            depop_enabled: None,
-            extra_values: Default::default(),
-            dual_channel_peq: false,
-            bands_right: Vec::new(),
+            ..Default::default()
         })
     }
 
@@ -364,10 +357,8 @@ impl DacDriver for FosiDriver {
         #[cfg(windows)]
         {
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-            let mode_count = lock_unpoison(&self.mode_counts)
-                .get(&path.to_ascii_lowercase())
-                .copied();
-            let preset = if is_fosi_custom_mode(slot, mode_count) {
+            let meta = self.meta_for(path);
+            let preset = if is_fosi_custom_mode(slot, meta.mode_count) {
                 slot
             } else {
                 CUSTOM_SLOT_1
@@ -382,7 +373,7 @@ impl DacDriver for FosiDriver {
             ch.set_feature_payload(REPORT_ID, &fosi_cmd(CMD_SET_EQ_MODE, &[preset]))?;
             thread::sleep(Duration::from_millis(25));
 
-            let max_bands = usize::from(self.band_count_for(path)).min(32);
+            let max_bands = usize::from(meta.band_count.unwrap_or(8)).min(32);
             for (i, band) in bands.iter().take(max_bands).enumerate() {
                 let pkt = encode_fosi_band_with_fs(preset, i as u8, band, fs);
                 ch.set_feature_payload(REPORT_ID, &pkt)?;
@@ -396,7 +387,10 @@ impl DacDriver for FosiDriver {
                 )?;
                 thread::sleep(Duration::from_millis(18));
             }
-            lock_unpoison(&self.slots).insert(path.to_ascii_lowercase(), preset);
+            lock_unpoison(&self.devices)
+                .entry(path.to_ascii_lowercase())
+                .or_default()
+                .slot = Some(preset);
             Ok(())
         }
         #[cfg(not(windows))]
@@ -410,9 +404,7 @@ impl DacDriver for FosiDriver {
         #[cfg(windows)]
         {
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-            let mode_count = lock_unpoison(&self.mode_counts)
-                .get(&path.to_ascii_lowercase())
-                .copied();
+            let mode_count = self.meta_for(path).mode_count;
             let preset = if is_fosi_custom_mode(slot, mode_count) {
                 slot
             } else {
@@ -420,8 +412,7 @@ impl DacDriver for FosiDriver {
             };
             ch.set_feature_payload(REPORT_ID, &fosi_cmd(CMD_SAVE_EQ_MODE, &[preset]))?;
             thread::sleep(Duration::from_millis(40));
-            drop(ch);
-            self.set_peq_enabled(path, preset, enabled)
+            self.set_peq_enabled_on_channel(&ch, path, preset, enabled)
         }
         #[cfg(not(windows))]
         {
@@ -434,27 +425,7 @@ impl DacDriver for FosiDriver {
         #[cfg(windows)]
         {
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-            ch.send_output_payload(
-                REPORT_ID,
-                &fosi_cmd(CMD_SET_EQ_ENABLE, &[u8::from(enabled)]),
-                600,
-            )?;
-            thread::sleep(Duration::from_millis(25));
-            if let Ok(ack) = ch.get_feature_report(REPORT_ID) {
-                validate_fosi_enable_ack(&ack)?;
-            }
-            if enabled {
-                let mode_count = lock_unpoison(&self.mode_counts)
-                    .get(&path.to_ascii_lowercase())
-                    .copied();
-                let preset = if is_fosi_custom_mode(slot, mode_count) {
-                    slot
-                } else {
-                    CUSTOM_SLOT_1
-                };
-                let _ = ch.set_feature_payload(REPORT_ID, &fosi_cmd(CMD_SET_EQ_MODE, &[preset]));
-            }
-            Ok(())
+            self.set_peq_enabled_on_channel(&ch, path, slot, enabled)
         }
         #[cfg(not(windows))]
         {
@@ -464,9 +435,7 @@ impl DacDriver for FosiDriver {
     }
 
     fn select_peq_slot(&self, path: &str, slot: u8) -> Result<(), String> {
-        let mode_count = lock_unpoison(&self.mode_counts)
-            .get(&path.to_ascii_lowercase())
-            .copied();
+        let mode_count = self.meta_for(path).mode_count;
         if !is_fosi_custom_mode(slot, mode_count) {
             return Err(format!("Unsupported Fosi Audio slot {slot}"));
         }
@@ -474,7 +443,10 @@ impl DacDriver for FosiDriver {
         {
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
             ch.set_feature_payload(REPORT_ID, &fosi_cmd(CMD_SET_EQ_MODE, &[slot]))?;
-            lock_unpoison(&self.slots).insert(path.to_ascii_lowercase(), slot);
+            lock_unpoison(&self.devices)
+                .entry(path.to_ascii_lowercase())
+                .or_default()
+                .slot = Some(slot);
             Ok(())
         }
         #[cfg(not(windows))]
@@ -487,10 +459,8 @@ impl DacDriver for FosiDriver {
 
 #[cfg(windows)]
 fn read_fosi_sample_rate(ch: &crate::drivers::win_hid::HidChannel) -> Option<u32> {
-    let mut req = [0u8; 63];
-    req[0] = HEADER;
-    req[1] = CMD_GET_SAMPLE_FORMAT;
-    ch.send_output_payload(REPORT_ID, &req, 600).ok()?;
+    ch.send_output_payload(REPORT_ID, &fosi_cmd(CMD_GET_SAMPLE_FORMAT, &[]), 600)
+        .ok()?;
     let raw = ch.get_feature_report(REPORT_ID).ok()?;
     let body = normalize_fosi_report(&raw)?;
     if body.len() < 6 || body[1] != CMD_GET_SAMPLE_FORMAT {
@@ -502,20 +472,16 @@ fn read_fosi_sample_rate(ch: &crate::drivers::win_hid::HidChannel) -> Option<u32
 
 #[cfg(windows)]
 fn read_fosi_firmware_version(ch: &crate::drivers::win_hid::HidChannel) -> Option<String> {
-    let mut req = [0u8; 63];
-    req[0] = HEADER;
-    req[1] = CMD_GET_FIRMWARE_VERSION;
-    ch.send_output_payload(REPORT_ID, &req, 600).ok()?;
+    ch.send_output_payload(REPORT_ID, &fosi_cmd(CMD_GET_FIRMWARE_VERSION, &[]), 600)
+        .ok()?;
     let raw = ch.get_feature_report(REPORT_ID).ok()?;
     parse_fosi_firmware_version(&raw)
 }
 
 #[cfg(windows)]
 fn read_fosi_mode_count(ch: &crate::drivers::win_hid::HidChannel) -> Option<(u8, u8)> {
-    let mut req = [0u8; 63];
-    req[0] = HEADER;
-    req[1] = CMD_INIT_MODE_COUNT;
-    ch.set_feature_payload(REPORT_ID, &req).ok()?;
+    ch.set_feature_payload(REPORT_ID, &fosi_cmd(CMD_INIT_MODE_COUNT, &[]))
+        .ok()?;
     let raw = ch.get_feature_report(REPORT_ID).ok()?;
     parse_fosi_mode_count(&raw)
 }

@@ -16,29 +16,29 @@ impl AudioFlowApp {
         if ignore != HotkeyRecordTarget::CycleDefaultOutput
             && hk.cycle_default_output.as_ref() == Some(candidate)
         {
-            return Some(t(self.lang(), "hotkeyCycleOutput"));
+            return Some(t(self.lang(), "hotkeyCycleOutput").to_string());
         }
         if ignore != HotkeyRecordTarget::TogglePeq && hk.toggle_peq.as_ref() == Some(candidate) {
-            return Some(t(self.lang(), "hotkeyTogglePeq"));
+            return Some(t(self.lang(), "hotkeyTogglePeq").to_string());
         }
         if ignore != HotkeyRecordTarget::CycleGainMode
             && hk.cycle_gain_mode.as_ref() == Some(candidate)
         {
-            return Some(t(self.lang(), "hotkeyCycleGain"));
+            return Some(t(self.lang(), "hotkeyCycleGain").to_string());
         }
         if ignore != HotkeyRecordTarget::ToggleMute && hk.toggle_mute.as_ref() == Some(candidate) {
-            return Some(t(self.lang(), "hotkeyToggleMute"));
+            return Some(t(self.lang(), "hotkeyToggleMute").to_string());
         }
         if ignore != HotkeyRecordTarget::VolumeUp && hk.volume_up.as_ref() == Some(candidate) {
-            return Some(t(self.lang(), "hotkeyVolumeUp"));
+            return Some(t(self.lang(), "hotkeyVolumeUp").to_string());
         }
         if ignore != HotkeyRecordTarget::VolumeDown && hk.volume_down.as_ref() == Some(candidate) {
-            return Some(t(self.lang(), "hotkeyVolumeDown"));
+            return Some(t(self.lang(), "hotkeyVolumeDown").to_string());
         }
         if ignore != HotkeyRecordTarget::ToggleWindow
             && hk.toggle_window.as_ref() == Some(candidate)
         {
-            return Some(t(self.lang(), "hotkeyToggleWindow"));
+            return Some(t(self.lang(), "hotkeyToggleWindow").to_string());
         }
         let editing_id = match &self.active_modal {
             ActiveModal::Profile { editing_id } => editing_id.as_deref(),
@@ -147,20 +147,27 @@ impl AudioFlowApp {
         }
 
         // While the settings search box is focused, let the text input own its
-        // keys (Esc must not exit Settings; F5/Ctrl+R must not refresh).
+        // keys, except Escape which clears the query or returns focus to the window.
         if self.active_page == ActivePage::Settings
             && window.focused(cx).is_some_and(|focused| {
                 focused == self.settings_search_input.read(cx).focus_handle(cx)
             })
         {
+            if key == "escape" {
+                if !self.settings_query.is_empty() {
+                    self.settings_search_input
+                        .update(cx, |s, cx| s.set_value("", window, cx));
+                    self.set_settings_query(String::new(), cx);
+                } else {
+                    self.root_focus.focus(window, cx);
+                }
+            }
             return;
         }
 
-        // 2. Escape always dismisses in strict priority order
+        // 2. Escape always dismisses in strict top-down z-order priority
         if key == "escape" {
-            if self.editing_band_cell.is_some() {
-                self.cancel_band_cell_edit(cx);
-            } else if !matches!(self.active_modal, ActiveModal::None) {
+            if !matches!(self.active_modal, ActiveModal::None) {
                 if self.profile_overwrite_menu_open {
                     self.profile_overwrite_menu_open = false;
                 } else {
@@ -168,6 +175,12 @@ impl AudioFlowApp {
                 }
             } else if self.any_popover_open() {
                 self.close_all_popovers(cx);
+            } else if self.editing_band_cell.is_some() {
+                self.cancel_band_cell_edit(cx);
+                self.root_focus.focus(window, cx);
+            } else if self.active_page == ActivePage::Peq && self.test_tone_open {
+                self.test_tone.stop();
+                self.test_tone_open = false;
             } else if self.active_page == ActivePage::Settings {
                 self.navigate_to(ActivePage::Device, cx);
             }
@@ -175,8 +188,11 @@ impl AudioFlowApp {
             return;
         }
 
-        // Do not hijack keys while a modal or inline band-cell text input is open
-        if !matches!(self.active_modal, ActiveModal::None) || self.editing_band_cell.is_some() {
+        // Do not hijack keys while a modal, popover, or inline band-cell text input is open
+        if !matches!(self.active_modal, ActiveModal::None)
+            || self.editing_band_cell.is_some()
+            || self.any_popover_open()
+        {
             return;
         }
 
@@ -191,11 +207,21 @@ impl AudioFlowApp {
         }
 
         // 4. PEQ Studio keyboard workflow
-        if self.active_page != ActivePage::Peq || self.is_peq_locked() {
+        if self.active_page != ActivePage::Peq {
             return;
         }
 
-        if ctrl && !alt {
+        let platform = ev.keystroke.modifiers.platform;
+        if ctrl && !alt && !platform && !shift && key == "c" {
+            self.copy_peq_to_clipboard(cx);
+            return;
+        }
+
+        if self.is_peq_locked() {
+            return;
+        }
+
+        if ctrl && !alt && !platform {
             match key {
                 "z" if shift => {
                     self.peq_redo(cx);
@@ -205,12 +231,16 @@ impl AudioFlowApp {
                     self.peq_undo(cx);
                     return;
                 }
-                "y" => {
+                "y" if !shift => {
                     self.peq_redo(cx);
                     return;
                 }
-                "s" => {
+                "s" if !shift => {
                     self.save_peq_flash(cx);
+                    return;
+                }
+                "v" if !shift => {
+                    self.paste_peq_from_clipboard(cx);
                     return;
                 }
                 _ => {}

@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::sync::MutexGuard;
 
 use crate::model::{
-    AudioFormat, GainMode, HardwareControlsPatch, HardwareState, PeqBand, UnifiedDevice,
+    AudioFormat, GainMode, HardwareControlsPatch, HardwareState, PeqBand, SoftDspExtras,
+    UnifiedDevice,
 };
 use crate::soft_eq;
 use crate::{audio_win, logger, native_apo};
@@ -41,9 +42,21 @@ impl AppState {
             else {
                 continue;
             };
-            if device.soft_eq_status.is_some() && device.soft_eq_status != Some(next) {
+            if let Some(prev) = device.soft_eq_status {
+                // Compare structural status fields without `limiter_gr_mdb` so
+                // volatile GR telemetry changes do not trigger root UI re-renders;
+                // `PeqMeterBarView` polls `read_endpoint_limiter_gr_mdb` directly.
+                let structural_changed = prev.engine_installed != next.engine_installed
+                    || prev.endpoint_enabled != next.endpoint_enabled
+                    || prev.enhancements_disabled != next.enhancements_disabled
+                    || prev.runtime_active != next.runtime_active
+                    || prev.eq_enabled != next.eq_enabled
+                    || prev.child_apo_ok != next.child_apo_ok
+                    || prev.pending_verification != next.pending_verification;
                 device.soft_eq_status = Some(next);
-                changed = true;
+                if structural_changed {
+                    changed = true;
+                }
             }
         }
         changed
@@ -53,11 +66,27 @@ impl AppState {
         lock_unpoison(&self.devices)
             .iter()
             .find(|d| d.endpoint_id == endpoint_id)
-            .map(UnifiedDevice::is_software_eq)
+            .map(UnifiedDevice::uses_soft_eq_peq)
             .unwrap_or(false)
     }
 
-    fn endpoint_name_and_guid(&self, endpoint_id: &str) -> Result<(String, String, bool), String> {
+    fn endpoint_volumes_by_guid(&self) -> HashMap<String, f32> {
+        lock_unpoison(&self.devices)
+            .iter()
+            .filter_map(|d| {
+                if !d.volume_known || !d.volume.is_finite() {
+                    return None;
+                }
+                let guid = soft_eq::extract_endpoint_guid(&d.endpoint_id)?;
+                Some((guid, d.volume.clamp(0.02, 1.0)))
+            })
+            .collect()
+    }
+
+    fn endpoint_name_guid_and_vol(
+        &self,
+        endpoint_id: &str,
+    ) -> Result<(String, String, bool, f32, SoftDspExtras), String> {
         let devs = lock_unpoison(&self.devices);
         let dev = devs
             .iter()
@@ -66,7 +95,17 @@ impl AppState {
         let guid = soft_eq::extract_endpoint_guid(&dev.endpoint_id)
             .ok_or_else(|| "Unable to extract Windows audio endpoint GUID".to_string())?;
         let cur_enabled = dev.hardware.as_ref().map(|h| h.peq_enabled).unwrap_or(true);
-        Ok((dev.name.clone(), guid, cur_enabled))
+        let extras = dev
+            .hardware
+            .as_ref()
+            .map(|h| h.soft_dsp_extras)
+            .unwrap_or_default();
+        let vol = if dev.volume_known && dev.volume.is_finite() {
+            dev.volume.clamp(0.02, 1.0)
+        } else {
+            extras.loudness_ref_volume
+        };
+        Ok((dev.name.clone(), guid, cur_enabled, vol, extras))
     }
 
     fn persist_soft_eq_store(
@@ -74,12 +113,13 @@ impl AppState {
         store: &mut MutexGuard<'_, HashMap<String, soft_eq::SoftEqEntry>>,
         next_store: HashMap<String, soft_eq::SoftEqEntry>,
     ) -> Result<(), String> {
+        let volumes = self.endpoint_volumes_by_guid();
         soft_eq::save_store(&next_store)?;
-        if let Err(error) = native_apo::publish_store(&next_store) {
+        if let Err(error) = native_apo::publish_store_with_volumes(&next_store, &volumes) {
             let rollback_error = soft_eq::save_store(store).err();
             // The publish may have updated some endpoint snapshots before failing.
             // Republish the committed store so the APO, disk and UI converge again.
-            let republish_error = native_apo::publish_store(store).err();
+            let republish_error = native_apo::publish_store_with_volumes(store, &volumes).err();
             let detail = rollback_error
                 .map(|rollback| format!("; rollback also failed: {rollback}"))
                 .or_else(|| {
@@ -97,6 +137,131 @@ impl AppState {
         Ok(())
     }
 
+    /// Pushes updated Windows endpoint volume into the live Soft EQ snapshot when
+    /// Dynamic Equal-Loudness is enabled on that endpoint, preserving any active
+    /// uncommitted live PEQ preview.
+    pub fn sync_soft_eq_volume(&self, endpoint_id: &str, volume: f32) {
+        if !volume.is_finite() || !self.is_soft_eq_endpoint(endpoint_id) {
+            return;
+        }
+        let Ok((device_name, guid, cur_enabled, _, extras)) =
+            self.endpoint_name_guid_and_vol(endpoint_id)
+        else {
+            return;
+        };
+        if !extras.loudness_enabled {
+            return;
+        }
+        let store = lock_unpoison(&self.soft_eq_store);
+        let live_preview = if self.peq_epochs.has_live_preview(endpoint_id) {
+            lock_unpoison(&self.live_soft_eq_previews)
+                .get(&guid)
+                .cloned()
+        } else {
+            None
+        };
+        let entry = live_preview
+            .or_else(|| store.get(&guid).cloned())
+            .unwrap_or_else(|| {
+                let (gain, bands, dual, right) = lock_unpoison(&self.devices)
+                    .iter()
+                    .find(|d| d.endpoint_id == endpoint_id)
+                    .and_then(|d| d.hardware.as_ref())
+                    .map(|h| {
+                        (
+                            h.global_gain_db,
+                            h.bands.clone(),
+                            h.dual_channel_peq,
+                            h.bands_right.clone(),
+                        )
+                    })
+                    .unwrap_or_else(|| (0.0, soft_eq::default_soft_eq_bands(), false, Vec::new()));
+                soft_eq::SoftEqEntry {
+                    device_name,
+                    endpoint_guid: guid,
+                    enabled: cur_enabled,
+                    global_gain_db: soft_eq::clamp_global_gain_db(gain),
+                    bands: soft_eq::normalize_bands(&bands),
+                    dual_channel_peq: dual,
+                    bands_right: if dual {
+                        soft_eq::normalize_bands(&right)
+                    } else {
+                        Vec::new()
+                    },
+                    extras,
+                }
+            });
+        let _ = native_apo::publish_preview_with_volume(&entry, volume.clamp(0.02, 1.0));
+    }
+
+    /// Saves and immediately publishes Soft DSP enhancements (Limiter, Balance,
+    /// Mono/Swap, BS2B Crossfeed, Dynamic Loudness) for a Soft EQ or hybrid 0-PEQ endpoint.
+    pub fn set_soft_dsp_extras(
+        &self,
+        endpoint_id: &str,
+        extras: SoftDspExtras,
+    ) -> Result<SoftDspExtras, String> {
+        let (_topology, endpoint_lock) = self.device_io.begin_endpoint(endpoint_id);
+        let _endpoint_guard = lock_unpoison(&endpoint_lock);
+        if !self.is_soft_eq_endpoint(endpoint_id) {
+            return Err("Soft DSP enhancements require AudioFlow DSP on this endpoint".to_string());
+        }
+        let clean = extras.sanitized();
+        let (device_name, guid, cur_enabled, cur_vol, _) =
+            self.endpoint_name_guid_and_vol(endpoint_id)?;
+        let (cur_gain, cur_bands, cur_dual, cur_right) = lock_unpoison(&self.devices)
+            .iter()
+            .find(|d| d.endpoint_id == endpoint_id)
+            .and_then(|d| d.hardware.as_ref())
+            .map(|h| {
+                (
+                    h.global_gain_db,
+                    h.bands.clone(),
+                    h.dual_channel_peq,
+                    h.bands_right.clone(),
+                )
+            })
+            .unwrap_or_else(|| (0.0, soft_eq::default_soft_eq_bands(), false, Vec::new()));
+        {
+            let mut store = lock_unpoison(&self.soft_eq_store);
+            let mut next_store = store.clone();
+            let entry = next_store
+                .entry(guid.clone())
+                .or_insert_with(|| soft_eq::SoftEqEntry {
+                    device_name: device_name.clone(),
+                    endpoint_guid: guid.clone(),
+                    enabled: cur_enabled,
+                    global_gain_db: soft_eq::clamp_global_gain_db(cur_gain),
+                    bands: soft_eq::normalize_bands(&cur_bands),
+                    dual_channel_peq: cur_dual,
+                    bands_right: if cur_dual {
+                        soft_eq::normalize_bands(&cur_right)
+                    } else {
+                        Vec::new()
+                    },
+                    extras: clean,
+                });
+            entry.device_name = device_name;
+            entry.extras = clean;
+            self.persist_soft_eq_store(&mut store, next_store)?;
+            // If an uncommitted live PEQ preview is active, re-publish it with the
+            // new extras so adjusting balance/crossfeed/limiter doesn't discard it.
+            if self.peq_epochs.has_live_preview(endpoint_id) {
+                let mut previews = lock_unpoison(&self.live_soft_eq_previews);
+                if let Some(preview) = previews.get_mut(&guid) {
+                    preview.extras = clean;
+                    let _ = native_apo::publish_preview_with_volume(preview, cur_vol);
+                }
+            }
+        }
+        self.mutate_device(endpoint_id, |d| {
+            if let Some(hw) = d.hardware.as_mut() {
+                hw.soft_dsp_extras = clean;
+            }
+        });
+        Ok(clean)
+    }
+
     pub fn apply_soft_eq_live(
         &self,
         endpoint_id: &str,
@@ -105,7 +270,8 @@ impl AppState {
         bands_right: Option<&[PeqBand]>,
         epoch_guard: Option<(u64, u64)>,
     ) -> Result<bool, String> {
-        let (device_name, guid, cur_enabled) = self.endpoint_name_and_guid(endpoint_id)?;
+        let (device_name, guid, cur_enabled, cur_vol, extras) =
+            self.endpoint_name_guid_and_vol(endpoint_id)?;
         // Hold the committed store lock across the file write so concurrent commits serialize,
         // without mutating `self.soft_eq_store` — uncommitted live previews must not leak into
         // `refresh_devices_internal` or `set_soft_eq_enabled` before an explicit save.
@@ -120,7 +286,7 @@ impl AppState {
         }
         let entry = soft_eq::SoftEqEntry {
             device_name,
-            endpoint_guid: guid,
+            endpoint_guid: guid.clone(),
             enabled: cur_enabled,
             global_gain_db: soft_eq::clamp_global_gain_db(global_gain_db),
             bands: soft_eq::normalize_bands(bands),
@@ -128,9 +294,11 @@ impl AppState {
             bands_right: bands_right
                 .map(soft_eq::normalize_bands)
                 .unwrap_or_default(),
+            extras,
         };
-        native_apo::publish_preview(&entry)
+        native_apo::publish_preview_with_volume(&entry, cur_vol)
             .map_err(|error| format!("AudioFlow DSP live update failed: {error}"))?;
+        lock_unpoison(&self.live_soft_eq_previews).insert(guid, entry);
         self.peq_epochs.mark_live_preview(endpoint_id);
         Ok(true)
     }
@@ -145,7 +313,8 @@ impl AppState {
     ) -> Result<(), String> {
         self.peq_epochs.invalidate_endpoint(endpoint_id);
         self.peq_epochs.take_live_preview(endpoint_id);
-        let (device_name, guid, _) = self.endpoint_name_and_guid(endpoint_id)?;
+        let (device_name, guid, _, _, extras) = self.endpoint_name_guid_and_vol(endpoint_id)?;
+        lock_unpoison(&self.live_soft_eq_previews).remove(&guid);
         let norm_bands = soft_eq::normalize_bands(&bands);
         let dual_channel_peq = bands_right.is_some();
         let norm_right = bands_right
@@ -166,6 +335,7 @@ impl AppState {
                     bands: norm_bands.clone(),
                     dual_channel_peq,
                     bands_right: norm_right.clone(),
+                    extras,
                 },
             );
             self.persist_soft_eq_store(&mut store, next_store)?;
@@ -177,6 +347,7 @@ impl AppState {
                 hw.bands = norm_bands;
                 hw.dual_channel_peq = dual_channel_peq;
                 hw.bands_right = norm_right;
+                hw.soft_dsp_extras = extras;
             }
             if let Some(status) = d.soft_eq_status.as_mut() {
                 status.eq_enabled = enabled;
@@ -188,7 +359,8 @@ impl AppState {
     pub fn set_soft_eq_enabled(&self, endpoint_id: &str, enabled: bool) -> Result<(), String> {
         self.peq_epochs.invalidate_endpoint(endpoint_id);
         self.peq_epochs.take_live_preview(endpoint_id);
-        let (device_name, guid, _) = self.endpoint_name_and_guid(endpoint_id)?;
+        let (device_name, guid, _, _, extras) = self.endpoint_name_guid_and_vol(endpoint_id)?;
+        lock_unpoison(&self.live_soft_eq_previews).remove(&guid);
         let (cur_gain, cur_bands, cur_dual, cur_right) = lock_unpoison(&self.devices)
             .iter()
             .find(|d| d.endpoint_id == endpoint_id)
@@ -211,11 +383,7 @@ impl AppState {
                     device_name: device_name.clone(),
                     endpoint_guid: guid.clone(),
                     enabled,
-                    global_gain_db: if cur_gain.is_finite() {
-                        cur_gain.clamp(-12.0, 12.0)
-                    } else {
-                        0.0
-                    },
+                    global_gain_db: soft_eq::clamp_global_gain_db(cur_gain),
                     bands: soft_eq::normalize_bands(&cur_bands),
                     dual_channel_peq: cur_dual,
                     bands_right: if cur_dual {
@@ -223,6 +391,7 @@ impl AppState {
                     } else {
                         Vec::new()
                     },
+                    extras,
                 });
             entry.device_name = device_name;
             entry.enabled = enabled;
@@ -311,132 +480,111 @@ impl AppState {
 
         let mut next = match cur_hw {
             Some(h) => h,
-            None => resolved
-                .driver
-                .read_state(&resolved.hid_path, &resolved.caps)?,
+            None => {
+                let mut reloaded = resolved
+                    .driver
+                    .read_state(&resolved.hid_path, &resolved.caps)?;
+                if resolved.caps.peq_uses_soft_eq {
+                    let soft_hw = soft_eq::extract_endpoint_guid(endpoint_id)
+                        .and_then(|g| lock_unpoison(&self.soft_eq_store).get(&g).cloned())
+                        .map(|e| soft_eq::entry_to_hardware_state(&e))
+                        .unwrap_or_else(soft_eq::default_hardware_state);
+                    soft_eq::merge_soft_eq_into_hardware_state(&mut reloaded, &soft_hw);
+                }
+                reloaded
+            }
         };
 
-        let mut write_res: Result<(), String> = Ok(());
-
-        if let Some(gm) = patch.gain_mode {
-            if next.gain_mode != Some(gm) {
-                match resolved.driver.set_gain_mode(&resolved.hid_path, gm) {
-                    Ok(()) => next.gain_mode = Some(gm),
-                    Err(e) => write_res = Err(e),
+        let mut needs_reload = false;
+        let write_res: Result<(), String> = (|| {
+            if let Some(gm) = patch.gain_mode {
+                if next.gain_mode != Some(gm) {
+                    resolved.driver.set_gain_mode(&resolved.hid_path, gm)?;
+                    next.gain_mode = Some(gm);
                 }
             }
-        }
-        if write_res.is_ok() {
             if let Some(wm) = patch.dac_work_mode {
                 if next.dac_work_mode != Some(wm) {
-                    match resolved.driver.set_dac_work_mode(&resolved.hid_path, wm) {
-                        Ok(()) => next.dac_work_mode = Some(wm),
-                        Err(e) => write_res = Err(e),
-                    }
+                    resolved.driver.set_dac_work_mode(&resolved.hid_path, wm)?;
+                    next.dac_work_mode = Some(wm);
                 }
             }
-        }
-        if write_res.is_ok() {
             if let Some(df) = patch.dac_filter {
                 if next.dac_filter != Some(df) {
-                    match resolved.driver.set_dac_filter(&resolved.hid_path, df) {
-                        Ok(()) => next.dac_filter = Some(df),
-                        Err(e) => write_res = Err(e),
-                    }
+                    resolved.driver.set_dac_filter(&resolved.hid_path, df)?;
+                    next.dac_filter = Some(df);
                 }
             }
-        }
-        if write_res.is_ok() {
             if let Some(bal) = patch.dac_balance {
                 if next.dac_balance != Some(bal) {
-                    match resolved.driver.set_dac_balance(&resolved.hid_path, bal) {
-                        Ok(()) => next.dac_balance = Some(bal),
-                        Err(e) => write_res = Err(e),
-                    }
+                    resolved.driver.set_dac_balance(&resolved.hid_path, bal)?;
+                    next.dac_balance = Some(bal);
                 }
             }
-        }
-        if write_res.is_ok() {
             if let Some(mg) = patch.mic_gain_db {
                 let same = next
                     .mic_gain_db
-                    .map(|v| (v - mg).abs() < 0.05)
-                    .unwrap_or(false);
+                    .is_some_and(|v| (v - mg).abs() < 0.05);
                 if !same {
-                    match resolved.driver.set_mic_gain(&resolved.hid_path, mg) {
-                        Ok(()) => next.mic_gain_db = Some(mg),
-                        Err(e) => write_res = Err(e),
-                    }
+                    resolved.driver.set_mic_gain(&resolved.hid_path, mg)?;
+                    next.mic_gain_db = Some(mg);
                 }
             }
-        }
-        if write_res.is_ok() {
             if let Some(led) = patch.led_enabled {
                 if next.led_enabled != Some(led) {
-                    match resolved.driver.set_led_enabled(&resolved.hid_path, led) {
-                        Ok(()) => next.led_enabled = Some(led),
-                        Err(e) => write_res = Err(e),
-                    }
+                    resolved.driver.set_led_enabled(&resolved.hid_path, led)?;
+                    next.led_enabled = Some(led);
                 }
             }
-        }
-        if write_res.is_ok() {
             if let Some(dre) = patch.dre_enabled {
                 if next.dre_enabled != Some(dre) {
-                    match resolved.driver.set_dre_enabled(&resolved.hid_path, dre) {
-                        Ok(()) => next.dre_enabled = Some(dre),
-                        Err(e) => write_res = Err(e),
-                    }
+                    resolved.driver.set_dre_enabled(&resolved.hid_path, dre)?;
+                    next.dre_enabled = Some(dre);
                 }
             }
-        }
-        if write_res.is_ok() {
             if let Some(depop) = patch.depop_enabled {
                 if next.depop_enabled != Some(depop) {
-                    match resolved.driver.set_depop_enabled(&resolved.hid_path, depop) {
-                        Ok(()) => next.depop_enabled = Some(depop),
-                        Err(e) => write_res = Err(e),
-                    }
+                    resolved
+                        .driver
+                        .set_depop_enabled(&resolved.hid_path, depop)?;
+                    next.depop_enabled = Some(depop);
                 }
             }
-        }
-        let mut needs_reload = false;
-        if write_res.is_ok() {
             for (k, &v) in &patch.extra_values {
                 if next.extra_values.get(k) != Some(&v) {
-                    match resolved.driver.set_extra_control(&resolved.hid_path, k, v) {
-                        Ok(()) => {
-                            next.extra_values.insert(k.clone(), v);
-                            if resolved
-                                .caps
-                                .extra_controls
-                                .iter()
-                                .any(|c| c.key == *k && c.reloads_state)
-                            {
-                                needs_reload = true;
-                            }
-                        }
-                        Err(e) => {
-                            write_res = Err(e);
-                            break;
-                        }
+                    resolved.driver.set_extra_control(&resolved.hid_path, k, v)?;
+                    next.extra_values.insert(k.clone(), v);
+                    if resolved
+                        .caps
+                        .extra_controls
+                        .iter()
+                        .any(|c| c.key == *k && c.reloads_state)
+                    {
+                        needs_reload = true;
                     }
                 }
             }
-        }
+            Ok(())
+        })();
         if write_res.is_ok() && needs_reload {
-            if let Ok(reloaded) = resolved
+            if let Ok(mut reloaded) = resolved
                 .driver
                 .read_state(&resolved.hid_path, &resolved.caps)
             {
+                if resolved.caps.peq_uses_soft_eq {
+                    soft_eq::merge_soft_eq_into_hardware_state(&mut reloaded, &next);
+                }
                 next = reloaded;
             }
         } else if write_res.is_err() && !resolved.caps.write_only {
             // Reconcile cache with actual hardware truth on partial write failure so UI/cache/device never diverge
-            if let Ok(reloaded) = resolved
+            if let Ok(mut reloaded) = resolved
                 .driver
                 .read_state(&resolved.hid_path, &resolved.caps)
             {
+                if resolved.caps.peq_uses_soft_eq {
+                    soft_eq::merge_soft_eq_into_hardware_state(&mut reloaded, &next);
+                }
                 next = reloaded;
             }
         }
@@ -446,7 +594,11 @@ impl AppState {
         write_res.map(|()| next)
     }
 
-    fn reconcile_failed_hardware_write(&self, endpoint_id: &str, resolved: &ResolvedDriver) {
+    pub(super) fn reconcile_failed_hardware_write(
+        &self,
+        endpoint_id: &str,
+        resolved: &ResolvedDriver,
+    ) {
         if resolved.caps.write_only {
             return;
         }

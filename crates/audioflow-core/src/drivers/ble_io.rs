@@ -168,6 +168,7 @@ mod win_impl {
         device: BluetoothLEDevice,
         service: GattDeviceService,
         tx_char: GattCharacteristic,
+        tx_props: GattCharacteristicProperties,
         rx_char: Option<GattCharacteristic>,
         /// WinRT `ValueChanged` event registration cookie (raw `i64` in windows 0.62).
         rx_token: Option<i64>,
@@ -335,10 +336,15 @@ mod win_impl {
                 }
             }
 
+            let tx_props = tx_char
+                .CharacteristicProperties()
+                .unwrap_or(GattCharacteristicProperties::None);
+
             Ok(Self {
                 device,
                 service,
                 tx_char,
+                tx_props,
                 rx_char,
                 rx_token,
                 rx_stream,
@@ -356,10 +362,7 @@ mod win_impl {
                 .DetachBuffer()
                 .map_err(|e| format!("BLE DetachBuffer failed: {e}"))?;
 
-            let props = self
-                .tx_char
-                .CharacteristicProperties()
-                .unwrap_or(GattCharacteristicProperties::None);
+            let props = self.tx_props;
             let has_with_rsp =
                 (props & GattCharacteristicProperties::Write) != GattCharacteristicProperties::None;
             let has_no_rsp = (props & GattCharacteristicProperties::WriteWithoutResponse)

@@ -1,4 +1,6 @@
+use std::cell::UnsafeCell;
 use std::f64::consts::TAU;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 pub const MAX_BANDS: usize = 32;
 pub const MIN_SAMPLE_RATE: f64 = 8_000.0;
@@ -232,20 +234,268 @@ fn compute_rbj_impl(
     coeffs.is_stable().then_some(coeffs)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum CrossfeedMode {
+    Off = 0,
+    Default = 1,
+    ChuMoy = 2,
+    JanMeier = 3,
+}
+
+impl CrossfeedMode {
+    pub fn from_code(code: u32) -> Self {
+        match code {
+            1 => Self::Default,
+            2 => Self::ChuMoy,
+            3 => Self::JanMeier,
+            _ => Self::Off,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ChannelMode {
+    Stereo = 0,
+    Mono = 1,
+    Swap = 2,
+}
+
+impl ChannelMode {
+    pub fn from_code(code: u32) -> Self {
+        match code {
+            1 => Self::Mono,
+            2 => Self::Swap,
+            _ => Self::Stereo,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DspOptions {
+    pub limiter_enabled: bool,
+    pub crossfeed_mode: CrossfeedMode,
+    pub channel_mode: ChannelMode,
+    pub loudness_enabled: bool,
+    pub balance_db: f64,
+    pub loudness_strength: f64,
+    pub loudness_ref_volume: f64,
+    pub current_volume: f64,
+}
+
+impl Default for DspOptions {
+    fn default() -> Self {
+        Self {
+            limiter_enabled: false,
+            crossfeed_mode: CrossfeedMode::Off,
+            channel_mode: ChannelMode::Stereo,
+            loudness_enabled: false,
+            balance_db: 0.0,
+            loudness_strength: 0.5,
+            loudness_ref_volume: 0.75,
+            current_volume: 0.75,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Bs2bCrossfeed {
+    active: bool,
+    pole: f64,
+    one_minus_pole: f64,
+    cross_dc: f64,
+    lp_l: f64,
+    lp_r: f64,
+}
+
+impl Bs2bCrossfeed {
+    fn new(mode: CrossfeedMode, sample_rate: f64) -> Self {
+        let (fcut, feed_db) = match mode {
+            CrossfeedMode::Off => {
+                return Self {
+                    active: false,
+                    pole: 0.0,
+                    one_minus_pole: 1.0,
+                    cross_dc: 0.0,
+                    lp_l: 0.0,
+                    lp_r: 0.0,
+                };
+            }
+            CrossfeedMode::Default => (700.0, 4.5),
+            CrossfeedMode::ChuMoy => (700.0, 6.0),
+            CrossfeedMode::JanMeier => (650.0, 9.5),
+        };
+        let pole = (-TAU * fcut / sample_rate).exp().clamp(0.0, 0.9999);
+        let g = 10.0_f64.powf(-feed_db / 20.0);
+        let cross_dc = g / (1.0 + g);
+        Self {
+            active: true,
+            pole,
+            one_minus_pole: 1.0 - pole,
+            cross_dc,
+            lp_l: 0.0,
+            lp_r: 0.0,
+        }
+    }
+
+    #[inline]
+    fn process_stereo(&mut self, l: f64, r: f64) -> (f64, f64) {
+        if !self.active {
+            return (l, r);
+        }
+        self.lp_l = flush_denormal(self.one_minus_pole * l + self.pole * self.lp_l);
+        self.lp_r = flush_denormal(self.one_minus_pole * r + self.pole * self.lp_r);
+        let diff = self.cross_dc * (self.lp_r - self.lp_l);
+        (l + diff, r - diff)
+    }
+
+    fn reset(&mut self) {
+        self.lp_l = 0.0;
+        self.lp_r = 0.0;
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SoftLimiter {
+    enabled: bool,
+    threshold: f64,
+    attack_coeff: f64,
+    release_coeff: f64,
+    gain: f64,
+}
+
+impl SoftLimiter {
+    const THRESHOLD: f64 = 0.988_553_094_656_938_9; // -0.1 dBFS
+
+    fn new(enabled: bool, sample_rate: f64) -> Self {
+        let attack_coeff = (1.0 - (-1.0 / (sample_rate * 0.0002)).exp()).clamp(0.001, 1.0);
+        let release_coeff = (1.0 - (-1.0 / (sample_rate * 0.080)).exp()).clamp(0.00001, 1.0);
+        Self {
+            enabled,
+            threshold: Self::THRESHOLD,
+            attack_coeff,
+            release_coeff,
+            gain: 1.0,
+        }
+    }
+
+    #[inline]
+    fn step_gain(&mut self, frame_peak: f64) -> f64 {
+        if !self.enabled {
+            return 1.0;
+        }
+        if !frame_peak.is_finite() {
+            return 0.0;
+        }
+        let target = if frame_peak > self.threshold {
+            self.threshold / frame_peak
+        } else {
+            1.0
+        };
+        let coeff = if target < self.gain {
+            self.attack_coeff
+        } else {
+            self.release_coeff
+        };
+        self.gain += (target - self.gain) * coeff;
+        if self.gain > 0.99999 {
+            self.gain = 1.0;
+        }
+        self.gain
+    }
+
+    #[inline]
+    fn soft_ceiling(sample: f64) -> f64 {
+        if !sample.is_finite() {
+            return 0.0;
+        }
+        let abs = sample.abs();
+        if abs <= Self::THRESHOLD {
+            return sample;
+        }
+        let headroom = 1.0 - Self::THRESHOLD;
+        let excess = (abs - Self::THRESHOLD) / headroom;
+        let limited = Self::THRESHOLD + headroom * excess.tanh();
+        limited.copysign(sample)
+    }
+
+    fn reset(&mut self) {
+        self.gain = 1.0;
+    }
+}
+
+fn build_loudness_bands(options: &DspOptions) -> ([BandSpec; 2], usize) {
+    let default = BandSpec {
+        kind: FilterKind::LowShelf,
+        enabled: false,
+        frequency_hz: 85.0,
+        gain_db: 0.0,
+        q: 0.65,
+    };
+    if !options.loudness_enabled {
+        return ([default; 2], 0);
+    }
+    let strength = if options.loudness_strength.is_finite() {
+        options.loudness_strength.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let ref_vol = if options.loudness_ref_volume.is_finite() {
+        options.loudness_ref_volume.clamp(0.10, 1.0)
+    } else {
+        0.75
+    };
+    let cur_vol = if options.current_volume.is_finite() {
+        options.current_volume.clamp(0.02, 1.0)
+    } else {
+        ref_vol
+    };
+    if strength <= 0.001 || cur_vol >= ref_vol {
+        return ([default; 2], 0);
+    }
+    let attenuation_db = (20.0 * (ref_vol / cur_vol).log10()).clamp(0.0, 24.0);
+    if attenuation_db < 0.25 {
+        return ([default; 2], 0);
+    }
+    let factor = (attenuation_db / 24.0) * strength;
+    let low_gain = (9.0 * factor).clamp(0.0, 9.0);
+    let high_gain = (3.0 * factor).clamp(0.0, 3.0);
+    (
+        [
+            BandSpec {
+                kind: FilterKind::LowShelf,
+                enabled: low_gain >= 0.05,
+                frequency_hz: 85.0,
+                gain_db: low_gain,
+                q: 0.65,
+            },
+            BandSpec {
+                kind: FilterKind::HighShelf,
+                enabled: high_gain >= 0.05,
+                frequency_hz: 9_500.0,
+                gain_db: high_gain,
+                q: 0.70,
+            },
+        ],
+        2,
+    )
+}
+
 #[derive(Debug, Clone)]
 struct ChannelChain {
-    coeffs: [BiquadCoeffs; MAX_BANDS],
+    coeffs: [BiquadCoeffs; MAX_BANDS + 2],
     count: usize,
-    z1: [f64; MAX_BANDS],
-    z2: [f64; MAX_BANDS],
+    z1: [f64; MAX_BANDS + 2],
+    z2: [f64; MAX_BANDS + 2],
 }
 
 impl ChannelChain {
-    fn new(bands: &[BandSpec], sample_rate: f64) -> Self {
-        let mut coeffs = [BiquadCoeffs::IDENTITY; MAX_BANDS];
+    fn new(bands: &[BandSpec], extra_bands: &[BandSpec], sample_rate: f64) -> Self {
+        let mut coeffs = [BiquadCoeffs::IDENTITY; MAX_BANDS + 2];
         let mut count = 0;
 
-        for band in bands.iter().take(MAX_BANDS) {
+        for band in bands.iter().take(MAX_BANDS).chain(extra_bands.iter()) {
             let Some(coeff) = compile_band(*band, sample_rate) else {
                 continue;
             };
@@ -258,21 +508,25 @@ impl ChannelChain {
         Self {
             coeffs,
             count,
-            z1: [0.0; MAX_BANDS],
-            z2: [0.0; MAX_BANDS],
+            z1: [0.0; MAX_BANDS + 2],
+            z2: [0.0; MAX_BANDS + 2],
         }
     }
 
     #[inline]
     fn process(&mut self, input: f64) -> f64 {
         let mut sample = input;
-        for index in 0..self.count {
-            let coeff = self.coeffs[index];
-            let output = coeff.b0 * sample + self.z1[index];
-            let next_z1 = coeff.b1 * sample - coeff.a1 * output + self.z2[index];
+        let count = self.count;
+        for ((coeff, z1), z2) in self.coeffs[..count]
+            .iter()
+            .zip(&mut self.z1[..count])
+            .zip(&mut self.z2[..count])
+        {
+            let output = coeff.b0 * sample + *z1;
+            let next_z1 = coeff.b1 * sample - coeff.a1 * output + *z2;
             let next_z2 = coeff.b2 * sample - coeff.a2 * output;
-            self.z1[index] = flush_denormal(next_z1);
-            self.z2[index] = flush_denormal(next_z2);
+            *z1 = flush_denormal(next_z1);
+            *z2 = flush_denormal(next_z2);
             sample = output;
         }
         sample
@@ -307,12 +561,29 @@ fn compile_band(band: BandSpec, sample_rate: f64) -> Option<BiquadCoeffs> {
     (!coeffs.is_identity()).then_some(coeffs)
 }
 
+struct DspState {
+    global_gain: f64,
+    balance_left: f64,
+    balance_right: f64,
+    channel_mode: ChannelMode,
+    crossfeed: Bs2bCrossfeed,
+    limiter: SoftLimiter,
+    loudness_active: bool,
+    chains: Vec<ChannelChain>,
+}
+
+/// Real-time audio DSP processor.
+///
+/// Mutable audio-thread state lives inside `UnsafeCell<DspState>` so the APO
+/// control thread can concurrently read/reset `peak_gr_mdb` via `&DspProcessor`
+/// without creating a conflicting `&mut DspProcessor` alias during
+/// `audioflow_dsp_process` or `audioflow_dsp_reset`.
 pub struct DspProcessor {
     channels: usize,
     sample_rate: f64,
-    global_gain: f64,
-    chains: Vec<ChannelChain>,
     bypass: bool,
+    peak_gr_mdb: AtomicU32,
+    state: UnsafeCell<DspState>,
 }
 
 impl DspProcessor {
@@ -322,6 +593,24 @@ impl DspProcessor {
         global_gain_db: f64,
         left_bands: &[BandSpec],
         right_bands: &[BandSpec],
+    ) -> Option<Self> {
+        Self::new_with_options(
+            sample_rate_hz,
+            channels,
+            global_gain_db,
+            left_bands,
+            right_bands,
+            DspOptions::default(),
+        )
+    }
+
+    pub fn new_with_options(
+        sample_rate_hz: f64,
+        channels: u32,
+        global_gain_db: f64,
+        left_bands: &[BandSpec],
+        right_bands: &[BandSpec],
+        options: DspOptions,
     ) -> Option<Self> {
         if !sample_rate_hz.is_finite()
             || !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate_hz)
@@ -339,14 +628,43 @@ impl DspProcessor {
             0.0
         };
         let global_gain = 10.0_f64.powf(gain_db / 20.0);
+
+        let bal_db = if options.balance_db.is_finite() {
+            options.balance_db.clamp(-12.0, 12.0)
+        } else {
+            0.0
+        };
+        let (balance_left, balance_right) = if bal_db < -0.01 {
+            (1.0, 10.0_f64.powf(bal_db / 20.0))
+        } else if bal_db > 0.01 {
+            (10.0_f64.powf(-bal_db / 20.0), 1.0)
+        } else {
+            (1.0, 1.0)
+        };
+
+        let (loudness_buf, loudness_len) = build_loudness_bands(&options);
+        let loudness_slice = &loudness_buf[..loudness_len];
         let dual_channel = !right_bands.is_empty();
-        let left = ChannelChain::new(left_bands, sample_rate_hz);
+        let left = ChannelChain::new(left_bands, loudness_slice, sample_rate_hz);
         let right = if dual_channel {
-            ChannelChain::new(right_bands, sample_rate_hz)
+            ChannelChain::new(right_bands, loudness_slice, sample_rate_hz)
         } else {
             left.clone()
         };
-        let bypass = left.count == 0 && (!dual_channel || right.count == 0) && global_gain == 1.0;
+        let crossfeed = if channels >= 2 {
+            Bs2bCrossfeed::new(options.crossfeed_mode, sample_rate_hz)
+        } else {
+            Bs2bCrossfeed::new(CrossfeedMode::Off, sample_rate_hz)
+        };
+        let limiter = SoftLimiter::new(options.limiter_enabled, sample_rate_hz);
+        let bypass = left.count == 0
+            && (!dual_channel || right.count == 0)
+            && global_gain == 1.0
+            && balance_left == 1.0
+            && balance_right == 1.0
+            && options.channel_mode == ChannelMode::Stereo
+            && !crossfeed.active
+            && !limiter.enabled;
         let chains = (0..channels as usize)
             .map(|channel| {
                 if channel == 1 && dual_channel {
@@ -357,12 +675,22 @@ impl DspProcessor {
             })
             .collect();
 
+        let loudness_active = loudness_len > 0;
         Some(Self {
             channels: channels as usize,
             sample_rate: sample_rate_hz,
-            global_gain,
-            chains,
             bypass,
+            peak_gr_mdb: AtomicU32::new(0),
+            state: UnsafeCell::new(DspState {
+                global_gain,
+                balance_left,
+                balance_right,
+                channel_mode: options.channel_mode,
+                crossfeed,
+                limiter,
+                loudness_active,
+                chains,
+            }),
         })
     }
 
@@ -378,13 +706,27 @@ impl DspProcessor {
         self.bypass
     }
 
+    /// Reads and resets the peak limiter gain reduction in milli-dB (1000 = 1.0 dB).
+    pub fn take_peak_gr_mdb(&self) -> u32 {
+        self.peak_gr_mdb.swap(0, Ordering::AcqRel)
+    }
+
     pub fn reset(&mut self) {
-        for chain in &mut self.chains {
-            chain.reset();
-        }
+        self.state.get_mut().reset();
+    }
+
+    /// Resets filter/limiter state from the single RT audio thread without creating
+    /// `&mut DspProcessor` across `peak_gr_mdb`.
+    unsafe fn reset_from_rt(&self) {
+        (*self.state.get()).reset();
     }
 
     pub fn process_interleaved(&mut self, input: &[f32], output: &mut [f32]) -> bool {
+        // SAFETY: `&mut self` guarantees exclusive access to `self.state`.
+        unsafe { self.process_interleaved_from_rt(input, output) }
+    }
+
+    unsafe fn process_interleaved_from_rt(&self, input: &[f32], output: &mut [f32]) -> bool {
         if !input.len().is_multiple_of(self.channels) || output.len() != input.len() {
             return false;
         }
@@ -396,60 +738,142 @@ impl DspProcessor {
             return true;
         }
 
+        let state = &mut *self.state.get();
+        let mut frame_buf = [0.0_f64; MAX_CHANNELS as usize];
+        let ch = self.channels;
+        let mut block_min_gain = 1.0_f64;
         for (source_frame, destination_frame) in input
-            .chunks_exact(self.channels)
-            .zip(output.chunks_exact_mut(self.channels))
+            .chunks_exact(ch)
+            .zip(output.chunks_exact_mut(ch))
         {
-            for channel in 0..self.channels {
-                destination_frame[channel] =
-                    self.process_channel_sample(channel, source_frame[channel]);
+            for (slot, &src) in frame_buf[..ch].iter_mut().zip(source_frame.iter()) {
+                *slot = if src.is_finite() { f64::from(src) } else { 0.0 };
             }
+            state.process_frame(&mut frame_buf[..ch], &mut block_min_gain);
+            for (dst, &val) in destination_frame.iter_mut().zip(frame_buf[..ch].iter()) {
+                *dst = if val.is_finite() {
+                    val.clamp(-1.0, 1.0) as f32
+                } else {
+                    0.0
+                };
+            }
+        }
+        if block_min_gain < 0.9995 {
+            let gr_db = (-20.0 * block_min_gain.max(1e-6).log10()).clamp(0.0, 60.0);
+            let gr_mdb = (gr_db * 1000.0).round() as u32;
+            self.peak_gr_mdb.fetch_max(gr_mdb, Ordering::Relaxed);
         }
         true
     }
 
     pub fn process_interleaved_in_place(&mut self, buffer: &mut [f32]) -> bool {
+        // SAFETY: `&mut self` guarantees exclusive access to `self.state`.
+        unsafe { self.process_interleaved_in_place_from_rt(buffer) }
+    }
+
+    unsafe fn process_interleaved_in_place_from_rt(&self, buffer: &mut [f32]) -> bool {
         if !buffer.len().is_multiple_of(self.channels) {
             return false;
         }
         if self.bypass {
+            for sample in buffer.iter_mut() {
+                if !sample.is_finite() {
+                    *sample = 0.0;
+                }
+            }
             return true;
         }
 
-        for frame in buffer.chunks_exact_mut(self.channels) {
-            for (channel, sample) in frame.iter_mut().enumerate() {
-                *sample = self.process_channel_sample(channel, *sample);
+        let state = &mut *self.state.get();
+        let mut frame_buf = [0.0_f64; MAX_CHANNELS as usize];
+        let ch = self.channels;
+        let mut block_min_gain = 1.0_f64;
+        for frame in buffer.chunks_exact_mut(ch) {
+            for (slot, &src) in frame_buf[..ch].iter_mut().zip(frame.iter()) {
+                *slot = if src.is_finite() { f64::from(src) } else { 0.0 };
             }
-        }
-        true
-    }
-
-    #[inline]
-    fn process_channel_sample(&mut self, channel: usize, source: f32) -> f32 {
-        match self.chains.get_mut(channel) {
-            Some(chain) => {
-                // A single non-finite input sample would latch z1/z2 to NaN
-                // forever; reject it instead of poisoning the chain.
-                let input = if source.is_finite() {
-                    f64::from(source)
+            state.process_frame(&mut frame_buf[..ch], &mut block_min_gain);
+            for (dst, &val) in frame.iter_mut().zip(frame_buf[..ch].iter()) {
+                *dst = if val.is_finite() {
+                    val.clamp(-1.0, 1.0) as f32
                 } else {
                     0.0
                 };
-                let output = chain.process(input * self.global_gain);
-                if !output.is_finite() {
-                    chain.reset();
-                    return 0.0;
-                }
-                output.clamp(-1.0, 1.0) as f32
             }
-            // Defensive: channels are validated in `new`, but never panic on the
-            // real-time path if a future caller violates the invariant.
-            None => {
-                if source.is_finite() {
-                    source
-                } else {
-                    0.0
+        }
+        if block_min_gain < 0.9995 {
+            let gr_db = (-20.0 * block_min_gain.max(1e-6).log10()).clamp(0.0, 60.0);
+            let gr_mdb = (gr_db * 1000.0).round() as u32;
+            self.peak_gr_mdb.fetch_max(gr_mdb, Ordering::Relaxed);
+        }
+        true
+    }
+}
+
+impl DspState {
+    fn reset(&mut self) {
+        for chain in &mut self.chains {
+            chain.reset();
+        }
+        self.crossfeed.reset();
+        self.limiter.reset();
+    }
+
+    #[inline]
+    fn process_frame(&mut self, frame: &mut [f64], block_min_gain: &mut f64) {
+        // 1. Preamp + per-channel biquad EQ (+ dynamic loudness shelves)
+        for (chain, sample) in self.chains.iter_mut().zip(frame.iter_mut()) {
+            let input = if sample.is_finite() { *sample } else { 0.0 };
+            let out = chain.process(input * self.global_gain);
+            if !out.is_finite() {
+                chain.reset();
+                *sample = 0.0;
+            } else {
+                *sample = out;
+            }
+        }
+        // 2. Stereo channel routing, crossfeed, and attenuation-only L/R balance
+        if frame.len() >= 2 {
+            match self.channel_mode {
+                ChannelMode::Stereo => {}
+                ChannelMode::Mono => {
+                    let mono = 0.5 * (frame[0] + frame[1]);
+                    frame[0] = mono;
+                    frame[1] = mono;
                 }
+                ChannelMode::Swap => {
+                    frame.swap(0, 1);
+                }
+            }
+            if self.crossfeed.active {
+                let (l, r) = self.crossfeed.process_stereo(frame[0], frame[1]);
+                frame[0] = l;
+                frame[1] = r;
+            }
+            frame[0] *= self.balance_left;
+            frame[1] *= self.balance_right;
+        }
+        // 3. Soft anti-clipping limiter (stereo-linked across channels), or transparent
+        //    soft ceiling when dynamic loudness boosts bass/treble with limiter off.
+        if self.limiter.enabled {
+            let mut peak = 0.0_f64;
+            for &s in frame.iter() {
+                if s.is_finite() {
+                    peak = peak.max(s.abs());
+                } else {
+                    peak = f64::INFINITY;
+                }
+            }
+            let gain = self.limiter.step_gain(peak);
+            if gain < *block_min_gain {
+                *block_min_gain = gain;
+            }
+            for s in frame.iter_mut() {
+                *s = SoftLimiter::soft_ceiling(*s * gain);
+            }
+        } else if self.loudness_active {
+            for s in frame.iter_mut() {
+                *s = SoftLimiter::soft_ceiling(*s);
             }
         }
     }
@@ -463,6 +887,35 @@ pub struct AudioFlowDspBand {
     pub frequency_hz: f64,
     pub gain_db: f64,
     pub q: f64,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AudioFlowDspOptions {
+    pub limiter_enabled: u32,
+    pub crossfeed_mode: u32,
+    pub channel_mode: u32,
+    pub loudness_enabled: u32,
+    pub balance_db: f64,
+    pub loudness_strength: f64,
+    pub loudness_ref_volume: f64,
+    pub current_volume: f64,
+}
+
+fn ffi_options(raw: Option<AudioFlowDspOptions>) -> DspOptions {
+    let Some(opt) = raw else {
+        return DspOptions::default();
+    };
+    DspOptions {
+        limiter_enabled: opt.limiter_enabled != 0,
+        crossfeed_mode: CrossfeedMode::from_code(opt.crossfeed_mode),
+        channel_mode: ChannelMode::from_code(opt.channel_mode),
+        loudness_enabled: opt.loudness_enabled != 0,
+        balance_db: opt.balance_db,
+        loudness_strength: opt.loudness_strength,
+        loudness_ref_volume: opt.loudness_ref_volume,
+        current_volume: opt.current_volume,
+    }
 }
 
 fn ffi_band(band: AudioFlowDspBand) -> Option<BandSpec> {
@@ -486,6 +939,30 @@ pub unsafe extern "C" fn audioflow_dsp_create(
     right_bands: *const AudioFlowDspBand,
     right_count: u32,
 ) -> *mut DspProcessor {
+    audioflow_dsp_create_v2(
+        sample_rate_hz,
+        channels,
+        global_gain_db,
+        left_bands,
+        left_count,
+        right_bands,
+        right_count,
+        std::ptr::null(),
+    )
+}
+
+#[no_mangle]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn audioflow_dsp_create_v2(
+    sample_rate_hz: f64,
+    channels: u32,
+    global_gain_db: f64,
+    left_bands: *const AudioFlowDspBand,
+    left_count: u32,
+    right_bands: *const AudioFlowDspBand,
+    right_count: u32,
+    options: *const AudioFlowDspOptions,
+) -> *mut DspProcessor {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let left_len = left_count as usize;
         let right_len = right_count as usize;
@@ -508,21 +985,56 @@ pub unsafe extern "C" fn audioflow_dsp_create(
             std::slice::from_raw_parts(right_bands, right_len)
         };
 
-        let mut left = Vec::with_capacity(MAX_BANDS);
+        let default_band = BandSpec {
+            kind: FilterKind::Peaking,
+            enabled: false,
+            frequency_hz: 1_000.0,
+            gain_db: 0.0,
+            q: 1.0,
+        };
+        let mut left = [default_band; MAX_BANDS];
+        let mut left_valid = 0;
         for raw in left_raw.iter().copied().filter_map(ffi_band) {
-            left.push(raw);
+            left[left_valid] = raw;
+            left_valid += 1;
         }
-        let mut right = Vec::with_capacity(MAX_BANDS);
+        let mut right = [default_band; MAX_BANDS];
+        let mut right_valid = 0;
         for raw in right_raw.iter().copied().filter_map(ffi_band) {
-            right.push(raw);
+            right[right_valid] = raw;
+            right_valid += 1;
         }
+        let opts = if options.is_null() {
+            DspOptions::default()
+        } else {
+            ffi_options(Some(*options))
+        };
 
-        match DspProcessor::new(sample_rate_hz, channels, global_gain_db, &left, &right) {
+        match DspProcessor::new_with_options(
+            sample_rate_hz,
+            channels,
+            global_gain_db,
+            &left[..left_valid],
+            &right[..right_valid],
+            opts,
+        ) {
             Some(processor) => Box::into_raw(Box::new(processor)),
             None => std::ptr::null_mut(),
         }
     }))
     .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn audioflow_dsp_take_peak_gr_mdb(processor: *mut DspProcessor) -> u32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(processor) = processor.as_ref() else {
+            return 0;
+        };
+        processor.take_peak_gr_mdb()
+    }))
+    .unwrap_or(0)
 }
 
 #[no_mangle]
@@ -539,10 +1051,10 @@ pub unsafe extern "C" fn audioflow_dsp_destroy(processor: *mut DspProcessor) {
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn audioflow_dsp_reset(processor: *mut DspProcessor) -> u32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(processor) = processor.as_mut() else {
+        let Some(processor) = processor.as_ref() else {
             return 0;
         };
-        processor.reset();
+        processor.reset_from_rt();
         1
     }))
     .unwrap_or(0)
@@ -557,7 +1069,7 @@ pub unsafe extern "C" fn audioflow_dsp_process(
     frame_count: u32,
 ) -> u32 {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Some(processor) = processor.as_mut() else {
+        let Some(processor) = processor.as_ref() else {
             return 0;
         };
         if frame_count == 0 {
@@ -571,24 +1083,24 @@ pub unsafe extern "C" fn audioflow_dsp_process(
         };
         if std::ptr::eq(input, output as *const f32) {
             let buffer = std::slice::from_raw_parts_mut(output, sample_count);
-            u32::from(processor.process_interleaved_in_place(buffer))
+            u32::from(processor.process_interleaved_in_place_from_rt(buffer))
         } else {
             // Reject partially overlapping buffers: creating two aliasing slices
             // would be undefined behavior in Rust. Exact in-place aliasing is
             // handled above.
+            let Some(byte_len) = sample_count.checked_mul(std::mem::size_of::<f32>()) else {
+                return 0;
+            };
             let input_addr = input as usize;
             let output_addr = output as usize;
-            let end = output_addr
-                .saturating_add(sample_count.saturating_mul(std::mem::size_of::<f32>()));
-            if input_addr < end
-                && output_addr
-                    < input_addr.saturating_add(sample_count * std::mem::size_of::<f32>())
+            if input_addr < output_addr.saturating_add(byte_len)
+                && output_addr < input_addr.saturating_add(byte_len)
             {
                 return 0;
             }
             let input_slice = std::slice::from_raw_parts(input, sample_count);
             let output_slice = std::slice::from_raw_parts_mut(output, sample_count);
-            u32::from(processor.process_interleaved(input_slice, output_slice))
+            u32::from(processor.process_interleaved_from_rt(input_slice, output_slice))
         }
     }))
     .unwrap_or(0)
@@ -639,7 +1151,7 @@ mod tests {
     fn bypass_is_bit_exact() {
         let mut processor = DspProcessor::new(48_000.0, 2, 0.0, &[], &[]).unwrap();
         let input: Vec<f32> = (0..2048)
-            .map(|index| ((index as f32 * 0.071).sin()).to_bits() as f32)
+            .map(|index| (index as f32 * 0.071).sin())
             .collect();
         let mut output = vec![0.0; input.len()];
         assert!(processor.is_bypass());
@@ -830,6 +1342,94 @@ mod tests {
         assert!(processor.process_interleaved_in_place(&mut buffer));
         assert_eq!(buffer[0], 0.0);
         assert!(buffer.iter().all(|sample| sample.is_finite()));
+    }
+
+    #[test]
+    fn soft_limiter_prevents_hard_clipping_and_reports_gr() {
+        let band = peaking(1_000.0, 12.0, 1.41);
+        let opts = DspOptions {
+            limiter_enabled: true,
+            ..DspOptions::default()
+        };
+        let mut proc = DspProcessor::new_with_options(
+            48_000.0,
+            2,
+            0.0,
+            std::slice::from_ref(&band),
+            &[],
+            opts,
+        )
+        .unwrap();
+        let frames = 4_800;
+        let mut buf = Vec::with_capacity(frames * 2);
+        for f in 0..frames {
+            let s = (TAU * 1_000.0 * f as f64 / 48_000.0).sin() as f32 * 0.7;
+            buf.extend_from_slice(&[s, s]);
+        }
+        assert!(proc.process_interleaved_in_place(&mut buf));
+        assert!(buf.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+        assert!(proc.take_peak_gr_mdb() > 500, "limiter should report >0.5 dB GR");
+        assert_eq!(proc.take_peak_gr_mdb(), 0, "peak GR resets after read");
+    }
+
+    #[test]
+    fn crossfeed_preserves_mono_flat_and_feeds_hard_left_to_right() {
+        let opts = DspOptions {
+            crossfeed_mode: CrossfeedMode::Default,
+            ..DspOptions::default()
+        };
+        let mut proc = DspProcessor::new_with_options(48_000.0, 2, 0.0, &[], &[], opts).unwrap();
+        let frames = 4_800;
+        let mut mono = Vec::with_capacity(frames * 2);
+        for f in 0..frames {
+            let s = (TAU * 200.0 * f as f64 / 48_000.0).sin() as f32 * 0.3;
+            mono.extend_from_slice(&[s, s]);
+        }
+        let mut out = vec![0.0; mono.len()];
+        assert!(proc.process_interleaved(&mono, &mut out));
+        for (a, b) in mono.iter().zip(out.iter()) {
+            assert!((a - b).abs() < 1e-5, "mono signal must stay flat");
+        }
+
+        proc.reset();
+        let mut hard_left = Vec::with_capacity(frames * 2);
+        for f in 0..frames {
+            let s = (TAU * 100.0 * f as f64 / 48_000.0).sin() as f32 * 0.5;
+            hard_left.extend_from_slice(&[s, 0.0]);
+        }
+        assert!(proc.process_interleaved_in_place(&mut hard_left));
+        let right_peak = hard_left[2400..]
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .fold(0.0_f32, |acc, &v| acc.max(v.abs()));
+        assert!(right_peak > 0.10, "low-freq left must crossfeed into right: {right_peak}");
+    }
+
+    #[test]
+    fn soft_balance_and_dynamic_loudness_behave_as_expected() {
+        let opts = DspOptions {
+            balance_db: -6.0,
+            channel_mode: ChannelMode::Stereo,
+            ..DspOptions::default()
+        };
+        let mut proc = DspProcessor::new_with_options(48_000.0, 2, 0.0, &[], &[], opts).unwrap();
+        let mut buf = [0.5_f32, 0.5_f32];
+        assert!(proc.process_interleaved_in_place(&mut buf));
+        assert!((buf[0] - 0.5).abs() < 1e-5);
+        assert!((buf[1] - 0.5 * 10.0_f32.powf(-6.0 / 20.0)).abs() < 1e-4);
+
+        let loud_opts = DspOptions {
+            loudness_enabled: true,
+            loudness_strength: 1.0,
+            loudness_ref_volume: 0.8,
+            current_volume: 0.2,
+            ..DspOptions::default()
+        };
+        let mut loud = DspProcessor::new_with_options(48_000.0, 2, 0.0, &[], &[], loud_opts).unwrap();
+        let gain_50hz = 20.0 * process_sine(&mut loud, 50.0, 0.05).log10();
+        let gain_1khz = 20.0 * process_sine(&mut loud, 1_000.0, 0.05).log10();
+        assert!(gain_50hz > gain_1khz + 2.0, "dynamic loudness should boost bass at low volume: 50Hz={gain_50hz} 1kHz={gain_1khz}");
     }
 
     fn mag_db(c: BiquadCoeffs, frequency: f64, sample_rate: f64) -> f64 {

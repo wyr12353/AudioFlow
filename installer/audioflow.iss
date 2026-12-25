@@ -1,8 +1,8 @@
-; AudioFlow Windows Installer (Inno Setup 6.3+; verified with 7.1.1)
-; Build: ISCC.exe /DAPP_VERSION=0.6.8 installer\audioflow.iss
+﻿; AudioFlow Windows Installer (Inno Setup 6.3+; CI pinned to 6.7.1)
+; Build: ISCC.exe /DAPP_VERSION=0.7.0 installer\audioflow.iss
 
 #ifndef APP_VERSION
-  #define APP_VERSION "0.6.8"
+  #define APP_VERSION "0.7.0"
 #endif
 ; Numeric quad for VersionInfoVersion; pre-release tags ("0.7.0-rc1") must
 ; still pass a numeric value here.
@@ -53,6 +53,16 @@ Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 Name: "korean"; MessagesFile: "languages\Korean.isl"
+
+[CustomMessages]
+english.ApoReplaceElevationCancelled=AudioFlow DSP is currently loaded by Windows Audio (audiodg.exe) and must be restarted to replace the engine. Administrator permission was not granted; installation was cancelled.
+chinesesimplified.ApoReplaceElevationCancelled=AudioFlow DSP 正被 Windows 音频服务 (audiodg.exe) 加载，需要重启该服务以替换引擎。未获得管理员授权，安装已取消。
+chinesetraditional.ApoReplaceElevationCancelled=AudioFlow DSP 正由 Windows 音訊服務 (audiodg.exe) 載入，需要重新啟動該服務以替換引擎。未取得管理員授權，安裝已取消。
+german.ApoReplaceElevationCancelled=AudioFlow DSP ist derzeit im Windows-Audiodienst (audiodg.exe) geladen und muss neu gestartet werden, um die Engine zu ersetzen. Administratorrechte wurden nicht erteilt; die Installation wurde abgebrochen.
+french.ApoReplaceElevationCancelled=AudioFlow DSP est actuellement chargé par le service audio Windows (audiodg.exe) et doit être redémarré pour remplacer le moteur. L’autorisation administrateur n’a pas été accordée ; l’installation a été annulée.
+spanish.ApoReplaceElevationCancelled=AudioFlow DSP está cargado actualmente por el servicio de audio de Windows (audiodg.exe) y debe reiniciarse para reemplazar el motor. No se concedió permiso de administrador; la instalación se canceló.
+japanese.ApoReplaceElevationCancelled=AudioFlow DSP は Windows オーディオサービス (audiodg.exe) によって読み込まれているため、エンジンを置き換えるには再起動が必要です。管理者権限が許可されなかったため、インストールを中止しました。
+korean.ApoReplaceElevationCancelled=AudioFlow DSP가 Windows 오디오 서비스(audiodg.exe)에 로드되어 있어 엔진을 교체하려면 재시작이 필요합니다. 관리자 권한이 허용되지 않아 설치가 취소되었습니다.
 
 [InstallDelete]
 ; Clean up the uninstaller left by the legacy NSIS-based installer.
@@ -123,11 +133,10 @@ begin
     ewWaitUntilTerminated,
     ResultCode);
 
-  { The engine is installed under a versioned file name, so a normal version
-    update never replaces the DLL audiodg has loaded. A same-version rebuild
-    reuses the name: if the content actually changed, audiodg has to release
-    the old DLL first. If the content is identical, skip the [Files] copy
-    entirely so a loaded DLL never causes a replace error. }
+  { The staged engine DLL in {app} uses a versioned file name. Current installs
+    register a verified copy under %ProgramData%\AudioFlow\APO, while legacy
+    installs may still have audiodg.exe holding {app}\AudioFlowApo-<ver>.dll.
+    Skip overwriting if byte-identical; otherwise stop audiodg before replacing. }
   ApoTarget := ExpandConstant('{app}\AudioFlowApo-{#APP_VERSION}.dll');
   if FileExists(ApoTarget) then
   begin
@@ -147,9 +156,7 @@ begin
         ewWaitUntilTerminated,
         ResultCode) then
     begin
-      Result := 'AudioFlow DSP is loaded by Windows Audio (audiodg.exe) ' +
-        'and must be restarted to replace the engine. Administrator ' +
-        'permission was not granted; installation was cancelled.';
+      Result := ExpandConstant('{cm:ApoReplaceElevationCancelled}');
     end;
   end;
 end;
@@ -170,9 +177,10 @@ begin
         'AudioFlow',
         '"' + ExpandConstant('{app}\audioflow.exe') + '" --minimized');
 
-    { audiodg runs as LOCAL SERVICE and loads the APO from this per-user
-      directory. Copying the DLL resets its explicit ACE, so restore the read
-      grant after every install/update (the app also does this on Repair). }
+    { Current installs register a verified copy of the APO under
+      %ProgramData%\AudioFlow\APO, but granting LOCAL SERVICE read/execute on
+      the staged DLL in {app} keeps legacy registrations and in-place repair
+      paths readable by audiodg. }
     if FileExists(ExpandConstant('{app}\AudioFlowApo-{#APP_VERSION}.dll')) then
       Exec(ExpandConstant('{sys}\icacls.exe'),
         '"' + ExpandConstant('{app}\AudioFlowApo-{#APP_VERSION}.dll') + '" /grant *S-1-5-19:(RX)',

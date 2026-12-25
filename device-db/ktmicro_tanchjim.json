@@ -427,7 +427,8 @@
           "match_rules": [
             {
               "spp_uuids": ["00001101-0000-1000-8000-00805f9b34fb"],
-              "product_any": ["rita"]
+              "product_any": ["rita"],
+              "product_none": ["rita at"]
             }
           ],
           "sources": ["crates/audioflow-core/src/drivers/spp_peq.rs#TanchjimRitaDriver::probe"],
@@ -458,6 +459,20 @@
       "art_kind": "overear",
       "status": "runtime",
       "variants": [
+        {
+          "id": "spp",
+          "transport": "spp",
+          "driver_id": "tanchjim_rita",
+          "peq_bands": 12,
+          "match_rules": [
+            {
+              "spp_uuids": ["00001101-0000-1000-8000-00805f9b34fb"],
+              "product_any": ["rita at"]
+            }
+          ],
+          "sources": ["crates/audioflow-core/src/drivers/spp_peq.rs#TanchjimRitaDriver::probe"],
+          "verification": "protocol_only"
+        },
         {
           "id": "usb",
           "transport": "usb_hid",

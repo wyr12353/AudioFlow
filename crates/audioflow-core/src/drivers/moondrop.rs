@@ -344,11 +344,7 @@ impl MoondropDriver {
         expect_cmd: u8,
         timeout_ms: u64,
     ) -> Result<[u8; 64], String> {
-        let mut tx = [0u8; 64];
-        tx[0] = MD_REPORT_ID;
-        let n = payload.len().min(63);
-        tx[1..1 + n].copy_from_slice(&payload[..n]);
-        ch.write_report(&tx, 600)?;
+        ch.send_output_payload(MD_REPORT_ID, payload, 600)?;
 
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         while Instant::now() < deadline {
@@ -356,8 +352,7 @@ impl MoondropDriver {
                 .saturating_duration_since(Instant::now())
                 .as_millis()
                 .max(1) as u32;
-            let mut rx = [0u8; 64];
-            let Some(got) = ch.read_report_until(&mut rx, rem)? else {
+            let Some((rx, got)) = ch.read_input_until_fixed64(rem)? else {
                 continue;
             };
             if got > 3 && rx[0] == MD_REPORT_ID && rx[1] == MD_READ && rx[2] == expect_cmd {
@@ -400,6 +395,7 @@ impl DacDriver for MoondropDriver {
                 peq_gain_max: gain_max as f32,
                 peq_q_max: None,
                 shelf_q_is_slope: false,
+                peq_uses_soft_eq: false,
                 filter_types: if supports_shelves {
                     vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ]
                 } else {
@@ -445,6 +441,7 @@ impl DacDriver for MoondropDriver {
                 peq_gain_max: 12.0,
                 peq_q_max: None,
                 shelf_q_is_slope: false,
+                peq_uses_soft_eq: false,
                 filter_types: vec![
                     FilterType::PK,
                     FilterType::LSQ,
@@ -483,6 +480,7 @@ impl DacDriver for MoondropDriver {
                 peq_gain_max: 12.0,
                 peq_q_max: None,
                 shelf_q_is_slope: false,
+                peq_uses_soft_eq: false,
                 filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
                 supports_ram_preview: false,
                 has_peq_toggle: true,
@@ -543,6 +541,7 @@ impl DacDriver for MoondropDriver {
                     extra_values: Default::default(),
                     dual_channel_peq: false,
                     bands_right: Vec::new(),
+                    soft_dsp_extras: Default::default(),
                 })
             }
             MoondropVariant::Plain4b {
@@ -608,6 +607,7 @@ impl DacDriver for MoondropDriver {
                     extra_values: Default::default(),
                     dual_channel_peq: false,
                     bands_right: Vec::new(),
+                    soft_dsp_extras: Default::default(),
                 })
             }
             MoondropVariant::Hid4b {
@@ -707,6 +707,7 @@ impl DacDriver for MoondropDriver {
                     extra_values,
                     dual_channel_peq: false,
                     bands_right: Vec::new(),
+                    soft_dsp_extras: Default::default(),
                 })
             }
         }

@@ -76,13 +76,23 @@ pub fn decode_qudelix_ble_frame(raw: &[u8]) -> Option<(u16, Vec<u8>, u8)> {
 
 pub struct QudelixBleDriver {
     vendors: Mutex<HashMap<String, u16>>,
+    band_counts: Mutex<HashMap<String, u8>>,
 }
 
 impl QudelixBleDriver {
     pub fn new() -> Self {
         Self {
             vendors: Mutex::new(HashMap::new()),
+            band_counts: Mutex::new(HashMap::new()),
         }
+    }
+
+    #[cfg(windows)]
+    fn band_count_for(&self, path: &str) -> usize {
+        lock_unpoison(&self.band_counts)
+            .get(&path.to_ascii_lowercase())
+            .copied()
+            .unwrap_or(10) as usize
     }
 
     #[cfg(windows)]
@@ -139,6 +149,7 @@ impl DacDriver for QudelixBleDriver {
         }
         let is_t71 = prod_lc.contains("t71");
         let bands = if is_t71 { 20u8 } else { 10u8 };
+        lock_unpoison(&self.band_counts).insert(hid.path.to_ascii_lowercase(), bands);
         Some(DriverCapabilities {
             driver_id: self.id().to_string(),
             driver_name: self.display_name().to_string(),
@@ -152,6 +163,7 @@ impl DacDriver for QudelixBleDriver {
             peq_gain_max: 12.0,
             peq_q_max: None,
             shelf_q_is_slope: false,
+            peq_uses_soft_eq: false,
             filter_types: vec![
                 FilterType::PK,
                 FilterType::LSQ,
@@ -244,6 +256,7 @@ impl DacDriver for QudelixBleDriver {
             extra_values: Default::default(),
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 
@@ -290,7 +303,8 @@ impl DacDriver for QudelixBleDriver {
             &[qudelix::GROUP_USR, qudelix::CH_MASK_BOTH, 0, pg_hi, pg_lo],
         )?;
 
-        for band in bands.iter().take(20) {
+        let max_bands = self.band_count_for(path);
+        for band in bands.iter().take(max_bands) {
             let payload = qudelix::encode_qudelix_band_param(band);
             Self::send_cmd(&ch, vendor, qudelix::CMD_SET_EQ_BAND_PARAM, &payload)?;
         }
@@ -441,6 +455,7 @@ impl DacDriver for FiioBleDriver {
             peq_gain_max: 20.0,
             peq_q_max: Some(10.0),
             shelf_q_is_slope: false,
+            peq_uses_soft_eq: false,
             filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
             supports_ram_preview: true,
             has_peq_toggle: true,
@@ -521,6 +536,7 @@ impl DacDriver for FiioBleDriver {
             extra_values: Default::default(),
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 
@@ -743,6 +759,7 @@ impl DacDriver for AirohaBleDriver {
             peq_gain_max: 12.0,
             peq_q_max: None,
             shelf_q_is_slope: false,
+            peq_uses_soft_eq: false,
             filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
             supports_ram_preview: true,
             has_peq_toggle: false,
@@ -800,6 +817,7 @@ impl DacDriver for AirohaBleDriver {
             extra_values: Default::default(),
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 
@@ -1021,6 +1039,7 @@ impl DacDriver for WalkPlayBleDriver {
             peq_gain_max: 10.0,
             peq_q_max: None,
             shelf_q_is_slope: false,
+            peq_uses_soft_eq: false,
             filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
             supports_ram_preview: true,
             has_peq_toggle: false,
@@ -1104,6 +1123,7 @@ impl DacDriver for WalkPlayBleDriver {
             extra_values: [("walkplay_denoise".to_string(), 0)].into_iter().collect(),
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 

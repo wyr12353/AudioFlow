@@ -2,6 +2,11 @@ use super::*;
 
 impl AudioFlowApp {
     pub fn set_default_device(&mut self, endpoint_id: String, cx: &mut Context<Self>) {
+        if self.default_device_saving {
+            return;
+        }
+        self.default_device_saving = true;
+        cx.notify();
         let state = Arc::clone(&self.state);
         cx.spawn(async move |this, cx| {
             let ep = endpoint_id.clone();
@@ -14,6 +19,7 @@ impl AudioFlowApp {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.default_device_saving = false;
                 match res {
                     Ok(()) => {
                         this.sync_from_core();
@@ -33,6 +39,11 @@ impl AudioFlowApp {
         format: AudioFormat,
         cx: &mut Context<Self>,
     ) {
+        if self.format_saving {
+            return;
+        }
+        self.format_saving = true;
+        cx.notify();
         let state = Arc::clone(&self.state);
         cx.spawn(async move |this, cx| {
             let ep = endpoint_id.clone();
@@ -45,6 +56,7 @@ impl AudioFlowApp {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                this.format_saving = false;
                 match res {
                     Ok(()) => {
                         this.sync_from_core();
@@ -59,6 +71,9 @@ impl AudioFlowApp {
     }
 
     pub fn restore_factory_settings(&mut self, endpoint_id: String, cx: &mut Context<Self>) {
+        if self.hw_saving {
+            return;
+        }
         self.close_modal(cx);
         self.hw_saving = true;
         cx.notify();
@@ -141,11 +156,18 @@ impl AudioFlowApp {
     }
 
     pub fn set_volume(&mut self, endpoint_id: String, raw_vol: f32, cx: &mut Context<Self>) {
-        let Some((muted, is_hardware_dac)) = self
+        let Some((muted, is_hardware_dac, hp_cap)) = self
             .devices
             .iter()
             .find(|device| device.endpoint_id == endpoint_id)
-            .map(|device| (device.muted, device.is_hardware_dac()))
+            .map(|device| {
+                (
+                    device.muted,
+                    device.is_hardware_dac(),
+                    self.active_headphone_for(device)
+                        .and_then(|hp| hp.safe_volume_limit_percent),
+                )
+            })
         else {
             return;
         };
@@ -154,17 +176,25 @@ impl AudioFlowApp {
         }
         self.volume_dragging = true;
         self.volume_drag_last_change = Some(Instant::now());
-        let volume = effective_system_volume(raw_vol, is_hardware_dac, &self.settings);
+        let volume =
+            effective_system_volume_with_cap(raw_vol, is_hardware_dac, &self.settings, hp_cap);
         self.schedule_audio_write(endpoint_id, volume, muted, cx);
         self.ensure_volume_drag_timeout(cx);
     }
 
     pub fn commit_volume(&mut self, endpoint_id: String, raw_vol: f32, cx: &mut Context<Self>) {
-        let Some((muted, is_hardware_dac)) = self
+        let Some((muted, is_hardware_dac, hp_cap)) = self
             .devices
             .iter()
             .find(|device| device.endpoint_id == endpoint_id)
-            .map(|device| (device.muted, device.is_hardware_dac()))
+            .map(|device| {
+                (
+                    device.muted,
+                    device.is_hardware_dac(),
+                    self.active_headphone_for(device)
+                        .and_then(|hp| hp.safe_volume_limit_percent),
+                )
+            })
         else {
             return;
         };
@@ -173,13 +203,125 @@ impl AudioFlowApp {
         self.volume_drag_last_change = None;
         self.volume_drag_timer_active = false;
         self.deferred_external_volume = None;
-        let volume = effective_system_volume(raw_vol, is_hardware_dac, &self.settings);
+        let volume =
+            effective_system_volume_with_cap(raw_vol, is_hardware_dac, &self.settings, hp_cap);
         self.schedule_audio_write(endpoint_id.clone(), volume, muted, cx);
         if self.settings.volume_chime_enabled && !muted && volume > 0.001 {
             std::thread::spawn(move || {
                 audioflow_core::audio_win::play_volume_chime(&endpoint_id);
             });
         }
+    }
+
+    pub fn update_soft_dsp_extras(&mut self, extras: SoftDspExtras, cx: &mut Context<Self>) {
+        if self.soft_eq_progress.is_some() {
+            return;
+        }
+        let Some(ep_id) = self.selected_endpoint_id.clone() else {
+            return;
+        };
+        let clean = extras.sanitized();
+        if let Some(d) = self.draft_hw.as_mut() {
+            d.soft_dsp_extras = clean;
+        }
+        if let Some(c) = self.committed_hw.as_mut() {
+            c.soft_dsp_extras = clean;
+        }
+        self.soft_dsp_seq = self.soft_dsp_seq.wrapping_add(1);
+        self.soft_dsp_pending = Some((ep_id, clean));
+        cx.notify();
+
+        if self.soft_dsp_timer_active {
+            return;
+        }
+        self.soft_dsp_timer_active = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(40))
+                    .await;
+                let work = this
+                    .update(cx, |this, _| {
+                        let Some((ep_id, pending)) = this.soft_dsp_pending.take() else {
+                            this.soft_dsp_timer_active = false;
+                            return None;
+                        };
+                        Some((Arc::clone(&this.state), ep_id, pending, this.soft_dsp_seq))
+                    })
+                    .unwrap_or(None);
+                let Some((state, ep_id, pending, seq)) = work else {
+                    break;
+                };
+                let target_ep = ep_id.clone();
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { state.set_soft_dsp_extras(&ep_id, pending) })
+                    .await;
+                let keep_looping = this
+                    .update(cx, |this, cx| {
+                        let is_latest = this.soft_dsp_seq == seq;
+                        match res {
+                            Ok(saved) => {
+                                if let Some(dev) = this
+                                    .devices
+                                    .iter_mut()
+                                    .find(|d| d.endpoint_id == target_ep)
+                                {
+                                    if let Some(hw) = dev.hardware.as_mut() {
+                                        hw.soft_dsp_extras = saved;
+                                    }
+                                }
+                                if is_latest
+                                    && this.selected_endpoint_id.as_deref()
+                                        == Some(target_ep.as_str())
+                                {
+                                    if let Some(d) = this.draft_hw.as_mut() {
+                                        d.soft_dsp_extras = saved;
+                                    }
+                                    if let Some(c) = this.committed_hw.as_mut() {
+                                        c.soft_dsp_extras = saved;
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                if is_latest
+                                    && this.selected_endpoint_id.as_deref()
+                                        == Some(target_ep.as_str())
+                                {
+                                    // Roll back to the last core-persisted value in `self.devices`
+                                    // rather than an intermediate optimistic drag value.
+                                    let persisted = this
+                                        .devices
+                                        .iter()
+                                        .find(|d| d.endpoint_id == target_ep)
+                                        .and_then(|d| d.hardware.as_ref())
+                                        .map(|h| h.soft_dsp_extras)
+                                        .unwrap_or_default();
+                                    if let Some(d) = this.draft_hw.as_mut() {
+                                        d.soft_dsp_extras = persisted;
+                                    }
+                                    if let Some(c) = this.committed_hw.as_mut() {
+                                        c.soft_dsp_extras = persisted;
+                                    }
+                                }
+                                this.notify(e, true, cx);
+                            }
+                        }
+                        cx.notify();
+                        if this.soft_dsp_pending.is_some() {
+                            true
+                        } else {
+                            this.soft_dsp_timer_active = false;
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_looping {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     pub fn toggle_mute(&mut self, endpoint_id: String, cx: &mut Context<Self>) {
@@ -282,9 +424,17 @@ impl AudioFlowApp {
         let candidates: Vec<(String, f32, bool)> = self
             .devices
             .iter()
-            .filter(|device| device.is_hardware_dac() && device.volume_known)
+            .filter(|device| device.volume_known)
             .filter_map(|device| {
-                let limited = effective_system_volume(device.volume, true, &self.settings);
+                let hp_cap = self
+                    .active_headphone_for(device)
+                    .and_then(|hp| hp.safe_volume_limit_percent);
+                let limited = effective_system_volume_with_cap(
+                    device.volume,
+                    device.is_hardware_dac(),
+                    &self.settings,
+                    hp_cap,
+                );
                 ((device.volume - limited).abs() >= 0.0001)
                     .then(|| (device.endpoint_id.clone(), limited, device.muted))
             })
@@ -458,8 +608,7 @@ impl AudioFlowApp {
     }
 
     pub fn uninstall_soft_eq_engine(&mut self, cx: &mut Context<Self>) {
-        self.active_modal = ActiveModal::ConfirmUninstallSoftEqEngine;
-        cx.notify();
+        self.open_modal(ActiveModal::ConfirmUninstallSoftEqEngine, cx);
     }
 
     pub fn perform_uninstall_soft_eq_engine(&mut self, cx: &mut Context<Self>) {
@@ -575,12 +724,14 @@ impl AudioFlowApp {
         container_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.active_modal = ActiveModal::ConfirmUninstallLibusb0 {
-            vid,
-            pid,
-            container_id,
-        };
-        cx.notify();
+        self.open_modal(
+            ActiveModal::ConfirmUninstallLibusb0 {
+                vid,
+                pid,
+                container_id,
+            },
+            cx,
+        );
     }
 
     pub fn perform_uninstall_builtin_libusb0_driver(

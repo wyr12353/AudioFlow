@@ -10,7 +10,7 @@
 
 <p align="center">
   <strong>纯 Rust + GPUI 原生 GPU 加速的 Windows 解码耳放 / 小尾巴 / 蓝牙耳机控制中心</strong><br />
-  免装臃肿厂商软件 · 零 WebView2 / Electron 依赖 · 一站式掌控 20+ 品牌；设备库 185 个具名型号，协议覆盖 300+ 机型
+  免装臃肿厂商软件 · 零 WebView2 / Electron 依赖 · 一站式掌控 31 个品牌；设备库 185 个具名型号，协议覆盖 300+ 机型
 </p>
 
 <p align="center">
@@ -71,12 +71,12 @@
 <table>
   <tr>
     <td width="55%" align="center">
-      <img src="./docs/screenshots/peq-studio.png" alt="AudioFlow 交互式硬件 PEQ 调音台" width="100%" /><br />
-      <em>交互式 PEQ 调音台：对数频响曲线、实时频谱（RTA）、双声道独立调校、A/B 等响度盲测与分享卡片</em>
+      <img src="./docs/screenshots/peq-studio.png" alt="AudioFlow 交互式硬件 PEQ 控制台" width="100%" /><br />
+      <em>交互式 PEQ 控制台：对数频响曲线、实时频谱（RTA）、双声道独立调校、A/B 等响度盲测与分享卡片</em>
     </td>
     <td width="45%" align="center">
-      <img src="./docs/screenshots/autoeq-library.png" alt="AudioFlow 在线 AutoEQ 曲库" width="100%" /><br />
-      <em>内置 8,850+ AutoEQ 在线曲库、本地粘贴/导入及实测频响自动拟合</em>
+      <img src="./docs/screenshots/autoeq-library.png" alt="AudioFlow 在线 AutoEQ 曲线库" width="100%" /><br />
+      <em>内置 8,850+ AutoEQ 在线曲线库、智能频段重拟合及实测频响自动拟合</em>
     </td>
   </tr>
 </table>
@@ -85,21 +85,23 @@
 
 ## ✨ 核心功能一览
 
-### 🎛️ 交互式硬件 PEQ 调音台
-- **所见即所得频响编辑**：对数频响曲线支持拖拽频点与增益、滚轮微调 Q 值、双击归零、单段 **Solo 独奏试听**、表格内联数字编辑，覆盖 `PK / LSQ / HSQ / LP / HP` 五种滤波器；频点默认全部启用，并支持一键全选 / 全停用。
+### 🎛️ 交互式 PEQ 控制台与独立耳机调音库
+- **所见即所得频响编辑**：对数频响曲线支持拖拽频点与增益、**滚轮调 Q（按住 Shift 微调）**、**双击空白加段 / 双击节点归零**、**右键频段上下文菜单**、单段 **Solo 独奏试听**、`Ctrl+C` / `Ctrl+V` 剪贴板 AutoEQ 速传与表格内联数字编辑，覆盖 `PK / LSQ / HSQ / LP / HP` 五种滤波器；支持一键全选 / 全停用。
+- **跨设备智能频段重拟合（Smart Band-Count Refit）**：导入在线 AutoEQ、粘贴文本或切换耳机预设时，若源曲线段数或滤波器类型超出目标设备硬件限制，自动在 220 点对数网格上重拟合并给出 RMSE 误差读数，保留等效听感。
+- **独立耳机调音库（Headphone Library）**：独立持久化 `headphones.json`（纳入全量 JSON 备份），支持为每副耳机绑定专属安全音量上限覆盖与推荐增益；跨 DAC 一键切换耳机曲线而不干扰采样率、滤波或功放模式，同步集成至仪表盘浮层、PEQ 工具栏与系统托盘子菜单。
 - **左右独立双声道 PEQ**：在 RME ADI-2 与 AudioFlow DSP 等支持的设备上可一键切换联动 / 左声道 / 右声道独立调校，并支持左右曲线互拷。
-- **实时频谱（RTA）与峰值电平表**：基于 Windows WASAPI 回环实时叠加频谱响应与电平监控，可在设置中开启「进入 PEQ 默认启用 RTA」。
-- **专业调音辅助**：支持 **撤销 / 重做（`Ctrl+Z` / `Ctrl+Y`）**、一键按频点排序、单段归零、自动防削波前级（Auto Preamp）、**RAM 实时预览 + Flash 持久化写入**以及机身多槽位切换（FiiO `USER 1~3`、Topping `Profile 1~3`、Airoha `Custom 1~4`、iBasso Family A 等）。
+- **实时频谱（RTA）与峰值 / GR 电平表**：基于 Windows WASAPI 回环实时叠加频谱响应与峰值监控，在 AudioFlow DSP 下同步显示软限幅实时增益衰减（`GR -X.X dB`）。
+- **专业调音辅助**：支持 **撤销 / 重做（`Ctrl+Z` / `Ctrl+Y`）**、一键按频点排序、自动防削波前级（Auto Preamp）、**RAM 实时预览 + Flash 持久化写入**以及机身多槽位切换（FiiO `USER 1~3`、Topping `Profile 1~3`、Airoha `Custom 1~4`、iBasso Family A 等）。
 - **A/B 等响度盲测对比**：一键对比曲线 A/B 或平直直通，自动计算感知响度差并补偿增益，消除「越大声越好听」的听感误判。
 - **内置声学试听信号**：展开即可播放 **20 Hz–20 kHz 正弦扫频**（图表同步游标 + 一键在当前频点生成 `-3 dB` 陷波）、**粉红噪声**、**左右声道隔离** 与 **反相极性测试**；默认 `-24 dBFS` 柔顺淡入淡出防炸耳。
-- **在线 8,850+ AutoEQ 曲库 & 实测曲线自动拟合**：支持离线秒搜与 AutoEQ `.txt` 导入导出；导入 REW / `squig.link` 实测 CSV 后可按 `6 / 8 / 10 / 16 kHz` 上限自动拟合 Harman IE/OE、IEF Neutral、JM-1、B&K 5128 DF、IEF 2025 或自定义目标曲线，提供响应/偏差视图与 RMSE 误差读数，并支持在设置中指定默认叠加参考曲线。
+- **在线 8,850+ AutoEQ 曲线库 & 实测曲线自动拟合**：支持离线秒搜与 AutoEQ `.txt` 导入导出；导入 REW / `squig.link` 实测 CSV 后可按 `6 / 8 / 10 / 16 kHz` 上限自动拟合 Harman IE/OE、IEF Neutral、JM-1、B&K 5128 DF、IEF 2025 或自定义目标曲线，提供响应/偏差视图与 RMSE 误差读数。
 - **一键复制 / 导出 PNG 调音分享卡片**：自动排版设备名、频响曲线与各段参数，直接复制到剪贴板或保存为高清 PNG。
 
-### 🔌 多品牌硬件控制 & 内置一键 EP0 驱动
+### 🔌 多品牌硬件控制、AudioFlow DSP 音频增强与内置 EP0 驱动
 - **按机型能力动态呈现**：推力增益（2/3 档）、DAC 数字滤波、功放模式（Class AB / Class H / 电子管 / 晶体管 / Boost / 单双 DAC）、左右声道平衡、麦克风增益与 ENC 降噪、LED 开关，以及 DRE、DEPOP、RME Crossfeed & 动态等响度、HPF、S/PDIF 输出、屏幕亮度与自动待机等进阶项。
 - **内置 WHQL 签名 `libusb-win32` 过滤驱动（免手动折腾）**：天使吉米（LUNA AT / LUNA / SPACE）与山灵 / ONIX / EarFun A 代小尾巴插入后，直接在控制台或设置里**一键安装 / 卸载**，无需外部软件；平时以标准用户权限运行，仅在安装/卸载时触发一次 UAC。助手先校验已验证解码器允许名单，再按当前播放端点的 USB ContainerId 与设备实例精确挂载，避免误伤共享 PID 的其他设备。
 - **自适应后台硬件同步**：自动回读机身实体按键与旋钮变化；窗口隐藏自动暂停、空闲自动退避降频、检测到外部变化后短时加速，亦可在设置中关闭以减少 USB 通信。
-- **自研 AudioFlow DSP 系统软 EQ（实验性）**：让无硬件 EQ 的纯解码、入门小尾巴、板载声卡与普通蓝牙耳机同样拥有可自定义段数的双声道 PEQ（默认 10 段、最高 32 段，可逐段添加或删除）、实时参数切换与 15 ms 平滑过渡。该 APO 目前尚未签名，安装需管理员授权；在受保护音频环境中可能启用可回滚的兼容开关，还原设备或卸载时会恢复原始设置。
+- **原生 AudioFlow DSP 系统软 EQ 与音频增强（APO Protocol v4）**：为无硬件 EQ 的纯解码、板载声卡、蓝牙耳机提供 10–32 段双声道 PEQ 与 15 ms 平滑过渡，同时内置 **防削波软限幅器（`-0.1 dBFS` + 实时 GR）**、**纯衰减 L/R 声道平衡（`-12..+12 dB`）**、**声道模式（立体声 / 单声道 / 左右互换）**、**BS2B 耳机交叉馈送** 与 **ISO-226 动态等响度补偿**；对 Tanchjim / Shanling / iBasso 等 **0-PEQ 硬件小尾巴支持「硬件控制 + 软 DSP 融合」模式**。APO 当前尚未通过 WHQL 签名，首次启用需管理员授权；在受保护音频环境中会启用可回滚的兼容开关，还原设备或卸载时自动恢复。
 
 ### ⚡ 全局热键、悬浮 HUD 与场景自动化
 - **全局快捷键（7 组系统热键 + 任意预设热键）**：支持绑定「切换默认输出」「开关 PEQ」「切换增益」「静音」「音量 + / -（可自选 `1% / 2% / 5%` 步进）」「老板键显示/隐藏主窗口」以及任意场景预设，实时检测系统热键冲突。
@@ -135,7 +137,7 @@
 | **USB Serial** | JDS Labs Element IV、FiiO DSP 串口机型 |
 | **Bluetooth SPP / BLE** | 经典蓝牙 SPP 与 Windows WinRT BLE GATT（Airoha、FiiO、Qudelix、WalkPlay、Shanling GAIA 等） |
 
-> **社区实机验证邀请**：持有标注 🟡 协议适配机型的烧友，欢迎通过 **设置 → 诊断与兼容 → 复制诊断报告**（已自动脱敏序列号与个人路径），在 [Issues](https://github.com/wyr12353/AudioFlow/issues/new/choose) 提交实测反馈或新设备适配申请！
+> **社区设备工具与实机验证**：在 **设置 → 诊断与兼容** 中内置 **社区设备探测仪**（只读扫描控制接口并一键复制 GitHub 适配报告）、**硬件实机验证器**（无损自动回读检测 + 人工确认清单导出）与 **`custom_device_db.json` 热加载**。欢迎持有 🟡 协议适配机型或未收录设备的烧友在 [Issues](https://github.com/wyr12353/AudioFlow/issues/new/choose) 提交反馈！
 
 ---
 
@@ -144,7 +146,7 @@
 1. 前往 [GitHub Releases](https://github.com/wyr12353/AudioFlow/releases/latest) 下载最新的 Windows x64 安装包（`AudioFlow_x.x.x_x64-setup.exe`），内置自动更新与 `SHA256SUMS.txt` 完整性校验。安装包为当前用户安装到 `%LOCALAPPDATA%\AudioFlow`，安装、更新与日常运行都不需要管理员权限；只有启用/停用软 EQ 或安装内置兼容性驱动时才会请求一次 UAC。
 2. 插入 USB 解码耳放 / 小尾巴或连接蓝牙耳机，启动 AudioFlow 即可自动识别设备并读取当前硬件状态。
 3. 若使用天使吉米 LUNA AT / LUNA / SPACE 或山灵 A 代设备，点击控制台卡片内的「**一键安装内置驱动**」即可直接解锁硬件控制。
-4. 若设备无内置硬件 EQ（纯解码、板载声卡、普通蓝牙耳机），可在设备卡片内为当前输出安装 **AudioFlow DSP（实验性）**，启用默认 10 段、最高 32 段的双声道 PEQ，并按需增减频段。APO 签名完成前，请将其视为实验功能；系统需预先安装 Microsoft Visual C++ 2015–2022 Redistributable (x64)。
+4. 若设备无内置硬件 EQ（纯解码、0-PEQ 硬件小尾巴、板载声卡、普通蓝牙耳机），可在设备卡片内为当前输出安装 **AudioFlow DSP**，启用 10–32 段双声道 PEQ、防削波软限幅与 BS2B / 动态等响度等音频增强（系统需预先安装 Microsoft Visual C++ 2015–2022 Redistributable (x64)）。
 
 ---
 
@@ -153,7 +155,7 @@
 ### 环境要求
 - Windows 10 / 11 (x64)
 - [Rust](https://www.rust-lang.org/)（stable MSVC 工具链）
-- 可选：[Inno Setup 6](https://jrsoftware.org/isinfo.php)（`ISCC.exe`，仅打包安装程序时需要）
+- 可选：Visual Studio C++ 构建工具（构建原生 APO DLL）与 [Inno Setup 6](https://jrsoftware.org/isinfo.php)（`ISCC.exe`，打包安装程序时需要）
 
 ```powershell
 # 代码检查与全工作区单元测试
@@ -166,9 +168,10 @@ cargo run -p audioflow-gpui
 # 构建 Release 原生可执行文件
 cargo build --release -p audioflow-gpui
 
-# 可选：构建 Inno Setup 安装包（使用 Fat LTO 的 dist 构建产物）
+# 可选：构建完整发布产物与 Inno Setup 安装包（先编译原生 APO 与宿主工具）
+./native/audioflow-apo/build-release.ps1
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.6.8" installer\audioflow.iss
+iscc /DAPP_VERSION="0.7.0" installer\audioflow.iss
 ```
 
 ### 工作区结构
@@ -176,25 +179,25 @@ iscc /DAPP_VERSION="0.6.8" installer\audioflow.iss
 ```text
 AudioFlow/
 ├── crates/
-│   ├── audioflow-core/       # 多品牌驱动协议、传输层、Windows 音频控制、PEQ 算法、RTA、场景与持久化
-│   ├── audioflow-gpui/       # GPUI 原生界面、主题材质、全局热键、悬浮 HUD、系统托盘与后台调度器
-│   ├── audioflow-apo-protocol/ # APO 与主程序共享的快照协议
-│   ├── audioflow-dsp/        # 实时 PEQ 处理核心（供 APO 调用）
-│   └── audioflow-apo-host/   # APO 端点诊断与探针工具
+│   ├── audioflow-core/         # 多品牌驱动协议、传输层、Windows 音频控制、PEQ 拟合、RTA、耳机库与持久化
+│   ├── audioflow-gpui/         # GPUI 原生界面、主题材质、全局热键、悬浮 HUD、系统托盘与后台调度器
+│   ├── audioflow-apo-protocol/ # APO 与主程序共享的 v4 快照协议
+│   ├── audioflow-dsp/          # 实时 DSP 处理核心（PEQ、软限幅、BS2B 交叉馈送、平衡、动态等响度）
+│   └── audioflow-apo-host/     # APO 端点诊断与探针工具
 ├── native/               # APO DLL、端点管理脚本与构建脚本
 ├── device-db/            # 185 个具名型号识别规则与能力元数据（协议族匹配覆盖 300+ 机型）
-├── installer/            # Windows Inno Setup 安装脚本与语言文件
+├── installer/            # Windows Inno Setup 安装脚本与 8 国语言文件
 └── docs/                 # 多语言文档、协议说明与界面截图
 ```
 
 - 构建与运行无需 Node.js、pnpm、Tauri CLI 或 WebView2 运行时。
-- 用户设置、场景预设与自定义目标曲线保存在 `%APPDATA%\AudioFlow`，完全兼容旧版本配置。
+- 用户设置、场景预设、耳机调音库（`headphones.json`）、自定义目标曲线与可选 `custom_device_db.json` 均保存在 `%APPDATA%\AudioFlow`，完全兼容旧版本配置。
 
 ---
 
 ## 🔒 安全与隐私设计
 
-- **最小权限运行**：主程序始终以普通用户权限运行；仅内置 `libusb0` 驱动安装/卸载子进程单次触发 UAC。助手校验已验证设备允许名单，并按当前播放端点的 ContainerId / 设备实例精确挂载；提权文件暂存在受保护的 System32 临时目录。
+- **最小权限运行**：主程序始终以普通用户权限运行；仅内置 `libusb0` 驱动与 APO 端点安装子进程按需触发一次 UAC。驱动助手校验已验证设备允许名单并按播放端点的 ContainerId / 设备实例精确挂载；APO DLL 经构建期内嵌 SHA-256 校验后复制到仅管理员可写的 `%ProgramData%\AudioFlow\APO` 受保护目录，快照目录配置显式加固 ACL。
 - **自动更新校验**：内置更新器下载安装包前/后强制核验 `SHA256SUMS.txt`（通过 Windows CNG SHA-256）。
 - **诊断报告自动脱敏**：复制诊断报告时自动移除设备序列号、HID 实例路径、端点 GUID 与本地用户目录路径。
 - 详细安全策略请见 [SECURITY.md](./SECURITY.md)，贡献指南请见 [CONTRIBUTING.md](./CONTRIBUTING.md)。

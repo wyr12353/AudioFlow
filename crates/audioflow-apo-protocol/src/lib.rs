@@ -1,8 +1,41 @@
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_MAGIC: u32 = 0x5145_4641;
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 pub const MAX_BANDS: usize = 32;
+pub const APO_RUNTIME_REG_PATH: &str = r"SOFTWARE\AudioFlow\ApoProbe\Runtime";
+
+pub fn shared_state_dir() -> PathBuf {
+    std::env::var_os("PUBLIC")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Users\Public"))
+        .join("Documents")
+        .join("AudioFlow")
+        .join("Apo")
+}
+
+pub fn snapshots_dir() -> PathBuf {
+    shared_state_dir().join("snapshots")
+}
+
+/// Normalize either a full WASAPI endpoint ID (`{0.0.0.00000000}.{GUID}`) or
+/// a bare/braced GUID string into its 32-char lowercase hex identifier.
+pub fn compact_endpoint_guid(value: &str) -> Option<String> {
+    let tail = value.rsplit('{').next()?;
+    let compact: String = tail
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .flat_map(char::to_lowercase)
+        .collect();
+    (compact.len() == 32).then_some(compact)
+}
+
+pub fn snapshot_path(endpoint_guid: &str) -> Option<PathBuf> {
+    compact_endpoint_guid(endpoint_guid)
+        .map(|compact| snapshots_dir().join(format!("{compact}.bin")))
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -16,6 +49,42 @@ pub struct SharedBand {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SharedDspOptions {
+    /// 0 = off, 1 = soft anti-clipping limiter active (-0.1 dBFS)
+    pub limiter_enabled: u32,
+    /// 0 = off, 1 = BS2B Default, 2 = Chu Moy, 3 = Jan Meier
+    pub crossfeed_mode: u32,
+    /// 0 = stereo, 1 = mono sum, 2 = swap L/R
+    pub channel_mode: u32,
+    /// 0 = off, 1 = ISO-226 dynamic equal-loudness enabled
+    pub loudness_enabled: u32,
+    /// Soft L/R balance in dB (-12.0..=+12.0; negative attenuates right, positive attenuates left)
+    pub balance_db: f64,
+    /// Dynamic loudness strength 0.0..=1.0
+    pub loudness_strength: f64,
+    /// Reference Windows volume 0.0..=1.0 at which loudness boost drops to 0 dB
+    pub loudness_ref_volume: f64,
+    /// Current Windows endpoint volume 0.0..=1.0 pushed live by AudioFlow
+    pub current_volume: f64,
+}
+
+impl Default for SharedDspOptions {
+    fn default() -> Self {
+        Self {
+            limiter_enabled: 0,
+            crossfeed_mode: 0,
+            channel_mode: 0,
+            loudness_enabled: 0,
+            balance_db: 0.0,
+            loudness_strength: 0.5,
+            loudness_ref_volume: 0.75,
+            current_volume: 0.75,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SharedEqData {
     pub enabled: u32,
     pub dual_channel: u32,
@@ -23,6 +92,8 @@ pub struct SharedEqData {
     pub global_gain_db: f64,
     pub left: [SharedBand; MAX_BANDS],
     pub right: [SharedBand; MAX_BANDS],
+    #[serde(default)]
+    pub options: SharedDspOptions,
 }
 
 impl Default for SharedEqData {
@@ -34,15 +105,9 @@ impl Default for SharedEqData {
             global_gain_db: 0.0,
             left: [SharedBand::default(); MAX_BANDS],
             right: [SharedBand::default(); MAX_BANDS],
+            options: SharedDspOptions::default(),
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LiveConfig {
-    pub endpoint_guid: String,
-    pub sequence: u64,
-    pub data: SharedEqData,
 }
 
 #[repr(C)]
@@ -57,7 +122,7 @@ pub struct SharedEqSnapshot {
 impl SharedEqSnapshot {
     pub const BYTES: usize = std::mem::size_of::<Self>();
 
-    const _LAYOUT: () = assert!(Self::BYTES == 2088);
+    const _LAYOUT: () = assert!(Self::BYTES == 2136);
 
     pub fn new(generation: u64, data: SharedEqData) -> Self {
         Self {

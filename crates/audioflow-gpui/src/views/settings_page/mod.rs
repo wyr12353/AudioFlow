@@ -40,8 +40,8 @@ pub fn render(
     let lang = app.lang();
     let viewport_w = f32::from(window.viewport_size().width);
     let compact = viewport_w < 1020.0;
-    let sidebar_width = if compact { 224.0 } else { 264.0 };
-    let content_px = if compact { 20.0 } else { SPACE_6 };
+    let sidebar_width = crate::views::sidebar::target_sidebar_width(false, viewport_w);
+    let content_px = if compact { 18.0 } else { SPACE_6 };
     let s = &app.settings;
     let has_update = app.latest_update.as_ref().is_some_and(|u| u.has_update);
 
@@ -261,7 +261,7 @@ pub fn render(
                     .prefix(lucide_icon(IconName::Search, 14.0, pal.text_muted))
                     .cleanable(true)
                     .bg(if pal.dark {
-                        Hsla::from(rgba(0x0d101678))
+                        pal.bg_canvas
                     } else {
                         pal.bg_surface
                     })
@@ -270,29 +270,38 @@ pub fn render(
         )
         .child(
             div()
-                .relative()
+                .flex_1()
+                .min_h(px(0.0))
                 .w_full()
                 .mt(px(2.0))
-                .when_some(active_nav_idx, |el, idx| {
-                    // Each nav item is 42px tall + 3px gap = 45px vertical stride
-                    el.child(
-                        div()
-                            .absolute()
-                            .left(px(0.0))
-                            .right(px(0.0))
-                            .h(px(42.0))
-                            .rounded(px(RADIUS_CONTROL))
-                            .bg(pal.accent_soft)
-                            .with_spring(
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .when_some(active_nav_idx, |el, idx| {
+                            let pill_y = app.anim.sample_spring_px(
                                 "settings-nav-active-y",
-                                SpringAnimation::new(SpringPreset::Snappy.config())
-                                    .to(px(idx as f32 * 45.0))
-                                    .with_epsilon(0.2),
-                                |pill, top| pill.top(top),
-                            ),
-                    )
-                })
-                .child(nav_col),
+                                idx as f32 * 45.0,
+                                SpringPreset::Snappy,
+                            );
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .left(px(0.0))
+                                    .right(px(0.0))
+                                    .top(px(pill_y))
+                                    .h(px(42.0))
+                                    .rounded(px(RADIUS_CONTROL))
+                                    .bg(pal.accent_soft),
+                            )
+                        })
+                        .child(nav_col),
+                )
+                .overflow_y_smooth_scrollbar()
+                .id("settings-nav-scroll")
+                .scrollbar_compact()
+                .scrollbar_inset_y(px(4.0))
+                .scrollbar_right(px(0.0)),
         );
 
     // Right section content cards — unified per-item search results when query is non-empty
@@ -304,7 +313,7 @@ pub fn render(
                 .child(t(lang, "settingsSearchEmpty"))
                 .into_any_element()
         } else {
-            let mut col = div().flex().flex_col().gap(px(SPACE_4));
+            let mut col = div().flex().flex_col().gap(px(18.0));
             for g in search_results {
                 col = col.child(g);
             }
@@ -352,6 +361,20 @@ pub fn render(
             .child(section_body),
     );
 
+    let scroll_reset_token = if is_searching {
+        100
+    } else {
+        match app.settings_section {
+            SettingsSection::Appearance => 1,
+            SettingsSection::Tray => 2,
+            SettingsSection::Controls => 3,
+            SettingsSection::Audio => 4,
+            SettingsSection::Backup => 5,
+            SettingsSection::Diagnostics => 6,
+            SettingsSection::Updates => 7,
+        }
+    };
+
     let settings_main = div()
         .flex_1()
         .min_w(px(0.0))
@@ -363,6 +386,7 @@ pub fn render(
                 .h_full()
                 .overflow_y_smooth_scrollbar()
                 .id("settings-scroll")
+                .reset_on_change(scroll_reset_token)
                 .scrollbar_inset_y(px(8.0))
                 .scrollbar_right(px(2.0)),
         );

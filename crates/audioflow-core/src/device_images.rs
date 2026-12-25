@@ -6,13 +6,13 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use crate::model::{SavedThemeImage, UnifiedDevice};
+use crate::state::lock_unpoison;
 use crate::storage::{self, fnv1a_hex};
 
 const MAX_THEME_IMAGE_BYTES: usize = 12 * 1024 * 1024;
@@ -166,17 +166,12 @@ fn validate_image_dimensions(bytes: &[u8]) -> Result<(), String> {
 }
 
 fn read_bounded_image(src_path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
-    let meta = fs::metadata(src_path).map_err(|e| format!("Failed to inspect image file: {e}"))?;
-    if meta.len() == 0 {
-        return Err("Selected image file is empty".to_string());
-    }
-    if meta.len() > max_bytes as u64 {
-        return Err(format!(
-            "Image file is too large (max {} MB)",
-            max_bytes / (1024 * 1024)
-        ));
-    }
-    let bytes = fs::read(src_path).map_err(|e| format!("Failed to read image file: {e}"))?;
+    let file =
+        fs::File::open(src_path).map_err(|e| format!("Failed to open image file: {e}"))?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Failed to read image file: {e}"))?;
     if bytes.is_empty() {
         return Err("Selected image file is empty".to_string());
     }
@@ -270,57 +265,71 @@ fn save_theme_images_index_in_dir(dir: &Path, items: &[SavedThemeImage]) -> Resu
 }
 
 pub fn load_theme_images() -> Vec<SavedThemeImage> {
+    let _guard = lock_unpoison(&THEME_LIBRARY_LOCK);
     load_theme_images_in_dir(&theme_images_dir())
 }
 
-fn add_theme_image_in_dir(dir: &Path, src_path: &Path) -> Result<SavedThemeImage, String> {
-    let bytes = read_bounded_image(src_path, MAX_THEME_IMAGE_BYTES)?;
-    let (_, ext) = detect_image_mime(&bytes)
+fn commit_theme_image_bytes(
+    dir: &Path,
+    preferred_id: Option<&str>,
+    name: &str,
+    fallback_name: &str,
+    bytes: &[u8],
+    limit_err: &str,
+) -> Result<SavedThemeImage, String> {
+    let (_, ext) = detect_image_mime(bytes)
         .ok_or_else(|| "Unsupported image format (use PNG, JPG, or WebP)".to_string())?;
-
     let mut items = load_theme_images_in_dir(dir);
     if let Some(existing) = items.iter().find(|item| {
-        let path = dir.join(&item.file_name);
-        fs::metadata(&path)
-            .map(|meta| meta.len() == bytes.len() as u64)
-            .unwrap_or(false)
-            && fs::read(&path)
-                .map(|saved_bytes| saved_bytes == bytes)
-                .unwrap_or(false)
+        let Some(path) = resolve_theme_image_path_in_dir(dir, item) else {
+            return false;
+        };
+        fs::metadata(&path).is_ok_and(|meta| meta.len() == bytes.len() as u64)
+            && fs::read(&path).ok().as_deref() == Some(bytes)
     }) {
         return Ok(existing.clone());
     }
     if items.len() >= MAX_THEME_IMAGES {
-        return Err(format!(
-            "Maximum of {MAX_THEME_IMAGES} saved theme images reached"
-        ));
+        return Err(limit_err.to_string());
     }
 
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let seq = NEXT_THEME_IMG_ID.fetch_add(1, Ordering::Relaxed);
-    let id = format!("ti-{millis}-{seq}");
+    let id = match preferred_id {
+        Some(pref)
+            if pref.starts_with("ti-")
+                && pref.len() <= 96
+                && pref
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+                && !items.iter().any(|item| item.id == pref) =>
+        {
+            pref.to_string()
+        }
+        _ => loop {
+            let millis = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let seq = NEXT_THEME_IMG_ID.fetch_add(1, Ordering::Relaxed);
+            let candidate = format!("ti-{millis}-{seq}");
+            if !items.iter().any(|item| item.id == candidate) {
+                break candidate;
+            }
+        },
+    };
     let file_name = format!("{id}.{ext}");
     let dest = dir.join(&file_name);
 
-    storage::write_bytes_atomic(&dest, &bytes)
+    storage::write_bytes_atomic(&dest, bytes)
         .map_err(|e| format!("Failed to save theme image: {e}"))?;
 
-    let name: String = src_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Theme")
-        .chars()
-        .take(32)
-        .collect();
-
+    let trimmed_name: String = name.trim().chars().take(32).collect();
     let saved = SavedThemeImage {
         id,
-        name,
+        name: if trimmed_name.is_empty() {
+            fallback_name.to_string()
+        } else {
+            trimmed_name
+        },
         file_name,
     };
     items.push(saved.clone());
@@ -331,63 +340,25 @@ fn add_theme_image_in_dir(dir: &Path, src_path: &Path) -> Result<SavedThemeImage
     Ok(saved)
 }
 
+fn add_theme_image_in_dir(dir: &Path, src_path: &Path) -> Result<SavedThemeImage, String> {
+    let bytes = read_bounded_image(src_path, MAX_THEME_IMAGE_BYTES)?;
+    let name = src_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Theme");
+    commit_theme_image_bytes(
+        dir,
+        None,
+        name,
+        "Theme",
+        &bytes,
+        &format!("Maximum of {MAX_THEME_IMAGES} saved theme images reached"),
+    )
+}
+
 pub fn add_theme_image(src_path: &Path) -> Result<SavedThemeImage, String> {
-    let _guard = THEME_LIBRARY_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = lock_unpoison(&THEME_LIBRARY_LOCK);
     add_theme_image_in_dir(&theme_images_dir(), src_path)
-}
-
-fn content_signature(path: &Path) -> Option<(u64, u64)> {
-    let bytes = fs::read(path).ok()?;
-    let mut hasher = DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    Some((bytes.len() as u64, hasher.finish()))
-}
-
-fn reconcile_custom_device_images_with_history_in_dirs(
-    theme_dir: &Path,
-    device_dir: &Path,
-) -> Vec<SavedThemeImage> {
-    let items = load_theme_images_in_dir(theme_dir);
-    let history_signatures = items
-        .iter()
-        .filter_map(|item| resolve_theme_image_path_in_dir(theme_dir, item))
-        .filter_map(|path| content_signature(&path))
-        .collect::<HashSet<_>>();
-    let sources = fs::read_dir(device_dir)
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.is_file()
-                && path
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .map(|ext| EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
-                    .unwrap_or(false)
-        })
-        .collect::<Vec<_>>();
-    for source in sources {
-        if content_signature(&source)
-            .is_some_and(|signature| !history_signatures.contains(&signature))
-        {
-            let _ = fs::remove_file(source);
-        }
-    }
-    items
-}
-
-/// Main-page device photos are mirrored into settings history. If a history
-/// entry was deleted, remove its unreferenced device copies so they cannot
-/// reappear after restart.
-pub fn reconcile_custom_device_images_with_history() -> Vec<SavedThemeImage> {
-    let _guard = THEME_LIBRARY_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    reconcile_custom_device_images_with_history_in_dirs(&theme_images_dir(), &custom_dir())
 }
 
 fn delete_theme_image_in_dir(dir: &Path, id: &str) -> Result<Vec<SavedThemeImage>, String> {
@@ -449,12 +420,7 @@ pub fn restore_theme_image(
     name: &str,
     bytes: &[u8],
 ) -> Result<(SavedThemeImage, Option<String>), String> {
-    let _guard = THEME_LIBRARY_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let dir = theme_images_dir();
-    let (_, ext) = detect_image_mime(bytes)
-        .ok_or_else(|| "Backup contains an unsupported or invalid image".to_string())?;
+    let _guard = lock_unpoison(&THEME_LIBRARY_LOCK);
     if bytes.len() > MAX_THEME_IMAGE_BYTES {
         return Err(format!(
             "Backup image is too large (max {} MB)",
@@ -462,70 +428,14 @@ pub fn restore_theme_image(
         ));
     }
     validate_image_dimensions(bytes)?;
-
-    let mut items = load_theme_images_in_dir(&dir);
-    // Reuse an existing image with identical content even if its ID differs
-    // from the backup's preferred ID; remap the settings references instead
-    // of storing duplicate files.
-    let existing_same = items.iter().find_map(|item| {
-        let path = resolve_theme_image_path_in_dir(&dir, item)?;
-        let metadata = fs::metadata(&path).ok()?;
-        if metadata.len() != bytes.len() as u64 {
-            return None;
-        }
-        (fs::read(path).ok().as_deref() == Some(bytes)).then_some(item)
-    });
-    if let Some(existing) = existing_same {
-        let remapped_from = (existing.id != preferred_id).then(|| preferred_id.to_string());
-        return Ok((existing.clone(), remapped_from));
-    }
-    if items.len() >= MAX_THEME_IMAGES {
-        return Err(format!(
-            "Restoring the backup would exceed the {MAX_THEME_IMAGES}-image library limit"
-        ));
-    }
-
-    let valid_preferred = preferred_id.starts_with("ti-")
-        && preferred_id.len() <= 96
-        && preferred_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
-    let preferred_available =
-        valid_preferred && !items.iter().any(|item| item.id == preferred_id);
-    let id = if preferred_available {
-        preferred_id.to_string()
-    } else {
-        loop {
-            let millis = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|duration| duration.as_millis())
-                .unwrap_or(0);
-            let seq = NEXT_THEME_IMG_ID.fetch_add(1, Ordering::Relaxed);
-            let candidate = format!("ti-{millis}-{seq}");
-            if !items.iter().any(|item| item.id == candidate) {
-                break candidate;
-            }
-        }
-    };
-    let file_name = format!("{id}.{ext}");
-    let dest = dir.join(&file_name);
-    storage::write_bytes_atomic(&dest, bytes)
-        .map_err(|error| format!("Failed to restore backup image: {error}"))?;
-    let display_name = name.trim().chars().take(32).collect::<String>();
-    let saved = SavedThemeImage {
-        id,
-        name: if display_name.is_empty() {
-            "Restored image".to_string()
-        } else {
-            display_name
-        },
-        file_name,
-    };
-    items.push(saved.clone());
-    if let Err(error) = save_theme_images_index_in_dir(&dir, &items) {
-        let _ = fs::remove_file(&dest);
-        return Err(error);
-    }
+    let saved = commit_theme_image_bytes(
+        &theme_images_dir(),
+        Some(preferred_id),
+        name,
+        "Restored image",
+        bytes,
+        &format!("Restoring the backup would exceed the {MAX_THEME_IMAGES}-image library limit"),
+    )?;
     let remapped_from = (saved.id != preferred_id).then(|| preferred_id.to_string());
     Ok((saved, remapped_from))
 }
@@ -735,37 +645,5 @@ mod tests {
         assert!(!dir.join("device-b.png").exists());
         assert!(dir.join("device-c.png").exists());
         fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn reconciliation_drops_device_photos_deleted_from_history() {
-        let root = std::env::temp_dir().join(format!(
-            "audioflow_device_image_reconcile_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let history_dir = root.join("history");
-        let custom_dir = root.join("custom");
-        fs::create_dir_all(&history_dir).unwrap();
-        fs::create_dir_all(&custom_dir).unwrap();
-        let kept_bytes =
-            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01";
-        let deleted_bytes =
-            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x02";
-        let source = root.join("source.png");
-        fs::write(&source, kept_bytes).unwrap();
-        add_theme_image_in_dir(&history_dir, &source).unwrap();
-        fs::write(custom_dir.join("device-kept.png"), kept_bytes).unwrap();
-        fs::write(custom_dir.join("device-deleted.png"), deleted_bytes).unwrap();
-
-        let history = reconcile_custom_device_images_with_history_in_dirs(&history_dir, &custom_dir);
-
-        assert_eq!(history.len(), 1);
-        assert!(custom_dir.join("device-kept.png").exists());
-        assert!(!custom_dir.join("device-deleted.png").exists());
-        fs::remove_dir_all(root).unwrap();
     }
 }

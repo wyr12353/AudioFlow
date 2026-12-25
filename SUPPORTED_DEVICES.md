@@ -6,7 +6,7 @@
 
 > **状态标识说明**
 > - ✅ **已实机验证**：已在真实硬件上完成全链路读写与稳定性测试。
-> - 🟡 **协议适配**：按对应协议规范（USB HID / USB-MIDI / USB 串口 / 经典蓝牙 SPP / BLE GATT / 被动 libusb0 EP0）实现并通过协议编解码/路由单元测试，欢迎持有设备的用户反馈实测结果。
+> - 🟡 **协议适配**：按对应协议规范（USB HID / USB-MIDI / USB 串口 / 经典蓝牙 SPP / BLE GATT / 内置 WHQL `libusb0` EP0）实现并通过协议编解码/路由单元测试，欢迎持有设备的用户反馈实测结果。
 > - 🔵 **Windows 通用音频层**：任意 Windows 音频设备均可使用（仅系统层控制：采样率/位深、音量/静音实时同步、默认输出切换），不支持硬件 PEQ 或芯片寄存器。
 
 ---
@@ -19,7 +19,7 @@
 - [四、KT Micro（KT02H20 方案）](#四kt-microkt02h20-方案)
 - [五、拓品 Topping](#五拓品-topping)
 - [六、弗西 Fosi Audio](#六弗西-fosi-audio)
-- [七、山灵 Shanling / ONIX / YBA（全系 5 类协议实验性支持）](#七山灵-shanling--onix--yba全系-5-类协议实验性支持)
+- [七、山灵 Shanling / ONIX / YBA（全系 5 类协议 Beta 适配）](#七山灵-shanling--onix--yba全系-5-类协议-beta-适配)
 - [八、艾巴索 iBasso（Family A PEQ + Family B/C 硬件控制）](#八艾巴索-ibassofamily-a-peq--family-bc-硬件控制)
 - [九、RME ADI-2 系列（USB-MIDI SysEx）](#九rme-adi-2-系列usb-midi-sysex)
 - [十、Audeze / AKG（Airoha RACE USB HID）](#十audeze--akgairoha-race-usb-hid)
@@ -30,7 +30,7 @@
 - [十五、miniDSP（2x4 HD / DDRC-24 / Flex，USB HID）](#十五minidsp2x4-hd--ddrc-24--flexusb-hid)
 - [十六、蓝牙低功耗 BLE GATT（Windows 原生 WinRT）](#十六蓝牙低功耗-ble-gattwindows-原生-winrt)
 - [十七、Windows 通用音频层](#十七windows-通用音频层)
-- [十八、天使吉米 ComTrue 系列（被动 libusb0 / EP0 通道）](#十八天使吉米-comtrue-系列被动-libusb0--ep0-通道)
+- [十八、天使吉米 ComTrue 系列（内置 WHQL libusb0 / EP0 通道）](#十八天使吉米-comtrue-系列内置-whql-libusb0--ep0-通道)
 - [十九、暂不支持硬件控制的常见型号](#十九暂不支持硬件控制的常见型号)
 - [二十、反馈实测结果与申请新设备适配](#二十反馈实测结果与申请新设备适配)
 
@@ -228,15 +228,15 @@
 
 ---
 
-## 七、山灵 Shanling / ONIX / YBA（全系 5 类协议实验性支持）
+## 七、山灵 Shanling / ONIX / YBA（全系 5 类协议 Beta 适配）
 
 所有山灵协议字节均通过 `EddictPlayer.apk` v2.3.8 静态逆向核实，当前均标记为 **Beta（待真机验证）**。共用 `20B1:301F` 的型号均按 USB 产品名严格隔离，避免误命中。
 
 1. **C 代 USB HID（`shanling`，零驱动）**：`EH50` / `YBA P1`（`20B1:301F` 产品名门控，及 `2E3C:5745` / `2E3C:5746`）— 31 段 PEQ（±12 dB，Q≤10）+ 三档增益 / 滤波（EH50 4 档、YBA P1 2 档）/ 平衡 / LED / 设备硬件音量（0–100）；修改即时生效并持久化（无独立保存按钮）。
 2. **Legacy41 USB HID（`shanling_legacy41`，零驱动）**：41 字节 Report ID `0x01` 硬件控制 — 增益、5 档滤波、声道平衡（±12）、设备硬件音量（0–100）、双/单 DAC（UA6 / UA6 II）或电子管/晶体管模式 + DRE（UA7 / ONIX Beta XI2）；UA1 II 无工作模式 / DRE 控制。修改即时生效并持久化。
-3. **B 代 `C7 A3` USB HID（`shanling_bgen`，实验性）**：`EH3 / H0 / H2 / H5 / H7 / ONIX XP1 / ONIX XP10`（`20B1:301F` 产品名匹配，Report ID `0` 8 字节）— 增益（H2 为高低两档，其余为三档）、5 档滤波、声道平衡（±12）、设备硬件音量（0–100）。修改即时生效并持久化。
+3. **B 代 `C7 A3` USB HID（`shanling_bgen`，Beta）**：`EH3 / H0 / H2 / H5 / H7 / ONIX XP1 / ONIX XP10`（`20B1:301F` 产品名匹配，Report ID `0` 8 字节）— 增益（H2 为高低两档，其余为三档）、5 档滤波、声道平衡（±12）、设备硬件音量（0–100）。修改即时生效并持久化。
 4. **经典蓝牙 GAIA v2（`shanling_gaia`，零驱动 RFCOMM/SPP）**：支持 GAIA UUID `00001107-d102-11e1-9b23-00025b00a5a5` 与标准 SPP — **5/10 段硬件 GEQ（仅 `PK`，±12 dB，Q≤2）+ 硬件增益 / 滤波 / 平衡 / 双单 DAC / EQ 开关**；UP4 / UP6 为三档增益，UP5 为两档，UP5 / UP6 支持平衡（分别 ±10 / ±6）与单双 DAC 切换。修改即时生效并持久化。
-5. **A 代 ComTrue EP0（`shanling_agen`，被动 `libusb0`，零内置 `.sys`）**：复用 `tanchjim_luna` 的被动 `libusb0` Win32 `DeviceIoControl` 通道（`0x43/0xA0` + `0xC3/0xA1`, `wIndex=0x09A0`），仅当本机已存在 `libusb0` 过滤设备时解锁硬件增益 / 滤波 / 平衡，未安装过滤驱动时自动降级为 Windows 通用音频 + AudioFlow DSP 系统软 EQ。匹配型号：UA1 / UA1 Pro / UA1s / UA1 Plus / UA2 / UA2 Plus / UA3 / UA4 / ONIX Alpha XI1 / UA5 / EarFun UA100；UA1 / UA1 Pro 为只写模式，UA1 / UA1 Pro / UA2 平衡范围 ±20（其余 ±12），三者不提供硬件音量（其余机型支持 0–100）。
+5. **A 代 ComTrue EP0（`shanling_agen`，内置 WHQL `libusb0` 一键驱动）**：复用 `tanchjim_luna` 的 `libusb0` Win32 `DeviceIoControl` 通道（`0x43/0xA0` + `0xC3/0xA1`, `wIndex=0x09A0`）。插入后可在 AudioFlow 控制台或设置内一键安装/卸载内置的微软 WHQL 签名 `libusb-win32` 过滤驱动（仅精确挂载到允许名单内的目标播放端点），未安装时自动降级为 Windows 通用音频并可启用 AudioFlow DSP 系统软 EQ。匹配型号：UA1 / UA1 Pro / UA1s / UA1 Plus / UA2 / UA2 Plus / UA3 / UA4 / ONIX Alpha XI1 / UA5 / EarFun UA100；UA1 / UA1 Pro 为只写模式，UA1 / UA1 Pro / UA2 平衡范围 ±20（其余 ±12），三者不提供硬件音量（其余机型支持 0–100）。
 
 | 品牌 | 型号 | 通道 / 标识 | 硬件 EQ / 控制能力 | 验证状态 |
 |---|---|---|---|---|
@@ -245,9 +245,9 @@
 | **山灵 / ONIX** | EH3 / H0 / H2 / H5 / H7 / ONIX XP1 / XP10 | HID C7A3 `20B1:301F` (名控) | 硬件增益 / 滤波 / 平衡 / 音量 | 🟡 Beta |
 | **山灵 / ONIX** | UP2 / UP4 / UP4(22) | 蓝牙 GAIA SPP | 5 段硬件 GEQ + 滤波 / 增益(UP4) | 🟡 Beta |
 | **山灵 / ONIX** | UP5 / UP6 / MW200 / BA1 / ONIX BT10 | 蓝牙 GAIA SPP | 10 段硬件 GEQ + 滤波 / 增益·平衡·双DAC(UP5/6) | 🟡 Beta |
-| **山灵 / ONIX / EarFun** | UA1 / UA1 Pro / UA1s / UA1 Plus / UA2 / UA2 Plus / UA3 / UA4 / ONIX Alpha XI1 / UA5 / EarFun UA100 | 被动 `libusb0` EP0 | 硬件增益 / 滤波 / 平衡（UA1 / UA1 Pro / UA2 为 ±20，其余 ±12）/ 音量（UA1 / UA1 Pro / UA2 除外）；UA1 / UA1 Pro 只写 | 🟡 Beta |
+| **山灵 / ONIX / EarFun** | UA1 / UA1 Pro / UA1s / UA1 Plus / UA2 / UA2 Plus / UA3 / UA4 / ONIX Alpha XI1 / UA5 / EarFun UA100 | 内置 `libusb0` EP0 | 硬件增益 / 滤波 / 平衡（UA1 / UA1 Pro / UA2 为 ±20，其余 ±12）/ 音量（UA1 / UA1 Pro / UA2 除外）；UA1 / UA1 Pro 只写 | 🟡 Beta |
 
-> 注：`EH1` / `EH2` 在官方 EddictPlayer 中仅存在固件 OTA 通道而无音频参数命令；`UA Mini` 为原始 EEPROM/I2C 寄存器写通道，出于安全考量暂不开放写入；无硬件 PEQ 的型号均支持搭配自研 AudioFlow DSP 系统软 EQ（实验性）。
+> 注：`EH1` / `EH2` 在官方 EddictPlayer 中仅存在固件 OTA 通道而无音频参数命令；`UA Mini` 为原始 EEPROM/I2C 寄存器写通道，出于安全考量暂不开放写入；无硬件 PEQ 的型号均支持与 AudioFlow DSP 无缝融合（保留全部硬件控制并挂载 10–32 段双声道 PEQ 与音频增强）。
 
 ---
 
@@ -255,7 +255,7 @@
 
 - **驱动模块**：
   - **Family A（10 段 PEQ）**：归入 `walkplay` 的 `IBASSO_SCHEME` 能力分支（`VID 0x0661`，PID `0x0881..0x0884`，Report ID `0x4B`，明文 `[3]=31` 10 段 PEQ + `[35]` 全局前级 + 槽位掩码提交 + Flash 保存）。
-  - **Family B / C（纯硬件控制，无 PEQ）**：`ibasso`（Report ID `0x00`，`peqBands = 0`，要求输出报告 ≥ 8 字节；前端自动隐藏 PEQ 卡片，按型号显示硬件滤波 / 增益 / 平衡 / 工作模式 / 附加开关）。
+  - **Family B / C（纯硬件控制 + 混合软 EQ 融合）**：`ibasso`（Report ID `0x00`，`peqBands = 0`，要求输出报告 ≥ 8 字节；未安装 AudioFlow DSP 时仅展示硬件滤波 / 增益 / 平衡 / 工作模式 / 附加开关，启用 AudioFlow DSP 后自动以「硬件控制 + 软 DSP 融合」模式挂载 10–32 段双声道 PEQ 与音频增强）。
 - **Family A 补充**：另提供 3 个自定义 PEQ 槽位（Custom 1–3）、设备硬件音量（0–100）、S/PDIF 同轴输出开关、录音输入（Mic）开关；增益为三档（低 / 中 / 高），平衡范围 ±3。
 - **Family B 补充**：声道平衡范围 ±20；Nunchaku 支持 HPF 开关与电子管 / AB 工作模式；DC07 Pro 支持 HPF 与 S/PDIF 输出开关；DC-Elite 无增益 / 平衡控制，提供 2 档滤波与 3 档 DSD 滤波（DSD Low / Mid / High）；Nunchaku / DC-Tonfa R2R / DC07 Pro 提供设备硬件音量（0–100）。
 - **Family C 补充**：三档增益（低 / 中 / 高）+ Normal / Boost 输出模式，仅 DC04 Pro 读取 FPGA 固件版本。
@@ -395,24 +395,24 @@
   - 切换 PCM 采样率与位深（按设备硬件能力动态枚举，最高支持 `32-bit / 384 kHz`）
   - 系统音量与静音实时双向同步
   - 一键设为系统当前输出设备
-  - **系统级双声道软 EQ（AudioFlow DSP 引擎，实验性）**：无硬件 EQ 芯片的设备可在设备卡片内一键启用自研 **AudioFlow DSP** 系统软 EQ，解锁默认 10 段、最高 32 段可增减双声道 PEQ 曲线、15 ms 平滑过渡、AutoEQ 导入导出与场景预设（仅 Windows 共享模式生效，WASAPI 独占 / ASIO 会绕过；APO 尚未签名，启用时需一次 UAC）
-  - 场景预设（保存与一键恢复采样率/位深及软 EQ 曲线）
+  - **系统级双声道软 EQ 与音频增强（AudioFlow DSP 引擎）**：无硬件 EQ 芯片的设备（以及 0-PEQ 硬件小尾巴）可在设备卡片内一键启用 **AudioFlow DSP**，解锁 10–32 段可增减双声道 PEQ、15 ms 平滑过渡、防削波软限幅（`-0.1 dBFS` + 实时 GR）、L/R 声道平衡、声道模式、BS2B 耳机交叉馈送、ISO-226 动态等响度、AutoEQ 导入导出与耳机调音库（仅 Windows 共享模式生效，WASAPI 独占 / ASIO 会绕过；APO 尚未签名，启用时需一次 UAC）
+  - 场景预设与耳机调音库（保存与一键恢复采样率/位深、软 EQ 曲线及音频增强状态）
 
 ---
 
-## 十八、天使吉米 ComTrue 系列（被动 libusb0 / EP0 通道）
+## 十八、天使吉米 ComTrue 系列（内置 WHQL libusb0 / EP0 通道）
 
-- **驱动模块**：`tanchjim_luna`（复用本机已安装的 `libusb0` 过滤驱动的 Win32 `DeviceIoControl` EP0 通道，USB 控制传输 `0x43/0xA0` + `0xC3/0xA1`；**不打包也不安装内核驱动**）
-- **匹配规则**：仅枚举已被 `libusb0` 过滤驱动暴露的 `VID 0x2FC6` 设备，PID 为 `0xF070`（SPACE）/ `0xF072`（LUNA）/ `0xF0F0`（LUNA AT）
-- **支持能力**：DAC 数字滤波（5 档）、高低增益、功放工作模式（Class AB / Class H）、声道平衡（±30）、LED 指示灯开关、DRE 开关、DEPOP 防爆音开关；机身无硬件 PEQ（可搭配自研 AudioFlow DSP 系统软 EQ）。修改后即时生效并持久化（无独立保存按钮）。
+- **驱动模块**：`tanchjim_luna`（通过 `libusb0` 过滤驱动的 Win32 `DeviceIoControl` EP0 通道通信，USB 控制传输 `0x43/0xA0` + `0xC3/0xA1`；**内置微软 WHQL 签名 `libusb-win32` 过滤驱动，应用内一键安装/卸载**，仅精确挂载到允许名单内的目标播放端点）
+- **匹配规则**：枚举 `VID 0x2FC6` 设备，PID 为 `0xF070`（SPACE）/ `0xF072`（LUNA）/ `0xF0F0`（LUNA AT）
+- **支持能力**：DAC 数字滤波（5 档）、高低增益、功放工作模式（Class AB / Class H）、声道平衡（±30）、LED 指示灯开关、DRE 开关、DEPOP 防爆音开关；机身无硬件 PEQ（启用 AudioFlow DSP 后自动进入「硬件控制 + 软 DSP 融合」模式，同时拥有全部硬件控制与 10–32 段双声道 PEQ）。修改后即时生效并持久化（无独立保存按钮）。
 
 | 品牌 | 型号 | VID : PID | 硬件控制能力 | 验证状态 |
 |---|---|---|---|---|
-| **天使吉米 Tanchjim** | SPACE | `2FC6:F070` | 滤波 / 高低增益 / Class AB·H / 平衡(±30) / LED / DRE / DEPOP（无硬件 PEQ） | 🟡 |
-| **天使吉米 Tanchjim** | LUNA | `2FC6:F072` | 滤波 / 高低增益 / Class AB·H / 平衡(±30) / LED / DRE / DEPOP（无硬件 PEQ） | 🟡 |
-| **天使吉米 Tanchjim** | LUNA AT「银之剑」 | `2FC6:F0F0` | 滤波 / 高低增益 / Class AB·H / 平衡(±30) / LED / DRE / DEPOP（无硬件 PEQ） | 🟡 |
+| **天使吉米 Tanchjim** | SPACE | `2FC6:F070` | 滤波 / 高低增益 / Class AB·H / 平衡(±30) / LED / DRE / DEPOP（支持软 DSP 融合） | 🟡 |
+| **天使吉米 Tanchjim** | LUNA | `2FC6:F072` | 滤波 / 高低增益 / Class AB·H / 平衡(±30) / LED / DRE / DEPOP（支持软 DSP 融合） | 🟡 |
+| **天使吉米 Tanchjim** | LUNA AT「银之剑」 | `2FC6:F0F0` | 滤波 / 高低增益 / Class AB·H / 平衡(±30) / LED / DRE / DEPOP（支持软 DSP 融合） | 🟡 |
 
-> 未安装官方 Tanchjim 软件或其 `libusb0` 过滤驱动时，以上型号不会出现原生硬件控制，自动降级为 Windows 通用音频设备（可启用 AudioFlow DSP 系统软 EQ）。
+> 首次插入且尚未安装 `libusb0` 过滤驱动时，控制台卡片会直接提供「一键安装内置驱动」按钮；未安装前以 Windows 通用音频设备方式运行（同样可启用 AudioFlow DSP）。
 
 ---
 
@@ -435,5 +435,6 @@
 ## 二十、反馈实测结果与申请新设备适配
 
 1. 打开 AudioFlow，进入 **设置 → 诊断与兼容**（英文界面：Settings → Diagnostics & Compatibility）；
-2. 点击 **复制诊断报告**（包含已连接设备的 `VID:PID`、固件版本、驱动命中状态与音频格式）；
-3. 前往 [GitHub Issues](https://github.com/wyr12353/AudioFlow/issues) 提交设备型号与诊断报告，或反馈当前已适配型号的实机读写表现（如是否正常读写 PEQ / 增益 / 滤波 / 指示灯等）。
+2. **申请新设备适配**：点击 **打开设备探测仪**，自动只读扫描多传输控制接口描述元并提示协议族，点击 **复制 GitHub 报告** 提交至 [新设备适配模板](https://github.com/wyr12353/AudioFlow/issues/new?template=device-request.yml)；
+3. **提交实机验证反馈**：连接已协议适配（🟡）设备，点击 **运行实机验证** 完成无损自动回读检测与人工确认清单，点击 **复制 GitHub 验证报告** 提交至 [实机验证模板](https://github.com/wyr12353/AudioFlow/issues/new?template=hardware-verification.yml)；
+4. **本地自定义设备识别规则**：也可在 `%APPDATA%\AudioFlow\custom_device_db.json` 中编写自定义型号识别/命名/图标规则，点击 **热重载自定义库** 即时验证。

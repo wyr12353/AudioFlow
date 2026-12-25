@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{
     default_band_freq, default_peq_band, DriverCapabilities, FilterType, HardwareState, PeqBand,
-    DEFAULT_BAND_FREQS,
+    SoftDspExtras, DEFAULT_BAND_FREQS,
 };
 use crate::storage;
 
@@ -42,6 +42,8 @@ pub struct SoftEqEntry {
     pub dual_channel_peq: bool,
     #[serde(default)]
     pub bands_right: Vec<PeqBand>,
+    #[serde(default)]
+    pub extras: SoftDspExtras,
 }
 
 pub fn soft_eq_capabilities() -> DriverCapabilities {
@@ -54,6 +56,7 @@ pub fn soft_eq_capabilities() -> DriverCapabilities {
         peq_gain_max: 12.0,
         peq_q_max: Some(MAX_SOFT_EQ_Q),
         shelf_q_is_slope: true,
+        peq_uses_soft_eq: true,
         filter_types: vec![
             FilterType::PK,
             FilterType::LSQ,
@@ -272,6 +275,35 @@ pub fn migrate_store(store: &mut HashMap<String, SoftEqEntry>) -> bool {
     changed
 }
 
+/// Merges AudioFlow DSP PEQ capabilities onto a 0-PEQ hardware DAC driver so
+/// pure DACs (e.g. LUNA, Shanling UA/H, iBasso DC-Elite/Nunchaku) keep all
+/// hardware amp/filter controls while gaining 10-32 band dual-channel Soft EQ.
+pub fn merge_hybrid_soft_eq_capabilities(mut hw_caps: DriverCapabilities) -> DriverCapabilities {
+    hw_caps.peq_bands = MAX_SOFT_EQ_BAND_COUNT as u8;
+    hw_caps.peq_gain_min = -12.0;
+    hw_caps.peq_gain_max = 12.0;
+    hw_caps.peq_q_max = Some(MAX_SOFT_EQ_Q);
+    hw_caps.shelf_q_is_slope = true;
+    hw_caps.peq_uses_soft_eq = true;
+    hw_caps.filter_types = vec![
+        FilterType::PK,
+        FilterType::LSQ,
+        FilterType::HSQ,
+        FilterType::LP,
+        FilterType::HP,
+    ];
+    hw_caps.supports_ram_preview = true;
+    hw_caps.has_peq_toggle = true;
+    hw_caps.has_global_gain = true;
+    hw_caps.global_gain_range_db = Some(SOFT_EQ_GLOBAL_GAIN_RANGE);
+    hw_caps.instant_commit = false;
+    hw_caps.scheme_label = Some(match hw_caps.scheme_label {
+        Some(ref existing) if !existing.is_empty() => format!("{existing} + AudioFlow DSP"),
+        _ => "AudioFlow DSP · 10–32B".to_string(),
+    });
+    hw_caps
+}
+
 pub fn entry_to_hardware_state(entry: &SoftEqEntry) -> HardwareState {
     let bands = normalize_bands(&entry.bands);
     let bands_right = if entry.dual_channel_peq {
@@ -296,7 +328,19 @@ pub fn entry_to_hardware_state(entry: &SoftEqEntry) -> HardwareState {
         extra_values: Default::default(),
         dual_channel_peq: entry.dual_channel_peq,
         bands_right,
+        soft_dsp_extras: entry.extras.sanitized(),
     }
+}
+
+/// Applies Soft EQ PEQ & DSP extras onto an existing 0-PEQ hardware state without
+/// clobbering hardware controls (`gain_mode`, `dac_filter`, `dac_work_mode`, etc.).
+pub fn merge_soft_eq_into_hardware_state(hw: &mut HardwareState, soft: &HardwareState) {
+    hw.peq_enabled = soft.peq_enabled;
+    hw.global_gain_db = soft.global_gain_db;
+    hw.bands = soft.bands.clone();
+    hw.dual_channel_peq = soft.dual_channel_peq;
+    hw.bands_right = soft.bands_right.clone();
+    hw.soft_dsp_extras = soft.soft_dsp_extras.sanitized();
 }
 
 pub fn default_hardware_state() -> HardwareState {
@@ -317,6 +361,7 @@ pub fn default_hardware_state() -> HardwareState {
         extra_values: Default::default(),
         dual_channel_peq: false,
         bands_right: Vec::new(),
+        soft_dsp_extras: SoftDspExtras::default(),
     }
 }
 
@@ -429,6 +474,7 @@ mod tests {
                 .collect(),
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            extras: SoftDspExtras::default(),
         };
         let mut store = HashMap::from([(entry.endpoint_guid.clone(), entry.clone())]);
         assert!(migrate_store(&mut store));
@@ -475,6 +521,7 @@ mod tests {
             bands: default_soft_eq_bands(),
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            extras: SoftDspExtras::default(),
         };
         let mut store = HashMap::from([(entry.endpoint_guid.clone(), entry.clone())]);
         assert!(migrate_store(&mut store));
@@ -483,5 +530,45 @@ mod tests {
         assert_eq!(entry_to_hardware_state(&entry).global_gain_db, 0.0);
         entry.global_gain_db = -40.0;
         assert_eq!(entry_to_hardware_state(&entry).global_gain_db, -40.0);
+    }
+
+    #[test]
+    fn hybrid_merge_preserves_hardware_controls_and_mounts_soft_eq() {
+        let mut hw_caps = soft_eq_capabilities();
+        hw_caps.driver_id = "test_0peq_dac".into();
+        hw_caps.is_software_eq = false;
+        hw_caps.peq_uses_soft_eq = false;
+        hw_caps.peq_bands = 0;
+        hw_caps.has_gain_mode = true;
+        hw_caps.has_dac_filter = true;
+        hw_caps.has_led_switch = true;
+
+        let merged = merge_hybrid_soft_eq_capabilities(hw_caps);
+        assert!(!merged.is_software_eq);
+        assert!(merged.peq_uses_soft_eq);
+        assert!(merged.uses_soft_eq_peq());
+        assert!(merged.has_gain_mode);
+        assert!(merged.has_dac_filter);
+        assert!(merged.has_led_switch);
+        assert_eq!(merged.peq_bands, MAX_SOFT_EQ_BAND_COUNT as u8);
+        assert!(merged.supports_dual_channel_peq());
+
+        let mut hw = default_hardware_state();
+        hw.gain_mode = Some(crate::model::GainMode::High);
+        hw.dac_filter = Some(crate::model::DacFilter::NonOS);
+        hw.led_enabled = Some(false);
+
+        let mut soft = default_hardware_state();
+        soft.global_gain_db = -3.5;
+        soft.soft_dsp_extras.balance_db = -2.0;
+        soft.soft_dsp_extras.crossfeed_mode = 1;
+        merge_soft_eq_into_hardware_state(&mut hw, &soft);
+
+        assert_eq!(hw.gain_mode, Some(crate::model::GainMode::High));
+        assert_eq!(hw.dac_filter, Some(crate::model::DacFilter::NonOS));
+        assert_eq!(hw.led_enabled, Some(false));
+        assert!((hw.global_gain_db - (-3.5)).abs() < 1e-6);
+        assert!((hw.soft_dsp_extras.balance_db - (-2.0)).abs() < 1e-6);
+        assert_eq!(hw.soft_dsp_extras.crossfeed_mode, 1);
     }
 }

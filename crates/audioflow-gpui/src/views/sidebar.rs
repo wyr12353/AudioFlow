@@ -3,37 +3,57 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::anim::SpringPreset;
+use crate::anim::{lerp_f32, lerp_hsla, SpringPreset};
 use crate::app::{ActivePage, AudioFlowApp};
 use crate::i18n::t;
-use crate::theme::{AppPalette, FONT_BODY, FONT_CARD_TITLE, FONT_MICRO, RADIUS_INNER, FONT_CAPTION, RADIUS_PILL};
+use crate::theme::{
+    AppPalette, FONT_BODY, FONT_CAPTION, FONT_MICRO, FONT_SUB, LINE_BODY, RADIUS_INNER, RADIUS_PILL,
+};
 use crate::views::widgets::{frosted_text_tooltip, lucide_icon, refresh_icon_canvas};
+
+pub const SIDEBAR_COLLAPSED_W: f32 = 58.0;
+pub const SIDEBAR_EXPANDED_W: f32 = 248.0;
+pub const SIDEBAR_COMPACT_EXPANDED_W: f32 = 224.0;
+
+pub fn target_sidebar_width(collapsed: bool, viewport_width: f32) -> f32 {
+    if collapsed {
+        SIDEBAR_COLLAPSED_W
+    } else if viewport_width < 1020.0 {
+        SIDEBAR_COMPACT_EXPANDED_W
+    } else {
+        SIDEBAR_EXPANDED_W
+    }
+}
 
 pub fn render(
     app: &AudioFlowApp,
     pal: &AppPalette,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
     let lang = app.lang();
     let collapsed = app.sidebar_collapsed;
-    let anim_w = app.anim.sample_spring_px(
-        "sidebar-width",
-        if collapsed { 58.0 } else { 264.0 },
-        SpringPreset::Smooth,
-    );
-    let label_opacity = ((anim_w - 86.0) / 110.0).clamp(0.0, 1.0);
+    let viewport_w = f32::from(window.viewport_size().width);
+    let target_w = target_sidebar_width(collapsed, viewport_w);
+    let anim_w = app
+        .anim
+        .sample_spring_px("sidebar-width", target_w, SpringPreset::Smooth);
+    let label_opacity = ((anim_w - 86.0) / 100.0).clamp(0.0, 1.0);
     let show_labels = label_opacity > 0.02;
     let dot_opacity = (1.0 - label_opacity).clamp(0.0, 1.0);
+    let row_h = lerp_f32(42.0, 58.0, label_opacity);
+    let row_stride = row_h + 6.0;
     let visible = app.visible_devices();
     let hidden_non_hw = app.devices.len().saturating_sub(visible.len());
     let has_update = app.latest_update.as_ref().is_some_and(|u| u.has_update);
 
-    let badge_sys_bg: Hsla = if pal.dark {
-        rgba(0xffffff17).into()
+    let badge_sys_bg = pal.badge_neutral_bg();
+    let dot_ring = if pal.translucent {
+        pal.bg_canvas
     } else {
-        rgba(0x0f172a12).into()
+        pal.bg_chrome
     };
+    let active_press = pal.subtle_active_bg();
 
     // Exact `.sidebar` geometry from app.css:
     // Expanded: 264px, Collapsed: 58px; padding: 12px 7px 12px 8px;
@@ -99,26 +119,32 @@ pub fn render(
                     el.child(
                         div()
                             .absolute()
-                            .right(px(5.0))
-                            .bottom(px(5.0))
-                            .w(px(7.0))
-                            .h(px(7.0))
+                            .right(px(4.0))
+                            .bottom(px(4.0))
+                            .w(px(9.0))
+                            .h(px(9.0))
                             .rounded(px(RADIUS_PILL))
                             .bg(pal.ok)
+                            .border_1()
+                            .border_color(dot_ring)
                             .opacity(dot_opacity),
                     )
                 });
 
+            let needs_tooltip = collapsed || display_name.chars().count() > 16;
             let mut row = div()
                 .id(SharedString::from(format!("dev-{}", dev.endpoint_id)))
                 .cursor_pointer()
                 .w_full()
-                .h(px(58.0))
+                .h(px(row_h))
                 .rounded(px(RADIUS_INNER))
                 .border_1()
                 .border_color(transparent_black())
                 .hover(move |s| s.bg(row_hover))
-                .tooltip(frosted_text_tooltip(display_name.clone(), pal))
+                .active(move |s| s.bg(active_press))
+                .when(needs_tooltip, |el| {
+                    el.tooltip(frosted_text_tooltip(display_name.clone(), pal))
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.select_device(ep_id.clone(), cx);
                 }))
@@ -149,7 +175,7 @@ pub fn render(
                     .min_w(px(0.0))
                     .overflow_hidden();
 
-                let pill_badge = |label: String, bg: Hsla, fg: Hsla, shrink_ok: bool| {
+                let pill_badge = |label: SharedString, bg: Hsla, fg: Hsla, shrink_ok: bool| {
                     div()
                         .h(px(20.0))
                         .px(px(7.0))
@@ -170,8 +196,8 @@ pub fn render(
                     let drv = dev
                         .capabilities
                         .as_ref()
-                        .map(|c| c.driver_name.clone())
-                        .unwrap_or_else(|| "DAC".into());
+                        .map(|c| SharedString::from(c.driver_name.clone()))
+                        .unwrap_or_else(|| SharedString::new_static("DAC"));
                     meta = meta.child(pill_badge(drv, pal.accent_soft, pal.accent, true));
                 } else if is_soft {
                     meta = meta.child(pill_badge(
@@ -210,8 +236,8 @@ pub fn render(
                         .gap(px(3.0))
                         .child(
                             div()
-                                .text_size(px(FONT_CARD_TITLE))
-                                .line_height(px(23.0))
+                                .text_size(px(FONT_BODY))
+                                .line_height(px(LINE_BODY))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_primary)
                                 .truncate()
@@ -225,69 +251,79 @@ pub fn render(
         }
     }
 
-    let footer_row =
-        |id: &'static str, icon_el: AnyElement, label: String, active: bool, show_dot: bool| {
-            let hover_bg = pal.bg_active_rail;
-            let base_bg = if active {
-                pal.bg_active_rail
-            } else {
-                transparent_black()
-            };
-            div()
-                .id(id)
-                .cursor_pointer()
-                .w_full()
-                .h(px(42.0))
-                .rounded(px(RADIUS_INNER))
-                .bg(base_bg)
-                .border_1()
-                .border_color(transparent_black())
-                .hover(move |s| s.bg(hover_bg))
-                .flex()
-                .items_center()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .relative()
-                        .w(px(40.0))
-                        .h(px(40.0))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon_el)
-                        .when(show_dot, |el| {
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .top(px(5.0))
-                                    .right(px(5.0))
-                                    .w(px(7.0))
-                                    .h(px(7.0))
-                                    .rounded(px(RADIUS_PILL))
-                                    .bg(pal.accent),
-                            )
-                        }),
-                )
-                .when(show_labels, |el| {
-                    el.child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .pr(px(12.0))
-                            .opacity(label_opacity)
-                            .text_size(px(FONT_BODY))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if active {
-                                pal.text_primary
-                            } else {
-                                pal.text_secondary
-                            })
-                            .truncate()
-                            .child(label),
-                    )
-                })
+    let footer_row = |id: &'static str,
+                      icon_el: AnyElement,
+                      label: SharedString,
+                      active: bool,
+                      disabled: bool,
+                      show_dot: bool| {
+        let hover_bg = pal.bg_active_rail;
+        let base_bg = if active {
+            pal.bg_active_rail
+        } else {
+            transparent_black()
         };
+        div()
+            .id(id)
+            .when(!disabled, |el| {
+                el.cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .active(move |s| s.bg(active_press))
+            })
+            .when(disabled, |el| el.cursor_default())
+            .w_full()
+            .h(px(42.0))
+            .rounded(px(RADIUS_INNER))
+            .bg(base_bg)
+            .border_1()
+            .border_color(transparent_black())
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .child(
+                div()
+                    .relative()
+                    .w(px(40.0))
+                    .h(px(40.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon_el)
+                    .when(show_dot, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(px(4.0))
+                                .right(px(4.0))
+                                .w(px(9.0))
+                                .h(px(9.0))
+                                .rounded(px(RADIUS_PILL))
+                                .bg(pal.accent)
+                                .border_1()
+                                .border_color(dot_ring),
+                        )
+                    }),
+            )
+            .when(show_labels, |el| {
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .pr(px(12.0))
+                        .opacity(label_opacity)
+                        .text_size(px(FONT_SUB))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if active {
+                            pal.text_primary
+                        } else {
+                            pal.text_secondary
+                        })
+                        .truncate()
+                        .child(label),
+                )
+            })
+    };
 
     let spin_angle = app.anim.refresh_spin_angle("sidebar", app.busy);
     let refresh_active = app.busy || spin_angle.is_some();
@@ -297,9 +333,9 @@ pub fn render(
         pal.text_secondary
     };
     let refresh_icon = if let Some(angle) = spin_angle {
-        refresh_icon_canvas(angle, 17.0, refresh_icon_color)
+        refresh_icon_canvas(angle, 18.0, refresh_icon_color)
     } else {
-        lucide_icon(IconName::RefreshCw, 17.0, refresh_icon_color)
+        lucide_icon(IconName::RefreshCw, 18.0, refresh_icon_color)
     };
     let settings_active = app.active_page == ActivePage::Settings;
     let settings_icon = lucide_icon(
@@ -319,42 +355,38 @@ pub fn render(
     } else {
         None
     };
-    let active_pill_bg = if collapsed || pal.translucent {
+    let expanded_pill_bg = if pal.translucent {
         pal.bg_active_rail
     } else {
         pal.bg_surface
     };
-    let active_pill_border = if !collapsed {
-        if pal.translucent {
-            pal.glass_border
-        } else {
-            pal.border_subtle
-        }
+    let expanded_pill_border = if pal.translucent {
+        pal.glass_border
     } else {
-        transparent_black()
+        pal.border_subtle
     };
+    let active_pill_bg = lerp_hsla(pal.bg_active_rail, expanded_pill_bg, label_opacity);
+    let active_pill_border = lerp_hsla(transparent_black(), expanded_pill_border, label_opacity);
     let list_with_indicator = div()
         .relative()
         .w_full()
         .when_some(active_dev_idx, |el, idx| {
-            // Each row is 58px tall + 6px gap = 64px vertical stride
+            let pill_y = app.anim.sample_spring_px(
+                "sidebar-dev-active-y",
+                idx as f32 * row_stride,
+                SpringPreset::Snappy,
+            );
             el.child(
                 div()
                     .absolute()
                     .left(px(0.0))
                     .right(px(0.0))
-                    .h(px(58.0))
+                    .top(px(pill_y))
+                    .h(px(row_h))
                     .rounded(px(RADIUS_INNER))
                     .bg(active_pill_bg)
                     .border_1()
-                    .border_color(active_pill_border)
-                    .with_spring(
-                        "sidebar-dev-active-y",
-                        SpringAnimation::new(SpringPreset::Snappy.config())
-                            .to(px(idx as f32 * 64.0))
-                            .with_epsilon(0.2),
-                        |pill, top| pill.top(top),
-                    ),
+                    .border_color(active_pill_border),
             )
         })
         .child(list_col);
@@ -393,6 +425,7 @@ pub fn render(
                             let h = pal.bg_active_rail;
                             move |s| s.bg(h)
                         })
+                        .active(move |s| s.bg(active_press))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -413,15 +446,15 @@ pub fn render(
                                 cx,
                             );
                         }))
-                        .child(lucide_icon(IconName::PanelLeft, 19.0, pal.text_secondary)),
+                        .child(lucide_icon(IconName::PanelLeft, 18.0, pal.text_secondary)),
                 ),
         )
         .child(
             div()
                 .flex_1()
-                .min_h(px(100.0))
+                .min_h(px(0.0))
                 .w_full()
-                .pr(px(5.0))
+                .pr(px(if collapsed { 6.0 } else { 8.0 }))
                 .child(list_with_indicator)
                 .overflow_y_smooth_scrollbar()
                 .id("sidebar-device-scroll")
@@ -446,11 +479,16 @@ pub fn render(
                         refresh_icon,
                         t(lang, "refresh"),
                         refresh_active,
+                        app.busy,
                         false,
                     )
-                    .tooltip(frosted_text_tooltip(t(lang, "refresh"), pal))
+                    .when(collapsed, |el| {
+                        el.tooltip(frosted_text_tooltip(t(lang, "refresh"), pal))
+                    })
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.refresh_devices(cx);
+                        if !this.busy {
+                            this.refresh_devices(cx);
+                        }
                     })),
                 )
                 .child(
@@ -459,9 +497,12 @@ pub fn render(
                         settings_icon,
                         t(lang, "settings"),
                         settings_active,
+                        false,
                         has_update,
                     )
-                    .tooltip(frosted_text_tooltip(t(lang, "settings"), pal))
+                    .when(collapsed, |el| {
+                        el.tooltip(frosted_text_tooltip(t(lang, "settings"), pal))
+                    })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.navigate_to(ActivePage::Settings, cx);
                     })),

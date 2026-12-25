@@ -55,7 +55,7 @@ function Install-ProtectedApoDll {
     $icacls = Join-Path $env:SystemRoot "System32\icacls.exe"
     & $icacls $ProtectedApoDir /inheritance:r /grant:r `
         "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" `
-        "*S-1-5-19:(OI)(CI)RX" | Out-Null
+        "*S-1-5-19:(OI)(CI)RX" "*S-1-5-32-545:(OI)(CI)RX" | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to restrict the protected AudioFlow APO directory"
     }
@@ -83,7 +83,7 @@ function Install-ProtectedApoDll {
         }
     }
     & $icacls $target /inheritance:r /grant:r `
-        "*S-1-5-18:F" "*S-1-5-32-544:F" "*S-1-5-19:RX" | Out-Null
+        "*S-1-5-18:F" "*S-1-5-32-544:F" "*S-1-5-19:RX" "*S-1-5-32-545:RX" | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to restrict the protected AudioFlow APO DLL"
     }
@@ -97,7 +97,7 @@ function Install-ProtectedApoDll {
                     [StringComparison]::OrdinalIgnoreCase)) {
                 Copy-Item -LiteralPath $PSCommandPath -Destination $scriptTarget -Force
                 & $icacls $scriptTarget /inheritance:r /grant:r `
-                    "*S-1-5-18:F" "*S-1-5-32-544:F" "*S-1-5-19:RX" | Out-Null
+                    "*S-1-5-18:F" "*S-1-5-32-544:F" "*S-1-5-19:RX" "*S-1-5-32-545:RX" | Out-Null
             }
         } catch {
             Write-Warning "Could not cache the protected endpoint manager: $($_.Exception.Message)"
@@ -349,10 +349,12 @@ function Initialize-Diagnostics {
         New-Item -Path $RuntimeDiagnosticsKey | Out-Null
     }
     $localService = [Security.Principal.SecurityIdentifier]::new("S-1-5-19")
+    $aclRights = [Security.AccessControl.RegistryRights]::ReadPermissions -bor
+        [Security.AccessControl.RegistryRights]::ChangePermissions
     $diagnosticsKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
         "SOFTWARE\AudioFlow\ApoProbe\Runtime",
         [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
-        [Security.AccessControl.RegistryRights]::ReadPermissions)
+        $aclRights)
     try {
         $diagnosticsAcl = $diagnosticsKey.GetAccessControl()
         $diagnosticsRule = [Security.AccessControl.RegistryAccessRule]::new(
@@ -372,10 +374,12 @@ function Grant-BackupReadAccess {
     param([string]$BackupPath)
 
     $subKeyPath = $BackupPath -replace '^HKLM:\\', ''
+    $aclRights = [Security.AccessControl.RegistryRights]::ReadPermissions -bor
+        [Security.AccessControl.RegistryRights]::ChangePermissions
     $backupKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
         $subKeyPath,
         [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
-        [Security.AccessControl.RegistryRights]::ReadPermissions)
+        $aclRights)
     try {
         $backupAcl = $backupKey.GetAccessControl()
         $readRule = [Security.AccessControl.RegistryAccessRule]::new(
@@ -398,7 +402,7 @@ function Clear-EndpointRuntime {
     $compact = $normalizedGuid -replace '[{}:-]', ''
     $key = Get-Item -LiteralPath $RuntimeDiagnosticsKey
     $names = $key.GetValueNames()
-    foreach ($field in @("Heartbeat", "ChildOk", "Generation", "EngineReady")) {
+    foreach ($field in @("Heartbeat", "ChildOk", "Generation", "EngineReady", "LimiterGrMdb", "ProtocolVersion")) {
         $name = "Endpoint.$compact.$field"
         if ($names -contains $name) {
             Remove-ItemProperty -LiteralPath $RuntimeDiagnosticsKey `
@@ -445,6 +449,50 @@ function Remove-EmptyAudioFlowRoots {
             Remove-Item -LiteralPath $root -Force
         }
     }
+}
+
+function Invoke-EngineTeardownIfUnused {
+    param([string]$FallbackDllPath = "")
+
+    $remaining = @(Get-ChildItem -LiteralPath $BackupRoot `
+        -ErrorAction SilentlyContinue)
+    if ($remaining.Count -gt 0) {
+        return
+    }
+    $comRegistration = "HKLM:\SOFTWARE\Classes\CLSID\$OurClsid"
+    $engineRegistration =
+        "HKLM:\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\$OurClsid"
+    $inprocRegistration = Join-Path $comRegistration "InprocServer32"
+    $dllToUnregister = $FallbackDllPath
+    if ([string]::IsNullOrWhiteSpace($dllToUnregister) -and
+        (Test-Path -LiteralPath $inprocRegistration)) {
+        $inprocKey = Open-RegistryKey -Path $inprocRegistration `
+            -Rights ([Security.AccessControl.RegistryRights]::ReadKey)
+        try {
+            $dllToUnregister = [string]$inprocKey.GetValue("")
+        } finally {
+            $inprocKey.Close()
+        }
+    }
+    $isRegistered = (Test-Path -LiteralPath $comRegistration) -or
+        (Test-Path -LiteralPath $engineRegistration)
+    if ($isRegistered) {
+        if (-not [string]::IsNullOrWhiteSpace($dllToUnregister) -and
+            (Test-Path -LiteralPath $dllToUnregister -PathType Leaf)) {
+            Invoke-RegServer -Path $dllToUnregister -Unregister
+        } else {
+            foreach ($registration in @($comRegistration, $engineRegistration)) {
+                if (Test-Path -LiteralPath $registration) {
+                    Remove-Item -LiteralPath $registration -Recurse -Force
+                }
+            }
+        }
+    }
+    Restore-ProtectedAudioDgCompatibility | Out-Null
+    if (Test-Path -LiteralPath $RuntimeDiagnosticsKey) {
+        Remove-Item -LiteralPath $RuntimeDiagnosticsKey -Recurse -Force
+    }
+    Remove-EmptyAudioFlowRoots
 }
 
 function Set-PendingVerification {
@@ -600,7 +648,8 @@ function Bind-Endpoint {
         [string]$ResolvedDll,
         [bool]$UseOriginalChild,
         [string]$FxPath,
-        [string]$BackupPath
+        [string]$BackupPath,
+        [switch]$AllowOriginalWrap
     )
 
     if ($backupExists) {
@@ -945,24 +994,8 @@ if (-not (Test-Path -LiteralPath $endpointKey)) {
         # must not block RestoreAll/uninstall forever.
         $dllState = Get-RegistryValueState -Path $backupPath -Name "DllPath"
         Remove-Item -LiteralPath $backupPath -Recurse -Force
-        $remaining = @(Get-ChildItem -LiteralPath $BackupRoot `
-            -ErrorAction SilentlyContinue)
-        if ($remaining.Count -eq 0) {
-            $comRegistration = "HKLM:\SOFTWARE\Classes\CLSID\$OurClsid"
-            $engineRegistration =
-                "HKLM:\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\$OurClsid"
-            $isRegistered = (Test-Path -LiteralPath $comRegistration) -or
-                (Test-Path -LiteralPath $engineRegistration)
-            if ($dllState.Exists -and
-                (Test-Path -LiteralPath $dllState.Value -PathType Leaf) -and
-                $isRegistered) {
-                Invoke-RegServer -Path $dllState.Value -Unregister
-            }
-            Restore-ProtectedAudioDgCompatibility | Out-Null
-            if (Test-Path -LiteralPath $RuntimeDiagnosticsKey) {
-                Remove-Item -LiteralPath $RuntimeDiagnosticsKey -Recurse -Force
-            }
-        }
+        Clear-EndpointRuntime
+        Invoke-EngineTeardownIfUnused -FallbackDllPath $(if ($dllState.Exists) { [string]$dllState.Value } else { "" })
         Write-Host "Dropped the backup for removed endpoint $normalizedGuid"
         if ($RestartAudio) {
             Restart-AudioGraph
@@ -972,9 +1005,8 @@ if (-not (Test-Path -LiteralPath $endpointKey)) {
     throw "Render endpoint not found: $normalizedGuid"
 }
 $backupExists = Test-Path -LiteralPath $backupPath
-$lxState = Get-RegistryValueState -Path $fxPath `
+$lfxState = Get-RegistryValueState -Path $fxPath `
     -Name $SlotDefinitions.LFX.Value
-$lfxState = $lxState
 $gfxState = Get-RegistryValueState -Path $fxPath `
     -Name $SlotDefinitions.GFX.Value
 $sfxState = Get-RegistryValueState -Path $fxPath `
@@ -985,17 +1017,7 @@ $efxState = Get-RegistryValueState -Path $fxPath `
     -Name $SlotDefinitions.EFX.Value
 
 if ($Action -eq "Status") {
-    $isAudioFlowStatus = $false
-    foreach ($name in $SlotDefinitions.Keys) {
-        $slotState = Get-RegistryValueState -Path $fxPath `
-            -Name $SlotDefinitions[$name].Value
-        if ($slotState.Exists -and [string]::Equals(
-                [string]$slotState.Value,
-                $OurClsid,
-                [StringComparison]::OrdinalIgnoreCase)) {
-            $isAudioFlowStatus = $true
-        }
-    }
+    $isAudioFlowStatus = @(Get-AudioFlowSlotNames -FxPath $fxPath).Count -gt 0
     $managedVersion = if ($backupExists) {
         Get-RegistryValueState -Path $backupPath -Name "ManagedVersion"
     } else {
@@ -1192,7 +1214,9 @@ if ($Action -eq "Install" -or $Action -eq "InstallBest") {
         }
         Write-Host ("Bound slot " + $candidate + "; probing...")
         $backupExists = $true
-        Restart-AudioGraph
+        if ($RestartAudio) {
+            Restart-AudioGraph
+        }
         $probeOk = Test-EndpointActivation -ResolvedProbe $resolvedProbe
         Write-Host ("Probe result for " + $candidate + ": " + $probeOk)
         if ($probeOk) {
@@ -1220,27 +1244,7 @@ if ($Action -eq "Restore") {
             throw "No AudioFlow backup exists for endpoint $normalizedGuid"
         }
         Clear-EndpointRuntime
-        $remaining = @(Get-ChildItem -LiteralPath $BackupRoot `
-            -ErrorAction SilentlyContinue)
-        if ($remaining.Count -eq 0) {
-            $inprocPath = "HKLM:\SOFTWARE\Classes\CLSID\$OurClsid\InprocServer32"
-            $registeredDll = ""
-            if (Test-Path -LiteralPath $inprocPath) {
-                $inprocKey = Get-Item -LiteralPath $inprocPath
-                $registeredDll = [string]$inprocKey.GetValue("")
-            }
-            if (-not [string]::IsNullOrWhiteSpace($registeredDll) -and
-                (Test-Path -LiteralPath $registeredDll -PathType Leaf)) {
-                Invoke-RegServer -Path $registeredDll -Unregister
-            }
-            if (Test-Path -LiteralPath $ProtectedAudioDgBackup) {
-                Restore-ProtectedAudioDgCompatibility | Out-Null
-            }
-            if (Test-Path -LiteralPath $RuntimeDiagnosticsKey) {
-                Remove-Item -LiteralPath $RuntimeDiagnosticsKey -Recurse -Force
-            }
-            Remove-EmptyAudioFlowRoots
-        }
+        Invoke-EngineTeardownIfUnused
         Write-Host "Removed orphan AudioFlow binding from $normalizedGuid"
         if ($RestartAudio) {
             Restart-AudioGraph
@@ -1272,25 +1276,7 @@ if ($Action -eq "Restore") {
     Remove-BackingEndpoint -BackupPath $backupPath -FxPath $fxPath
     Remove-AudioFlowSlots -FxPath $fxPath | Out-Null
     Clear-EndpointRuntime
-    $remaining = @(Get-ChildItem -LiteralPath $BackupRoot `
-        -ErrorAction SilentlyContinue)
-    $comRegistration = "HKLM:\SOFTWARE\Classes\CLSID\$OurClsid"
-    $engineRegistration =
-        "HKLM:\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\$OurClsid"
-    $isRegistered = (Test-Path -LiteralPath $comRegistration) -or
-        (Test-Path -LiteralPath $engineRegistration)
-    if ($remaining.Count -eq 0 -and $dllState.Exists -and
-        (Test-Path -LiteralPath $dllState.Value -PathType Leaf) -and
-        $isRegistered) {
-        Invoke-RegServer -Path $dllState.Value -Unregister
-    }
-    if ($remaining.Count -eq 0) {
-        Restore-ProtectedAudioDgCompatibility | Out-Null
-        if (Test-Path -LiteralPath $RuntimeDiagnosticsKey) {
-            Remove-Item -LiteralPath $RuntimeDiagnosticsKey -Recurse -Force
-        }
-        Remove-EmptyAudioFlowRoots
-    }
+    Invoke-EngineTeardownIfUnused -FallbackDllPath $(if ($dllState.Exists) { [string]$dllState.Value } else { "" })
     Write-Host "Restored endpoint $normalizedGuid"
     if ($RestartAudio) {
         Restart-AudioGraph

@@ -15,9 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
-#include <cstdio>
 #include <cstring>
-#include <cwctype>
 #include <cwchar>
 #include <mutex>
 #include <new>
@@ -38,7 +36,7 @@ constexpr GUID kAudioFlowApoClsid{
     {0xa0, 0x5a, 0x40, 0x73, 0x2c, 0xb1, 0x89, 0x8f}};
 
 constexpr uint32_t kProtocolMagic = 0x51454641;
-constexpr uint32_t kProtocolVersion = 3;
+constexpr uint32_t kProtocolVersion = 4;
 constexpr size_t kMaxBands = 32;
 constexpr uintptr_t kBypassTokenValue = 1;
 
@@ -50,6 +48,17 @@ struct SharedBand {
     double q;
 };
 
+struct SharedDspOptions {
+    uint32_t limiterEnabled;
+    uint32_t crossfeedMode;
+    uint32_t channelMode;
+    uint32_t loudnessEnabled;
+    double balanceDb;
+    double loudnessStrength;
+    double loudnessRefVolume;
+    double currentVolume;
+};
+
 struct SharedEqData {
     uint32_t enabled;
     uint32_t dualChannel;
@@ -57,6 +66,7 @@ struct SharedEqData {
     double globalGainDb;
     SharedBand left[kMaxBands];
     SharedBand right[kMaxBands];
+    SharedDspOptions options;
 };
 
 struct SharedEqSnapshot {
@@ -67,8 +77,9 @@ struct SharedEqSnapshot {
 };
 
 static_assert(sizeof(SharedBand) == 32);
-static_assert(sizeof(SharedEqData) == 2072);
-static_assert(sizeof(SharedEqSnapshot) == 2088);
+static_assert(sizeof(SharedDspOptions) == 48);
+static_assert(sizeof(SharedEqData) == 2120);
+static_assert(sizeof(SharedEqSnapshot) == 2136);
 static_assert(sizeof(APOInitSystemEffects3) <= 128);
 
 std::atomic<LONG> g_activeObjects{0};
@@ -379,10 +390,9 @@ public:
           processor_(nullptr),
           pendingProcessor_(nullptr),
           controlRunning_(false),
+          resetRequested_(false),
           sampleRate_(0),
           channels_(0),
-          inputChannels_(0),
-          outputChannels_(0),
           bytesPerSample_(0),
           maxFrameCount_(0),
           scratchA_(nullptr),
@@ -449,7 +459,7 @@ public:
                 sizeof(endpointGuid_) / sizeof(endpointGuid_[0]),
                 endpointGuid);
             WriteEndpointReady(endpointGuid_, false);
-            OpenSharedConfig(endpointGuid);
+            OpenSharedConfig();
             SharedEqData snapshotData{};
             uint64_t snapshotGeneration = 0;
             sharedConfigAvailable = TryReadSharedConfig(
@@ -603,7 +613,8 @@ public:
         if (inputCount != 1 || inputConnections == nullptr ||
             inputConnections[0] == nullptr ||
             inputConnections[0]->pFormat == nullptr) {
-            return S_OK;
+            UnlockForProcess();
+            return E_INVALIDARG;
         }
 
         UNCOMPRESSEDAUDIOFORMAT inputFormat{};
@@ -619,10 +630,10 @@ public:
             UnlockForProcess();
             return E_FAIL;
         }
-        inputChannels_ = inputFormat.dwSamplesPerFrame;
-        outputChannels_ = outputFormat.dwSamplesPerFrame;
-        if (inputChannels_ == 0 || outputChannels_ == 0 ||
-            (childRealTime_ == nullptr && inputChannels_ != outputChannels_)) {
+        const uint32_t inputChannels = inputFormat.dwSamplesPerFrame;
+        const uint32_t outputChannels = outputFormat.dwSamplesPerFrame;
+        if (inputChannels == 0 || outputChannels == 0 ||
+            (childRealTime_ == nullptr && inputChannels != outputChannels)) {
             UnlockForProcess();
             return APOERR_FORMAT_NOT_SUPPORTED;
         }
@@ -646,7 +657,7 @@ public:
         SharedEqData sharedData{};
         uint64_t sharedGeneration = 0;
         if (sharedConfigWatch_ == nullptr && endpointGuid_[0] != L'\0') {
-            OpenSharedConfig(endpointGuid_);
+            OpenSharedConfig();
         }
         const bool hasSharedConfig = TryReadSharedConfig(
             endpointGuid_,
@@ -735,7 +746,7 @@ public:
         if (childApo_ != nullptr) {
             childApo_->Reset();
         }
-        ResetDspState();
+        resetRequested_.store(true, std::memory_order_release);
         return CBaseAudioProcessingObject::Reset();
     }
 
@@ -837,6 +848,7 @@ public:
 #pragma AVRT_CODE_END
 
 private:
+#pragma AVRT_CODE_BEGIN
     void AdvanceSilentState(uint32_t frameCount) noexcept {
         if (!dspFormatSupported_ || frameCount == 0 ||
             frameCount > maxFrameCount_ || scratchA_ == nullptr) {
@@ -865,6 +877,7 @@ private:
             audioflow_dsp_reset(transitionNew_);
         }
     }
+#pragma AVRT_CODE_END
 
     void CloseSharedConfig() noexcept {
         if (sharedConfigWatch_ != nullptr) {
@@ -873,7 +886,7 @@ private:
         }
     }
 
-    void OpenSharedConfig(const wchar_t *) noexcept {
+    void OpenSharedConfig() noexcept {
         if (sharedConfigWatch_ != nullptr) {
             return;
         }
@@ -890,24 +903,34 @@ private:
     }
 
     void* CreateProcessor(const SharedEqData &sharedData) {
-        if (sharedData.enabled == 0 || sampleRate_ == 0.0f ||
-            channels_ == 0) {
+        if (sampleRate_ == 0.0f || channels_ == 0) {
+            return nullptr;
+        }
+        const bool eqActive = sharedData.enabled != 0;
+        const bool extrasActive =
+            sharedData.options.limiterEnabled != 0 ||
+            sharedData.options.crossfeedMode != 0 ||
+            sharedData.options.channelMode != 0 ||
+            sharedData.options.loudnessEnabled != 0 ||
+            (std::isfinite(sharedData.options.balanceDb) &&
+             std::abs(sharedData.options.balanceDb) > 0.01);
+        if (!eqActive && !extrasActive) {
             return nullptr;
         }
 
         // Snapshots live in a shared folder; never trust raw values from disk.
         const double rawGlobalGain = sharedData.globalGainDb;
         const double globalGain =
-            std::isfinite(rawGlobalGain)
+            eqActive && std::isfinite(rawGlobalGain)
                 ? std::clamp(rawGlobalGain, -60.0, 0.0)
                 : 0.0;
-        auto sanitizeBand = [](const SharedBand &band) -> AudioFlowDspBand {
+        auto sanitizeBand = [eqActive](const SharedBand &band) -> AudioFlowDspBand {
             const double rawFreq = band.frequencyHz;
             const double rawGain = band.gainDb;
             const double rawQ = band.q;
             return {
                 band.filterType <= 4U ? band.filterType : 0U,
-                band.enabled != 0U ? 1U : 0U,
+                (eqActive && band.enabled != 0U) ? 1U : 0U,
                 std::isfinite(rawFreq)
                     ? std::clamp(rawFreq, 20.0, 20000.0)
                     : 1000.0,
@@ -923,16 +946,38 @@ private:
             left[index] = sanitizeBand(sharedData.left[index]);
             right[index] = sanitizeBand(sharedData.right[index]);
         }
-        return audioflow_dsp_create(
+        AudioFlowDspOptions dspOptions{};
+        dspOptions.limiter_enabled = sharedData.options.limiterEnabled != 0 ? 1U : 0U;
+        dspOptions.crossfeed_mode = sharedData.options.crossfeedMode <= 3U
+                                        ? sharedData.options.crossfeedMode
+                                        : 0U;
+        dspOptions.channel_mode = sharedData.options.channelMode <= 2U
+                                      ? sharedData.options.channelMode
+                                      : 0U;
+        dspOptions.loudness_enabled = sharedData.options.loudnessEnabled != 0 ? 1U : 0U;
+        dspOptions.balance_db = std::isfinite(sharedData.options.balanceDb)
+                                    ? std::clamp(sharedData.options.balanceDb, -12.0, 12.0)
+                                    : 0.0;
+        dspOptions.loudness_strength = std::isfinite(sharedData.options.loudnessStrength)
+                                           ? std::clamp(sharedData.options.loudnessStrength, 0.0, 1.0)
+                                           : 0.5;
+        dspOptions.loudness_ref_volume = std::isfinite(sharedData.options.loudnessRefVolume)
+                                             ? std::clamp(sharedData.options.loudnessRefVolume, 0.10, 1.0)
+                                             : 0.75;
+        dspOptions.current_volume = std::isfinite(sharedData.options.currentVolume)
+                                        ? std::clamp(sharedData.options.currentVolume, 0.02, 1.0)
+                                        : 0.75;
+        return audioflow_dsp_create_v2(
             sampleRate_,
             channels_,
             globalGain,
             left,
             static_cast<uint32_t>(kMaxBands),
-            sharedData.dualChannel != 0 ? right : nullptr,
-            sharedData.dualChannel != 0
+            (eqActive && sharedData.dualChannel != 0) ? right : nullptr,
+            (eqActive && sharedData.dualChannel != 0)
                 ? static_cast<uint32_t>(kMaxBands)
-                : 0U);
+                : 0U,
+            &dspOptions);
     }
 
     void DrainRetired() noexcept {
@@ -955,15 +1000,42 @@ private:
         // It is intentionally not written from Initialize: a failed lock must
         // not look like a working install to the activation probe.
         WriteEndpointHeartbeat(endpointGuid_);
+        const DWORD protocolVersion = static_cast<DWORD>(kProtocolVersion);
+        SetEndpointRuntimeValue(
+            endpointGuid_,
+            L"ProtocolVersion",
+            REG_DWORD,
+            &protocolVersion,
+            sizeof(protocolVersion));
+        const DWORD zeroGr = 0U;
+        SetEndpointRuntimeValue(
+            endpointGuid_,
+            L"LimiterGrMdb",
+            REG_DWORD,
+            &zeroGr,
+            sizeof(zeroGr));
+        lastReportedGrMdb_ = 0U;
+        DWORD heldGrMdb = 0U;
+        auto grHoldUntil = std::chrono::steady_clock::now();
         auto lastHeartbeat = std::chrono::steady_clock::now();
         while (controlRunning_.load(std::memory_order_acquire)) {
+            bool shouldReadConfig = false;
             if (sharedConfigWatch_ != nullptr) {
-                if (WaitForSingleObject(sharedConfigWatch_, 250) ==
-                    WAIT_OBJECT_0) {
-                    FindNextChangeNotification(sharedConfigWatch_);
+                const DWORD waitResult =
+                    WaitForSingleObject(sharedConfigWatch_, 250);
+                if (waitResult == WAIT_OBJECT_0) {
+                    shouldReadConfig = true;
+                    if (!FindNextChangeNotification(sharedConfigWatch_)) {
+                        sharedConfigOpenError_ = GetLastError();
+                        CloseSharedConfig();
+                    }
+                } else if (waitResult != WAIT_TIMEOUT) {
+                    sharedConfigOpenError_ = GetLastError();
+                    CloseSharedConfig();
                 }
             } else {
                 std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                shouldReadConfig = true;
             }
             if (!controlRunning_.load(std::memory_order_acquire)) {
                 break;
@@ -973,14 +1045,56 @@ private:
                 WriteEndpointHeartbeat(endpointGuid_);
                 lastHeartbeat = now;
             }
+            {
+                void *activeProc = processor_.load(std::memory_order_acquire);
+                const DWORD freshGrMdb =
+                    (activeProc != nullptr &&
+                     activeProc != reinterpret_cast<void *>(kBypassTokenValue))
+                        ? static_cast<DWORD>(audioflow_dsp_take_peak_gr_mdb(activeProc))
+                        : 0U;
+                // Hold transient limiter peaks for 1.5s so slower UI polling does not
+                // miss short hits between 250ms control ticks.
+                if (freshGrMdb > 0U &&
+                    (freshGrMdb >= heldGrMdb || now >= grHoldUntil)) {
+                    heldGrMdb = freshGrMdb;
+                    grHoldUntil = now + std::chrono::milliseconds(1500);
+                } else if (freshGrMdb > heldGrMdb) {
+                    heldGrMdb = freshGrMdb;
+                    grHoldUntil = now + std::chrono::milliseconds(1500);
+                } else if (now >= grHoldUntil) {
+                    heldGrMdb = freshGrMdb;
+                }
+                const DWORD reportedGrMdb =
+                    (activeProc == nullptr ||
+                     activeProc == reinterpret_cast<void *>(kBypassTokenValue))
+                        ? 0U
+                        : heldGrMdb;
+                if (reportedGrMdb != lastReportedGrMdb_) {
+                    SetEndpointRuntimeValue(
+                        endpointGuid_,
+                        L"LimiterGrMdb",
+                        REG_DWORD,
+                        &reportedGrMdb,
+                        sizeof(reportedGrMdb));
+                    lastReportedGrMdb_ = reportedGrMdb;
+                }
+            }
             if (sharedConfigWatch_ == nullptr && endpointGuid_[0] != L'\0') {
-                OpenSharedConfig(endpointGuid_);
+                OpenSharedConfig();
+                if (sharedConfigWatch_ != nullptr) {
+                    shouldReadConfig = true;
+                }
                 AppendProbeLog(
                     L"SharedConfigReopened",
                     sharedConfigWatch_ == nullptr ? 0 : 1);
                 AppendProbeLog(
                     L"SharedConfigOpenError",
                     static_cast<long>(sharedConfigOpenError_));
+            }
+
+            if (!shouldReadConfig) {
+                DrainRetired();
+                continue;
             }
 
             SharedEqData data{};
@@ -1019,22 +1133,13 @@ private:
         DrainRetired();
     }
 
+#pragma AVRT_CODE_BEGIN
     void RetireProcessor(void *processor) noexcept {
         if (processor == nullptr ||
             processor == reinterpret_cast<void *>(kBypassTokenValue)) {
             return;
         }
         for (auto &slot : retiredProcessors_) {
-            void *empty = nullptr;
-            if (slot.compare_exchange_strong(
-                    empty,
-                    processor,
-                    std::memory_order_release,
-                    std::memory_order_relaxed)) {
-                return;
-            }
-        }
-        for (auto &slot : deferredRetired_) {
             void *empty = nullptr;
             if (slot.compare_exchange_strong(
                     empty,
@@ -1058,27 +1163,18 @@ private:
                 return;
             }
         }
-        // Beyond 100 simultaneously uncollected retirements (requires >1.5s of
+        // Beyond 96 simultaneously uncollected retirements (requires >1.4s of
         // complete control-thread starvation at 15ms crossfade), intentionally
         // leak the processor rather than risk freeing memory on the RT thread.
-        return;
     }
 
-    void TryRetireDeferred() noexcept {
-        for (auto &slot : deferredRetired_) {
-            void *processor = slot.exchange(nullptr, std::memory_order_acquire);
-            if (processor != nullptr) {
-                RetireProcessor(processor);
-            }
-        }
-    }
-
-#pragma AVRT_CODE_BEGIN
     void ProcessBuffer(float *buffer, uint32_t frameCount) noexcept {
         if (buffer == nullptr || frameCount == 0) {
             return;
         }
-        TryRetireDeferred();
+        if (resetRequested_.exchange(false, std::memory_order_acquire)) {
+            ResetDspState();
+        }
 
         void *active = processor_.load(std::memory_order_acquire);
         if (transitionRemainingFrames_ == 0) {
@@ -1113,55 +1209,63 @@ private:
         const size_t sampleCount =
             static_cast<size_t>(frameCount) *
             static_cast<size_t>(channels_);
-        if (transitionRemainingFrames_ > 0 && scratchA_ != nullptr &&
-            scratchB_ != nullptr && frameCount <= maxFrameCount_) {
-            std::memcpy(scratchA_, buffer, sampleCount * sizeof(float));
-            std::memcpy(scratchB_, buffer, sampleCount * sizeof(float));
-            if (transitionOld_ != nullptr) {
-                audioflow_dsp_process(
-                    transitionOld_,
-                    scratchA_,
-                    scratchA_,
-                    frameCount);
-            }
-            if (transitionNew_ != nullptr) {
-                audioflow_dsp_process(
-                    transitionNew_,
-                    scratchB_,
-                    scratchB_,
-                    frameCount);
-            }
-
-            const uint32_t elapsedBefore =
-                transitionTotalFrames_ - transitionRemainingFrames_;
-            for (uint32_t frame = 0; frame < frameCount; ++frame) {
-                const uint32_t elapsed = std::min(
-                    transitionTotalFrames_,
-                    elapsedBefore + frame);
-                const float mix =
-                    static_cast<float>(elapsed) /
-                    static_cast<float>(transitionTotalFrames_);
-                const float direct = 1.0f - mix;
-                const size_t offset =
-                    static_cast<size_t>(frame) *
-                    static_cast<size_t>(channels_);
-                for (uint32_t channel = 0; channel < channels_; ++channel) {
-                    buffer[offset + channel] =
-                        scratchA_[offset + channel] * direct +
-                        scratchB_[offset + channel] * mix;
+        if (transitionRemainingFrames_ > 0) {
+            if (scratchA_ != nullptr && scratchB_ != nullptr &&
+                frameCount <= maxFrameCount_) {
+                std::memcpy(scratchA_, buffer, sampleCount * sizeof(float));
+                std::memcpy(scratchB_, buffer, sampleCount * sizeof(float));
+                if (transitionOld_ != nullptr) {
+                    audioflow_dsp_process(
+                        transitionOld_,
+                        scratchA_,
+                        scratchA_,
+                        frameCount);
                 }
-            }
+                if (transitionNew_ != nullptr) {
+                    audioflow_dsp_process(
+                        transitionNew_,
+                        scratchB_,
+                        scratchB_,
+                        frameCount);
+                }
 
-            transitionRemainingFrames_ =
-                transitionRemainingFrames_ > frameCount
-                    ? transitionRemainingFrames_ - frameCount
-                    : 0U;
-            if (transitionRemainingFrames_ == 0) {
-                RetireProcessor(transitionOld_);
-                transitionOld_ = nullptr;
-                transitionNew_ = nullptr;
+                const uint32_t elapsedBefore =
+                    transitionTotalFrames_ - transitionRemainingFrames_;
+                for (uint32_t frame = 0; frame < frameCount; ++frame) {
+                    const uint32_t elapsed = std::min(
+                        transitionTotalFrames_,
+                        elapsedBefore + frame);
+                    const float mix =
+                        static_cast<float>(elapsed) /
+                        static_cast<float>(transitionTotalFrames_);
+                    const float direct = 1.0f - mix;
+                    const size_t offset =
+                        static_cast<size_t>(frame) *
+                        static_cast<size_t>(channels_);
+                    for (uint32_t channel = 0; channel < channels_; ++channel) {
+                        buffer[offset + channel] =
+                            scratchA_[offset + channel] * direct +
+                            scratchB_[offset + channel] * mix;
+                    }
+                }
+
+                transitionRemainingFrames_ =
+                    transitionRemainingFrames_ > frameCount
+                        ? transitionRemainingFrames_ - frameCount
+                        : 0U;
+                if (transitionRemainingFrames_ == 0) {
+                    RetireProcessor(transitionOld_);
+                    transitionOld_ = nullptr;
+                    transitionNew_ = nullptr;
+                }
+                return;
             }
-            return;
+            // Buffer exceeded maxFrameCount_ mid-crossfade: finish transition
+            // immediately so transitionOld_ is retired instead of stalling.
+            RetireProcessor(transitionOld_);
+            transitionOld_ = nullptr;
+            transitionNew_ = nullptr;
+            transitionRemainingFrames_ = 0;
         }
 
         if (active != nullptr &&
@@ -1176,9 +1280,18 @@ private:
         if (controlThread_.joinable()) {
             controlThread_.join();
         }
+        if (endpointGuid_[0] != L'\0') {
+            const DWORD zeroGr = 0U;
+            SetEndpointRuntimeValue(
+                endpointGuid_,
+                L"LimiterGrMdb",
+                REG_DWORD,
+                &zeroGr,
+                sizeof(zeroGr));
+            lastReportedGrMdb_ = 0U;
+        }
+        resetRequested_.store(false, std::memory_order_release);
         bytesPerSample_ = 0;
-        inputChannels_ = 0;
-        outputChannels_ = 0;
 
         void *active =
             processor_.exchange(nullptr, std::memory_order_acq_rel);
@@ -1191,12 +1304,6 @@ private:
         transitionNew_ = nullptr;
         transitionRemainingFrames_ = 0;
         transitionTotalFrames_ = 0;
-        for (auto &slot : deferredRetired_) {
-            void *deferred = slot.exchange(nullptr, std::memory_order_acquire);
-            if (deferred != nullptr) {
-                RetireProcessor(deferred);
-            }
-        }
         DrainRetired();
         delete[] scratchA_;
         delete[] scratchB_;
@@ -1222,11 +1329,10 @@ private:
     std::atomic<void *> processor_;
     std::atomic<void *> pendingProcessor_;
     std::atomic<bool> controlRunning_;
+    std::atomic<bool> resetRequested_;
     std::thread controlThread_;
     float sampleRate_;
     uint32_t channels_;
-    uint32_t inputChannels_;
-    uint32_t outputChannels_;
     uint32_t bytesPerSample_;
     uint32_t maxFrameCount_;
     float *scratchA_;
@@ -1236,7 +1342,6 @@ private:
     uint32_t transitionTotalFrames_;
     uint32_t transitionRemainingFrames_;
     uint64_t appliedGeneration_;
-    std::atomic<void *> deferredRetired_[4]{};
     std::atomic<void *> retiredProcessors_[32]{};
     std::atomic<void *> overflowRetired_[64]{};
     bool dspFormatSupported_;
@@ -1245,6 +1350,7 @@ private:
     IAudioProcessingObjectConfiguration *childConfiguration_;
     HANDLE sharedConfigWatch_;
     DWORD sharedConfigOpenError_;
+    DWORD lastReportedGrMdb_{UINT32_MAX};
     wchar_t endpointGuid_[64]{};
 
 public:
@@ -1253,7 +1359,7 @@ public:
 
 const CRegAPOProperties<1> AudioFlowApo::kRegistrationProperties(
     kAudioFlowApoClsid,
-    L"AudioFlow Experimental APO",
+    L"AudioFlow APO",
     L"AudioFlow",
     0,
     1,
@@ -1266,7 +1372,13 @@ const CRegAPOProperties<1> AudioFlowApo::kRegistrationProperties(
 
 class AudioFlowClassFactory final : public IClassFactory {
 public:
-    AudioFlowClassFactory() : refCount_(1) {}
+    AudioFlowClassFactory() : refCount_(1) {
+        g_activeObjects.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    ~AudioFlowClassFactory() {
+        g_activeObjects.fetch_sub(1, std::memory_order_relaxed);
+    }
 
     STDMETHODIMP QueryInterface(REFIID interfaceId, void **interfaceOut) override {
         if (interfaceOut == nullptr) {
@@ -1376,7 +1488,7 @@ HRESULT RegisterComServer() {
     status = SetRegistryString(
         clsidKey,
         nullptr,
-        L"AudioFlow Experimental APO");
+        L"AudioFlow APO");
     RegCloseKey(clsidKey);
     if (status != ERROR_SUCCESS) {
         return HRESULT_FROM_WIN32(status);

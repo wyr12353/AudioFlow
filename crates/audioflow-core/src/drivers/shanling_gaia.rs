@@ -353,6 +353,7 @@ impl DacDriver for ShanlingGaiaDriver {
             peq_gain_max: 12.0,
             peq_q_max: Some(2.0),
             shelf_q_is_slope: false,
+            peq_uses_soft_eq: false,
             filter_types: vec![FilterType::PK],
             supports_ram_preview: true,
             has_peq_toggle: true,
@@ -505,6 +506,7 @@ impl DacDriver for ShanlingGaiaDriver {
             extra_values: Default::default(),
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 

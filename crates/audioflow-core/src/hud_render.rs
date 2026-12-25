@@ -4,16 +4,14 @@
 //! backdrop. Output is ready for Win32 `UpdateLayeredWindow`, with cached font loading and exact
 //! CJK/Latin measurement.
 
-use std::sync::{Mutex, OnceLock};
-
 use cosmic_text::{
     Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
 };
-use tiny_skia::{
-    Color, FillRule, Paint, Path, PathBuilder, Pixmap, PremultipliedColorU8, Stroke, Transform,
-};
+use tiny_skia::{Color, Pixmap, PremultipliedColorU8};
 
 use crate::events::HudNoticeKind;
+use crate::render_common::{blit_text_buffer, fill_path, round_rect_path, stroke_path, text_engine};
+use crate::state::lock_unpoison;
 
 pub const HUD_CAPSULE_WIDTH_DP: f32 = 352.0;
 pub const HUD_CAPSULE_HEIGHT_DP: f32 = 56.0;
@@ -58,21 +56,6 @@ pub struct HudBitmap {
     pub pad_bottom: u32,
     /// Premultiplied BGRA bytes (4 bytes per pixel, top-down) suitable for Win32 DIB / `UpdateLayeredWindow`.
     pub bgra: Vec<u8>,
-}
-
-struct HudTextEngine {
-    font_system: FontSystem,
-    swash_cache: SwashCache,
-}
-
-fn text_engine() -> &'static Mutex<HudTextEngine> {
-    static ENGINE: OnceLock<Mutex<HudTextEngine>> = OnceLock::new();
-    ENGINE.get_or_init(|| {
-        Mutex::new(HudTextEngine {
-            font_system: FontSystem::new(),
-            swash_cache: SwashCache::new(),
-        })
-    })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -166,44 +149,6 @@ fn resolve_flat_palette(kind: HudNoticeKind, accent_name: &str, dark: bool) -> F
     }
 }
 
-fn round_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
-    if w <= 0.0 || h <= 0.0 {
-        return None;
-    }
-    let r = r.max(0.0).min(w * 0.5).min(h * 0.5);
-    let k = 0.552_284_8 * r;
-    let mut pb = PathBuilder::new();
-    pb.move_to(x + r, y);
-    pb.line_to(x + w - r, y);
-    pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
-    pb.line_to(x + w, y + h - r);
-    pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
-    pb.line_to(x + r, y + h);
-    pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
-    pb.line_to(x, y + r);
-    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
-    pb.close();
-    pb.finish()
-}
-
-fn fill_path(pixmap: &mut Pixmap, path: &Path, color: Color) {
-    let mut paint = Paint::default();
-    paint.set_color(color);
-    paint.anti_alias = true;
-    pixmap.fill_path(path, &paint, FillRule::Winding, Transform::identity(), None);
-}
-
-fn stroke_path(pixmap: &mut Pixmap, path: &Path, color: Color, width: f32) {
-    let mut paint = Paint::default();
-    paint.set_color(color);
-    paint.anti_alias = true;
-    let stroke = Stroke {
-        width,
-        ..Stroke::default()
-    };
-    pixmap.stroke_path(path, &paint, &stroke, Transform::identity(), None);
-}
-
 fn downsample_backdrop(backdrop: &HudBackdrop, out_w: u32, out_h: u32) -> Vec<[u8; 3]> {
     let mut out = vec![[0u8; 3]; (out_w * out_h) as usize];
     if backdrop.width == 0 || backdrop.height == 0 || out_w == 0 || out_h == 0 {
@@ -241,6 +186,7 @@ fn downsample_backdrop(backdrop: &HudBackdrop, out_w: u32, out_h: u32) -> Vec<[u
     out
 }
 
+/// Separable O(W*H) sliding-window box blur.
 fn box_blur_rgb(src: &[[u8; 3]], width: usize, height: usize, radius: usize) -> Vec<[u8; 3]> {
     if radius == 0 || width == 0 || height == 0 {
         return src.to_vec();
@@ -249,17 +195,32 @@ fn box_blur_rgb(src: &[[u8; 3]], width: usize, height: usize, radius: usize) -> 
     let mut horizontal = vec![[0u8; 3]; src.len()];
     for y in 0..height {
         let row = y * width;
+        let init_end = (radius + 1).min(width);
+        let mut sum = [0u32; 3];
+        for sx in 0..init_end {
+            let px = src[row + sx];
+            sum[0] += px[0] as u32;
+            sum[1] += px[1] as u32;
+            sum[2] += px[2] as u32;
+        }
+        let mut count = init_end as u32;
         for x in 0..width {
-            let mut sum = [0u32; 3];
-            let start = x.saturating_sub(radius);
-            let end = (x + radius + 1).min(width);
-            for sx in start..end {
-                let px = src[row + sx];
-                sum[0] += px[0] as u32;
-                sum[1] += px[1] as u32;
-                sum[2] += px[2] as u32;
+            if x > 0 {
+                if x + radius < width {
+                    let add = src[row + x + radius];
+                    sum[0] += add[0] as u32;
+                    sum[1] += add[1] as u32;
+                    sum[2] += add[2] as u32;
+                    count += 1;
+                }
+                if x > radius {
+                    let sub = src[row + x - radius - 1];
+                    sum[0] -= sub[0] as u32;
+                    sum[1] -= sub[1] as u32;
+                    sum[2] -= sub[2] as u32;
+                    count -= 1;
+                }
             }
-            let count = (end - start) as u32;
             horizontal[row + x] = [
                 (sum[0] / count) as u8,
                 (sum[1] / count) as u8,
@@ -269,18 +230,33 @@ fn box_blur_rgb(src: &[[u8; 3]], width: usize, height: usize, radius: usize) -> 
     }
 
     let mut out = vec![[0u8; 3]; src.len()];
-    for y in 0..height {
-        let start = y.saturating_sub(radius);
-        let end = (y + radius + 1).min(height);
-        for x in 0..width {
-            let mut sum = [0u32; 3];
-            for sy in start..end {
-                let px = horizontal[sy * width + x];
-                sum[0] += px[0] as u32;
-                sum[1] += px[1] as u32;
-                sum[2] += px[2] as u32;
+    for x in 0..width {
+        let init_end = (radius + 1).min(height);
+        let mut sum = [0u32; 3];
+        for sy in 0..init_end {
+            let px = horizontal[sy * width + x];
+            sum[0] += px[0] as u32;
+            sum[1] += px[1] as u32;
+            sum[2] += px[2] as u32;
+        }
+        let mut count = init_end as u32;
+        for y in 0..height {
+            if y > 0 {
+                if y + radius < height {
+                    let add = horizontal[(y + radius) * width + x];
+                    sum[0] += add[0] as u32;
+                    sum[1] += add[1] as u32;
+                    sum[2] += add[2] as u32;
+                    count += 1;
+                }
+                if y > radius {
+                    let sub = horizontal[(y - radius - 1) * width + x];
+                    sum[0] -= sub[0] as u32;
+                    sum[1] -= sub[1] as u32;
+                    sum[2] -= sub[2] as u32;
+                    count -= 1;
+                }
             }
-            let count = (end - start) as u32;
             out[y * width + x] = [
                 (sum[0] / count) as u8,
                 (sum[1] / count) as u8,
@@ -477,55 +453,15 @@ fn draw_single_line_text(
         (center_y - line_height * 0.5).round() as i32
     };
     let x_origin = x.round() as i32;
-
-    let pw = pixmap.width() as i32;
-    let ph = pixmap.height() as i32;
-    let pixels = pixmap.pixels_mut();
-
-    buffer.draw(font_system, swash_cache, color, |gx, gy, w, h, col| {
-        let a = col.a();
-        if a == 0 {
-            return;
-        }
-        let sa = a as f32 / 255.0;
-        let inv = 1.0 - sa;
-        let sr = col.r() as f32 * sa;
-        let sg = col.g() as f32 * sa;
-        let sb = col.b() as f32 * sa;
-
-        let span_w = w.max(1) as i32;
-        let span_h = h.max(1) as i32;
-        for dy in 0..span_h {
-            let py = gy + y_origin + dy;
-            if py < 0 || py >= ph {
-                continue;
-            }
-            let row_off = (py as usize) * (pw as usize);
-            for dx in 0..span_w {
-                let px = gx + x_origin + dx;
-                if px < 0 || px >= pw {
-                    continue;
-                }
-                let idx = row_off + (px as usize);
-                let dst = pixels[idx];
-                let out_a = (a as f32 + dst.alpha() as f32 * inv)
-                    .round()
-                    .clamp(0.0, 255.0) as u8;
-                let out_r = (sr + dst.red() as f32 * inv)
-                    .round()
-                    .clamp(0.0, out_a as f32) as u8;
-                let out_g = (sg + dst.green() as f32 * inv)
-                    .round()
-                    .clamp(0.0, out_a as f32) as u8;
-                let out_b = (sb + dst.blue() as f32 * inv)
-                    .round()
-                    .clamp(0.0, out_a as f32) as u8;
-                if let Some(pm) = PremultipliedColorU8::from_rgba(out_r, out_g, out_b, out_a) {
-                    pixels[idx] = pm;
-                }
-            }
-        }
-    });
+    blit_text_buffer(
+        pixmap,
+        &mut buffer,
+        font_system,
+        swash_cache,
+        x_origin,
+        y_origin,
+        color,
+    );
 }
 
 fn render_hud_bitmap_inner(
@@ -551,7 +487,7 @@ fn render_hud_bitmap_inner(
     let sub_font = 10.5 * scale;
     let badge_font = 10.5 * scale;
 
-    let mut engine = text_engine().lock().unwrap_or_else(|e| e.into_inner());
+    let mut engine = lock_unpoison(text_engine());
     let engine = &mut *engine;
 
     let (badge_fit, badge_text_w) = if let Some(b) = badge_text {

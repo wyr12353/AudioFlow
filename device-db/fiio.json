@@ -303,7 +303,7 @@
           "driver_id": "fiio",
           "peq_bands": 5,
           "match_rules": [
-            { "vids": ["0x2972", "0x0A12"], "product_any": ["ls-tc2", "ls tc2"] },
+            { "vids": ["0x2972", "0x0A12"], "product_any": ["ls tc2"] },
             { "vids": ["0x2972", "0x0A12"], "product_exact": ["fiio dsp audio"] }
           ],
           "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],

@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>純 Rust + GPUI 製 Windows ネイティブ USB DAC / ドングル / ワイヤレスヘッドホン制御センター</strong><br />
-  WebView2 / Electron 不要 · 20+ ブランド、device-db 185 機種（プロトコル対応 300+）のハードウェア PEQ とシステムオーディオを一元管理
+  WebView2 / Electron 不要 · 31 ブランド、device-db 185 機種（プロトコル対応 300+）のハードウェア PEQ とシステムオーディオを一元管理
 </p>
 
 <p align="center">
@@ -71,10 +71,10 @@
 
 ## ✨ 主な機能
 
-- **インタラクティブ PEQ スタジオ（左右独立デュアルチャンネル対応）**：対数グラフでのドラッグ編集・ホイール Q 調整・バンド単独 Solo 試聴・WASAPI リアルタイムスペクトラム（RTA）・元に戻す/やり直し・Auto Preamp・RAM ライブプレビュー + Flash 保存・本体スロット切替・ラウドネス補正 A/B 比較・内蔵テストトーン・8,850+ AutoEQ ライブラリ＆測定 FR 自動フィッティング・PNG シェアカード出力。
-- **マルチブランド制御＆WHQL 署名 `libusb-win32` ワンクリック内蔵ドライバ**：USB HID / USB-MIDI（RME ADI-2）/ USB シリアル / Bluetooth SPP / WinRT BLE / EP0 にネイティブ対応。Tanchjim（LUNA AT / LUNA / SPACE）や Shanling / ONIX / EarFun A-Gen はアプリ内からワンクリックでフィルタドライバを導入・削除可能（通常起動は非管理者権限。ヘルパーは検証済み機器の許可リストを確認したうえで、現在の再生エンドポイントの USB ContainerId とデバイスインスタンスへ正確に装着します）。
-- **グローバルホットキー・フォーカスを奪わない HUD・自動化**：7 種のグローバルホットキー（出力切替・PEQ・ゲイン・ミュート・音量増減＆ステップ設定・ウィンドウ表示切替）＋プロファイル別ホットキー、Win32 レイヤード HUD、アプリ/フォアグラウンド連動自動プロファイル切替、DAC 専用安全音量上限、AudioFlow DSP システム EQ 統合（実験的・未署名。初回のみ管理者承認が必要で、元に戻せる互換スイッチを使用）。
-- **豊富なカスタマイズと 8 言語 UI**：6 種のアクセントカラー、Windows 11 Mica/Acrylic 素材、デバイス別名＆個別非表示、サイドバー折りたたみ記憶、起動スプラッシュ省略、JSON バックアップ/復元、SHA-256 検証付き自動更新。
+- **インタラクティブ PEQ コンソール＆ヘッドホンライブラリ**：対数グラフでのドラッグ・ホイール Q 調整（Shift 微調整）・空白ダブルクリック追加・右クリックメニュー・`Ctrl+C/V` AutoEQ クリップボード転送・スマートバンド数リフィット・独立ヘッドホンライブラリ（`headphones.json` / 機種別安全音量上限 / トレイメニュー）・左右独立デュアルチャンネル PEQ・WASAPI リアルタイム RTA・ラウドネス補正 A/B 比較・内蔵テストトーン・8,850+ AutoEQ ライブラリ＆測定 FR 自動フィッティング・PNG シェアカード出力。
+- **マルチブランド制御＆WHQL 署名 `libusb-win32` ワンクリック内蔵ドライバー**：USB HID / USB-MIDI（RME ADI-2）/ USB シリアル / Bluetooth SPP / WinRT BLE / EP0 にネイティブ対応。Tanchjim（LUNA AT / LUNA / SPACE）や Shanling / ONIX / EarFun A-Gen はアプリ内からワンクリックでフィルタードライバーを導入・削除可能（通常起動は非管理者権限）。
+- **AudioFlow DSP システム EQ＆オーディオ拡張（APO v4）**：10～32 バンド双チャンネル PEQ、ソフトリミッター（`-0.1 dBFS` + リアルタイム GR 表示）、左右バランス、ステレオ/モノラル/左右入替、BS2B クロスフィード、ISO-226 動的ラウドネスを搭載し、**0-PEQ ハードウェア DAC とのハイブリッド統合**にも対応（未署名のため初回のみ管理者承認が必要、互換スイッチは元に戻せます）。
+- **グローバルホットキー・HUD・コミュニティツール＆8 言語 UI**：7 種のグローバルホットキー（出力切替・PEQ・ゲイン・ミュート・音量増減＆ステップ・ウィンドウ表示切替）＋プロファイル別ホットキー、Win32 レイヤード HUD、アプリ連動自動切替、**デバイスインスペクター**、**実機検証ツール**、`custom_device_db.json` ホットリロード、JSON バックアップ/復元、SHA-256 検証付き自動更新。
 
 ---
 
@@ -86,8 +86,9 @@
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release -p audioflow-gpui
+./native/audioflow-apo/build-release.ps1
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.6.8" installer\audioflow.iss
+iscc /DAPP_VERSION="0.7.0" installer\audioflow.iss
 ```
 
 ---

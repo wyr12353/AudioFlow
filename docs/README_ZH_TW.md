@@ -5,8 +5,8 @@
 <h1 align="center">AudioFlow</h1>
 
 <p align="center">
-  <strong>純 Rust + GPUI 原生 GPU 加速的 Windows DAC 耳擴 / 小尾巴 / 藍牙耳機控制中心</strong><br />
-  免裝臃腫原廠軟體 · 零 WebView2 / Electron 依賴 · 一站式掌控 20+ 品牌；裝置庫 185 個具名型號，協定覆蓋 300+ 機型
+  <strong>純 Rust + GPUI 原生 GPU 加速的 Windows DAC 耳擴 / 隨身耳擴 / 藍牙耳機控制中心</strong><br />
+  免裝臃腫原廠軟體 · 零 WebView2 / Electron 依賴 · 一站式掌控 31 個品牌；裝置庫 185 個具名型號，協定覆蓋 300+ 機型
 </p>
 
 <p align="center">
@@ -52,16 +52,17 @@
 <p align="center">
   <img src="./screenshots/dashboard.jpg" alt="AudioFlow 裝置控制台與硬體參數" width="100%" />
 </p>
+<p align="center"><em>裝置控制台：PCM 取樣率 / 位元深度切換、系統音量雙向同步、推力增益、擴大機模式、DAC 數位濾波與 LED 開關</em></p>
 
 <table>
   <tr>
     <td width="55%" align="center">
-      <img src="./screenshots/peq-studio.png" alt="AudioFlow 互動式硬體 PEQ 調音台" width="100%" /><br />
-      <em>互動式 PEQ 調音台：對數頻響曲線、即時頻譜（RTA）、雙聲道獨立調校與 A/B 等響度盲測</em>
+      <img src="./screenshots/peq-studio.png" alt="AudioFlow 互動式硬體 PEQ 主控台" width="100%" /><br />
+      <em>互動式 PEQ 主控台：對數頻響曲線、即時頻譜（RTA）、雙聲道獨立調校與 A/B 等響度盲測</em>
     </td>
     <td width="45%" align="center">
-      <img src="./screenshots/autoeq-library.png" alt="AudioFlow 線上 AutoEQ 曲庫" width="100%" /><br />
-      <em>內建 8,850+ AutoEQ 線上曲庫、本機匯入與實測頻響自動擬合</em>
+      <img src="./screenshots/autoeq-library.png" alt="AudioFlow 線上 AutoEQ 曲線庫" width="100%" /><br />
+      <em>內建 8,850+ AutoEQ 線上曲線庫、智慧頻段重擬合與實測頻響自動擬合</em>
     </td>
   </tr>
 </table>
@@ -70,10 +71,10 @@
 
 ## ✨ 核心特色
 
-- **互動式硬體 PEQ 調音台（支援左右雙聲道獨立 EQ）**：拖曳調頻點與增益、滾輪微調 Q 值、單段 Solo 獨奏、表格內聯編輯、WASAPI 即時頻譜（RTA）、復原/重做、Auto Preamp、RAM 即時預覽 + Flash 寫入、機身多槽位切換、A/B 等響度盲測、內建聲學試聽訊號、8,850+ AutoEQ 曲庫與 PNG 分享卡片。
-- **多品牌硬體控制 & 內建 WHQL 簽章 `libusb-win32` 一鍵驅動**：原生支援 USB HID、USB-MIDI（RME ADI-2）、USB 序列埠、藍牙 SPP、Windows WinRT BLE GATT 與 EP0；天使吉米（LUNA AT / LUNA / SPACE）與山靈 / ONIX / EarFun A 代支援應用內一鍵安裝/移除過濾驅動，日常保持標準使用者權限；助手先檢驗已驗證裝置允許名單，再依目前播放端點的 USB ContainerId 與裝置實例精確掛載。
-- **全域快捷鍵、無焦點懸浮 HUD 與自動化**：7 組全域快捷鍵（輸出切換、PEQ 開關、增益、靜音、音量增減與自訂步進、顯示/隱藏主視窗）+ 預設專屬熱鍵；原生 Win32 分層懸浮 HUD 不搶遊戲焦點；支援前景/背景程式自動切換場景預設、插拔自動化、DAC 專屬安全音量上限與 AudioFlow DSP 系統軟 EQ（實驗性、未簽章；首次需管理員授權，並使用可還原的相容開關）。
-- **深度個人化與 8 種介面語言**：6 套主題強調色、Windows 11 Mica/Acrylic 材質、自訂裝置別名與單裝置隱藏/恢復、記憶側邊欄摺疊與跳過啟動動畫、JSON 備份還原與 SHA-256 驗證自動更新。
+- **互動式 PEQ 主控台與獨立耳機調音庫**：拖曳調頻點與增益、滾輪微調 Q 值（Shift 微調）、雙擊空白加段、右鍵頻段選單、`Ctrl+C/V` 剪貼簿速傳、跨裝置智慧頻段重擬合、獨立耳機調音庫（`headphones.json` + 系統匣子選單 + 依耳機覆寫安全音量上限）、左右雙聲道獨立 EQ、WASAPI 即時頻譜（RTA）、A/B 等響度盲測、內建聲學試聽訊號、8,850+ AutoEQ 曲線庫、實測頻響自動擬合與 PNG 分享卡片。
+- **多品牌硬體控制 & 內建 WHQL 簽章 `libusb-win32` 一鍵驅動**：原生支援 USB HID、USB-MIDI（RME ADI-2）、USB 序列埠、藍牙 SPP、Windows WinRT BLE GATT 與 EP0；天使吉米（LUNA AT / LUNA / SPACE）與山靈 / ONIX / EarFun A 代支援應用內一鍵安裝/移除篩選驅動，日常保持標準使用者權限；助手先檢驗已驗證裝置允許名單，再依目前播放端點的 USB ContainerId 與裝置實例精確掛載。
+- **原生 AudioFlow DSP 系統軟 EQ 與音訊增強（APO v4）**：10–32 段雙聲道 PEQ、防削波軟限幅（`-0.1 dBFS` + 即時 GR）、純衰減 L/R 聲道平衡、立體聲/單聲道/左右互換、BS2B 耳機交叉饋送、ISO-226 動態等響度，並支援 **0-PEQ 硬體耳擴混合融合模式**（保留全部硬體控制同時掛載軟 DSP；APO 尚未簽章，首次啟用需管理員授權並使用可還原相容開關）。
+- **全域快捷鍵、無焦點懸浮 HUD 與社群工具**：7 組全域快捷鍵（輸出切換、PEQ 開關、增益、靜音、音量增減與自訂步進、顯示/隱藏主視窗）+ 預設專屬快捷鍵；原生 Win32 分層懸浮 HUD 不搶遊戲焦點；支援前景/背景程式自動切換、插拔自動化、DAC 安全音量上限、**社群裝置探測儀**、**硬體實機驗證器**、`custom_device_db.json` 熱載入、JSON 備份還原與 8 種介面語言。
 
 ---
 
@@ -85,8 +86,9 @@
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release -p audioflow-gpui
+./native/audioflow-apo/build-release.ps1
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.6.8" installer\audioflow.iss
+iscc /DAPP_VERSION="0.7.0" installer\audioflow.iss
 ```
 
 ---

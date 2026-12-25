@@ -26,6 +26,7 @@ impl AudioFlowApp {
             saved.sidebar_collapsed_default != self.settings.sidebar_collapsed_default;
         let devices_view_changed = saved.device_aliases != self.settings.device_aliases
             || saved.hidden_device_keys != self.settings.hidden_device_keys;
+        let persisted_snapshot = saved.clone();
         self.settings = saved;
         if auto_preamp_changed {
             self.auto_preamp = self.settings.auto_preamp_default;
@@ -91,59 +92,69 @@ impl AudioFlowApp {
                 .background_executor()
                 .spawn(async move { persist_latest_settings(&persist_state) })
                 .await;
-            if let Err(error) = result {
-                audioflow_core::logger::record(
-                    "WARN",
-                    "settings",
-                    &format!("failed to persist settings: {error}"),
-                );
-                let rollback_settings = previous;
-                let _ = this.update_in(cx, |this, window, cx| {
-                    if !rollback_staged_settings(
-                        &rollback_state,
-                        revision,
-                        rollback_settings.clone(),
-                    ) {
-                        return;
-                    }
-                    let channel_rolled_back =
-                        this.settings.update_channel != rollback_settings.update_channel;
-                    this.settings = rollback_settings;
-                    this.auto_preamp = this.settings.auto_preamp_default;
-                    this.loudness_match = this.settings.peq_loudness_match_default;
-                    this.rta_enabled = this.settings.peq_rta_default;
-                    this.audio_meter.set_rta_enabled(this.rta_enabled);
-                    this.sidebar_collapsed = this.settings.sidebar_collapsed_default;
-                    if this.settings.peq_live_ram_preview && this.is_peq_dirty() {
-                        this.schedule_live_ram_preview(cx);
-                    }
-                    this.sync_input_placeholders(window, cx);
-                    Self::sync_gpui_theme(
-                        &this.settings.theme,
-                        &this.settings.accent_color,
-                        window,
-                        cx,
+            match result {
+                Ok(_) => {
+                    let _ = this.update_in(cx, |this, _, _| {
+                        this.last_persisted_settings = persisted_snapshot;
+                    });
+                }
+                Err(error) => {
+                    audioflow_core::logger::record(
+                        "WARN",
+                        "settings",
+                        &format!("failed to persist settings: {error}"),
                     );
-                    this.backdrop_active = dwm::apply_window_material(
-                        window,
-                        &this.settings.theme,
-                        &this.settings.chrome_material,
-                        cx,
-                    );
-                    this.state.events.emit(CoreEvent::HotkeysConfigChanged);
-                    this.state.events.emit(CoreEvent::TrayMenuChanged);
-                    if channel_rolled_back {
-                        this.state
-                            .update_channel_revision
-                            .fetch_add(1, Ordering::AcqRel);
-                        this.latest_update = None;
-                        *lock_unpoison(&this.state.latest_update) = None;
-                        this.checking_updates = false;
-                        this.check_updates_now(cx);
-                    }
-                    this.notify(error, true, cx);
-                    cx.notify();
-                });
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        let rollback_settings = this.last_persisted_settings.clone();
+                        if !rollback_staged_settings(
+                            &rollback_state,
+                            revision,
+                            rollback_settings.clone(),
+                        ) {
+                            return;
+                        }
+                        let channel_rolled_back =
+                            this.settings.update_channel != rollback_settings.update_channel;
+                        this.settings = rollback_settings;
+                        this.auto_preamp = this.settings.auto_preamp_default;
+                        this.loudness_match = this.settings.peq_loudness_match_default;
+                        this.rta_enabled = this.settings.peq_rta_default;
+                        this.audio_meter.set_rta_enabled(this.rta_enabled);
+                        this.sidebar_collapsed = this.settings.sidebar_collapsed_default;
+                        this.share_card_dark = Self::is_dark_mode(&this.settings.theme);
+                        this.apply_default_target_preset();
+                        this.enforce_safe_volume_limit(cx);
+                        if this.settings.peq_live_ram_preview && this.is_peq_dirty() {
+                            this.schedule_live_ram_preview(cx);
+                        }
+                        this.sync_input_placeholders(window, cx);
+                        Self::sync_gpui_theme(
+                            &this.settings.theme,
+                            &this.settings.accent_color,
+                            window,
+                            cx,
+                        );
+                        this.backdrop_active = dwm::apply_window_material(
+                            window,
+                            &this.settings.theme,
+                            &this.settings.chrome_material,
+                            cx,
+                        );
+                        this.state.events.emit(CoreEvent::HotkeysConfigChanged);
+                        this.state.events.emit(CoreEvent::TrayMenuChanged);
+                        if channel_rolled_back {
+                            this.state
+                                .update_channel_revision
+                                .fetch_add(1, Ordering::AcqRel);
+                            this.latest_update = None;
+                            *lock_unpoison(&this.state.latest_update) = None;
+                            this.checking_updates = false;
+                            this.check_updates_now(cx);
+                        }
+                        this.notify(error, true, cx);
+                        cx.notify();
+                    });
+                }
             }
         })
         .detach();
@@ -349,15 +360,9 @@ impl AudioFlowApp {
         self.refresh_share_card_preview(cx);
     }
 
-    pub fn refresh_share_card_preview(&mut self, cx: &mut Context<Self>) {
-        let Some(dev) = self.active_device().cloned() else {
-            return;
-        };
-        let Some(draft) = self.draft_hw.clone() else {
-            return;
-        };
-        self.share_preview_seq += 1;
-        let seq = self.share_preview_seq;
+    fn build_share_card_options(&self, cx: &Context<Self>) -> Option<ShareCardOptions> {
+        let dev = self.active_device()?;
+        let draft = self.draft_hw.as_ref()?;
         let sub_raw = self
             .share_subtitle_input
             .read(cx)
@@ -372,19 +377,26 @@ impl AudioFlowApp {
         } else {
             sub_raw
         };
-        let display_name = self.device_display_name(&dev);
-        let opts = ShareCardOptions {
-            device_name: display_name,
+        Some(ShareCardOptions {
+            device_name: self.device_display_name(dev),
             subtitle,
             preamp_db: draft.global_gain_db,
-            bands: draft.bands,
+            bands: draft.bands.clone(),
             overlay: self.overlay.clone(),
             view_mode: match self.peq_view_mode {
                 PeqViewMode::Response => ShareCardViewMode::Response,
                 PeqViewMode::Deviation => ShareCardViewMode::Deviation,
             },
             dark: self.share_card_dark,
+        })
+    }
+
+    pub fn refresh_share_card_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(opts) = self.build_share_card_options(cx) else {
+            return;
         };
+        self.share_preview_seq += 1;
+        let seq = self.share_preview_seq;
         self.share_rendering = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -458,6 +470,9 @@ impl AudioFlowApp {
                     Ok(backup) => {
                         this.settings = backup.settings;
                         this.profiles = backup.profiles;
+                        if backup.version >= 3 || !backup.headphones.is_empty() {
+                            this.headphones = backup.headphones;
+                        }
                         this.active_profile_id = None;
                         this.auto_preamp = this.settings.auto_preamp_default;
                         this.loudness_match = this.settings.peq_loudness_match_default;
@@ -500,7 +515,7 @@ impl AudioFlowApp {
         }
         let name = self.profile_name_input.read(cx).value().trim().to_string();
         if name.is_empty() {
-            self.notify(t(self.lang(), "profileNamePlaceholder"), true, cx);
+            self.notify(t(self.lang(), "errProfileNameRequired"), true, cx);
             return;
         }
         let dev = self.active_device().cloned();
@@ -511,7 +526,7 @@ impl AudioFlowApp {
             .as_deref()
             .and_then(|id| self.profiles.iter().find(|p| p.id == id).cloned());
         if dev.is_none() && existing.is_none() {
-            self.notify("No connected audio device", true, cx);
+            self.notify(t(self.lang(), "errNoConnectedDevice"), true, cx);
             return;
         }
 
@@ -726,6 +741,414 @@ impl AudioFlowApp {
         .detach();
     }
 
+    pub fn open_headphone_modal(
+        &mut self,
+        editing: Option<&HeadphonePreset>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(hp) = editing {
+            let name = hp.name.clone();
+            self.hp_name_input
+                .update(cx, |s, cx| s.set_value(name, window, cx));
+            self.hp_form_factor = hp.form_factor.clone();
+            self.hp_safe_cap_enabled = hp.safe_volume_limit_percent.is_some();
+            self.hp_safe_cap_percent = hp.safe_volume_limit_percent.unwrap_or(60);
+            self.hp_recommended_gain = hp.recommended_gain_mode;
+            self.hp_capture_current_peq = false;
+            self.open_modal(
+                ActiveModal::HeadphonePreset {
+                    editing_id: Some(hp.id.clone()),
+                },
+                cx,
+            );
+        } else {
+            let suggested = self
+                .share_curve_label
+                .as_deref()
+                .and_then(|s| s.strip_prefix("AutoEQ · "))
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    let prefix = t(self.lang(), "hpLibraryTitle");
+                    let existing_names = self
+                        .headphones
+                        .iter()
+                        .map(|h| h.name.as_str())
+                        .collect::<Vec<_>>();
+                    next_numbered_name(prefix.as_ref(), &existing_names)
+                });
+            self.hp_name_input
+                .update(cx, |s, cx| s.set_value(suggested, window, cx));
+            self.hp_form_factor = "iem".to_string();
+            self.hp_safe_cap_enabled = false;
+            self.hp_safe_cap_percent = self.settings.safe_volume_limit_percent;
+            self.hp_recommended_gain = self.draft_hw.as_ref().and_then(|h| h.gain_mode);
+            self.hp_capture_current_peq = true;
+            self.open_modal(ActiveModal::HeadphonePreset { editing_id: None }, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn save_headphone_preset(&mut self, editing_id: Option<String>, cx: &mut Context<Self>) {
+        if self.profile_io_busy {
+            return;
+        }
+        let name = self.hp_name_input.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            self.notify(t(self.lang(), "errHpNameRequired"), true, cx);
+            return;
+        }
+        let existing = editing_id
+            .as_deref()
+            .and_then(|id| self.headphones.iter().find(|h| h.id == id).cloned());
+        let id = editing_id.unwrap_or_else(|| {
+            static HP_ID_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let seq = HP_ID_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            format!(
+                "hp-{}-{seq}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+            )
+        });
+        let capture = existing.is_none() || self.hp_capture_current_peq;
+        let (preamp_db, bands, dual_channel_peq, bands_right, source_label) = if capture {
+            if let Some(hw) = &self.draft_hw {
+                (
+                    hw.global_gain_db,
+                    hw.bands.clone(),
+                    hw.dual_channel_peq,
+                    hw.bands_right.clone(),
+                    self.share_curve_label.clone(),
+                )
+            } else if let Some(prev) = existing {
+                (
+                    prev.preamp_db,
+                    prev.bands,
+                    prev.dual_channel_peq,
+                    prev.bands_right,
+                    prev.source_label,
+                )
+            } else {
+                (
+                    0.0,
+                    audioflow_core::soft_eq::default_soft_eq_bands(),
+                    false,
+                    Vec::new(),
+                    None,
+                )
+            }
+        } else if let Some(prev) = existing {
+            (
+                prev.preamp_db,
+                prev.bands,
+                prev.dual_channel_peq,
+                prev.bands_right,
+                prev.source_label,
+            )
+        } else {
+            (
+                0.0,
+                audioflow_core::soft_eq::default_soft_eq_bands(),
+                false,
+                Vec::new(),
+                None,
+            )
+        };
+        let preset = HeadphonePreset {
+            id,
+            name,
+            form_factor: self.hp_form_factor.clone(),
+            preamp_db,
+            bands,
+            dual_channel_peq,
+            bands_right,
+            source_label,
+            safe_volume_limit_percent: self
+                .hp_safe_cap_enabled
+                .then_some(self.hp_safe_cap_percent.clamp(20, 100)),
+            recommended_gain_mode: self.hp_recommended_gain,
+        };
+        self.profile_io_busy = true;
+        cx.notify();
+        let state = Arc::clone(&self.state);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { state.save_headphone(preset) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.profile_io_busy = false;
+                match res {
+                    Ok(list) => {
+                        this.headphones = list;
+                        this.close_modal(cx);
+                        this.enforce_safe_volume_limit(cx);
+                        this.state.events.emit(CoreEvent::TrayMenuChanged);
+                        this.notify(t(this.lang(), "toastHpSaved"), false, cx);
+                    }
+                    Err(e) => this.notify(e, true, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn delete_headphone_preset(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.profile_io_busy {
+            return;
+        }
+        self.profile_io_busy = true;
+        cx.notify();
+        let state = Arc::clone(&self.state);
+        cx.spawn(async move |this, cx| {
+            let target = id.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move { state.delete_headphone(&target) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.profile_io_busy = false;
+                match res {
+                    Ok(list) => {
+                        this.headphones = list;
+                        this.settings.active_headphone_ids.retain(|_, v| v != &id);
+                        this.last_persisted_settings
+                            .active_headphone_ids
+                            .retain(|_, v| v != &id);
+                        this.close_modal(cx);
+                        this.state.events.emit(CoreEvent::TrayMenuChanged);
+                        this.notify(t(this.lang(), "toastHpDeleted"), false, cx);
+                    }
+                    Err(e) => this.notify(e, true, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_headphone_preset(&mut self, headphone_id: String, cx: &mut Context<Self>) {
+        let Some(ep_id) = self.selected_endpoint_id.clone() else {
+            return;
+        };
+        self.apply_headphone_preset_for_endpoint(headphone_id, ep_id, cx);
+    }
+
+    pub fn apply_headphone_preset_for_endpoint(
+        &mut self,
+        headphone_id: String,
+        ep_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.profile_applying || self.busy || self.peq_saving || self.profile_io_busy {
+            return;
+        }
+        if self.selected_endpoint_id.as_deref() == Some(ep_id.as_str())
+            && (self.is_peq_dirty() || self.solo_band_idx.is_some())
+        {
+            self.notify(t(self.lang(), "confirmApplyProfilePeqTitle"), true, cx);
+            return;
+        }
+        let hp_name = self
+            .headphones
+            .iter()
+            .find(|h| h.id == headphone_id)
+            .map(|h| h.name.clone())
+            .unwrap_or_default();
+        self.headphones_menu_open = false;
+        self.peq_ram.invalidate(&ep_id, Some(&self.state));
+        self.hw_queue.invalidate(&ep_id);
+        self.volume_queue.invalidate(&ep_id);
+        self.profile_applying = true;
+        cx.notify();
+
+        let state = Arc::clone(&self.state);
+        cx.spawn(async move |this, cx| {
+            let hid = headphone_id.clone();
+            let target_ep = ep_id.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let r = state.apply_headphone_internal(&hid, &target_ep)?;
+                    state.events.emit(CoreEvent::TrayMenuChanged);
+                    Ok::<_, String>(r)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.profile_applying = false;
+                match res {
+                    Ok(r) => {
+                        this.settings.active_headphone_ids.insert(
+                            r.device.device_key.clone(),
+                            headphone_id.clone(),
+                        );
+                        this.last_persisted_settings
+                            .active_headphone_ids
+                            .insert(r.device.device_key.clone(), headphone_id);
+                        this.active_profile_id = None;
+                        this.sync_from_core();
+                        if this.selected_endpoint_id.as_deref() == Some(ep_id.as_str()) {
+                            if let Some(hw) = r.device.hardware {
+                                this.reset_peq_session_for_hw(Some(hw));
+                            }
+                            this.share_curve_label = Some(hp_name.clone());
+                        }
+                        if r.refitted {
+                            let n = this
+                                .draft_hw
+                                .as_ref()
+                                .map(|h| h.bands.len())
+                                .unwrap_or(0);
+                            let msg = t_fmt(
+                                this.lang(),
+                                "toastAutoEqRefitted",
+                                &[
+                                    ("{name}", &hp_name),
+                                    ("{bands}", &n.to_string()),
+                                    ("{rmse}", &format!("{:.2}", r.refit_rmse_db.unwrap_or(0.0))),
+                                ],
+                            );
+                            this.notify(msg, false, cx);
+                        } else {
+                            let msg = t_fmt(
+                                this.lang(),
+                                "toastHpApplied",
+                                &[("{name}", &hp_name)],
+                            );
+                            this.notify(msg, false, cx);
+                        }
+                    }
+                    Err(e) => this.notify(e, true, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_device_inspector_modal(&mut self, cx: &mut Context<Self>) {
+        self.custom_db_status = device_db::custom_device_db_status();
+        self.open_modal(ActiveModal::DeviceInspector, cx);
+        self.run_device_inspector(cx);
+    }
+
+    pub fn run_device_inspector(&mut self, cx: &mut Context<Self>) {
+        if self.inspector_busy {
+            return;
+        }
+        self.inspector_busy = true;
+        cx.notify();
+        let state = Arc::clone(&self.state);
+        cx.spawn(async move |this, cx| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let reports = diagnostics::inspect_connected_devices(&state);
+                let _ = tx.send(reports);
+            });
+            let reports = loop {
+                match rx.try_recv() {
+                    Ok(r) => break r,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(30))
+                            .await;
+                    }
+                    Err(_) => break Vec::new(),
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.inspector_busy = false;
+                this.inspector_reports = reports;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn reload_custom_device_db(&mut self, cx: &mut Context<Self>) {
+        if self.custom_db_reloading {
+            return;
+        }
+        self.custom_db_reloading = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let status = cx
+                .background_executor()
+                .spawn(async move { device_db::reload_custom_device_db() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.custom_db_reloading = false;
+                this.custom_db_status = status;
+                if let Some(ref err) = this.custom_db_status.error {
+                    this.notify(err.clone(), true, cx);
+                } else {
+                    let msg = t_fmt(
+                        this.lang(),
+                        "toastCustomDbReloaded",
+                        &[("{count}", &this.custom_db_status.loaded_count.to_string())],
+                    );
+                    this.notify(msg, false, cx);
+                    this.refresh_devices_silent(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_hardware_verify_modal(&mut self, endpoint_id: String, cx: &mut Context<Self>) {
+        self.verify_report = None;
+        self.verify_error = None;
+        self.verify_manual_gain = false;
+        self.verify_manual_filter = false;
+        self.verify_manual_peq = false;
+        self.verify_manual_led = false;
+        self.open_modal(
+            ActiveModal::HardwareVerify {
+                endpoint_id: endpoint_id.clone(),
+            },
+            cx,
+        );
+        self.run_hardware_verify(endpoint_id, cx);
+    }
+
+    pub fn run_hardware_verify(&mut self, endpoint_id: String, cx: &mut Context<Self>) {
+        self.verify_seq = self.verify_seq.wrapping_add(1);
+        let seq = self.verify_seq;
+        self.verify_busy = true;
+        self.verify_error = None;
+        cx.notify();
+        let state = Arc::clone(&self.state);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { diagnostics::run_hardware_verification(&state, &endpoint_id) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.verify_seq != seq {
+                    return;
+                }
+                this.verify_busy = false;
+                match res {
+                    Ok(report) => {
+                        this.verify_error = None;
+                        this.verify_report = Some(report);
+                    }
+                    Err(e) => {
+                        this.verify_report = None;
+                        this.verify_error = Some(e.clone());
+                        this.notify(e, true, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn delete_profile(&mut self, id: String, cx: &mut Context<Self>) {
         if self.profile_io_busy {
             return;
@@ -791,38 +1214,8 @@ impl AudioFlowApp {
         if self.share_copying {
             return;
         }
-        let Some(dev) = self.active_device().cloned() else {
+        let Some(opts) = self.build_share_card_options(cx) else {
             return;
-        };
-        let Some(draft) = self.draft_hw.clone() else {
-            return;
-        };
-        let sub_raw = self
-            .share_subtitle_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        let subtitle = if sub_raw.is_empty() {
-            dev.capabilities
-                .as_ref()
-                .map(|c| format!("{} · {}-Band PEQ", c.driver_name, draft.bands.len()))
-                .unwrap_or_else(|| format!("{}-Band PEQ", draft.bands.len()))
-        } else {
-            sub_raw
-        };
-        let display_name = self.device_display_name(&dev);
-        let opts = ShareCardOptions {
-            device_name: display_name,
-            subtitle,
-            preamp_db: draft.global_gain_db,
-            bands: draft.bands,
-            overlay: self.overlay.clone(),
-            view_mode: match self.peq_view_mode {
-                PeqViewMode::Response => ShareCardViewMode::Response,
-                PeqViewMode::Deviation => ShareCardViewMode::Deviation,
-            },
-            dark: self.share_card_dark,
         };
         self.share_copying = true;
         cx.notify();
@@ -851,16 +1244,12 @@ impl AudioFlowApp {
         if self.share_card_saving || self.share_rendering {
             return;
         }
-        let Some(dev) = self.active_device().cloned() else {
+        let Some(opts) = self.build_share_card_options(cx) else {
             return;
         };
-        let Some(draft) = self.draft_hw.clone() else {
-            return;
-        };
-        let display_name = self.device_display_name(&dev);
         let default_name = format!(
             "AudioFlow-{}.png",
-            display_name
+            opts.device_name
                 .chars()
                 .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
                     c
@@ -869,32 +1258,6 @@ impl AudioFlowApp {
                 })
                 .collect::<String>()
         );
-        let sub_raw = self
-            .share_subtitle_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        let subtitle = if sub_raw.is_empty() {
-            dev.capabilities
-                .as_ref()
-                .map(|c| format!("{} · {}-Band PEQ", c.driver_name, draft.bands.len()))
-                .unwrap_or_else(|| format!("{}-Band PEQ", draft.bands.len()))
-        } else {
-            sub_raw
-        };
-        let opts = ShareCardOptions {
-            device_name: display_name,
-            subtitle,
-            preamp_db: draft.global_gain_db,
-            bands: draft.bands,
-            overlay: self.overlay.clone(),
-            view_mode: match self.peq_view_mode {
-                PeqViewMode::Response => ShareCardViewMode::Response,
-                PeqViewMode::Deviation => ShareCardViewMode::Deviation,
-            },
-            dark: self.share_card_dark,
-        };
         let dialog = rfd::FileDialog::new()
             .add_filter("PNG Image", &["png"])
             .set_file_name(&default_name);
@@ -934,7 +1297,9 @@ impl AudioFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.update_channel == channel {
+        if self.settings.update_channel == channel
+            || self.state.app_updating.load(Ordering::Acquire)
+        {
             return;
         }
         self.update_settings_with(
@@ -946,14 +1311,28 @@ impl AudioFlowApp {
             .update_channel_revision
             .fetch_add(1, Ordering::AcqRel);
         self.latest_update = None;
+        if self
+            .update_progress
+            .as_ref()
+            .is_some_and(|p| p.stage == "error")
+        {
+            self.update_progress = None;
+        }
         *lock_unpoison(&self.state.latest_update) = None;
         self.checking_updates = false;
         self.check_updates_now(cx);
     }
 
     pub fn check_updates_now(&mut self, cx: &mut Context<Self>) {
-        if self.checking_updates {
+        if self.checking_updates || self.state.app_updating.load(Ordering::Acquire) {
             return;
+        }
+        if self
+            .update_progress
+            .as_ref()
+            .is_some_and(|p| p.stage == "error")
+        {
+            self.update_progress = None;
         }
         self.checking_updates = true;
         self.anim.trigger_refresh_spin("updates");
@@ -1030,11 +1409,16 @@ impl AudioFlowApp {
         .detach();
     }
 
-    pub fn download_and_install_update(&mut self, cx: &mut Context<Self>) {
+    pub fn download_and_install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(upd) = self.latest_update.clone() else {
             return;
         };
         let Some(url) = upd.asset_url else {
+            if !upd.release_url.is_empty() {
+                cx.open_url(&upd.release_url);
+            } else {
+                self.notify(t(self.lang(), "aboutUpdateFailed"), true, cx);
+            }
             return;
         };
         if self.is_peq_dirty() {
@@ -1044,6 +1428,7 @@ impl AudioFlowApp {
         if self.state.app_updating.swap(true, Ordering::SeqCst) {
             return;
         }
+        crate::persist_window_bounds(&self.state, window, cx);
         self.update_progress = Some(AppUpdateProgress {
             stage: "preparing".into(),
             downloaded_bytes: 0,
@@ -1190,18 +1575,23 @@ impl AudioFlowApp {
     }
 }
 
-pub(crate) fn next_numbered_preset_name(prefix: &str, profiles: &[SceneProfile]) -> String {
+pub(crate) fn next_numbered_name(prefix: &str, existing: &[&str]) -> String {
     let mut n = 1usize;
     loop {
         let candidate = format!("{prefix}{n}");
-        let taken = profiles
+        let taken = existing
             .iter()
-            .any(|p| p.name.trim().eq_ignore_ascii_case(candidate.trim()));
+            .any(|name| name.trim().eq_ignore_ascii_case(candidate.trim()));
         if !taken {
             return candidate;
         }
         n += 1;
     }
+}
+
+pub(crate) fn next_numbered_preset_name(prefix: &str, profiles: &[SceneProfile]) -> String {
+    let names: Vec<&str> = profiles.iter().map(|p| p.name.as_str()).collect();
+    next_numbered_name(prefix, &names)
 }
 
 #[cfg(test)]

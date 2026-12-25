@@ -1,5 +1,8 @@
 use super::*;
-use crate::theme::{FONT_CAPTION, FONT_NANO, FONT_SUB, RADIUS_CHECK, RADIUS_CONTROL, RADIUS_MINI, RADIUS_PILL};
+use crate::theme::{
+    contrast_on_color, FONT_CAPTION, FONT_MICRO, FONT_NANO, FONT_SUB, RADIUS_CHECK, RADIUS_CONTROL,
+    RADIUS_MINI, RADIUS_PILL,
+};
 
 pub(super) fn render_band_table(
     app: &AudioFlowApp,
@@ -10,15 +13,17 @@ pub(super) fn render_band_table(
     cx: &mut Context<AudioFlowApp>,
 ) -> Div {
     let active_bands = app.active_peq_bands(draft);
-    let supports_custom_bands = caps.is_software_eq;
-    let action_col_w = if supports_custom_bands { 122.0 } else { 98.0 };
+    let supports_custom_bands = caps.uses_soft_eq_peq();
+    let action_col_w = if supports_custom_bands { 122.0 } else { 96.0 };
+    let num_box_w = 110.0_f32;
 
-    // Precision band table (exact `.peq-bands-table`: 64px / 64px / 112px / right-aligned num inputs / actions)
+    // Precision band table with shrink-safe fixed columns and centered headers matching numeric boxes.
     let mut table = div().flex().flex_col();
     table = table.child(
         div()
             .flex()
             .items_center()
+            .gap(px(6.0))
             .px(px(10.0))
             .py(px(8.0))
             .border_b_1()
@@ -26,35 +31,57 @@ pub(super) fn render_band_table(
             .text_size(px(FONT_CAPTION))
             .font_weight(FontWeight::MEDIUM)
             .text_color(pal.text_muted)
-            .child(div().w(px(64.0)).text_center().child(t(lang, "band")))
-            .child(div().w(px(64.0)).text_center().child(t(lang, "enable")))
-            .child(div().w(px(112.0)).child(t(lang, "type")))
             .child(
                 div()
-                    .id("peq-sort-header")
-                    .cursor_pointer()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(4.0))
-                    .hover(|s| s.text_color(pal.text_primary))
-                    .tooltip(text_tooltip(t(lang, "sortBandsBtn")))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.peq_sort_by_freq(cx);
-                    }))
-                    .child(t(lang, "freq"))
-                    .child(lucide_icon(IconName::ArrowUpDown, 11.0, pal.text_muted)),
+                    .w(px(50.0))
+                    .flex_shrink_0()
+                    .text_center()
+                    .child(t(lang, "band")),
             )
-            .child(div().flex_1().flex().justify_end().child(t(lang, "gain")))
             .child(
                 div()
-                    .flex_1()
-                    .flex()
-                    .justify_end()
-                    .child(t(lang, "qFactor")),
+                    .w(px(48.0))
+                    .flex_shrink_0()
+                    .text_center()
+                    .child(t(lang, "enable")),
             )
-            .child(div().w(px(action_col_w))),
+            .child(div().w(px(96.0)).flex_shrink_0().child(t(lang, "type")))
+            .child(
+                div().flex_1().min_w(px(num_box_w)).flex().justify_end().child(
+                    div()
+                        .id("peq-sort-header")
+                        .cursor_pointer()
+                        .w(px(num_box_w))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(4.0))
+                        .hover(|s| s.text_color(pal.text_primary))
+                        .tooltip(text_tooltip(t(lang, "sortBandsBtn")))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.peq_sort_by_freq(cx);
+                        }))
+                        .child(t(lang, "freq"))
+                        .child(lucide_icon(IconName::ArrowUpDown, 11.0, pal.text_muted)),
+                ),
+            )
+            .child(
+                div().flex_1().min_w(px(num_box_w)).flex().justify_end().child(
+                    div()
+                        .w(px(num_box_w))
+                        .text_center()
+                        .child(t(lang, "gain")),
+                ),
+            )
+            .child(
+                div().flex_1().min_w(px(num_box_w)).flex().justify_end().child(
+                    div()
+                        .w(px(num_box_w))
+                        .text_center()
+                        .child(t(lang, "qFactor")),
+                ),
+            )
+            .child(div().w(px(action_col_w)).flex_shrink_0()),
     );
 
     let supported_fts = if caps.filter_types.is_empty() {
@@ -80,15 +107,19 @@ pub(super) fn render_band_table(
         };
         let type_open = app.band_type_menu_idx == Some(idx);
 
-        let mini_step = |id: String, txt: &'static str| {
+        let mini_step = |id: String, txt: &'static str, enabled: bool| {
             div()
                 .id(SharedString::from(id))
-                .cursor_pointer()
+                .when(enabled, |el| {
+                    el.cursor_pointer()
+                        .hover(|s| s.text_color(pal.text_primary))
+                })
+                .when(!enabled, |el| el.cursor_default().opacity(0.35))
                 .px(px(6.0))
                 .py(px(2.0))
-                .text_xs()
+                .font_family(FONT_MONO)
+                .text_size(px(FONT_MICRO))
                 .text_color(pal.text_muted)
-                .hover(|s| s.text_color(pal.text_primary))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(txt)
         };
@@ -110,12 +141,13 @@ pub(super) fn render_band_table(
              cx: &mut Context<AudioFlowApp>| {
                 div()
                     .flex_1()
+                    .min_w(px(num_box_w))
                     .flex()
                     .justify_end()
                     .child(if editing && editable {
                         div()
-                            .w(px(114.0))
-                            .h(px(36.0))
+                            .w(px(num_box_w))
+                            .h(px(CONTROL_HEIGHT))
                             .rounded(px(RADIUS_CONTROL))
                             .border_1()
                             .border_color(pal.accent)
@@ -128,21 +160,25 @@ pub(super) fn render_band_table(
                             .id(SharedString::from(box_id))
                             .font_family(FONT_MONO)
                             .text_size(px(FONT_SUB))
-                            .w(px(114.0))
-                            .h(px(36.0))
-                            .px(px(6.0))
+                            .w(px(num_box_w))
+                            .h(px(CONTROL_HEIGHT))
+                            .px(px(5.0))
                             .rounded(px(RADIUS_CONTROL))
                             .bg(pal.bg_canvas)
                             .border_1()
                             .border_color(pal.border_subtle)
-                            .hover({
+                            .when(editable, |el| {
                                 let b = pal.border_strong;
-                                move |s| s.border_color(b)
+                                el.hover(move |s| s.border_color(b))
                             })
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(mini_step(minus_id, "−").on_click(cx.listener(on_minus)))
+                            .child(
+                                mini_step(minus_id, "−", editable).when(editable, |el| {
+                                    el.on_click(cx.listener(on_minus))
+                                }),
+                            )
                             .child(
                                 div()
                                     .id(SharedString::from(val_id))
@@ -162,11 +198,18 @@ pub(super) fn render_band_table(
                                     }))
                                     .child(display_val),
                             )
-                            .child(mini_step(plus_id, "+").on_click(cx.listener(on_plus)))
+                            .child(
+                                mini_step(plus_id, "+", editable).when(editable, |el| {
+                                    el.on_click(cx.listener(on_plus))
+                                }),
+                            )
                             .into_any_element()
                     })
             };
 
+        let row_is_editing = app
+            .editing_band_cell
+            .is_some_and(|(edit_idx, _)| edit_idx == idx);
         let row_bg = if is_sel {
             pal.accent_soft
         } else {
@@ -184,23 +227,29 @@ pub(super) fn render_band_table(
                 .id(SharedString::from(format!("band-row-{idx}")))
                 .flex()
                 .items_center()
+                .gap(px(6.0))
                 .px(px(10.0))
                 .py(px(7.0))
                 .bg(row_bg)
                 .hover(move |s| s.bg(row_hover))
-                .when(!cur_en, |el| el.opacity(0.48))
+                .when(!cur_en && !row_is_editing, |el| el.opacity(0.48))
                 .border_b_1()
                 .border_color(pal.border_subtle)
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        if this.editing_band_cell.is_some() {
+                            this.commit_band_cell_edit(false, window, cx);
+                        }
                         this.selected_band_idx = idx;
                         if ev.click_count >= 2 && !is_pass {
                             if let Some(mut next) = this.active_peq_bands_cloned() {
                                 if let Some(band) = next.get_mut(idx) {
-                                    band.gain = 0.0;
-                                    this.update_peq_bands(next, None, true, cx);
-                                    return;
+                                    if band.gain.abs() >= 0.01 {
+                                        band.gain = 0.0;
+                                        this.update_peq_bands(next, None, true, cx);
+                                        return;
+                                    }
                                 }
                             }
                         }
@@ -209,7 +258,7 @@ pub(super) fn render_band_table(
                 )
                 // Band numbered circle (28x28px `.band-index-pill`)
                 .child(
-                    div().w(px(64.0)).flex().justify_center().child(
+                    div().w(px(50.0)).flex_shrink_0().flex().justify_center().child(
                         div()
                             .w(px(28.0))
                             .h(px(28.0))
@@ -218,6 +267,7 @@ pub(super) fn render_band_table(
                             .flex()
                             .items_center()
                             .justify_center()
+                            .font_family(FONT_MONO)
                             .text_size(px(FONT_CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(if is_sel {
@@ -230,10 +280,13 @@ pub(super) fn render_band_table(
                 )
                 // Blue checkbox (20x20px `.af-checkbox`)
                 .child(
-                    div().w(px(64.0)).flex().justify_center().child(
+                    div().w(px(48.0)).flex_shrink_0().flex().justify_center().child(
                         check_box(SharedString::from(format!("b-en-{idx}")), cur_en, pal)
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if this.editing_band_cell.is_some() {
+                                    this.commit_band_cell_edit(false, window, cx);
+                                }
                                 if let Some(mut next) = this.active_peq_bands_cloned() {
                                     if let Some(band) = next.get_mut(idx) {
                                         band.enabled = !band.enabled;
@@ -250,6 +303,11 @@ pub(super) fn render_band_table(
                         let mut flist = div().flex().flex_col().gap(px(2.0));
                         for &ft in &supported_fts {
                             let active = cur_ft == ft;
+                            let hover_bg = if active {
+                                pal.accent_soft
+                            } else {
+                                pal.subtle_hover_bg()
+                            };
                             flist = flist.child(
                                 div()
                                     .id(SharedString::from(format!("b-ft-pick-{idx}-{ft:?}")))
@@ -265,14 +323,7 @@ pub(super) fn render_band_table(
                                     } else {
                                         transparent_black()
                                     })
-                                    .hover({
-                                        let h = if active {
-                                            pal.accent_soft
-                                        } else {
-                                            pal.bg_elevated
-                                        };
-                                        move |s| s.bg(h)
-                                    })
+                                    .hover(move |s| s.bg(hover_bg))
                                     .text_size(px(FONT_SUB))
                                     .font_weight(if active {
                                         FontWeight::SEMIBOLD
@@ -281,6 +332,9 @@ pub(super) fn render_band_table(
                                     })
                                     .text_color(if active { pal.accent } else { pal.text_primary })
                                     .on_click(cx.listener(move |this, _, _, cx| {
+                                        if !this.any_popover_open() {
+                                            return;
+                                        }
                                         this.band_type_menu_idx = None;
                                         if let Some(mut next) = this.active_peq_bands_cloned() {
                                             if let Some(band) = next.get_mut(idx) {
@@ -314,7 +368,7 @@ pub(super) fn render_band_table(
                         None
                     };
 
-                    div().w(px(112.0)).child(
+                    div().w(px(96.0)).flex_shrink_0().child(
                         div()
                             .w(px(90.0))
                             .flex()
@@ -324,7 +378,7 @@ pub(super) fn render_band_table(
                                     .id(SharedString::from(format!("b-ft-{idx}")))
                                     .cursor_pointer()
                                     .w(px(90.0))
-                                    .h(px(36.0))
+                                    .h(px(CONTROL_HEIGHT))
                                     .px(px(10.0))
                                     .rounded(px(RADIUS_CONTROL))
                                     .bg(pal.bg_elevated)
@@ -346,7 +400,10 @@ pub(super) fn render_band_table(
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
                                     })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if this.editing_band_cell.is_some() {
+                                            this.commit_band_cell_edit(false, window, cx);
+                                        }
                                         let opening = this.band_type_menu_idx != Some(idx);
                                         this.close_all_popovers(cx);
                                         this.band_type_menu_idx =
@@ -376,7 +433,10 @@ pub(super) fn render_band_table(
                     pal.text_primary,
                     true,
                     BandCellField::Freq,
-                    Box::new(move |this, _, _, cx| {
+                    Box::new(move |this, _, window, cx| {
+                        if this.editing_band_cell.is_some() {
+                            this.commit_band_cell_edit(false, window, cx);
+                        }
                         if let Some(mut next) = this.active_peq_bands_cloned() {
                             if let Some(band) = next.get_mut(idx) {
                                 band.freq = (band.freq / 1.06).round().clamp(20.0, 20_000.0);
@@ -384,7 +444,10 @@ pub(super) fn render_band_table(
                             }
                         }
                     }),
-                    Box::new(move |this, _, _, cx| {
+                    Box::new(move |this, _, window, cx| {
+                        if this.editing_band_cell.is_some() {
+                            this.commit_band_cell_edit(false, window, cx);
+                        }
                         if let Some(mut next) = this.active_peq_bands_cloned() {
                             if let Some(band) = next.get_mut(idx) {
                                 band.freq = (band.freq * 1.06).round().clamp(20.0, 20_000.0);
@@ -407,7 +470,9 @@ pub(super) fn render_band_table(
                     } else {
                         format!("{:+.1}", b.gain)
                     },
-                    if b.gain > 0.05 {
+                    if is_pass {
+                        pal.text_muted
+                    } else if b.gain > 0.05 {
                         pal.accent
                     } else if b.gain < -0.05 {
                         pal.warn
@@ -416,9 +481,12 @@ pub(super) fn render_band_table(
                     },
                     !is_pass,
                     BandCellField::Gain,
-                    Box::new(move |this, _, _, cx| {
+                    Box::new(move |this, _, window, cx| {
                         if is_pass {
                             return;
+                        }
+                        if this.editing_band_cell.is_some() {
+                            this.commit_band_cell_edit(false, window, cx);
                         }
                         if let Some(mut next) = this.active_peq_bands_cloned() {
                             if let Some(band) = next.get_mut(idx) {
@@ -429,9 +497,12 @@ pub(super) fn render_band_table(
                             }
                         }
                     }),
-                    Box::new(move |this, _, _, cx| {
+                    Box::new(move |this, _, window, cx| {
                         if is_pass {
                             return;
+                        }
+                        if this.editing_band_cell.is_some() {
+                            this.commit_band_cell_edit(false, window, cx);
                         }
                         if let Some(mut next) = this.active_peq_bands_cloned() {
                             if let Some(band) = next.get_mut(idx) {
@@ -454,7 +525,10 @@ pub(super) fn render_band_table(
                     pal.text_primary,
                     true,
                     BandCellField::Q,
-                    Box::new(move |this, _, _, cx| {
+                    Box::new(move |this, _, window, cx| {
+                        if this.editing_band_cell.is_some() {
+                            this.commit_band_cell_edit(false, window, cx);
+                        }
                         if let Some(mut next) = this.active_peq_bands_cloned() {
                             if let Some(band) = next.get_mut(idx) {
                                 band.q = (((band.q - 0.1) * 100.0).round() / 100.0)
@@ -463,7 +537,10 @@ pub(super) fn render_band_table(
                             }
                         }
                     }),
-                    Box::new(move |this, _, _, cx| {
+                    Box::new(move |this, _, window, cx| {
+                        if this.editing_band_cell.is_some() {
+                            this.commit_band_cell_edit(false, window, cx);
+                        }
                         if let Some(mut next) = this.active_peq_bands_cloned() {
                             if let Some(band) = next.get_mut(idx) {
                                 band.q = (((band.q + 0.1) * 100.0).round() / 100.0)
@@ -474,10 +551,11 @@ pub(super) fn render_band_table(
                     }),
                     cx,
                 ))
-                // Ghost solo, reset & copy icons
+                // Unified 26x26 solo, reset, copy, and delete buttons
                 .child(
                     div()
                         .w(px(action_col_w))
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
                         .justify_center()
@@ -486,8 +564,8 @@ pub(super) fn render_band_table(
                             div()
                                 .id(SharedString::from(format!("b-solo-{idx}")))
                                 .cursor_pointer()
-                                .w(px(24.0))
-                                .h(px(24.0))
+                                .w(px(26.0))
+                                .h(px(26.0))
                                 .rounded(px(RADIUS_CHECK))
                                 .bg(if is_solo {
                                     pal.warn
@@ -498,13 +576,17 @@ pub(super) fn render_band_table(
                                     let h = if is_solo { pal.warn } else { pal.bg_elevated };
                                     move |s| s.bg(h)
                                 })
+                                .active({
+                                    let a = pal.bg_elevated_hover;
+                                    move |s| if is_solo { s } else { s.bg(a) }
+                                })
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .text_size(px(FONT_NANO))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(if is_solo {
-                                    pal.accent_contrast
+                                    contrast_on_color(pal.warn)
                                 } else {
                                     pal.text_muted
                                 })
@@ -525,6 +607,10 @@ pub(super) fn render_band_table(
                                 .hover({
                                     let h = pal.bg_elevated;
                                     move |s| s.bg(h)
+                                })
+                                .active({
+                                    let a = pal.bg_elevated_hover;
+                                    move |s| s.bg(a)
                                 })
                                 .flex()
                                 .items_center()
@@ -554,6 +640,10 @@ pub(super) fn render_band_table(
                                 .hover({
                                     let h = pal.bg_elevated;
                                     move |s| s.bg(h)
+                                })
+                                .active({
+                                    let a = pal.bg_elevated_hover;
+                                    move |s| s.bg(a)
                                 })
                                 .flex()
                                 .items_center()
@@ -605,12 +695,16 @@ pub(super) fn render_band_table(
                                     div()
                                         .id(SharedString::from(format!("b-del-{idx}")))
                                         .cursor_pointer()
-                                        .w(px(24.0))
-                                        .h(px(24.0))
+                                        .w(px(26.0))
+                                        .h(px(26.0))
                                         .rounded(px(RADIUS_CHECK))
                                         .hover({
                                             let hover = pal.danger_soft;
                                             move |s| s.bg(hover)
+                                        })
+                                        .active({
+                                            let active = pal.danger.opacity(0.24);
+                                            move |s| s.bg(active)
                                         })
                                         .flex()
                                         .items_center()
@@ -662,7 +756,7 @@ pub(super) fn render_band_table(
                     subtle_tool_btn(
                         "soft-eq-add-band",
                         Some(IconName::Plus),
-                        t(lang, "addBand").into(),
+                        t(lang, "addBand"),
                         false,
                         pal,
                     )

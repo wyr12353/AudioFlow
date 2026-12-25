@@ -223,6 +223,7 @@ const REFRESH_TURN_SECS: f32 = 0.72;
 pub struct AnimState {
     reduce_motion: Cell<bool>,
     frame_id: Cell<u64>,
+    frame_now: Cell<Instant>,
     tweens: RefCell<HashMap<String, Tween>>,
     springs: RefCell<HashMap<String, SpringTrack>>,
     filter_morph: RefCell<Option<FilterMorph>>,
@@ -241,6 +242,7 @@ impl AnimState {
         Self {
             reduce_motion: Cell::new(false),
             frame_id: Cell::new(0),
+            frame_now: Cell::new(Instant::now()),
             tweens: RefCell::new(HashMap::new()),
             springs: RefCell::new(HashMap::new()),
             filter_morph: RefCell::new(None),
@@ -249,9 +251,35 @@ impl AnimState {
         }
     }
 
-    /// Marks the start of a render pass so `has_active()` only counts tracks visible this frame.
+    /// Marks the start of a render pass so `has_active()` only counts tracks visible this frame,
+    /// caching a single `Instant::now()` timestamp for the frame and periodically pruning stale entries.
     pub fn begin_frame(&self) {
-        self.frame_id.set(self.frame_id.get().wrapping_add(1));
+        let next_frame = self.frame_id.get().wrapping_add(1);
+        self.frame_id.set(next_frame);
+        let now = Instant::now();
+        self.frame_now.set(now);
+        if next_frame.is_multiple_of(256) {
+            self.tweens
+                .borrow_mut()
+                .retain(|_, tw| next_frame.saturating_sub(tw.last_frame) < 256 || tw.is_active(now));
+            self.springs
+                .borrow_mut()
+                .retain(|_, sp| next_frame.saturating_sub(sp.last_frame) < 256 || sp.active);
+            self.refresh_spins.borrow_mut().retain(|_, sp| {
+                next_frame.saturating_sub(sp.last_frame) < 256
+                    || sp.stop_at.is_none_or(|stop| now < stop)
+            });
+        }
+    }
+
+    /// Removes cached tweens and springs matching `predicate` and optionally resets `filter_morph`.
+    /// Used on device switches so animations from Device A never interpolate into Device B.
+    pub fn reset_matching(&self, predicate: impl Fn(&str) -> bool, reset_filter_morph: bool) {
+        self.tweens.borrow_mut().retain(|k, _| !predicate(k));
+        self.springs.borrow_mut().retain(|k, _| !predicate(k));
+        if reset_filter_morph {
+            *self.filter_morph.borrow_mut() = None;
+        }
     }
 
     /// Syncs the OS/app reduced-motion preference once per frame from `cx.reduce_motion()`.
@@ -262,7 +290,7 @@ impl AnimState {
     /// Reads the smooth value for `key`, automatically starting a new tween from the
     /// current interpolated position whenever `target` changes.
     pub fn sample(&self, key: &str, target: f32, duration_ms: u64) -> f32 {
-        let now = Instant::now();
+        let now = self.frame_now.get();
         let frame = self.frame_id.get();
         let duration = if self.reduce_motion.get() {
             Duration::ZERO
@@ -271,6 +299,14 @@ impl AnimState {
         };
         let mut map = self.tweens.borrow_mut();
         if let Some(existing) = map.get_mut(key) {
+            if self.reduce_motion.get() {
+                existing.from = target;
+                existing.to = target;
+                existing.started = now;
+                existing.duration = Duration::ZERO;
+                existing.last_frame = frame;
+                return target;
+            }
             if (existing.to - target).abs() > 1e-3 {
                 let current = existing.value_at(now);
                 *existing = Tween {
@@ -302,13 +338,13 @@ impl AnimState {
 
     /// Samples an analytic, velocity-preserving GPUI 0.3.0 spring for normalized values (`0..1` / indices).
     pub fn sample_spring(&self, key: &str, target: f32, preset: SpringPreset) -> f32 {
-        self.sample_spring_with_epsilon(key, target, preset, 0.001, Instant::now())
+        self.sample_spring_with_epsilon(key, target, preset, 0.001, self.frame_now.get())
     }
 
     /// Synchronizes a spring to a manually dragged position without starting a new animation.
     /// The next `sample_spring` call can retarget from this exact position with zero velocity.
     pub fn set_spring_position(&self, key: &str, position: f32, preset: SpringPreset) {
-        let now = Instant::now();
+        let now = self.frame_now.get();
         let frame = self.frame_id.get();
         let config = preset.config();
         let mut springs = self.springs.borrow_mut();
@@ -330,7 +366,7 @@ impl AnimState {
 
     /// Samples an analytic, velocity-preserving GPUI 0.3.0 spring for pixel coordinates.
     pub fn sample_spring_px(&self, key: &str, target: f32, preset: SpringPreset) -> f32 {
-        self.sample_spring_with_epsilon(key, target, preset, 0.2, Instant::now())
+        self.sample_spring_with_epsilon(key, target, preset, 0.2, self.frame_now.get())
     }
 
     fn sample_spring_with_epsilon(
@@ -393,10 +429,16 @@ impl AnimState {
 
     /// Reads an entrance tween's current progress (defaults to 1.0 if not triggered).
     pub fn enter_progress(&self, key: &str) -> f32 {
-        let now = Instant::now();
+        let now = self.frame_now.get();
         let frame = self.frame_id.get();
         if let Some(tw) = self.tweens.borrow_mut().get_mut(key) {
             tw.last_frame = frame;
+            if self.reduce_motion.get() {
+                tw.from = tw.to;
+                tw.started = now;
+                tw.duration = Duration::ZERO;
+                return tw.to;
+            }
             tw.value_at(now)
         } else {
             1.0
@@ -405,7 +447,7 @@ impl AnimState {
 
     /// Smoothly morphs the DAC digital filter oscilloscope curve over 280ms.
     pub fn sample_filter_morph(&self, cur: DacFilter) -> (DacFilter, DacFilter, f32) {
-        let now = Instant::now();
+        let now = self.frame_now.get();
         let frame = self.frame_id.get();
         let reduce = self.reduce_motion.get();
         let mut slot = self.filter_morph.borrow_mut();
@@ -463,7 +505,7 @@ impl AnimState {
     }
 
     pub fn active_theme_ripple(&self) -> Option<(ThemeRipple, f32)> {
-        let now = Instant::now();
+        let now = self.frame_now.get();
         let mut slot = self.theme_ripple.borrow_mut();
         let r = (*slot)?;
         if r.is_active(now) {
@@ -509,7 +551,7 @@ impl AnimState {
             self.refresh_spins.borrow_mut().remove(key);
             return None;
         }
-        let now = Instant::now();
+        let now = self.frame_now.get();
         let frame = self.frame_id.get();
         let mut map = self.refresh_spins.borrow_mut();
         if busy {
@@ -545,8 +587,10 @@ impl AnimState {
     }
 
     /// Returns true if any animation sampled on the current frame needs another frame.
+    /// Uses `frame_now` so sampling and continuation checks share the exact same timestamp,
+    /// preventing penultimate-frame freezes.
     pub fn has_active(&self) -> bool {
-        let now = Instant::now();
+        let now = self.frame_now.get();
         let frame = self.frame_id.get();
         if self
             .tweens

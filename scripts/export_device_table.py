@@ -58,7 +58,7 @@ TRANSPORT_LABELS = {
     "usb_hid": "USB HID",
     "usb_midi": "USB-MIDI",
     "usb_serial": "USB 串口",
-    "libusb_ep0": "被动 libusb0",
+    "libusb_ep0": "内置 libusb0 (EP0)",
     "spp": "蓝牙 SPP",
     "ble": "蓝牙 BLE",
 }

@@ -60,16 +60,20 @@ pub fn eq_index_requires_payload(eq_index: u8) -> bool {
     (FIRST_CUSTOM_EQ_INDEX..=MAX_EQ_INDEX).contains(&eq_index)
 }
 
+#[derive(Debug, Clone, Default)]
+struct AirohaDeviceMeta {
+    active_slot: u8,
+    last_bands: Option<Vec<PeqBand>>,
+}
+
 pub struct AirohaHidDriver {
-    active_slots: Mutex<HashMap<String, u8>>,
-    last_bands: Mutex<HashMap<String, Vec<PeqBand>>>,
+    devices: Mutex<HashMap<String, AirohaDeviceMeta>>,
 }
 
 impl AirohaHidDriver {
     pub fn new() -> Self {
         Self {
-            active_slots: Mutex::new(HashMap::new()),
-            last_bands: Mutex::new(HashMap::new()),
+            devices: Mutex::new(HashMap::new()),
         }
     }
 
@@ -107,7 +111,7 @@ impl AirohaHidDriver {
                 .saturating_duration_since(Instant::now())
                 .as_millis()
                 .clamp(25, 250) as u32;
-            let Ok(rx) = ch.read_input_vec(rem) else {
+            let Some(rx) = ch.read_input_until(rem)? else {
                 continue;
             };
             if rx.len() < 2 || rx[0] != REPORT_ID_IN {
@@ -174,44 +178,24 @@ impl DacDriver for AirohaHidDriver {
             peq_gain_min: -12.0,
             peq_gain_max: 12.0,
             peq_q_max: Some(10.0),
-            shelf_q_is_slope: false,
             // Conservative: AirohaPeqLibrary.dll::generate_cofe only implements Type 0 (PK) and XPF;
             // LSQ/HSQ return -2 and have no official DLL evidence.
             filter_types: vec![FilterType::PK],
-            supports_ram_preview: false,
-            has_peq_toggle: false,
-            has_global_gain: false,
-            global_gain_range_db: None,
-            has_gain_mode: false,
-            has_medium_gain: false,
-            has_dac_filter: false,
-            dac_filters: Vec::new(),
-            has_dac_work_mode: false,
-            dac_work_mode_labels: None,
-            has_dac_balance: false,
-            balance_max: None,
-            has_mic_gain: false,
-            has_led_switch: false,
-            has_dre_switch: false,
-            has_depop_switch: false,
             peq_slots: (0..4)
                 .map(|i| crate::model::ExtraControlOption {
                     value: i,
                     label: format!("Custom {}", i + 1),
                 })
                 .collect(),
-            extra_controls: Vec::new(),
-            is_software_eq: false,
-            write_only: false,
-            instant_commit: false,
+            ..Default::default()
         })
     }
 
     #[cfg(windows)]
     fn read_state(&self, path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
-        let slot = lock_unpoison(&self.active_slots)
+        let slot = lock_unpoison(&self.devices)
             .get(&path.to_ascii_lowercase())
-            .copied()
+            .map(|m| m.active_slot)
             .unwrap_or(0)
             .min(3);
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
@@ -219,22 +203,10 @@ impl DacDriver for AirohaHidDriver {
         Self::send_race_over_hid(&ch, &req)?;
         let parsed = Self::read_peq_over_hid(&ch, 2000)?;
         Ok(HardwareState {
-            firmware_version: None,
             peq_slot: slot,
             peq_enabled: parsed.eq_enabled,
-            global_gain_db: 0.0,
             bands: parsed.bands,
-            gain_mode: None,
-            dac_filter: None,
-            dac_work_mode: None,
-            dac_balance: None,
-            mic_gain_db: None,
-            led_enabled: None,
-            dre_enabled: None,
-            depop_enabled: None,
-            extra_values: Default::default(),
-            dual_channel_peq: false,
-            bands_right: Vec::new(),
+            ..Default::default()
         })
     }
 
@@ -252,11 +224,18 @@ impl DacDriver for AirohaHidDriver {
         bands: &[PeqBand],
     ) -> Result<(), String> {
         let preset = slot.min(3);
-        lock_unpoison(&self.active_slots).insert(path.to_ascii_lowercase(), preset);
+        let key = path.to_ascii_lowercase();
+        lock_unpoison(&self.devices)
+            .entry(key.clone())
+            .or_default()
+            .active_slot = preset;
         let frame = build_race_write_peq_full(preset, bands);
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
         Self::send_race_over_hid(&ch, &frame)?;
-        lock_unpoison(&self.last_bands).insert(path.to_ascii_lowercase(), bands.to_vec());
+        lock_unpoison(&self.devices)
+            .entry(key)
+            .or_default()
+            .last_bands = Some(bands.to_vec());
         Ok(())
     }
 
@@ -272,9 +251,9 @@ impl DacDriver for AirohaHidDriver {
     }
 
     fn commit_peq_flash(&self, path: &str, slot: u8, _enabled: bool) -> Result<(), String> {
-        let bands = lock_unpoison(&self.last_bands)
+        let bands = lock_unpoison(&self.devices)
             .get(&path.to_ascii_lowercase())
-            .cloned()
+            .and_then(|m| m.last_bands.clone())
             .ok_or_else(|| "Airoha PEQ write must be applied before saving".to_string())?;
         let frame = build_race_write_peq_save(slot, &bands);
         #[cfg(windows)]
@@ -289,7 +268,10 @@ impl DacDriver for AirohaHidDriver {
     }
 
     fn select_peq_slot(&self, path: &str, slot: u8) -> Result<(), String> {
-        lock_unpoison(&self.active_slots).insert(path.to_ascii_lowercase(), slot.min(3));
+        lock_unpoison(&self.devices)
+            .entry(path.to_ascii_lowercase())
+            .or_default()
+            .active_slot = slot.min(3);
         Ok(())
     }
 

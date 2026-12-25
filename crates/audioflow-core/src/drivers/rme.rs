@@ -496,7 +496,6 @@ pub fn encode_eq_channel_containers(
 }
 
 /// Encode Dual EQ (independent Left & Right channels) into one SysEx message.
-#[allow(dead_code)]
 pub fn build_dual_eq_sysex(
     device_id: u8,
     addrs: OutputAddrs,
@@ -514,8 +513,6 @@ pub fn build_dual_eq_sysex(
 #[cfg(windows)]
 mod win_midi {
     use super::*;
-    use std::ffi::c_void;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
     use windows::core::PSTR;
@@ -533,9 +530,7 @@ mod win_midi {
     const SYSEX_IDLE_MS: u64 = 300;
 
     struct MidiInContext {
-        tx: mpsc::Sender<Vec<u8>>,
-        h_in: AtomicUsize,
-        closing: AtomicBool,
+        tx: mpsc::Sender<(usize, Vec<u8>)>,
     }
 
     fn utf16z_to_string(buf: &[u16]) -> String {
@@ -570,19 +565,9 @@ mod win_midi {
                 transport: TransportKind::Midi,
                 vid: RME_USB_VID,
                 pid: dev_id as u16,
-                version: 0,
                 manufacturer: Some("RME".to_string()),
                 product: Some(out_name.clone()),
-                serial: None,
-                container_id: None,
-                bt_service_uuid: None,
-                usage_page: 0,
-                usage: 0,
-                input_report_len: 0,
-                output_report_len: 0,
-                feature_report_len: 0,
-                input_report_ids: Vec::new(),
-                output_report_ids: Vec::new(),
+                ..Default::default()
             });
         }
         results
@@ -659,27 +644,20 @@ mod win_midi {
         dwparam1: usize,
         _dwparam2: usize,
     ) {
+        // Win32 forbids calling midiInAddBuffer from inside midiInProc (deadlock &
+        // teardown UAF hazard). Copy the payload and send the header index to the
+        // receiver thread, which safely re-queues the buffer outside the callback.
         if wmsg == MIM_LONGDATA && dwinstance != 0 && dwparam1 != 0 {
             let ctx = &*(dwinstance as *const MidiInContext);
-            let hdr = &mut *(dwparam1 as *mut MIDIHDR);
+            let hdr = &*(dwparam1 as *const MIDIHDR);
             let recorded = hdr.dwBytesRecorded;
             let data_ptr = hdr.lpData;
+            let idx = hdr.dwUser;
             if recorded > 0 && !data_ptr.is_null() {
                 let slice = std::slice::from_raw_parts(data_ptr.0, recorded as usize);
-                let _ = ctx.tx.send(slice.to_vec());
-            }
-            // Return the buffer to WinMM so long SysEx dumps are not truncated
-            // after the initial receive buffers fill up.
-            if !ctx.closing.load(Ordering::Acquire) {
-                let h_in = HMIDIIN(ctx.h_in.load(Ordering::Acquire) as *mut c_void);
-                if !h_in.is_invalid() {
-                    hdr.dwBytesRecorded = 0;
-                    let _ = midiInAddBuffer(
-                        h_in,
-                        hdr,
-                        std::mem::size_of::<MIDIHDR>() as u32,
-                    );
-                }
+                let _ = ctx.tx.send((idx, slice.to_vec()));
+            } else {
+                let _ = ctx.tx.send((idx, Vec::new()));
             }
         }
     }
@@ -708,7 +686,7 @@ mod win_midi {
         let send = unsafe { midiOutLongMsg(h_out, &hdr, hdr_sz) };
         let is_done = |h: &MIDIHDR| -> bool {
             std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
-            (unsafe { std::ptr::addr_of!(h.dwFlags).read_unaligned() } & MHDR_DONE) != 0
+            (unsafe { std::ptr::read_volatile(std::ptr::addr_of!(h.dwFlags)) } & MHDR_DONE) != 0
         };
         if send == 0 {
             // Wait until WinMM marks MHDR_DONE before unpreparing/freeing `tx_buf` & `hdr`.
@@ -720,6 +698,10 @@ mod win_midi {
         unsafe {
             if !is_done(&hdr) {
                 let _ = midiOutReset(h_out);
+                let reset_deadline = Instant::now() + Duration::from_millis(100);
+                while !is_done(&hdr) && Instant::now() < reset_deadline {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
             }
             let _ = midiOutUnprepareHeader(h_out, &mut hdr, hdr_sz);
             let _ = midiOutClose(h_out);
@@ -741,12 +723,8 @@ mod win_midi {
         timeout_ms: u64,
     ) -> Result<Vec<Vec<u8>>, String> {
         let (in_id, out_id) = resolve_port_ids(port_name)?;
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        let ctx = Box::into_raw(Box::new(MidiInContext {
-            tx,
-            h_in: AtomicUsize::new(0),
-            closing: AtomicBool::new(false),
-        }));
+        let (tx, rx) = mpsc::channel::<(usize, Vec<u8>)>();
+        let ctx = Box::into_raw(Box::new(MidiInContext { tx }));
 
         let mut h_in = HMIDIIN::default();
         let r_in = unsafe {
@@ -762,19 +740,18 @@ mod win_midi {
             unsafe { drop(Box::from_raw(ctx)) };
             return Err(format!("midiInOpen failed (MMRESULT={r_in})"));
         }
-        unsafe {
-            (*ctx).h_in.store(h_in.0 as usize, Ordering::Release);
-        }
 
         let mut rx_bufs: Vec<Box<[u8]>> = (0..SYSEX_RX_BUFFER_COUNT)
             .map(|_| vec![0u8; SYSEX_RX_BUF_LEN].into_boxed_slice())
             .collect();
         let mut hdrs: Vec<Box<MIDIHDR>> = rx_bufs
             .iter_mut()
-            .map(|b| {
+            .enumerate()
+            .map(|(idx, b)| {
                 Box::new(MIDIHDR {
                     lpData: PSTR(b.as_mut_ptr()),
                     dwBufferLength: b.len() as u32,
+                    dwUser: idx,
                     ..Default::default()
                 })
             })
@@ -804,9 +781,19 @@ mod win_midi {
                     remaining
                 };
                 match rx.recv_timeout(wait) {
-                    Ok(chunk) => {
-                        stream.extend_from_slice(&chunk);
-                        got_any = true;
+                    Ok((idx, chunk)) => {
+                        if !chunk.is_empty() {
+                            stream.extend_from_slice(&chunk);
+                            got_any = true;
+                        }
+                        // Safely re-queue the completed buffer from this thread (never
+                        // from inside midiInProc) so long SysEx dumps are not truncated.
+                        if let Some(h) = hdrs.get_mut(idx) {
+                            h.dwBytesRecorded = 0;
+                            unsafe {
+                                let _ = midiInAddBuffer(h_in, h.as_mut(), hdr_sz);
+                            }
+                        }
                     }
                     Err(_) => break,
                 }
@@ -814,7 +801,6 @@ mod win_midi {
         }
 
         unsafe {
-            (*ctx).closing.store(true, Ordering::Release);
             let _ = midiInStop(h_in);
             let _ = midiInReset(h_in);
             for h in &mut hdrs {
@@ -853,10 +839,15 @@ pub fn enumerate_midi_devices() -> Vec<HidDeviceInfo> {
 
 // ── RmeDriver Implementation ──────────────────────────────────────────────────
 
+#[derive(Debug, Clone, Copy, Default)]
+struct RmeDeviceMeta {
+    dual_eq: bool,
+    device_id: Option<u8>,
+    slot: u8,
+}
+
 pub struct RmeDriver {
-    dual_eq_by_path: Mutex<HashMap<String, bool>>,
-    device_id_by_path: Mutex<HashMap<String, u8>>,
-    slot_by_path: Mutex<HashMap<String, u8>>,
+    devices: Mutex<HashMap<String, RmeDeviceMeta>>,
 }
 
 impl Default for RmeDriver {
@@ -868,17 +859,15 @@ impl Default for RmeDriver {
 impl RmeDriver {
     pub fn new() -> Self {
         Self {
-            dual_eq_by_path: Mutex::new(HashMap::new()),
-            device_id_by_path: Mutex::new(HashMap::new()),
-            slot_by_path: Mutex::new(HashMap::new()),
+            devices: Mutex::new(HashMap::new()),
         }
     }
 
-    fn slot_for(&self, path: &str) -> u8 {
-        lock_unpoison(&self.slot_by_path)
+    fn meta_for(&self, path: &str) -> RmeDeviceMeta {
+        lock_unpoison(&self.devices)
             .get(&path.to_ascii_lowercase())
             .copied()
-            .unwrap_or(0)
+            .unwrap_or_default()
     }
 
     fn port_name(path: &str) -> &str {
@@ -886,9 +875,8 @@ impl RmeDriver {
     }
 
     fn cached_dev_id(&self, path: &str) -> u8 {
-        lock_unpoison(&self.device_id_by_path)
-            .get(&path.to_ascii_lowercase())
-            .copied()
+        self.meta_for(path)
+            .device_id
             .unwrap_or_else(|| infer_device_id(Self::port_name(path)))
     }
 
@@ -918,8 +906,10 @@ impl RmeDriver {
                         }
                     }
                     if let Some(mid) = responded_id {
-                        lock_unpoison(&self.device_id_by_path)
-                            .insert(path.to_ascii_lowercase(), mid);
+                        lock_unpoison(&self.devices)
+                            .entry(path.to_ascii_lowercase())
+                            .or_default()
+                            .device_id = Some(mid);
                         return Ok((mid, combined));
                     }
                 }
@@ -1052,7 +1042,6 @@ impl DacDriver for RmeDriver {
             peq_gain_min: -12.0,
             peq_gain_max: 12.0,
             peq_q_max: Some(9.9),
-            shelf_q_is_slope: false,
             filter_types: vec![
                 FilterType::PK,
                 FilterType::LSQ,
@@ -1062,32 +1051,19 @@ impl DacDriver for RmeDriver {
             ],
             supports_ram_preview: true,
             has_peq_toggle: true,
-            has_global_gain: false,
-            global_gain_range_db: None,
             has_gain_mode: true,
-            has_medium_gain: false,
             // Full 6-mode DA Filter (incl. SD LD / Brickwall) is exposed via `extra_controls` (`rme_da_filter`).
-            has_dac_filter: false,
-            dac_filters: Vec::new(),
-            has_dac_work_mode: false,
-            dac_work_mode_labels: None,
             has_dac_balance: true,
             balance_max: Some(100),
-            has_mic_gain: false,
-            has_led_switch: false,
-            has_dre_switch: false,
-            has_depop_switch: false,
-            peq_slots: Vec::new(),
             extra_controls,
-            is_software_eq: false,
-            write_only: false,
             instant_commit: true,
+            ..Default::default()
         })
     }
 
     fn read_state(&self, path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
         let (_dev_id, map) = self.request_state_dump(path)?;
-        let slot = self.slot_for(path);
+        let slot = self.meta_for(path).slot;
         let addrs = output_addrs_for_slot(slot);
         let dual = map
             .get(&(addrs.ch, CH_IDX_DUAL_EQ))
@@ -1096,7 +1072,10 @@ impl DacDriver for RmeDriver {
             != 0;
         validate_rme_param_map(&map, addrs, dual)?;
         let (peq_enabled, bands) = decode_eq_bands_from_map(&map, addrs.eq_l);
-        lock_unpoison(&self.dual_eq_by_path).insert(path.to_ascii_lowercase(), dual);
+        lock_unpoison(&self.devices)
+            .entry(path.to_ascii_lowercase())
+            .or_default()
+            .dual_eq = dual;
         let bands_right = if dual {
             decode_eq_bands_from_map(&map, addrs.eq_r).1
         } else {
@@ -1162,22 +1141,16 @@ impl DacDriver for RmeDriver {
         );
 
         Ok(HardwareState {
-            firmware_version: None,
             peq_slot: slot,
             peq_enabled,
-            global_gain_db: 0.0,
             bands,
             gain_mode,
             dac_filter,
-            dac_work_mode: None,
             dac_balance,
-            mic_gain_db: None,
-            led_enabled: None,
-            dre_enabled: None,
-            depop_enabled: None,
             extra_values,
             dual_channel_peq: dual,
             bands_right,
+            ..Default::default()
         })
     }
 
@@ -1188,21 +1161,23 @@ impl DacDriver for RmeDriver {
         _global_gain_db: f32,
         bands: &[PeqBand],
     ) -> Result<(), String> {
-        let dev_id = self.cached_dev_id(path);
-        let addrs = output_addrs_for_slot(self.slot_for(path));
-        let dual = lock_unpoison(&self.dual_eq_by_path)
-            .get(&path.to_ascii_lowercase())
-            .copied()
-            .unwrap_or(false);
+        let meta = self.meta_for(path);
+        let dev_id = meta
+            .device_id
+            .unwrap_or_else(|| infer_device_id(Self::port_name(path)));
+        let addrs = output_addrs_for_slot(meta.slot);
 
         let mut containers = vec![encode_param(addrs.ch, CH_IDX_DUAL_EQ, 0)?];
         containers.extend(encode_eq_channel_containers(addrs.eq_l, bands, Some(true))?);
-        if dual {
+        if meta.dual_eq {
             containers.extend(encode_eq_channel_containers(addrs.eq_r, bands, Some(true))?);
         }
         let msg = build_params_message(dev_id, &containers);
         win_midi::send_sysex(Self::port_name(path), &msg)?;
-        lock_unpoison(&self.dual_eq_by_path).insert(path.to_ascii_lowercase(), false);
+        lock_unpoison(&self.devices)
+            .entry(path.to_ascii_lowercase())
+            .or_default()
+            .dual_eq = false;
         Ok(())
     }
 
@@ -1214,11 +1189,17 @@ impl DacDriver for RmeDriver {
         left_bands: &[PeqBand],
         right_bands: &[PeqBand],
     ) -> Result<(), String> {
-        let dev_id = self.cached_dev_id(path);
-        let addrs = output_addrs_for_slot(self.slot_for(path));
+        let meta = self.meta_for(path);
+        let dev_id = meta
+            .device_id
+            .unwrap_or_else(|| infer_device_id(Self::port_name(path)));
+        let addrs = output_addrs_for_slot(meta.slot);
         let msg = build_dual_eq_sysex(dev_id, addrs, left_bands, right_bands)?;
         win_midi::send_sysex(Self::port_name(path), &msg)?;
-        lock_unpoison(&self.dual_eq_by_path).insert(path.to_ascii_lowercase(), true);
+        lock_unpoison(&self.devices)
+            .entry(path.to_ascii_lowercase())
+            .or_default()
+            .dual_eq = true;
         Ok(())
     }
 
@@ -1232,14 +1213,13 @@ impl DacDriver for RmeDriver {
     }
 
     fn set_peq_enabled(&self, path: &str, _slot: u8, enabled: bool) -> Result<(), String> {
-        let dev_id = self.cached_dev_id(path);
-        let addrs = output_addrs_for_slot(self.slot_for(path));
-        let dual = lock_unpoison(&self.dual_eq_by_path)
-            .get(&path.to_ascii_lowercase())
-            .copied()
-            .unwrap_or(false);
+        let meta = self.meta_for(path);
+        let dev_id = meta
+            .device_id
+            .unwrap_or_else(|| infer_device_id(Self::port_name(path)));
+        let addrs = output_addrs_for_slot(meta.slot);
         let mut containers = vec![encode_param(addrs.eq_l, EQ_IDX_ENABLE, i32::from(enabled))?];
-        if dual {
+        if meta.dual_eq {
             containers.push(encode_param(addrs.eq_r, EQ_IDX_ENABLE, i32::from(enabled))?);
         }
         let msg = build_params_message(dev_id, &containers);
@@ -1248,7 +1228,7 @@ impl DacDriver for RmeDriver {
 
     fn set_dac_filter(&self, path: &str, filter: DacFilter) -> Result<(), String> {
         let dev_id = self.cached_dev_id(path);
-        let addrs = output_addrs_for_slot(self.slot_for(path));
+        let addrs = output_addrs_for_slot(self.meta_for(path).slot);
         let msg = build_params_message(
             dev_id,
             &[encode_param(addrs.ch, CH_IDX_DA_FILTER, dac_filter_to_rme(filter))?],
@@ -1258,7 +1238,7 @@ impl DacDriver for RmeDriver {
 
     fn set_gain_mode(&self, path: &str, mode: GainMode) -> Result<(), String> {
         let dev_id = self.cached_dev_id(path);
-        let addrs = output_addrs_for_slot(self.slot_for(path));
+        let addrs = output_addrs_for_slot(self.meta_for(path).slot);
         let raw = match mode {
             GainMode::Low => 0,
             GainMode::Medium | GainMode::High => 1,
@@ -1269,7 +1249,7 @@ impl DacDriver for RmeDriver {
 
     fn set_dac_balance(&self, path: &str, balance: i8) -> Result<(), String> {
         let dev_id = self.cached_dev_id(path);
-        let addrs = output_addrs_for_slot(self.slot_for(path));
+        let addrs = output_addrs_for_slot(self.meta_for(path).slot);
         let raw = (balance as i32).clamp(-100, 100);
         let msg = build_params_message(dev_id, &[encode_param(addrs.ch, CH_IDX_BALANCE, raw)?]);
         win_midi::send_sysex(Self::port_name(path), &msg)
@@ -1278,11 +1258,17 @@ impl DacDriver for RmeDriver {
     fn set_extra_control(&self, path: &str, key: &str, value: i32) -> Result<(), String> {
         if key == "rme_output" {
             let slot = (value.clamp(0, 2)) as u8;
-            lock_unpoison(&self.slot_by_path).insert(path.to_ascii_lowercase(), slot);
+            lock_unpoison(&self.devices)
+                .entry(path.to_ascii_lowercase())
+                .or_default()
+                .slot = slot;
             return Ok(());
         }
-        let dev_id = self.cached_dev_id(path);
-        let addrs = output_addrs_for_slot(self.slot_for(path));
+        let meta = self.meta_for(path);
+        let dev_id = meta
+            .device_id
+            .unwrap_or_else(|| infer_device_id(Self::port_name(path)));
+        let addrs = output_addrs_for_slot(meta.slot);
         let container = match key {
             "rme_da_filter" => encode_param(addrs.ch, CH_IDX_DA_FILTER, value.clamp(0, 5))?,
             "rme_crossfeed" => encode_param(addrs.ch, CH_IDX_CROSSFEED, value.clamp(0, 5))?,

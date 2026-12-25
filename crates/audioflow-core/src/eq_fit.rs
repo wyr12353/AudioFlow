@@ -4,16 +4,15 @@
 //! audiophile targets (Harman IE 2019, Harman OE 2018, IEF Neutral 2023, Flat) or custom
 //! target files, and optimizes up to `max_bands` RBJ biquad filters to minimize weighted MSE.
 
-use std::f64::consts::TAU;
-
 use serde::{Deserialize, Serialize};
 
+use crate::biquad::{
+    calc_coeffs, compute_combined_curve_at, lut_for, mag_db_from_trig, normalized_sample_rate,
+    sample_freqs, SampleLut, DEFAULT_SAMPLE_RATE, MAX_FREQ, MIN_FREQ, SAMPLE_POINT_COUNT,
+};
 use crate::model::{default_band_freq, default_peq_band, FilterType, PeqBand};
 
-const FS: f64 = 96_000.0;
-const MIN_FREQ: f64 = 20.0;
-const MAX_FREQ: f64 = 20_000.0;
-pub const GRID_POINTS: usize = 220;
+pub const GRID_POINTS: usize = SAMPLE_POINT_COUNT;
 
 // Built-in standard targets (Hz, dB relative to 1 kHz)
 const TARGET_HARMAN_IE_2019: &[(f64, f64)] = &[
@@ -71,15 +70,7 @@ const TARGET_IEF_PREF_2025: &[(f64, f64)] = &[
 ];
 
 fn default_fit_sample_rate() -> f64 {
-    FS
-}
-
-fn normalized_fit_sample_rate(sample_rate: f64) -> f64 {
-    if sample_rate.is_finite() && (8_000.0..=768_000.0).contains(&sample_rate) {
-        sample_rate
-    } else {
-        FS
-    }
+    DEFAULT_SAMPLE_RATE
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -128,8 +119,11 @@ pub struct EqFitResult {
     pub overlay: CurveOverlayData,
 }
 
-/// Generate the exact same 220-point log frequency grid as `src/lib/biquad.ts::SAMPLE_FREQS`.
+/// Generate the standard log frequency grid aligned with `biquad::sample_freqs()`.
 pub fn generate_log_grid(points: usize) -> Vec<f64> {
+    if points == SAMPLE_POINT_COUNT {
+        return sample_freqs().to_vec();
+    }
     let log_min = MIN_FREQ.log10();
     let log_max = MAX_FREQ.log10();
     (0..points)
@@ -265,42 +259,11 @@ impl OptFilter {
     }
 }
 
-type TrigPoint = (f64, f64, f64, f64);
-
-/// Precomputes the standard 220-point grid trig table for one sample rate.
-fn build_grid_trig(grid: &[f64], sample_rate: f64) -> Option<Vec<TrigPoint>> {
-    let cached_grid: Vec<f64> = (0..GRID_POINTS)
-        .map(|i| {
-            let t = (i as f64) / ((GRID_POINTS - 1) as f64);
-            20.0 * (20_000.0_f64 / 20.0).powf(t)
-        })
-        .collect();
-    if grid.len() != cached_grid.len()
-        || grid.first().map(|&x| (x - cached_grid[0]).abs() >= 1e-6).unwrap_or(true)
-        || grid
-            .last()
-            .map(|&x| (x - cached_grid[cached_grid.len() - 1]).abs() >= 1e-3)
-            .unwrap_or(true)
-    {
-        return None;
-    }
-    Some(
-        cached_grid
-            .iter()
-            .map(|&f| {
-                let w = (TAU * f) / sample_rate;
-                (w.cos(), w.sin(), (2.0 * w).cos(), (2.0 * w).sin())
-            })
-            .collect(),
-    )
-}
-
 fn eval_biquad_mag_grid(
     f: OptFilter,
-    grid: &[f64],
     out: &mut [f64],
     sample_rate: f64,
-    trig: Option<&[TrigPoint]>,
+    lut: &SampleLut,
     shelf_slope: bool,
 ) {
     let freq = f.freq();
@@ -311,42 +274,9 @@ fn eval_biquad_mag_grid(
         return;
     }
 
-    let c = crate::drivers::compute_rbj_biquad_f64_mode(
-        freq,
-        gain,
-        q,
-        f.filter_type,
-        sample_rate,
-        shelf_slope,
-    );
-    let (nb0, nb1, nb2, na1, na2) = (c[0], c[1], c[2], -c[3], -c[4]);
-
-    if let Some(trig) = trig {
-        for (i, &(cos1, sin1, cos2, sin2)) in trig.iter().enumerate() {
-            let num_re = nb0 + nb1 * cos1 + nb2 * cos2;
-            let num_im = -(nb1 * sin1 + nb2 * sin2);
-            let den_re = 1.0 + na1 * cos1 + na2 * cos2;
-            let den_im = -(na1 * sin1 + na2 * sin2);
-            let mag_sq = (num_re * num_re + num_im * num_im)
-                / (den_re * den_re + den_im * den_im).max(1e-18);
-            out[i] = 10.0 * mag_sq.max(1e-12).log10();
-        }
-        return;
-    }
-
-    for (i, &eval_f) in grid.iter().enumerate() {
-        let w = (TAU * eval_f) / sample_rate;
-        let cos1 = w.cos();
-        let sin1 = w.sin();
-        let cos2 = (2.0 * w).cos();
-        let sin2 = (2.0 * w).sin();
-        let num_re = nb0 + nb1 * cos1 + nb2 * cos2;
-        let num_im = -(nb1 * sin1 + nb2 * sin2);
-        let den_re = 1.0 + na1 * cos1 + na2 * cos2;
-        let den_im = -(na1 * sin1 + na2 * sin2);
-        let mag_sq =
-            (num_re * num_re + num_im * num_im) / (den_re * den_re + den_im * den_im).max(1e-18);
-        out[i] = 10.0 * mag_sq.max(1e-12).log10();
+    let c = calc_coeffs(freq, gain, q, f.filter_type, sample_rate, shelf_slope);
+    for (i, slot) in out.iter_mut().enumerate().take(SAMPLE_POINT_COUNT) {
+        *slot = mag_db_from_trig(c, lut.cos1[i], lut.sin1[i], lut.cos2[i], lut.sin2[i]);
     }
 }
 
@@ -393,45 +323,52 @@ fn weighted_sse_with_bias(total_eq: &[f64], desired: &[f64], weights: &[f64]) ->
     (sse, bias)
 }
 
-/// Fit parametric EQ filters to match `measured_csv` onto `target_preset` / `target_csv`.
-pub fn fit_peq_from_fr(req: &EqFitRequest) -> Result<EqFitResult, String> {
-    let max_bands = (req.max_bands as usize).clamp(1, 31);
-    let gain_min = (req.gain_min as f64).min(-1.0);
-    let gain_max = (req.gain_max as f64).max(1.0);
-    let q_min = 0.4_f64;
-    let q_max = (req.q_max as f64).clamp(1.5, 10.0);
+fn weighted_sse_zero_bias(total_eq: &[f64], desired: &[f64], weights: &[f64]) -> f64 {
+    let mut sse = 0.0;
+    for i in 0..total_eq.len() {
+        let w = weights[i];
+        if w > 0.0 {
+            let d = total_eq[i] - desired[i];
+            sse += w * d * d;
+        }
+    }
+    sse
+}
+
+fn fit_peq_from_desired_grid(
+    desired_unclamped: &[f64],
+    req: &EqFitRequest,
+    preserve_dc: bool,
+) -> (Vec<PeqBand>, f32, f32, f32) {
+    let max_bands = (req.max_bands as usize).clamp(1, 32);
+    let gain_min = if req.gain_min.is_finite() {
+        (req.gain_min as f64).min(-0.1)
+    } else {
+        -12.0
+    };
+    let gain_max = if req.gain_max.is_finite() {
+        (req.gain_max as f64).max(0.1)
+    } else {
+        12.0
+    };
+    let q_max = if req.q_max.is_finite() {
+        (req.q_max as f64).clamp(0.4, 10.0)
+    } else {
+        10.0
+    };
+    let q_min = 0.4_f64.min(q_max);
     let fit_min = (req.fit_min_hz.unwrap_or(20.0) as f64).clamp(20.0, 1000.0);
     let fit_max = (req.fit_max_hz.unwrap_or(10_000.0) as f64).clamp(2000.0, 20_000.0);
 
-    let grid = generate_log_grid(GRID_POINTS);
-    let sample_rate = normalized_fit_sample_rate(req.sample_rate);
-    let grid_trig = build_grid_trig(&grid, sample_rate);
-    let measured_tbl = parse_fr_table(&req.measured_csv)?;
-    let measured_norm = resample_and_normalize(&measured_tbl, &grid);
+    let grid = sample_freqs();
+    let sample_rate = normalized_sample_rate(req.sample_rate);
+    let lut = lut_for(sample_rate);
 
-    let (target_label, target_norm) = if req.target_preset == "custom" {
-        let raw = req
-            .target_csv
-            .as_deref()
-            .ok_or_else(|| "Custom target CSV is required when targetPreset == 'custom'".to_string())?;
-        let tbl = parse_fr_table(raw)?;
-        let lbl = req
-            .target_label
-            .clone()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "Custom Target".to_string());
-        (lbl, resample_and_normalize(&tbl, &grid))
-    } else {
-        let (lbl, tbl) = target_curve_by_id(&req.target_preset);
-        (lbl.to_string(), resample_and_normalize(tbl, &grid))
-    };
-
-    // Desired EQ = Target - Measured; weight inside [fit_min, fit_max] is 1.0, tapering softly above fit_max
     let mut desired = vec![0.0_f64; GRID_POINTS];
     let mut weights = vec![0.0_f64; GRID_POINTS];
     for i in 0..GRID_POINTS {
         let f = grid[i];
-        desired[i] = (target_norm[i] - measured_norm[i]).clamp(-18.0, 18.0);
+        desired[i] = desired_unclamped[i].clamp(-18.0, 18.0);
         weights[i] = if f >= fit_min && f <= fit_max {
             1.0
         } else if f > fit_max && f <= fit_max * 1.4 {
@@ -441,19 +378,26 @@ pub fn fit_peq_from_fr(req: &EqFitRequest) -> Result<EqFitResult, String> {
         };
     }
 
-    // Center desired curve by its weighted mean inside the fit window
-    let (init_sse, init_bias) = weighted_sse_with_bias(&vec![0.0; GRID_POINTS], &desired, &weights);
-    let mut desired_centered = desired.clone();
-    for d in &mut desired_centered {
-        *d -= init_bias;
-    }
     let w_sum: f64 = weights.iter().sum();
+    let (init_sse, desired_centered) = if preserve_dc {
+        (
+            weighted_sse_zero_bias(&vec![0.0; GRID_POINTS], &desired, &weights),
+            desired.clone(),
+        )
+    } else {
+        let (sse, bias) = weighted_sse_with_bias(&vec![0.0; GRID_POINTS], &desired, &weights);
+        let mut centered = desired.clone();
+        for d in &mut centered {
+            *d -= bias;
+        }
+        (sse, centered)
+    };
     let rmse_before = (init_sse / w_sum.max(1e-12)).sqrt();
 
     let log_f_min = fit_min.log10();
     let log_f_max = fit_max.log10();
     let log_q_min = q_min.log10();
-    let log_q_max = q_max.min(8.0).log10();
+    let log_q_max = q_max.min(8.0).max(q_min).log10();
 
     // ── Stage 1: Greedy Peak Fitting ──────────────────────────────────────────
     let mut filters: Vec<OptFilter> = Vec::with_capacity(max_bands);
@@ -475,16 +419,9 @@ pub fn fit_peq_from_fr(req: &EqFitRequest) -> Result<EqFitResult, String> {
                     filter_type: FilterType::LSQ,
                     log_freq: 105.0_f64.log10(),
                     gain: bass_mean.clamp(gain_min, gain_max),
-                    log_q: 0.71_f64.log10(),
+                    log_q: 0.71_f64.clamp(q_min, q_max).log10(),
                 };
-                eval_biquad_mag_grid(
-                    flt,
-                    &grid,
-                    &mut tmp,
-                    sample_rate,
-                    grid_trig.as_deref(),
-                    req.shelf_slope,
-                );
+                eval_biquad_mag_grid(flt, &mut tmp, sample_rate, &lut, req.shelf_slope);
                 for i in 0..GRID_POINTS {
                     total_eq[i] += tmp[i];
                 }
@@ -530,21 +467,14 @@ pub fn fit_peq_from_fr(req: &EqFitRequest) -> Result<EqFitResult, String> {
         }
         let fc = grid[pk_i];
         let bw = (grid[right_i] - grid[left_i]).max(fc * 0.12);
-        let q_est = (fc / bw).clamp(0.6, q_max.min(6.0));
+        let q_est = (fc / bw).clamp(q_min.max(0.6).min(q_max), q_max.min(6.0));
         let flt = OptFilter {
             filter_type: FilterType::PK,
             log_freq: fc.log10().clamp(log_f_min, log_f_max),
             gain: pk_err.clamp(gain_min, gain_max),
             log_q: q_est.log10().clamp(log_q_min, log_q_max),
         };
-        eval_biquad_mag_grid(
-            flt,
-            &grid,
-            &mut tmp,
-            sample_rate,
-            grid_trig.as_deref(),
-            req.shelf_slope,
-        );
+        eval_biquad_mag_grid(flt, &mut tmp, sample_rate, &lut, req.shelf_slope);
         for i in 0..GRID_POINTS {
             total_eq[i] += tmp[i];
         }
@@ -556,14 +486,7 @@ pub fn fit_peq_from_fr(req: &EqFitRequest) -> Result<EqFitResult, String> {
         .iter()
         .map(|&flt| {
             let mut c = vec![0.0_f64; GRID_POINTS];
-            eval_biquad_mag_grid(
-                flt,
-                &grid,
-                &mut c,
-                sample_rate,
-                grid_trig.as_deref(),
-                req.shelf_slope,
-            );
+            eval_biquad_mag_grid(flt, &mut c, sample_rate, &lut, req.shelf_slope);
             c
         })
         .collect();
@@ -575,66 +498,67 @@ pub fn fit_peq_from_fr(req: &EqFitRequest) -> Result<EqFitResult, String> {
     let mut base_eq = vec![0.0_f64; GRID_POINTS];
     let mut cand_eq = vec![0.0_f64; GRID_POINTS];
 
+    let eval_sse = |eq: &[f64]| -> f64 {
+        if preserve_dc {
+            weighted_sse_zero_bias(eq, &desired_centered, &weights)
+        } else {
+            weighted_sse_with_bias(eq, &desired_centered, &weights).0
+        }
+    };
+
     for _pass in 0..10 {
         for b_idx in 0..filters.len() {
-            // Subtract current band once so each candidate evaluation is O(GRID_POINTS)
             for i in 0..GRID_POINTS {
                 base_eq[i] = total_eq[i] - band_curves[b_idx][i];
             }
-            let (mut best_sse, _) = weighted_sse_with_bias(&total_eq, &desired_centered, &weights);
+            let mut best_sse = eval_sse(&total_eq);
             let mut cur = filters[b_idx];
 
-            // Optimize gain, log_freq, log_q in order
-            for &(param_kind, delta) in &[
-                (0u8, step_gain),
-                (0, -step_gain),
-                (1, step_log_f),
-                (1, -step_log_f),
-                (2, step_log_q),
-                (2, -step_log_q),
-            ] {
-                let mut cand = cur;
-                match param_kind {
-                    0 => cand.gain = (cand.gain + delta).clamp(gain_min, gain_max),
-                    1 => {
-                        let (lo, hi) = if cand.filter_type == FilterType::LSQ {
-                            (30.0_f64.log10(), 250.0_f64.log10())
-                        } else {
-                            (log_f_min, log_f_max)
-                        };
-                        cand.log_freq = (cand.log_freq + delta).clamp(lo, hi);
-                    }
-                    _ => {
-                        let (lo, hi) = if cand.filter_type == FilterType::LSQ {
-                            let hi = if req.shelf_slope {
-                                1.0_f64
+            for &(param_kind, step) in &[(0u8, step_gain), (1, step_log_f), (2, step_log_q)] {
+                for delta in [step, -step] {
+                    let mut cand = cur;
+                    match param_kind {
+                        0 => cand.gain = (cand.gain + delta).clamp(gain_min, gain_max),
+                        1 => {
+                            let (lo, hi) = if cand.filter_type == FilterType::LSQ {
+                                (30.0_f64.log10(), 250.0_f64.log10())
                             } else {
-                                1.2_f64
+                                (log_f_min, log_f_max)
                             };
-                            (0.5_f64.log10(), hi.log10())
-                        } else {
-                            (log_q_min, log_q_max)
-                        };
-                        cand.log_q = (cand.log_q + delta).clamp(lo, hi);
+                            cand.log_freq = (cand.log_freq + delta).clamp(lo, hi);
+                        }
+                        _ => {
+                            let (lo, hi) = if cand.filter_type == FilterType::LSQ {
+                                let hi = if req.shelf_slope {
+                                    1.0_f64.min(q_max)
+                                } else {
+                                    1.2_f64.min(q_max)
+                                };
+                                (q_min.max(0.5).min(hi).log10(), hi.log10())
+                            } else {
+                                (log_q_min, log_q_max)
+                            };
+                            cand.log_q = (cand.log_q + delta).clamp(lo, hi);
+                        }
                     }
-                }
-                eval_biquad_mag_grid(
-                    cand,
-                    &grid,
-                    &mut trial_curve,
-                    sample_rate,
-                    grid_trig.as_deref(),
-                    req.shelf_slope,
-                );
-                for i in 0..GRID_POINTS {
-                    cand_eq[i] = base_eq[i] + trial_curve[i];
-                }
-                let (sse, _) = weighted_sse_with_bias(&cand_eq, &desired_centered, &weights);
-                if sse + 1e-6 < best_sse {
-                    best_sse = sse;
-                    cur = cand;
-                    band_curves[b_idx].copy_from_slice(&trial_curve);
-                    total_eq.copy_from_slice(&cand_eq);
+                    eval_biquad_mag_grid(
+                        cand,
+                        &mut trial_curve,
+                        sample_rate,
+                        &lut,
+                        req.shelf_slope,
+                    );
+                    for i in 0..GRID_POINTS {
+                        cand_eq[i] = base_eq[i] + trial_curve[i];
+                    }
+                    let sse = eval_sse(&cand_eq);
+                    if sse + 1e-6 < best_sse {
+                        best_sse = sse;
+                        cur = cand;
+                        band_curves[b_idx].copy_from_slice(&trial_curve);
+                        total_eq.copy_from_slice(&cand_eq);
+                        break;
+                    }
                 }
             }
             filters[b_idx] = cur;
@@ -661,7 +585,7 @@ pub fn fit_peq_from_fr(req: &EqFitRequest) -> Result<EqFitResult, String> {
         } else {
             q_max
         };
-        let q = ((f.q() * 100.0).round() / 100.0).clamp(q_min, q_ceiling);
+        let q = ((f.q() * 100.0).round() / 100.0).clamp(q_min, q_ceiling.max(q_min));
         eval_biquad_mag_grid(
             OptFilter {
                 filter_type: f.filter_type,
@@ -669,10 +593,9 @@ pub fn fit_peq_from_fr(req: &EqFitRequest) -> Result<EqFitResult, String> {
                 gain,
                 log_q: q.log10(),
             },
-            &grid,
             &mut tmp,
             sample_rate,
-            grid_trig.as_deref(),
+            &lut,
             req.shelf_slope,
         );
         for i in 0..GRID_POINTS {
@@ -692,18 +615,62 @@ pub fn fit_peq_from_fr(req: &EqFitRequest) -> Result<EqFitResult, String> {
         bands.push(default_peq_band(i as u8, default_band_freq(i, max_bands)));
     }
 
-    let (_, final_bias) = weighted_sse_with_bias(&final_eq, &desired_centered, &weights);
-    let err_after: Vec<f64> = (0..GRID_POINTS)
-        .map(|i| (final_eq[i] + final_bias) - desired_centered[i])
-        .collect();
+    let err_after: Vec<f64> = if preserve_dc {
+        (0..GRID_POINTS)
+            .map(|i| final_eq[i] - desired_unclamped[i])
+            .collect()
+    } else {
+        let (_, final_bias) = weighted_sse_with_bias(&final_eq, &desired_centered, &weights);
+        (0..GRID_POINTS)
+            .map(|i| (final_eq[i] + final_bias) - desired_centered[i])
+            .collect()
+    };
     let rmse_after = weighted_rmse(&err_after, &weights);
 
-    let max_pos = final_eq.iter().copied().fold(0.0_f64, f64::max);
-    let recommended_preamp_db = if max_pos <= 0.05 {
+    let refined_max_pos =
+        compute_combined_curve_at(&bands, sample_rate, req.shelf_slope).max_positive_db;
+    let recommended_preamp_db = if refined_max_pos <= 0.05 {
         0.0
     } else {
-        (-max_pos.ceil()).clamp(-30.0, 0.0) as f32
+        (-refined_max_pos.ceil()).clamp(-30.0, 0.0) as f32
     };
+
+    (
+        bands,
+        recommended_preamp_db,
+        (rmse_before * 100.0).round() as f32 / 100.0,
+        (rmse_after * 100.0).round() as f32 / 100.0,
+    )
+}
+
+/// Fit parametric EQ filters to match `measured_csv` onto `target_preset` / `target_csv`.
+pub fn fit_peq_from_fr(req: &EqFitRequest) -> Result<EqFitResult, String> {
+    let grid = sample_freqs();
+    let measured_tbl = parse_fr_table(&req.measured_csv)?;
+    let measured_norm = resample_and_normalize(&measured_tbl, grid);
+
+    let (target_label, target_norm) = if req.target_preset == "custom" {
+        let raw = req
+            .target_csv
+            .as_deref()
+            .ok_or_else(|| "Custom target CSV is required when targetPreset == 'custom'".to_string())?;
+        let tbl = parse_fr_table(raw)?;
+        let lbl = req
+            .target_label
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Custom Target".to_string());
+        (lbl, resample_and_normalize(&tbl, grid))
+    } else {
+        let (lbl, tbl) = target_curve_by_id(&req.target_preset);
+        (lbl.to_string(), resample_and_normalize(tbl, grid))
+    };
+
+    let desired_unclamped: Vec<f64> = (0..GRID_POINTS)
+        .map(|i| target_norm[i] - measured_norm[i])
+        .collect();
+    let (bands, recommended_preamp_db, rmse_before_db, rmse_after_db) =
+        fit_peq_from_desired_grid(&desired_unclamped, req, false);
 
     let overlay = CurveOverlayData {
         measured_label: req
@@ -727,10 +694,145 @@ pub fn fit_peq_from_fr(req: &EqFitRequest) -> Result<EqFitResult, String> {
     Ok(EqFitResult {
         bands,
         recommended_preamp_db,
-        rmse_before_db: (rmse_before * 100.0).round() as f32 / 100.0,
-        rmse_after_db: (rmse_after * 100.0).round() as f32 / 100.0,
+        rmse_before_db,
+        rmse_after_db,
         overlay,
     })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefitResult {
+    pub bands: Vec<PeqBand>,
+    pub recommended_preamp_db: f32,
+    pub rmse_db: Option<f32>,
+    pub refitted: bool,
+}
+
+/// Adapts an arbitrary source PEQ curve to the target device's capabilities.
+/// When the active band count exceeds `caps.peq_bands` or uses filter types
+/// unsupported by the hardware, evaluates the source frequency response and
+/// refits an optimal approximation using [`fit_peq_from_fr`] instead of
+/// truncating and discarding upper bands.
+pub fn refit_peq_bands_for_device(
+    source_bands: &[PeqBand],
+    source_preamp_db: f32,
+    caps: &crate::model::DriverCapabilities,
+    sample_rate: f64,
+) -> RefitResult {
+    if caps.peq_bands == 0 {
+        return RefitResult {
+            bands: Vec::new(),
+            recommended_preamp_db: 0.0,
+            rmse_db: None,
+            refitted: false,
+        };
+    }
+    let max_bands = caps.peq_bands as usize;
+    let gain_min = caps.peq_gain_min;
+    let gain_max = caps.peq_gain_max;
+    let q_max = caps.q_max();
+    let shelf_slope = caps.uses_shelf_slope();
+    let finite_or = |v: f32, fallback: f32| if v.is_finite() { v } else { fallback };
+    let active: Vec<&PeqBand> = source_bands
+        .iter()
+        .filter(|b| {
+            b.enabled
+                && b.freq.is_finite()
+                && b.q.is_finite()
+                && (matches!(b.filter_type, FilterType::LP | FilterType::HP)
+                    || (b.gain.is_finite() && b.gain.abs() >= 0.01))
+        })
+        .collect();
+
+    let all_types_supported = active.iter().all(|b| {
+        caps.filter_types.is_empty() || caps.filter_types.contains(&b.filter_type)
+    });
+    let fits_natively = active.len() <= max_bands && all_types_supported;
+
+    if fits_natively || active.is_empty() {
+        let mut out: Vec<PeqBand> = Vec::with_capacity(if caps.uses_soft_eq_peq() {
+            source_bands.len().clamp(1, max_bands)
+        } else {
+            max_bands
+        });
+        let source_slice = if source_bands.len() <= max_bands {
+            source_bands.iter().collect::<Vec<_>>()
+        } else {
+            active
+        };
+        for (i, b) in source_slice.into_iter().take(max_bands).enumerate() {
+            let ftype = if caps.filter_types.is_empty() || caps.filter_types.contains(&b.filter_type)
+            {
+                b.filter_type
+            } else {
+                FilterType::PK
+            };
+            let q_hi = caps.q_max_for_filter(ftype);
+            out.push(PeqBand {
+                index: i as u8,
+                enabled: b.enabled && b.freq.is_finite() && b.gain.is_finite() && b.q.is_finite(),
+                filter_type: ftype,
+                freq: finite_or(b.freq, 1_000.0).clamp(20.0, 20_000.0),
+                gain: if matches!(ftype, FilterType::LP | FilterType::HP) {
+                    0.0
+                } else {
+                    finite_or(b.gain, 0.0).clamp(gain_min, gain_max)
+                },
+                q: finite_or(b.q, 0.71).clamp(0.1, q_hi),
+            });
+        }
+        if !caps.uses_soft_eq_peq() {
+            while out.len() < max_bands {
+                let i = out.len();
+                out.push(default_peq_band(i as u8, default_band_freq(i, max_bands)));
+            }
+        } else if out.is_empty() {
+            out = crate::soft_eq::default_soft_eq_bands();
+        }
+        let preamp = crate::biquad::clamp_global_gain_db(
+            finite_or(source_preamp_db, 0.0),
+            Some(caps),
+        );
+        return RefitResult {
+            bands: out,
+            recommended_preamp_db: preamp,
+            rmse_db: None,
+            refitted: false,
+        };
+    }
+
+    // Evaluate source curve directly on the 220-point grid and fit without 1 kHz
+    // normalization or DC re-centering so L/R level offsets and true RMSE are preserved.
+    let sr = normalized_sample_rate(sample_rate);
+    let source_curve = compute_combined_curve_at(source_bands, sr, false);
+    let allow_shelves =
+        caps.filter_types.is_empty() || caps.filter_types.contains(&FilterType::LSQ);
+    let req = EqFitRequest {
+        measured_csv: String::new(),
+        measured_label: Some("Source PEQ".to_string()),
+        target_preset: "flat".to_string(),
+        target_csv: None,
+        target_label: None,
+        max_bands: max_bands.min(u8::MAX as usize) as u8,
+        gain_min,
+        gain_max,
+        q_max,
+        allow_shelves,
+        fit_min_hz: Some(20.0),
+        fit_max_hz: Some(16_000.0),
+        sample_rate: sr,
+        shelf_slope,
+    };
+    let (bands, rec_preamp, _rmse_before, rmse_after) =
+        fit_peq_from_desired_grid(&source_curve.total_db, &req, true);
+    let preamp = crate::biquad::clamp_global_gain_db(rec_preamp, Some(caps));
+    RefitResult {
+        bands,
+        recommended_preamp_db: preamp,
+        rmse_db: Some(rmse_after),
+        refitted: true,
+    }
 }
 
 #[cfg(test)]
@@ -770,11 +872,17 @@ mod tests {
             OptFilter { filter_type: FilterType::PK, log_freq: 7000.0_f64.log10(), gain: -4.0, log_q: 3.0_f64.log10() },
         ];
         let mut meas = vec![0.0_f64; grid.len()];
-        let mut buf = vec![0.0_f64; grid.len()];
         for flt in true_filters {
-            eval_biquad_mag_grid(flt, &grid, &mut buf, 96_000.0, None, false);
-            for i in 0..grid.len() {
-                meas[i] += buf[i];
+            let band = PeqBand {
+                index: 0,
+                enabled: true,
+                filter_type: flt.filter_type,
+                freq: flt.freq() as f32,
+                gain: flt.gain as f32,
+                q: flt.q() as f32,
+            };
+            for (i, &f) in grid.iter().enumerate() {
+                meas[i] += crate::biquad::compute_band_gain_db_at(&band, f, 96_000.0, false);
             }
         }
         let mut csv = String::from("frequency,raw\n");
@@ -810,5 +918,41 @@ mod tests {
         );
         assert!(res.overlay.measured_db.as_ref().unwrap().len() == GRID_POINTS);
         assert!(res.overlay.target_db.len() == GRID_POINTS);
+    }
+
+    #[test]
+    fn refit_peq_bands_refits_excess_and_unsupported_filter_types_accurately() {
+        let source = vec![
+            PeqBand { index: 0, enabled: true, filter_type: FilterType::LSQ, freq: 85.0, gain: 4.5, q: 0.71 },
+            PeqBand { index: 1, enabled: true, filter_type: FilterType::PK, freq: 180.0, gain: -2.0, q: 1.4 },
+            PeqBand { index: 2, enabled: true, filter_type: FilterType::PK, freq: 650.0, gain: 1.5, q: 1.8 },
+            PeqBand { index: 3, enabled: true, filter_type: FilterType::PK, freq: 1800.0, gain: -3.2, q: 2.2 },
+            PeqBand { index: 4, enabled: true, filter_type: FilterType::PK, freq: 3400.0, gain: 3.8, q: 2.5 },
+            PeqBand { index: 5, enabled: true, filter_type: FilterType::PK, freq: 5800.0, gain: -4.0, q: 3.5 },
+            PeqBand { index: 6, enabled: true, filter_type: FilterType::HSQ, freq: 9500.0, gain: 2.5, q: 0.71 },
+        ];
+        // 5-band PK-only target device
+        let mut pk5_caps = crate::soft_eq::soft_eq_capabilities();
+        pk5_caps.peq_bands = 5;
+        pk5_caps.filter_types = vec![FilterType::PK];
+        pk5_caps.is_software_eq = false;
+        pk5_caps.peq_uses_soft_eq = false;
+
+        let res = refit_peq_bands_for_device(&source, -4.5, &pk5_caps, 48_000.0);
+        assert!(res.refitted, "should refit 7-band LSQ/PK/HSQ into 5-band PK-only");
+        assert_eq!(res.bands.len(), 5);
+        assert!(res.bands.iter().all(|b| b.filter_type == FilterType::PK));
+        assert!(
+            res.rmse_db.unwrap_or(99.0) < 1.2,
+            "refit RMSE should be small, got {:?}",
+            res.rmse_db
+        );
+
+        // Compatible Soft EQ target should pass through all 7 source bands without refitting
+        let soft_caps = crate::soft_eq::soft_eq_capabilities();
+        let pass = refit_peq_bands_for_device(&source, -4.5, &soft_caps, 48_000.0);
+        assert!(!pass.refitted, "compatible target should not trigger refit");
+        assert_eq!(pass.bands.len(), 7);
+        assert_eq!(pass.bands[0].filter_type, FilterType::LSQ);
     }
 }

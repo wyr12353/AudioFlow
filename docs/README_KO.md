@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>순수 Rust + GPUI 기반 Windows 네이티브 USB DAC / 꼬다리 / 무선 헤드폰 제어 센터</strong><br />
-  WebView2 / Electron 불필요 · 20+ 브랜드, device-db 185개 모델(프로토콜 지원 300+)의 하드웨어 PEQ와 시스템 오디오를 한 곳에서 제어
+  WebView2 / Electron 불필요 · 31개 브랜드, device-db 185개 모델(프로토콜 지원 300+)의 하드웨어 PEQ와 시스템 오디오를 한 곳에서 제어
 </p>
 
 <p align="center">
@@ -71,10 +71,10 @@
 
 ## ✨ 주요 기능
 
-- **인터랙티브 PEQ 스튜디오 (좌/우 독립 듀얼 채널 지원)**: 로그 주파수 그래프 드래그 편집, 휠 Q 조절, 밴드 Solo 청음, WASAPI 실시간 스펙트럼(RTA), 실행 취소/다시 실행, Auto Preamp, RAM 실시간 미리보기 + Flash 저장, 하드웨어 슬롯 전환, 음량 매칭 A/B 비교, 내장 테스트 톤, 8,850+ AutoEQ 라이브러리 및 측정 FR 자동 피팅, PNG 공유 카드.
-- **멀티 브랜드 제어 & WHQL 서명 내장 `libusb-win32` 원클릭 드라이버**: USB HID / USB-MIDI(RME ADI-2) / USB 시리얼 / 블루투스 SPP / WinRT BLE / EP0 기본 지원. Tanchjim(LUNA AT / LUNA / SPACE) 및 Shanling / ONIX / EarFun A-Gen 장치는 앱 내에서 원클릭으로 필터 드라이버를 설치/제거할 수 있습니다(평상시 비관리자 실행. 도우미는 검증된 장치 허용 목록을 확인한 뒤 현재 재생 엔드포인트의 USB ContainerId와 장치 인스턴스에 정확히 연결합니다).
-- **전역 단축키, 포커스 비간섭 HUD 및 자동화**: 7가지 전역 단축키(출력 전환, PEQ, 게인, 음소거, 볼륨 조절 및 단계 설정, 창 표시/숨기기) + 프로필 단축키, Win32 레이어드 HUD, 프로세스/포그라운드 앱 자동 프로필 전환, DAC 전용 안전 볼륨 상한, AudioFlow DSP 시스템 EQ 통합(실험적·미서명. 최초 1회 관리자 승인이 필요하며 되돌릴 수 있는 호환 스위치를 사용합니다).
-- **풍부한 개인화 & 8개 언어 지원**: 6가지 강조 색상, Windows 11 Mica/Acrylic 재질, 장치 별칭 및 개별 숨기기, 사이드바 접힘 기억, 시작 애니메이션 건너뛰기, JSON 백업/복원, SHA-256 검증 자동 업데이트.
+- **인터랙티브 PEQ 콘솔 & 독립 헤드폰 라이브러리**: 로그 그래프 드래그, 휠 Q 조절(Shift 미세 조정), 빈 공간 더블클릭 추가, 우클릭 메뉴, `Ctrl+C/V` AutoEQ 클립보드 전송, 스마트 밴드 수 리핏, 독립 헤드폰 라이브러리(`headphones.json` / 이어폰별 안전 볼륨 상한 / 트레이 하위 메뉴), 좌우 독립 듀얼 채널 PEQ, WASAPI 실시간 RTA, 등음량 A/B 비교, 내장 테스트 톤, 8,850+ AutoEQ 라이브러리 & 실측 FR 자동 피팅, PNG 공유 카드.
+- **멀티 브랜드 제어 & WHQL 서명 내장 `libusb-win32` 원클릭 드라이버**: USB HID / USB-MIDI(RME ADI-2) / USB 시리얼 / 블루투스 SPP / WinRT BLE / EP0 기본 지원. Tanchjim(LUNA AT / LUNA / SPACE) 및 Shanling / ONIX / EarFun A-Gen 장치는 앱 내에서 원클릭으로 필터 드라이버를 설치/제거할 수 있습니다(평상시 비관리자 실행).
+- **AudioFlow DSP 시스템 EQ 및 오디오 향상(APO v4)**: 10~32밴드 듀얼 채널 PEQ, 소프트 리미터(`-0.1 dBFS` + 실시간 GR), 좌우 밸런스, 스테레오/모노/좌우 반전, BS2B 크로스피드, ISO-226 동적 라우드니스 및 **0-PEQ 하드웨어 DAC 하이브리드 통합** 지원(미서명 APO로 최초 1회 관리자 승인 필요, 호환 스위치 자동 복원).
+- **전역 단축키, HUD, 커뮤니티 도구 & 8개 언어**: 7가지 전역 단축키(출력 전환, PEQ, 게인, 음소거, 볼륨 증감 및 단계, 창 표시/숨기기) + 프로필 단축키, Win32 레이어드 HUD, 프로세스 자동 전환, **장치 탐색기**, **실기 하드웨어 검증기**, `custom_device_db.json` 핫 리로드, JSON 백업/복원, SHA-256 검증 자동 업데이트.
 
 ---
 
@@ -86,8 +86,9 @@
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release -p audioflow-gpui
+./native/audioflow-apo/build-release.ps1
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.6.8" installer\audioflow.iss
+iscc /DAPP_VERSION="0.7.0" installer\audioflow.iss
 ```
 
 ---

@@ -20,9 +20,9 @@ pub(super) fn collect_appearance_groups(
     let theme_ctrl = settings_dropdown(
         "set-dd-theme",
         vec![
-            ("sys", SharedString::from(t(lang, "themeSystem"))),
-            ("light", SharedString::from(t(lang, "themeLight"))),
-            ("dark", SharedString::from(t(lang, "themeDark"))),
+            ("sys", t(lang, "themeSystem")),
+            ("light", t(lang, "themeLight")),
+            ("dark", t(lang, "themeDark")),
         ],
         theme_idx,
         200.0,
@@ -44,9 +44,9 @@ pub(super) fn collect_appearance_groups(
         vec![
             (
                 "imm",
-                SharedString::from(t(lang, "dashboardLayoutImmersive")),
+                t(lang, "dashboardLayoutImmersive"),
             ),
-            ("bento", SharedString::from(t(lang, "dashboardLayoutBento"))),
+            ("bento", t(lang, "dashboardLayoutBento")),
         ],
         if s.dashboard_layout == "bento" { 1 } else { 0 },
         200.0,
@@ -68,15 +68,15 @@ pub(super) fn collect_appearance_groups(
     let mat_ctrl = settings_dropdown(
         "set-dd-material",
         vec![
-            ("none", SharedString::from(t(lang, "chromeMaterialNone"))),
-            ("mica", SharedString::from(t(lang, "chromeMaterialMica"))),
+            ("none", t(lang, "chromeMaterialNone")),
+            ("mica", t(lang, "chromeMaterialMica")),
             (
                 "tabbed",
-                SharedString::from(t(lang, "chromeMaterialTabbed")),
+                t(lang, "chromeMaterialTabbed"),
             ),
             (
                 "acrylic",
-                SharedString::from(t(lang, "chromeMaterialAcrylic")),
+                t(lang, "chromeMaterialAcrylic"),
             ),
         ],
         mat_idx,
@@ -555,12 +555,13 @@ pub(super) fn collect_appearance_groups(
     }
 
     let mut g_win = FilteredGroup::new();
-    let system_badge_desc = if s.hide_non_hardware_devices {
+    let system_badge_desc: SharedString = if s.hide_non_hardware_devices {
         format!(
             "{} {}",
             t(lang, "showSysBadgeDesc"),
             t(lang, "showSysBadgeHiddenHint")
         )
+        .into()
     } else {
         t(lang, "showSysBadgeDesc")
     };
@@ -639,11 +640,14 @@ pub(super) fn collect_appearance_groups(
     g_win.push_row(
         query,
         t(lang, "sidebarCollapsedDefLabel"),
-        Some(format!(
-            "{} {}",
-            t(lang, "sidebarCollapsedDefDesc"),
-            t(lang, "appliesNowAndStartupDefault")
-        )),
+        Some(
+            format!(
+                "{} {}",
+                t(lang, "sidebarCollapsedDefDesc"),
+                t(lang, "appliesNowAndStartupDefault")
+            )
+            .into(),
+        ),
         "sidebar collapsed compact narrow default remember 侧边栏 折叠 紧凑 默认 记忆",
         switch_ctrl(
             "set-sb-collapsed",

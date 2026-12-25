@@ -1,10 +1,11 @@
 use std::fs;
-use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
-use audioflow_apo_protocol::SharedEqSnapshot;
+use audioflow_apo_protocol::{
+    compact_endpoint_guid, snapshot_path, SharedEqSnapshot, APO_RUNTIME_REG_PATH,
+};
 
 const STARTUP_VALUE_NAME: &str = "AudioFlowApoHost";
 
@@ -63,35 +64,6 @@ mod windows_runtime {
 
 }
 
-fn state_dir() -> PathBuf {
-    std::env::var_os("PUBLIC")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Users\Public"))
-        .join("Documents")
-        .join("AudioFlow")
-        .join("Apo")
-}
-
-fn snapshots_dir() -> PathBuf {
-    state_dir().join("snapshots")
-}
-
-fn compact_endpoint_guid(value: &str) -> Option<String> {
-    let tail = value.rsplit('{').next()?;
-    let guid = format!("{{{tail}");
-    let compact = guid
-        .chars()
-        .filter(|character| character.is_ascii_hexdigit())
-        .flat_map(char::to_lowercase)
-        .collect::<String>();
-    (compact.len() == 32).then_some(compact)
-}
-
-fn snapshot_path(endpoint_guid: &str) -> Option<PathBuf> {
-    compact_endpoint_guid(endpoint_guid)
-        .map(|compact| snapshots_dir().join(format!("{compact}.bin")))
-}
-
 fn uninstall_startup() -> Result<(), String> {
     let status = Command::new("reg.exe")
         .args([
@@ -132,20 +104,18 @@ fn dump_mapping(endpoint_guid: &str) -> Result<(), String> {
 }
 
 fn probe_endpoint(endpoint_id: &str) -> Result<(), String> {
-    // Hold the probe stream long enough for a cold-started audiodg after an
-    // audio-service restart to instantiate and lock the APO. A vendor child
-    // APO failing is reported as ChildOk=0 but does not stop AudioFlow's DSP,
-    // so activation only requires the AudioFlow engine itself to be ready.
-    probe_audio_graph(endpoint_id, Duration::from_millis(1200))?;
+    // Keep the silent probe stream active while polling for APO readiness so a
+    // cold-started audiodg cannot tear down the graph before initialization,
+    // and return immediately as soon as heartbeat + engine_ready both come up.
     let mut last = (false, false);
-    for _ in 0..50 {
+    let ready = probe_audio_graph_until(endpoint_id, Duration::from_millis(6200), || {
         let heartbeat = endpoint_heartbeat_fresh(endpoint_id);
         let engine_ready = endpoint_engine_ready(endpoint_id);
         last = (heartbeat, engine_ready);
-        if heartbeat && engine_ready {
-            return Ok(());
-        }
-        thread::sleep(Duration::from_millis(100));
+        heartbeat && engine_ready
+    })?;
+    if ready {
+        return Ok(());
     }
     Err(format!(
         "AudioFlow DSP was bound but the APO did not initialize (heartbeat={}, engine_ready={})",
@@ -154,6 +124,19 @@ fn probe_endpoint(endpoint_id: &str) -> Result<(), String> {
 }
 
 fn probe_audio_graph(endpoint_id: &str, hold: Duration) -> Result<(), String> {
+    let hold = if hold.is_zero() {
+        Duration::from_millis(500)
+    } else {
+        hold
+    };
+    probe_audio_graph_until(endpoint_id, hold, || false).map(|_| ())
+}
+
+fn probe_audio_graph_until(
+    endpoint_id: &str,
+    max_hold: Duration,
+    mut is_done: impl FnMut() -> bool,
+) -> Result<bool, String> {
     #[cfg(windows)]
     {
         use windows::core::PCWSTR;
@@ -168,7 +151,7 @@ fn probe_audio_graph(endpoint_id: &str, hold: Duration) -> Result<(), String> {
 
         unsafe {
             let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
-            let result = (|| -> Result<(), String> {
+            let result = (|| -> Result<bool, String> {
                 let enumerator: IMMDeviceEnumerator =
                     CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
                         .map_err(|error| format!("MMDeviceEnumerator failed: {error}"))?;
@@ -218,13 +201,21 @@ fn probe_audio_graph(endpoint_id: &str, hold: Duration) -> Result<(), String> {
                 client
                     .Start()
                     .map_err(|error| format!("IAudioClient::Start failed: {error}"))?;
-                thread::sleep(if hold.is_zero() {
-                    Duration::from_millis(500)
-                } else {
-                    hold
-                });
+                let deadline = Instant::now() + max_hold;
+                let mut satisfied = false;
+                loop {
+                    if is_done() {
+                        satisfied = true;
+                        break;
+                    }
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    thread::sleep(remaining.min(Duration::from_millis(100)));
+                }
                 let _ = client.Stop();
-                Ok(())
+                Ok(satisfied)
             })();
             if initialized {
                 CoUninitialize();
@@ -234,7 +225,7 @@ fn probe_audio_graph(endpoint_id: &str, hold: Duration) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        let _ = endpoint_id;
+        let _ = (endpoint_id, max_hold, is_done);
         Err("WASAPI probing is only available on Windows".to_string())
     }
 }
@@ -281,29 +272,32 @@ fn endpoint_engine_ready(endpoint_id: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn runtime_qword(value_name: &str) -> Option<u64> {
+fn runtime_reg_value<T: Default>(
+    value_name: &str,
+    flags: windows::Win32::System::Registry::REG_ROUTINE_FLAGS,
+) -> Option<T> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::ERROR_SUCCESS;
-    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_QWORD};
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE};
 
-    let key = "SOFTWARE\\AudioFlow\\ApoProbe\\Runtime"
+    let key: Vec<u16> = APO_RUNTIME_REG_PATH
         .encode_utf16()
         .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    let name = value_name
+        .collect();
+    let name: Vec<u16> = value_name
         .encode_utf16()
         .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    let mut value = 0_u64;
-    let mut size = std::mem::size_of::<u64>() as u32;
+        .collect();
+    let mut value = T::default();
+    let mut size = std::mem::size_of::<T>() as u32;
     let status = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
             PCWSTR(key.as_ptr()),
             PCWSTR(name.as_ptr()),
-            RRF_RT_QWORD,
+            flags,
             None,
-            Some((&mut value as *mut u64).cast()),
+            Some((&mut value as *mut T).cast()),
             Some(&mut size),
         )
     };
@@ -311,33 +305,16 @@ fn runtime_qword(value_name: &str) -> Option<u64> {
 }
 
 #[cfg(windows)]
-fn runtime_dword(value_name: &str) -> Option<u32> {
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::ERROR_SUCCESS;
-    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
+fn runtime_qword(value_name: &str) -> Option<u64> {
+    runtime_reg_value(value_name, windows::Win32::System::Registry::RRF_RT_QWORD)
+}
 
-    let key = "SOFTWARE\\AudioFlow\\ApoProbe\\Runtime"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    let name = value_name
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect::<Vec<_>>();
-    let mut value = 0_u32;
-    let mut size = std::mem::size_of::<u32>() as u32;
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            PCWSTR(key.as_ptr()),
-            PCWSTR(name.as_ptr()),
-            RRF_RT_REG_DWORD,
-            None,
-            Some((&mut value as *mut u32).cast()),
-            Some(&mut size),
-        )
-    };
-    (status == ERROR_SUCCESS).then_some(value)
+#[cfg(windows)]
+fn runtime_dword(value_name: &str) -> Option<u32> {
+    runtime_reg_value(
+        value_name,
+        windows::Win32::System::Registry::RRF_RT_REG_DWORD,
+    )
 }
 
 fn main() {

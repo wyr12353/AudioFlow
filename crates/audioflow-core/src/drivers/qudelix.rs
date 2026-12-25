@@ -142,6 +142,7 @@ impl DacDriver for QudelixDriver {
             peq_gain_max: 12.0,
             peq_q_max: None,
             shelf_q_is_slope: false,
+            peq_uses_soft_eq: false,
             filter_types: vec![
                 FilterType::PK,
                 FilterType::LSQ,
@@ -193,7 +194,7 @@ impl DacDriver for QudelixDriver {
                 .saturating_duration_since(Instant::now())
                 .as_millis()
                 .clamp(25, 200) as u32;
-            let Ok(rx) = ch.read_input_vec(rem) else {
+            let Some(rx) = ch.read_input_until(rem)? else {
                 continue;
             };
             if let Some(full) = assembler.feed_report(&rx) {
@@ -232,6 +233,7 @@ impl DacDriver for QudelixDriver {
             extra_values: Default::default(),
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 

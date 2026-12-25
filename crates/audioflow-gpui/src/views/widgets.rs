@@ -27,9 +27,9 @@ use crate::anim::{lerp_f32, lerp_hsla, AnimState, SpringPreset};
 use crate::backdrop_blur;
 use crate::i18n::{is_chinese_lang, t};
 use crate::theme::{
-    contrast_on_color, AppPalette, CONTROL_HEIGHT, FONT_CAPTION, FONT_MICRO, FONT_NANO, FONT_SUB, LINE_CAPTION,
-    RADIUS_CARD, RADIUS_CHECK, RADIUS_CONTROL, RADIUS_MINI, RADIUS_PILL, RADIUS_POPOVER, SPACE_4,
-    SPACE_5,
+    contrast_on_color, AppPalette, CONTROL_HEIGHT, FONT_CAPTION, FONT_MICRO, FONT_MONO, FONT_NANO,
+    FONT_SUB, LINE_CAPTION, RADIUS_CARD, RADIUS_CHECK, RADIUS_CONTROL, RADIUS_MINI, RADIUS_PILL,
+    RADIUS_POPOVER, SPACE_4, SPACE_5,
 };
 
 /// Returns the explicit right-hand-side status for a routed output device.
@@ -37,7 +37,7 @@ pub fn soft_eq_status_badge(
     lang: &str,
     status: &SoftEqDeviceStatus,
     pal: &AppPalette,
-) -> (String, Hsla, Hsla) {
+) -> (SharedString, Hsla, Hsla) {
     if !status.engine_installed {
         (
             t(lang, "softEqNotInstalledBadge"),
@@ -65,25 +65,27 @@ pub fn soft_eq_status_badge(
     }
 }
 
-pub fn soft_eq_progress_label(lang: &str, prog: &SoftEqInstallProgress) -> String {
+pub fn soft_eq_progress_label(lang: &str, prog: &SoftEqInstallProgress) -> SharedString {
     match prog.stage.as_str() {
         "installing" | "repairing" => prog
             .message
             .clone()
+            .map(SharedString::from)
             .unwrap_or_else(|| t(lang, "softEqStageInstalling")),
         "removing" => t(lang, "softEqStageRemoving"),
         "uninstalling" => t(lang, "softEqStageUninstalling"),
         "error" => prog
             .message
             .clone()
+            .map(SharedString::from)
             .unwrap_or_else(|| t(lang, "softEqStageError")),
-        _ => prog.message.clone().unwrap_or_else(|| prog.stage.clone()),
+        _ => SharedString::from(prog.message.clone().unwrap_or_else(|| prog.stage.clone())),
     }
 }
 
 /// Compact badge label for the settings engine row; the full stage message is
 /// shown in the row description so long instructions never stretch a pill.
-pub fn soft_eq_progress_badge(lang: &str, prog: &SoftEqInstallProgress) -> String {
+pub fn soft_eq_progress_badge(lang: &str, prog: &SoftEqInstallProgress) -> SharedString {
     match prog.stage.as_str() {
         "installing" | "repairing" | "preparing" => t(lang, "softEqBadgeConfiguring"),
         "removing" => t(lang, "softEqBadgeRemoving"),
@@ -114,6 +116,7 @@ impl Render for FrostedTooltipView {
             )
             .px(px(10.0))
             .py(px(6.0))
+            .max_w(px(300.0))
             .text_size(px(FONT_CAPTION))
             .line_height(px(LINE_CAPTION))
             .font_weight(FontWeight::MEDIUM)
@@ -214,7 +217,7 @@ pub fn format_audio_format(f: AudioFormat) -> String {
     format!("{}-bit · {} kHz", f.bit_depth, khz)
 }
 
-pub fn format_gain_mode(mode: GainMode, lang: &str) -> String {
+pub fn format_gain_mode(mode: GainMode, lang: &str) -> SharedString {
     match mode {
         GainMode::Low => t(lang, "lowGain"),
         GainMode::Medium => t(lang, "mediumGain"),
@@ -232,7 +235,7 @@ pub fn format_dac_filter_short(filter: DacFilter) -> &'static str {
     }
 }
 
-pub fn format_dac_filter_desc(filter: DacFilter, lang: &str) -> String {
+pub fn format_dac_filter_desc(filter: DacFilter, lang: &str) -> SharedString {
     match filter {
         DacFilter::FastLL => t(lang, "filterDescFastLL"),
         DacFilter::FastPC => t(lang, "filterDescFastPC"),
@@ -303,7 +306,7 @@ pub fn format_profile_summary(p: &SceneProfile, lang: &str) -> String {
     }
     if let Some(hw) = &p.hardware {
         if let Some(gm) = hw.gain_mode {
-            parts.push(format_gain_mode(gm, lang));
+            parts.push(format_gain_mode(gm, lang).to_string());
         }
         if let Some(wm) = hw.dac_work_mode {
             parts.push(if wm == DacWorkMode::ClassH {
@@ -315,11 +318,14 @@ pub fn format_profile_summary(p: &SceneProfile, lang: &str) -> String {
         if let Some(flt) = hw.dac_filter {
             parts.push(format_dac_filter_short(flt).into());
         }
-        parts.push(if hw.peq_enabled {
-            t(lang, "peqOn")
-        } else {
-            t(lang, "peqOff")
-        });
+        parts.push(
+            if hw.peq_enabled {
+                t(lang, "peqOn")
+            } else {
+                t(lang, "peqOff")
+            }
+            .to_string(),
+        );
     }
     if !p.trigger_processes.is_empty() {
         if p.trigger_processes.len() == 1 {
@@ -366,7 +372,8 @@ pub fn immersive_glass_box_blurred(
         let bg_layer = canvas(
             |bounds, _, _| bounds,
             move |card_bounds, _, window, _| {
-                let radii = Corners::all(px(RADIUS_CARD));
+                let inner_r = px(RADIUS_CARD - 1.0);
+                let radii = Corners::all(inner_r);
                 let bg_bounds = backdrop_bounds.get();
                 if let Some(fallback) = texture_bottom {
                     window.paint_quad(fill(card_bounds, fallback).corner_radii(radii));
@@ -382,7 +389,7 @@ pub fn immersive_glass_box_blurred(
                         false,
                     );
                 }
-                window.paint_quad(fill(card_bounds, glaze).corner_radii(px(RADIUS_CARD)));
+                window.paint_quad(fill(card_bounds, glaze).corner_radii(inner_r));
             },
         )
         .size_full();
@@ -560,12 +567,15 @@ fn pill_frame(bg: Hsla, fg: Hsla) -> Div {
         .relative()
         .h(px(26.0))
         .px(px(10.0))
+        .flex_shrink_0()
         .rounded(px(RADIUS_PILL))
         .bg(bg)
         .text_color(fg)
         .text_size(px(FONT_MICRO))
         .line_height(px(LINE_CAPTION))
         .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .overflow_hidden()
         .flex()
         .items_center()
         .gap(px(5.0))
@@ -585,12 +595,15 @@ fn frosted_pill_frame(
         .relative()
         .h(px(26.0))
         .px(px(10.0))
+        .flex_shrink_0()
         .rounded(px(RADIUS_PILL))
         .when(!has_underlay, |el| el.bg(bg))
         .text_color(fg)
         .text_size(px(FONT_MICRO))
         .line_height(px(LINE_CAPTION))
         .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .overflow_hidden()
         .flex()
         .items_center()
         .gap(px(5.0));
@@ -610,11 +623,13 @@ fn frosted_pill_frame(
 fn pill_content(icon: Option<IconName>, text: SharedString, fg: Hsla) -> Div {
     div()
         .relative()
+        .min_w(px(0.0))
         .flex()
         .items_center()
         .gap(px(5.0))
+        .whitespace_nowrap()
         .when_some(icon, |el, icon| el.child(lucide_icon(icon, 12.5, fg)))
-        .child(text)
+        .child(div().truncate().child(text))
 }
 
 /// Standard compact badge shared by headers, cards, and settings.
@@ -653,10 +668,11 @@ pub fn action_btn_frame(
     primary: bool,
     pal: &AppPalette,
 ) -> Stateful<Div> {
-    let (bg, hover_bg, fg, border, border_hover) = if primary {
+    let (bg, hover_bg, active_bg, fg, border, border_hover) = if primary {
         (
             pal.accent,
             pal.accent_hover,
+            pal.accent.opacity(0.86),
             pal.accent_contrast,
             transparent_black(),
             transparent_black(),
@@ -665,6 +681,7 @@ pub fn action_btn_frame(
         (
             pal.bg_elevated,
             pal.bg_elevated_hover,
+            pal.bg_surface_hover,
             pal.text_primary,
             pal.border_subtle,
             pal.border_strong,
@@ -675,14 +692,17 @@ pub fn action_btn_frame(
         .cursor_pointer()
         .h(px(CONTROL_HEIGHT))
         .px(px(14.0))
+        .flex_shrink_0()
         .rounded(px(RADIUS_CONTROL))
         .bg(bg)
         .hover(move |s| s.bg(hover_bg).border_color(border_hover))
+        .active(move |s| s.bg(active_bg))
         .border_1()
         .border_color(border)
         .text_color(fg)
         .text_size(px(FONT_SUB))
         .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
         .flex()
         .items_center()
         .justify_center()
@@ -724,6 +744,8 @@ pub fn icon_btn(
     size_px: f32,
     pal: &AppPalette,
 ) -> Stateful<Div> {
+    let hover_bg = pal.bg_elevated;
+    let active_bg = pal.bg_elevated_hover;
     div()
         .id(id)
         .cursor_pointer()
@@ -734,28 +756,33 @@ pub fn icon_btn(
         .flex()
         .items_center()
         .justify_center()
-        .hover({
-            let h = pal.bg_elevated;
-            move |s| s.bg(h)
-        })
+        .hover(move |s| s.bg(hover_bg))
+        .active(move |s| s.bg(active_bg))
         .child(lucide_icon(icon, size_px, pal.text_secondary))
 }
 
 /// Shared 6px progress bar used by update and soft-EQ progress surfaces.
 pub fn progress_bar(percent: f32, color: Hsla, track: Hsla) -> Div {
+    let clamped = if percent <= 0.001 {
+        0.0
+    } else {
+        percent.clamp(0.02, 1.0)
+    };
     div()
         .w_full()
         .h(px(6.0))
         .rounded(px(RADIUS_PILL))
         .bg(track)
         .overflow_hidden()
-        .child(
-            div()
-                .h_full()
-                .w(relative(percent.clamp(0.04, 1.0)))
-                .rounded(px(RADIUS_PILL))
-                .bg(color),
-        )
+        .when(clamped > 0.0, |el| {
+            el.child(
+                div()
+                    .h_full()
+                    .w(relative(clamped))
+                    .rounded(px(RADIUS_PILL))
+                    .bg(color),
+            )
+        })
 }
 
 /// Shared caption above a settings card group.
@@ -779,54 +806,59 @@ pub fn glass_btn(
     backdrop: Option<BlurBackdrop>,
 ) -> Stateful<Div> {
     let hover_bg = pal.glass_btn_hover;
+    let active_bg = pal.subtle_active_bg();
     let border = pal.glass_btn_border;
     let hover_border = pal.border_strong;
     let fg = pal.text_primary;
     let muted = pal.text_secondary;
+    let element_id: ElementId = id.into();
     let underlay = gpu_blur_underlay(pal, backdrop, RADIUS_CONTROL, pal.glass_btn_bg);
     let has_underlay = underlay.is_some();
     let mut button = div()
-        .id(id)
+        .id(element_id.clone())
         .cursor_pointer()
         .relative()
         .h(px(CONTROL_HEIGHT))
         .px(px(14.0))
+        .flex_shrink_0()
         .rounded(px(RADIUS_CONTROL))
         .when(!has_underlay, |el| {
             el.bg(pal.glass_btn_bg)
+                .border_1()
+                .border_color(border)
                 .hover(move |s| s.bg(hover_bg).border_color(hover_border))
-        })
-        .border_1()
-        .border_color(if has_underlay {
-            transparent_black()
-        } else {
-            border
+                .active(move |s| s.bg(active_bg))
         })
         .text_color(fg)
         .text_size(px(FONT_SUB))
         .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
         .flex()
         .items_center()
+        .justify_center()
         .gap(px(6.0));
     if let Some(underlay) = underlay {
         button = button.child(underlay).child(
             div()
+                .id((element_id, "glass-overlay"))
                 .absolute()
                 .inset_0()
                 .rounded(px(RADIUS_CONTROL))
                 .border_1()
                 .border_color(border)
                 // Hover lives above the underlay texture so it is not hidden.
-                .hover(move |s| s.bg(hover_bg).border_color(hover_border)),
+                .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+                .active(move |s| s.bg(active_bg)),
         );
     }
     let content = div()
         .relative()
+        .min_w(px(0.0))
         .flex()
         .items_center()
         .gap(px(6.0))
         .when_some(icon, |el, ic| el.child(lucide_icon(ic, 14.0, muted)))
-        .child(label.into())
+        .child(div().min_w(px(0.0)).truncate().child(label.into()))
         .when(trailing_chevron, |el| {
             el.child(lucide_icon(IconName::ChevronDown, 13.0, pal.text_muted))
         });
@@ -840,33 +872,35 @@ pub fn glass_pill_btn(
     backdrop: Option<BlurBackdrop>,
 ) -> Stateful<Div> {
     let hover_bg = pal.glass_btn_hover;
+    let active_bg = pal.subtle_active_bg();
     let hover_border = pal.border_strong;
+    let element_id: ElementId = id.into();
     let underlay = gpu_blur_underlay(pal, backdrop, RADIUS_PILL, pal.glass_btn_bg);
     let has_underlay = underlay.is_some();
     let mut button = div()
-        .id(id)
+        .id(element_id.clone())
         .cursor_pointer()
         .relative()
+        .flex_shrink_0()
         .rounded(px(RADIUS_PILL))
         .when(!has_underlay, |el| {
             el.bg(pal.glass_btn_bg)
+                .border_1()
+                .border_color(pal.glass_btn_border)
                 .hover(move |s| s.bg(hover_bg).border_color(hover_border))
-        })
-        .border_1()
-        .border_color(if has_underlay {
-            transparent_black()
-        } else {
-            pal.glass_btn_border
+                .active(move |s| s.bg(active_bg))
         });
     if let Some(underlay) = underlay {
         button = button.child(underlay).child(
             div()
+                .id((element_id, "glass-pill-overlay"))
                 .absolute()
                 .inset_0()
                 .rounded(px(RADIUS_PILL))
                 .border_1()
                 .border_color(pal.glass_btn_border)
-                .hover(move |s| s.bg(hover_bg).border_color(hover_border)),
+                .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+                .active(move |s| s.bg(active_bg)),
         );
     }
     button
@@ -877,27 +911,25 @@ pub fn danger_btn(
     label: impl Into<SharedString>,
     pal: &AppPalette,
 ) -> Stateful<Div> {
+    let danger = pal.danger;
+    let hover_fg = contrast_on_color(danger);
+    let active_bg = danger.opacity(0.84);
     div()
         .id(id)
         .cursor_pointer()
         .h(px(CONTROL_HEIGHT))
         .px(px(14.0))
+        .flex_shrink_0()
         .rounded(px(RADIUS_CONTROL))
         .bg(pal.danger_soft)
-        .hover({
-            let danger = pal.danger;
-            let hover_fg: Hsla = if pal.dark {
-                pal.bg_canvas
-            } else {
-                rgb(0xffffff).into()
-            };
-            move |s| s.bg(danger).text_color(hover_fg)
-        })
+        .hover(move |s| s.bg(danger).text_color(hover_fg))
+        .active(move |s| s.bg(active_bg).text_color(hover_fg))
         .border_1()
         .border_color(pal.danger.opacity(0.35))
         .text_color(pal.danger)
         .text_size(px(FONT_SUB))
         .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
         .flex()
         .items_center()
         .justify_center()
@@ -913,6 +945,7 @@ pub fn segmented_option(
     pal: &AppPalette,
 ) -> Stateful<Div> {
     let text_hover = pal.text_primary;
+    let press_bg = pal.subtle_hover_bg();
     div()
         .id(id)
         .cursor_pointer()
@@ -925,6 +958,7 @@ pub fn segmented_option(
             transparent_black()
         })
         .hover(move |s| if active { s } else { s.text_color(text_hover) })
+        .active(move |s| if active { s } else { s.bg(press_bg) })
         .text_color(if active {
             pal.accent_contrast
         } else {
@@ -932,6 +966,7 @@ pub fn segmented_option(
         })
         .text_size(px(FONT_SUB))
         .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
         .child(label.into())
 }
 
@@ -1028,7 +1063,7 @@ where
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(if compact { 13.0 } else { 14.0 }))
+                .text_size(px(if compact { FONT_CAPTION } else { FONT_SUB }))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if is_active {
                     active_text_color
@@ -1042,7 +1077,10 @@ where
                         s.text_color(text_hover)
                     }
                 })
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(move |_, window, cx| {
                     cb(idx, window, cx);
                 })
                 .child(div().truncate().child(label.clone())),
@@ -1051,7 +1089,7 @@ where
 
     div()
         .relative()
-        .h(px(38.0))
+        .h(px(CONTROL_HEIGHT))
         .p(px(3.0))
         .rounded(px(RADIUS_PILL))
         .bg(track_bg)
@@ -1116,7 +1154,7 @@ fn toggle_switch(
         anim.sample_spring(id, if checked { 1.0 } else { 0.0 }, SpringPreset::Bouncy)
     };
     let track_bg = lerp_hsla(pal.bg_elevated_hover, pal.accent, p);
-    let knob_bg = lerp_hsla(pal.text_secondary, rgb(0xffffff).into(), p);
+    let knob_bg = lerp_hsla(pal.text_secondary, pal.accent_contrast, p);
     let knob_left = 3.0 + p * 20.0;
     let drag_key = id.to_string();
     let move_key = drag_key.clone();
@@ -1126,7 +1164,7 @@ fn toggle_switch(
         .ml(px(knob_left))
         .w(px(20.0))
         .h(px(20.0))
-        .rounded(px(RADIUS_CONTROL))
+        .rounded(px(RADIUS_PILL))
         .bg(knob_bg)
         .shadow(vec![gpui_kit::BoxShadow::new(
             px(0.0),
@@ -1170,9 +1208,18 @@ fn toggle_switch(
             })
         });
 
+    let is_interactive = on_change.is_some();
+    let hover_bg = if checked {
+        pal.accent_hover
+    } else {
+        pal.border_strong
+    };
     let mut root = div()
         .id(id)
-        .cursor_pointer()
+        .when(is_interactive, |el| {
+            el.cursor_pointer().hover(move |s| s.bg(hover_bg))
+        })
+        .when(!is_interactive, |el| el.cursor_default())
         .relative()
         .w(px(46.0))
         .h(px(26.0))
@@ -1183,12 +1230,20 @@ fn toggle_switch(
 
     if let Some(callback) = on_change {
         let click_callback = Rc::clone(&callback);
+        let key_callback = Rc::clone(&callback);
         let up_callback = Rc::clone(&callback);
         let up_out_callback = Rc::clone(&callback);
         let up_key = id.to_string();
         let up_out_key = id.to_string();
 
         root = root
+            .tab_index(0)
+            .on_key_down(move |ev, window, cx| {
+                if matches!(ev.keystroke.key.as_str(), "space" | "enter") {
+                    key_callback(&!checked, window, cx);
+                    cx.stop_propagation();
+                }
+            })
             .on_mouse_down(MouseButton::Left, |_, _, _| {
                 SUPPRESS_SWITCH_CLICK.set(false);
             })
@@ -1199,10 +1254,10 @@ fn toggle_switch(
                 click_callback(&!checked, window, cx);
             })
             .on_mouse_up(MouseButton::Left, move |_, window, cx| {
-                finish_switch_drag(&up_key, checked, &up_callback, window, cx);
+                finish_switch_drag(&up_key, checked, true, &up_callback, window, cx);
             })
             .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
-                finish_switch_drag(&up_out_key, checked, &up_out_callback, window, cx);
+                finish_switch_drag(&up_out_key, checked, false, &up_out_callback, window, cx);
             });
     }
 
@@ -1212,6 +1267,7 @@ fn toggle_switch(
 fn finish_switch_drag(
     key: &str,
     checked: bool,
+    suppress_click: bool,
     callback: &ToggleChange,
     window: &mut Window,
     cx: &mut App,
@@ -1240,7 +1296,7 @@ fn finish_switch_drag(
         return;
     };
 
-    SUPPRESS_SWITCH_CLICK.set(true);
+    SUPPRESS_SWITCH_CLICK.set(suppress_click);
     let next = progress >= 0.5;
     if next != checked {
         callback(&next, window, cx);
@@ -1248,11 +1304,18 @@ fn finish_switch_drag(
     cx.refresh_windows();
 }
 
-/// Exact `.af-checkbox` (20x20px, radius 6px, 1.5px border, 12px white checkmark).
+/// Exact `.af-checkbox` (20x20px, radius 6px, 1px border, 12px checkmark).
 pub fn check_box(id: impl Into<ElementId>, checked: bool, pal: &AppPalette) -> Stateful<Div> {
+    let hover_border = pal.accent;
+    let active_bg = if checked {
+        pal.accent.opacity(0.84)
+    } else {
+        pal.bg_elevated
+    };
     div()
         .id(id)
         .cursor_pointer()
+        .flex_shrink_0()
         .w(px(20.0))
         .h(px(20.0))
         .rounded(px(RADIUS_CHECK))
@@ -1263,6 +1326,8 @@ pub fn check_box(id: impl Into<ElementId>, checked: bool, pal: &AppPalette) -> S
         } else {
             pal.border_strong
         })
+        .hover(move |s| s.border_color(hover_border))
+        .active(move |s| s.bg(active_bg))
         .flex()
         .items_center()
         .justify_center()
@@ -1376,13 +1441,9 @@ pub fn interactive_slider_full(
     let last_val = Rc::new(std::cell::Cell::new(value));
 
     let track_bg = pal.bg_elevated_hover;
-    let fill_color = if disabled {
-        pal.text_muted.opacity(0.45)
-    } else {
-        pal.accent
-    };
+    let fill_color = if disabled { pal.text_muted } else { pal.accent };
     let thumb_bg: Hsla = if disabled {
-        pal.text_muted.opacity(0.75)
+        pal.bg_elevated
     } else {
         rgb(0xffffff).into()
     };
@@ -1400,12 +1461,16 @@ pub fn interactive_slider_full(
             let cy = bounds.origin.y + bounds.size.height * 0.5;
             let track_h = px(7.0);
             let track_y = cy - track_h * 0.5;
+            let thumb_r_f = 8.5_f32;
+            let thumb_r = px(thumb_r_f);
+            let ox = f32::from(bounds.origin.x);
+            let total_w = f32::from(bounds.size.width).max(thumb_r_f * 2.0);
+            let usable_w = (total_w - thumb_r_f * 2.0).max(1.0);
+            let thumb_cx = ox + thumb_r_f + usable_w * norm;
 
             if show_ticks {
-                let left_x = f32::from(bounds.origin.x) + 8.0;
-                let usable_w = (f32::from(bounds.size.width) - 16.0).max(1.0);
                 for i in 0..=10 {
-                    let tx = left_x + usable_w * (i as f32 / 10.0);
+                    let tx = ox + thumb_r_f + usable_w * (i as f32 / 10.0);
                     let tick_b = Bounds::new(point(px(tx), cy - px(5.0)), size(px(1.0), px(10.0)));
                     window.paint_quad(fill(tick_b, tick_color));
                 }
@@ -1417,29 +1482,25 @@ pub fn interactive_slider_full(
             );
             window.paint_quad(fill(track_bounds, track_bg).corner_radii(px(3.5)));
 
-            let fill_w = bounds.size.width * norm;
-            if fill_w > px(1.0) {
+            let fill_w = (thumb_cx - ox).clamp(0.0, total_w);
+            if fill_w > 1.0 && norm > 0.001 {
                 let fill_bounds =
-                    Bounds::new(point(bounds.origin.x, track_y), size(fill_w, track_h));
+                    Bounds::new(point(bounds.origin.x, track_y), size(px(fill_w), track_h));
                 window.paint_quad(fill(fill_bounds, fill_color).corner_radii(px(3.5)));
             }
 
             if let Some(cap) = safe_cap_norm {
-                let cap_x = bounds.origin.x + bounds.size.width * cap.clamp(0.0, 1.0);
+                let cap_x = ox + thumb_r_f + usable_w * cap.clamp(0.0, 1.0);
                 let marker = Bounds::new(
-                    point(cap_x - px(1.0), cy - px(6.0)),
+                    point(px(cap_x - 1.0), cy - px(6.0)),
                     size(px(2.0), px(12.0)),
                 );
                 window.paint_quad(fill(marker, warn_color).corner_radii(px(1.0)));
             }
 
-            // 17px thumb with 2px accent border (exact `.af-slider::-webkit-slider-thumb`)
-            let thumb_r = px(8.5);
-            let thumb_x = (bounds.origin.x + fill_w - thumb_r)
-                .max(bounds.origin.x)
-                .min(bounds.origin.x + bounds.size.width - thumb_r * 2.0);
+            // 17px thumb with 2px accent border centered directly on `thumb_cx` (zero deadzone)
             let thumb_bounds = Bounds::new(
-                point(thumb_x, cy - thumb_r),
+                point(px(thumb_cx - thumb_r_f), cy - thumb_r),
                 size(thumb_r * 2.0, thumb_r * 2.0),
             );
             window.paint_quad(quad(
@@ -1473,11 +1534,12 @@ pub fn interactive_slider_full(
 
     let mut root = div().id(element_id).w_full().h(px(28.0));
     if disabled {
-        root = root.opacity(0.45);
+        root = root.opacity(0.45).cursor_default();
     } else {
         root = root
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                cx.stop_propagation();
                 let v = slider_value_at(ev.position, b_down.get(), min, max, step);
                 ACTIVE_SLIDER_DRAG.with(|slot| *slot.borrow_mut() = Some((key_down.clone(), v)));
                 cb_down(v, window, cx);
@@ -1526,37 +1588,32 @@ pub fn interactive_slider_full(
                 cx.stop_propagation();
             })
             .on_mouse_up(MouseButton::Left, move |_, window, cx| {
-                let committed = ACTIVE_SLIDER_DRAG.with(|slot| {
-                    let mut guard = slot.borrow_mut();
-                    if guard.as_ref().is_some_and(|(k, _)| k == &key_up) {
-                        guard.take().map(|(_, v)| v)
-                    } else {
-                        None
-                    }
-                });
-                if let Some(v) = committed {
-                    if let Some(commit) = &cb_up {
-                        commit(v, window, cx);
-                    }
-                }
+                finish_slider_drag(&key_up, cb_up.as_deref(), window, cx);
             })
             .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
-                let committed = ACTIVE_SLIDER_DRAG.with(|slot| {
-                    let mut guard = slot.borrow_mut();
-                    if guard.as_ref().is_some_and(|(k, _)| k == &key_up_out) {
-                        guard.take().map(|(_, v)| v)
-                    } else {
-                        None
-                    }
-                });
-                if let Some(v) = committed {
-                    if let Some(commit) = &cb_up_out {
-                        commit(v, window, cx);
-                    }
-                }
+                finish_slider_drag(&key_up_out, cb_up_out.as_deref(), window, cx);
             });
     }
     root.child(bar).into_any_element()
+}
+
+fn finish_slider_drag<F: Fn(f32, &mut Window, &mut App)>(
+    key: &str,
+    on_commit: Option<&F>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let committed = ACTIVE_SLIDER_DRAG.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        if guard.as_ref().is_some_and(|(k, _)| k == key) {
+            guard.take().map(|(_, v)| v)
+        } else {
+            None
+        }
+    });
+    if let (Some(v), Some(commit)) = (committed, on_commit) {
+        commit(v, window, cx);
+    }
 }
 
 fn slider_value_at(
@@ -1566,8 +1623,10 @@ fn slider_value_at(
     max: f32,
     step: f32,
 ) -> f32 {
-    let width = f32::from(bounds.size.width).max(1.0);
-    let rel = ((f32::from(pos.x) - f32::from(bounds.origin.x)) / width).clamp(0.0, 1.0);
+    let thumb_r = 8.5_f32;
+    let usable_w = (f32::from(bounds.size.width) - thumb_r * 2.0).max(1.0);
+    let rel = ((f32::from(pos.x) - (f32::from(bounds.origin.x) + thumb_r)) / usable_w)
+        .clamp(0.0, 1.0);
     let raw = min + rel * (max - min);
     let stepped = if step > 0.0 {
         ((raw - min) / step).round() * step + min
@@ -1611,18 +1670,29 @@ pub fn immersive_backdrop_canvas(
     .into_any_element()
 }
 
-/// Bento hero left media spotlight backdrop (silky GPU-sampled smooth radial glow).
-pub fn bento_media_backdrop_canvas(pal: &AppPalette, cx: &App) -> AnyElement {
+/// Bento hero media spotlight backdrop (silky GPU-sampled smooth radial glow).
+/// Adapts corner radii between side-by-side (`left` rounded) and stacked (`top` rounded) layouts.
+pub fn bento_media_backdrop_canvas(pal: &AppPalette, stacked: bool, cx: &App) -> AnyElement {
     let spotlight = backdrop_blur::bento_spotlight_texture(pal.dark, cx);
     let fallback = pal.bg_recessed;
     canvas(
         |bounds, _, _| bounds,
         move |bounds, _, window, _| {
-            let radii = Corners {
-                top_left: px(RADIUS_CARD - 1.0),
-                top_right: px(0.0),
-                bottom_right: px(0.0),
-                bottom_left: px(RADIUS_CARD - 1.0),
+            let r = px(RADIUS_CARD - 1.0);
+            let radii = if stacked {
+                Corners {
+                    top_left: r,
+                    top_right: r,
+                    bottom_right: px(0.0),
+                    bottom_left: px(0.0),
+                }
+            } else {
+                Corners {
+                    top_left: r,
+                    top_right: px(0.0),
+                    bottom_right: px(0.0),
+                    bottom_left: r,
+                }
             };
             if let Some(ref img) = spotlight {
                 let img_bounds = backdrop_blur::padded_image_bounds(bounds, img);
@@ -1710,7 +1780,7 @@ pub fn device_vector_artwork_canvas(
             let art_window_stroke: Hsla = if dark {
                 rgba(0xf2f4f829).into()
             } else {
-                rgba(0x2563eb38).into()
+                accent.opacity(0.24)
             };
             let art_detail: Hsla = if dark {
                 rgba(0xf2f4f857).into()
@@ -1723,9 +1793,9 @@ pub fn device_vector_artwork_canvas(
                 rgba(0x4755693d).into()
             };
             let art_accent_fill: Hsla = if dark {
-                rgba(0x3b82f636).into()
+                accent.opacity(0.22)
             } else {
-                rgba(0x2563eb26).into()
+                accent.opacity(0.16)
             };
 
             let paint_rect = |window: &mut Window,
@@ -2355,7 +2425,7 @@ pub fn peq_mini_curve_canvas_ext(
     pal: &AppPalette,
 ) -> AnyElement {
     let accent = pal.accent;
-    let cyan: Hsla = rgb(0x38bdf8).into();
+    let cyan = pal.channel_right;
     let ok = pal.ok;
     let surface_c = pal.bg_surface;
     let zero_color = pal.chart_zero_line();
@@ -2585,34 +2655,44 @@ pub fn dac_filter_impulse_canvas_morph(
             };
             let zero_y = val_to_y(0.0);
 
+            // Batch all non-zero horizontal grid lines and all 5 vertical dashed lines into ONE path
+            // (replaces ~90 separate PathBuilder::stroke tessellations per frame).
+            let mut grid_pb = PathBuilder::stroke(px(1.0));
             for tick in [1.2_f32, 0.8, 0.4, 0.0, -0.4, -0.8] {
                 let ty = val_to_y(tick);
-                let mut g = PathBuilder::stroke(px(1.0));
-                g.move_to(point(px(x0), px(ty)));
-                g.line_to(point(px(x0 + w), px(ty)));
-                if let Ok(p) = g.build() {
-                    window.paint_path(p, if tick == 0.0 { zero_color } else { grid_color });
+                if tick == 0.0 {
+                    let mut g = PathBuilder::stroke(px(1.0));
+                    g.move_to(point(px(x0), px(ty)));
+                    g.line_to(point(px(x0 + w), px(ty)));
+                    if let Ok(p) = g.build() {
+                        window.paint_path(p, zero_color);
+                    }
+                } else {
+                    grid_pb.move_to(point(px(x0), px(ty)));
+                    grid_pb.line_to(point(px(x0 + w), px(ty)));
                 }
             }
-
-            // Vertical dashed grid at 100..500
             for step in 1..6 {
                 let gx = x0 + (step as f32 / 6.0) * w;
                 let mut y_cur = y0;
                 while y_cur < y0 + h {
                     let y_end = (y_cur + 3.0).min(y0 + h);
-                    let mut g = PathBuilder::stroke(px(1.0));
-                    g.move_to(point(px(gx), px(y_cur)));
-                    g.line_to(point(px(gx), px(y_end)));
-                    if let Ok(p) = g.build() {
-                        window.paint_path(p, grid_color);
-                    }
+                    grid_pb.move_to(point(px(gx), px(y_cur)));
+                    grid_pb.line_to(point(px(gx), px(y_end)));
                     y_cur += 7.0;
                 }
             }
+            if let Ok(p) = grid_pb.build() {
+                window.paint_path(p, grid_color);
+            }
 
-            let sample_blended = |s: f32| {
-                if (t_clamped - 1.0).abs() < 1e-4 || prev_filter == cur_filter {
+            const N: usize = 160;
+            let exact = (t_clamped - 1.0).abs() < 1e-4 || prev_filter == cur_filter;
+            let mut pts = [point(px(0.0), px(0.0)); N];
+            for (i, slot) in pts.iter_mut().enumerate() {
+                let frac = i as f32 / (N - 1) as f32;
+                let s = frac * 600.0;
+                let v = if exact {
                     sample_filter_impulse(cur_filter, s)
                 } else {
                     lerp_f32(
@@ -2620,17 +2700,14 @@ pub fn dac_filter_impulse_canvas_morph(
                         sample_filter_impulse(cur_filter, s),
                         t_clamped,
                     )
-                }
-            };
+                };
+                *slot = point(px(x0 + frac * w), px(val_to_y(v)));
+            }
 
-            let n = 160;
             let mut area = PathBuilder::fill();
             area.move_to(point(px(x0), px(zero_y)));
-            for i in 0..n {
-                let frac = i as f32 / (n - 1) as f32;
-                let x = x0 + frac * w;
-                let y = val_to_y(sample_blended(frac * 600.0));
-                area.line_to(point(px(x), px(y)));
+            for &pt in &pts {
+                area.line_to(pt);
             }
             area.line_to(point(px(x0 + w), px(zero_y)));
             area.close();
@@ -2639,14 +2716,11 @@ pub fn dac_filter_impulse_canvas_morph(
             }
 
             let mut pb = PathBuilder::stroke(px(2.2));
-            for i in 0..n {
-                let frac = i as f32 / (n - 1) as f32;
-                let x = x0 + frac * w;
-                let y = val_to_y(sample_blended(frac * 600.0));
+            for (i, &pt) in pts.iter().enumerate() {
                 if i == 0 {
-                    pb.move_to(point(px(x), px(y)));
+                    pb.move_to(pt);
                 } else {
-                    pb.line_to(point(px(x), px(y)));
+                    pb.line_to(pt);
                 }
             }
             if let Ok(p) = pb.build() {
@@ -2694,13 +2768,20 @@ pub fn dac_filter_impulse_canvas_morph(
         .enumerate()
     {
         let frac = idx as f32 / 6.0;
-        x_axis = x_axis.child(
+        let label_el = if idx == 0 {
+            div().absolute().left(px(0.0)).text_left()
+        } else if idx == 6 {
+            div().absolute().right(px(0.0)).text_right()
+        } else {
             div()
                 .absolute()
                 .left(relative(frac))
                 .ml(px(-14.0))
                 .w(px(28.0))
                 .text_center()
+        };
+        x_axis = x_axis.child(
+            label_el
                 .text_size(px(FONT_NANO))
                 .text_color(pal.text_muted)
                 .child(*lbl),
@@ -2793,6 +2874,7 @@ pub fn volume_arc_canvas(
                 .items_center()
                 .justify_center()
                 .text_size(px(FONT_CAPTION))
+                .font_family(FONT_MONO)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(if muted {
                     pal.text_muted

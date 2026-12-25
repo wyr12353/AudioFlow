@@ -76,11 +76,7 @@ impl HibyDriver {
         timeout_ms: u64,
     ) -> Result<[u8; REPORT_LEN], String> {
         let pkt = build_hiby_packet(cmd, payload);
-        let len = ch.output_len.max(REPORT_LEN + 1);
-        let mut tx = vec![0u8; len];
-        tx[0] = REPORT_ID;
-        tx[1..1 + REPORT_LEN].copy_from_slice(&pkt);
-        ch.write_report(&tx, 600)?;
+        ch.send_output_payload(REPORT_ID, &pkt, 600)?;
 
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         while Instant::now() < deadline {
@@ -88,7 +84,7 @@ impl HibyDriver {
                 .saturating_duration_since(Instant::now())
                 .as_millis()
                 .clamp(20, 200) as u32;
-            let Ok(rx) = ch.read_input_vec(rem) else {
+            let Some(rx) = ch.read_input_until(rem)? else {
                 continue;
             };
             let body = if rx.len() > REPORT_LEN && rx[0] == REPORT_ID {
@@ -98,7 +94,8 @@ impl HibyDriver {
             } else {
                 continue;
             };
-            if verify_hiby_checksum(body) {
+            let rx_cmd = u32::from_be_bytes([body[0], body[1], body[2], body[3]]);
+            if rx_cmd == cmd && verify_hiby_checksum(body) {
                 let mut out = [0u8; REPORT_LEN];
                 out.copy_from_slice(body);
                 return Ok(out);
@@ -135,6 +132,7 @@ impl DacDriver for HibyDriver {
             peq_gain_max: 12.0,
             peq_q_max: None,
             shelf_q_is_slope: false,
+            peq_uses_soft_eq: false,
             filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
             supports_ram_preview: false,
             has_peq_toggle: true,
@@ -272,6 +270,7 @@ impl DacDriver for HibyDriver {
             extra_values,
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 

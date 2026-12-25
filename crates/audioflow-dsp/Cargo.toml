@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Allocation-free real-time PEQ core for AudioFlow"
+description = "Allocation-free real-time DSP engine (PEQ, soft limiter, BS2B crossfeed, channel balance, and ISO-226 loudness) for AudioFlow"
 
 [lib]
 crate-type = ["rlib", "staticlib"]

@@ -1,24 +1,31 @@
 use crate::smooth_scroll::SmoothScrollableElement;
-use audioflow_core::model::{DacFilter, DacWorkMode, FilterType, GainMode, HardwareControlsPatch};
+use audioflow_core::model::{DacFilter, HardwareControlsPatch};
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::app::{ActivePage, AudioFlowApp};
 use crate::i18n::t;
-use crate::theme::{AppPalette, CONTROL_HEIGHT, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO, FONT_SECTION, FONT_SUB, FONT_BODY, FONT_MICRO, RADIUS_CARD, RADIUS_CONTROL, RADIUS_INNER, RADIUS_MINI, RADIUS_PILL, FONT_HERO};
+use crate::theme::{
+    AppPalette, CONTROL_HEIGHT, FONT_CAPTION, FONT_HERO, FONT_MICRO, FONT_MONO, FONT_SECTION,
+    FONT_SUB, LINE_CAPTION, LINE_HERO, RADIUS_CARD, RADIUS_CONTROL, RADIUS_INNER, RADIUS_MINI,
+    RADIUS_PILL,
+};
+use crate::views::dashboard_controls::{
+    build_amp_control_items, build_balance_slider, build_dac_filter_segmented,
+    build_mic_gain_slider, build_peq_preview_surface, format_balance_label, format_mic_gain_label,
+    render_empty_device_state, render_photo_action_buttons,
+};
 use crate::views::dashboard_immersive::{
     device_meta_line, device_scheme_badge, render_extra_controls_immersive,
-    render_format_popover_floating, render_luna_guide_card, render_profiles_popover_floating,
-    render_soft_eq_card,
+    render_format_popover_floating, render_headphones_popover_floating, render_luna_guide_card,
+    render_profiles_popover_floating, render_soft_dsp_extras_card, render_soft_eq_card,
 };
 use crate::views::widgets::{
-    action_btn, animated_pill_segmented, animated_toggle_switch, bento_media_backdrop_canvas,
-    card_box, dac_filter_impulse_canvas_morph, device_vector_artwork_canvas, format_audio_format,
-    format_dac_filter_desc, format_dac_filter_short, format_gain_mode, format_work_mode,
-    glass_pill_btn, interactive_slider, interactive_slider_full, lucide_icon,
-    peq_mini_curve_canvas_ext, pill, pill_with_icon, soft_eq_status_badge, text_tooltip,
-    volume_arc_canvas,
+    animated_toggle_switch, animated_toggle_switch_visual, bento_media_backdrop_canvas, card_box,
+    dac_filter_impulse_canvas_morph, device_vector_artwork_canvas, format_audio_format,
+    format_dac_filter_desc, interactive_slider_full, lucide_icon, pill, pill_with_icon,
+    soft_eq_status_badge, text_tooltip, volume_arc_canvas,
 };
 
 pub fn render(
@@ -28,36 +35,20 @@ pub fn render(
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
     let lang = app.lang();
-    let stacked_hero = f32::from(window.viewport_size().width) < 1020.0;
+    let viewport_w = f32::from(window.viewport_size().width);
+    let workspace_w =
+        viewport_w - crate::views::sidebar::target_sidebar_width(app.sidebar_collapsed, viewport_w);
+    let stacked_hero = workspace_w < 820.0;
+    let narrow_extras = workspace_w < 660.0;
     let Some(dev) = app.active_device().cloned() else {
-        return div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(12.0))
-            .child(lucide_icon(IconName::Volume2, 36.0, pal.text_muted))
-            .child(
-                div()
-                    .text_size(px(FONT_BODY))
-                    .text_color(pal.text_secondary)
-                    .child(t(lang, "noDevices")),
-            )
-            .child(
-                action_btn("bento-empty-refresh", t(lang, "refresh"), true, pal).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.refresh_devices(cx);
-                    }),
-                ),
-            )
-            .into_any_element();
+        return render_empty_device_state("bento-empty-refresh", lang, pal, cx);
     };
 
     let ep_id = dev.endpoint_id.clone();
     let is_hw = dev.is_hardware_dac();
     let is_soft = dev.is_software_eq();
-    let meta = device_meta_line(app, &dev, " · ", "FW ");
+    let meta = device_meta_line(app, &dev, " · ", "FW v");
+    let display_name = app.device_display_name(&dev);
 
     let mut badges = div().flex().flex_wrap().items_center().gap(px(8.0));
     if is_hw {
@@ -76,7 +67,7 @@ pub fn render(
             .map(|status| soft_eq_status_badge(lang, status, pal))
             .unwrap_or_else(|| {
                 (
-                    format!("{} · AudioFlow DSP", t(lang, "softEqBadge")),
+                    format!("{} · AudioFlow DSP", t(lang, "softEqBadge")).into(),
                     pal.soft_eq_soft,
                     pal.soft_eq,
                 )
@@ -88,12 +79,11 @@ pub fn render(
             fg,
         ));
     } else {
-        let sys_bg: Hsla = if pal.dark {
-            rgba(0xffffff17).into()
-        } else {
-            rgba(0x0f172a12).into()
-        };
-        badges = badges.child(pill(t(lang, "systemAudio"), sys_bg, pal.text_secondary));
+        badges = badges.child(pill(
+            t(lang, "systemAudio"),
+            pal.badge_neutral_bg(),
+            pal.text_secondary,
+        ));
     }
 
     if dev.is_default {
@@ -105,29 +95,36 @@ pub fn render(
         ));
     } else {
         let ep_def = ep_id.clone();
+        let def_busy = app.default_device_saving;
         badges = badges.child(
             div()
                 .id("bento-set-default")
-                .cursor_pointer()
+                .flex_shrink_0()
                 .h(px(26.0))
                 .px(px(10.0))
                 .rounded(px(RADIUS_PILL))
                 .bg(pal.bg_elevated)
-                .hover({
+                .when(!def_busy, |el| {
                     let h = pal.bg_elevated_hover;
-                    move |s| s.bg(h)
+                    let a = pal.bg_surface_hover;
+                    el.cursor_pointer()
+                        .hover(move |s| s.bg(h))
+                        .active(move |s| s.bg(a))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_default_device(ep_def.clone(), cx);
+                        }))
                 })
+                .when(def_busy, |el| el.cursor_default().opacity(0.55))
                 .border_1()
                 .border_color(pal.border_subtle)
                 .flex()
                 .items_center()
                 .gap(px(5.0))
-                .text_size(px(FONT_CAPTION))
+                .text_size(px(FONT_MICRO))
+                .line_height(px(LINE_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
+                .whitespace_nowrap()
                 .text_color(pal.text_primary)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_default_device(ep_def.clone(), cx);
-                }))
                 .child(lucide_icon(IconName::Zap, 12.0, pal.text_secondary))
                 .child(t(lang, "setAsDefault")),
         );
@@ -143,12 +140,16 @@ pub fn render(
         .map(|c| c.driver_name.to_ascii_uppercase())
         .unwrap_or_else(|| "AUDIO OUTPUT".into());
 
-    let active_prof_label = app
+    let active_prof_label: SharedString = app
         .active_profile_id
         .as_deref()
         .and_then(|id| app.profiles.iter().find(|p| p.id == id))
-        .map(|p| p.name.clone())
+        .map(|p| SharedString::from(p.name.clone()))
         .unwrap_or_else(|| t(lang, "presetListTitle"));
+    let active_hp_label: SharedString = app
+        .active_headphone_for(&dev)
+        .map(|hp| SharedString::from(hp.name.clone()))
+        .unwrap_or_else(|| t(lang, "hpLibraryBtn"));
 
     // 1. Top Split Hero Card (exact `.hero-card`: 50/50 split, min-height 236px, radius 18px)
     let mut left_media = div()
@@ -182,7 +183,7 @@ pub fn render(
             div()
                 .absolute()
                 .inset_0()
-                .child(bento_media_backdrop_canvas(pal, cx)),
+                .child(bento_media_backdrop_canvas(pal, stacked_hero, cx)),
         );
 
     let active_img = app.active_device_image_path();
@@ -221,181 +222,227 @@ pub fn render(
     }
 
     // Hover-revealed bottom-right photo upload action matching `.hero-media-actions`
-    let media_reveal = app.anim.sample(
-        "hero-photo-actions",
-        if app.hero_media_hovered { 1.0 } else { 0.0 },
-        200,
-    );
-    if media_reveal > 0.01 {
-        let mut media_actions = div()
-            .absolute()
-            .right(px(12.0))
-            .bottom(px(12.0 - (1.0 - media_reveal) * 6.0))
-            .opacity(media_reveal)
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .child(
-                glass_pill_btn("bento-upload-photo", pal, None)
-                    .h(px(28.0))
-                    .px(px(10.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0))
-                    .text_size(px(FONT_CAPTION))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(pal.text_primary)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.upload_custom_device_image(cx);
-                    }))
-                    .child(lucide_icon(IconName::Image, 12.0, pal.text_primary))
-                    .child(t(lang, "devicePhotoUpload")),
-            );
-        if active_img.is_some() {
-            media_actions = media_actions.child(
-                glass_pill_btn("bento-reset-photo", pal, None)
-                    .w(px(28.0))
-                    .h(px(28.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .tooltip(text_tooltip(t(lang, "devicePhotoReset")))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.reset_custom_device_image(cx);
-                    }))
-                    .child(lucide_icon(IconName::RotateCcw, 12.0, pal.text_primary)),
-            );
-        }
+    if let Some(media_actions) = render_photo_action_buttons(
+        app,
+        active_img.is_some(),
+        "bento",
+        12.0,
+        12.0,
+        28.0,
+        10.0,
+        12.0,
+        None,
+        pal,
+        cx,
+    ) {
         left_media = left_media.child(media_actions);
     }
 
-    let mut right_info = div()
-        .when(stacked_hero, |el| el.w_full())
-        .when(!stacked_hero, |el| el.w(relative(0.5)).flex_none())
-        .overflow_hidden()
-        .px(px(20.0))
-        .py(px(18.0))
-        .flex()
-        .flex_col()
-        .justify_between()
-        .gap(px(12.0))
-        .child(
-            div()
-                .min_w(px(0.0))
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .text_size(px(FONT_HERO))
-                        .line_height(px(42.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(pal.text_primary)
-                        .truncate()
-                        .child(app.device_display_name(&dev)),
-                )
-                .child(badges)
-                .when(!meta.is_empty(), |el| {
-                    el.child(
+    let hero_inner_w = (workspace_w.min(1440.0) - 32.0 - 2.0).max(280.0);
+    let right_col_w = if stacked_hero {
+        hero_inner_w
+    } else {
+        hero_inner_w * 0.5
+    };
+    let bento_format_popover_w = (right_col_w - 40.0).clamp(280.0, 560.0);
+
+    let mut bottom_controls = div().flex().flex_col().gap(px(12.0)).child(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w(px(124.0))
+                    .child(
                         div()
-                            .font_family(FONT_MONO)
+                            .id("bento-headphones-btn")
+                            .cursor_pointer()
+                            .w_full()
+                            .h(px(CONTROL_HEIGHT))
+                            .px(px(12.0))
+                            .rounded(px(RADIUS_CONTROL))
+                            .bg(pal.bg_elevated)
+                            .hover({
+                                let h = pal.bg_elevated_hover;
+                                let b = pal.border_strong;
+                                move |s| s.bg(h).border_color(b)
+                            })
+                            .active({
+                                let a = pal.bg_surface_hover;
+                                move |s| s.bg(a)
+                            })
+                            .border_1()
+                            .border_color(if app.headphones_menu_open {
+                                pal.accent
+                            } else {
+                                pal.border_subtle
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
                             .text_size(px(FONT_SUB))
-                            .text_color(pal.text_secondary)
-                            .truncate()
-                            .child(meta),
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_primary)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let opening = !this.headphones_menu_open;
+                                this.close_all_popovers(cx);
+                                this.headphones_menu_open = opening;
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(lucide_icon(
+                                        IconName::Headphones,
+                                        14.0,
+                                        pal.text_secondary,
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .truncate()
+                                            .child(active_hp_label),
+                                    ),
+                            )
+                            .child(lucide_icon(IconName::ChevronDown, 13.0, pal.text_muted)),
                     )
-                }),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .relative()
-                        .child(
-                            div()
-                                .id("bento-presets-btn")
-                                .cursor_pointer()
-                                .h(px(36.0))
-                                .px(px(13.0))
-                                .rounded(px(RADIUS_CONTROL))
-                                .bg(pal.bg_elevated)
-                                .hover({
-                                    let h = pal.bg_elevated_hover;
-                                    let b = pal.border_strong;
-                                    move |s| s.bg(h).border_color(b)
-                                })
-                                .border_1()
-                                .border_color(if app.profiles_menu_open {
-                                    pal.accent
-                                } else {
-                                    pal.border_subtle
-                                })
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .text_size(px(FONT_SUB))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(pal.text_primary)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let opening = !this.profiles_menu_open;
-                                    this.close_all_popovers(cx);
-                                    this.profiles_menu_open = opening;
-                                    cx.notify();
-                                }))
-                                .child(lucide_icon(IconName::Bookmark, 14.0, pal.text_secondary))
-                                .child(active_prof_label)
-                                .child(lucide_icon(IconName::ChevronDown, 13.0, pal.text_muted)),
-                        )
-                        .when_some(
-                            render_profiles_popover_floating(app, pal, false, 36.0, cx),
-                            |el, pop| el.child(pop),
+                    .when_some(
+                        render_headphones_popover_floating(app, pal, false, CONTROL_HEIGHT, cx),
+                        |el, pop| el.child(pop),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w(px(124.0))
+                    .child(
+                        div()
+                            .id("bento-presets-btn")
+                            .cursor_pointer()
+                            .w_full()
+                            .h(px(CONTROL_HEIGHT))
+                            .px(px(12.0))
+                            .rounded(px(RADIUS_CONTROL))
+                            .bg(pal.bg_elevated)
+                            .hover({
+                                let h = pal.bg_elevated_hover;
+                                let b = pal.border_strong;
+                                move |s| s.bg(h).border_color(b)
+                            })
+                            .active({
+                                let a = pal.bg_surface_hover;
+                                move |s| s.bg(a)
+                            })
+                            .border_1()
+                            .border_color(if app.profiles_menu_open {
+                                pal.accent
+                            } else {
+                                pal.border_subtle
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .text_size(px(FONT_SUB))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_primary)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let opening = !this.profiles_menu_open;
+                                this.close_all_popovers(cx);
+                                this.profiles_menu_open = opening;
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(lucide_icon(
+                                        IconName::Bookmark,
+                                        14.0,
+                                        pal.text_secondary,
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .truncate()
+                                            .child(active_prof_label),
+                                    ),
+                            )
+                            .child(lucide_icon(IconName::ChevronDown, 13.0, pal.text_muted)),
+                    )
+                    .when_some(
+                        render_profiles_popover_floating(
+                            app,
+                            pal,
+                            !stacked_hero,
+                            CONTROL_HEIGHT,
+                            cx,
                         ),
-                )
-                .child(
-                    div()
-                        .id("bento-save-preset-btn")
-                        .cursor_pointer()
-                        .h(px(36.0))
-                        .px(px(13.0))
-                        .rounded(px(RADIUS_CONTROL))
-                        .bg(pal.bg_elevated)
-                        .hover({
-                            let h = pal.bg_elevated_hover;
-                            let b = pal.border_strong;
-                            move |s| s.bg(h).border_color(b)
-                        })
-                        .border_1()
-                        .border_color(pal.border_subtle)
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .text_size(px(FONT_SUB))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(pal.text_primary)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.close_all_popovers(cx);
-                            this.open_profile_modal(None, window, cx);
-                        }))
-                        .child(lucide_icon(
-                            IconName::BookmarkPlus,
-                            14.0,
-                            pal.text_secondary,
-                        ))
-                        .child(t(lang, "newProfile")),
-                ),
-        );
+                        |el, pop| el.child(pop),
+                    ),
+            )
+            .child(
+                div()
+                    .id("bento-save-preset-btn")
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .h(px(CONTROL_HEIGHT))
+                    .px(px(12.0))
+                    .rounded(px(RADIUS_CONTROL))
+                    .bg(pal.bg_elevated)
+                    .hover({
+                        let h = pal.bg_elevated_hover;
+                        let b = pal.border_strong;
+                        move |s| s.bg(h).border_color(b)
+                    })
+                    .active({
+                        let a = pal.bg_surface_hover;
+                        move |s| s.bg(a)
+                    })
+                    .border_1()
+                    .border_color(pal.border_subtle)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_size(px(FONT_SUB))
+                    .font_weight(FontWeight::MEDIUM)
+                    .whitespace_nowrap()
+                    .text_color(pal.text_primary)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_all_popovers(cx);
+                        this.open_profile_modal(None, window, cx);
+                    }))
+                    .child(lucide_icon(
+                        IconName::BookmarkPlus,
+                        14.0,
+                        pal.text_secondary,
+                    ))
+                    .child(t(lang, "newProfile")),
+            ),
+    );
 
     if app.settings.dashboard_show_format {
         let cur_fmt = dev
             .current_format
             .map(format_audio_format)
             .unwrap_or_else(|| "—".into());
-        right_info = right_info.child(
+        let format_disabled = dev.supported_formats.is_empty() || app.format_saving;
+        bottom_controls = bottom_controls.child(
             div()
                 .flex()
                 .flex_col()
@@ -414,19 +461,28 @@ pub fn render(
                         .child(
                             div()
                                 .id("bento-format-trigger")
-                                .cursor_pointer()
                                 .w_full()
                                 .h(px(CONTROL_HEIGHT))
                                 .px(px(13.0))
                                 .rounded(px(RADIUS_CONTROL))
                                 .bg(pal.bg_elevated)
-                                .hover({
+                                .when(!format_disabled, |el| {
                                     let h = pal.bg_elevated_hover;
+                                    let a = pal.bg_surface_hover;
                                     let b = pal.border_strong;
-                                    move |s| s.bg(h).border_color(b)
+                                    el.cursor_pointer()
+                                        .hover(move |s| s.bg(h).border_color(b))
+                                        .active(move |s| s.bg(a))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let opening = !this.format_menu_open;
+                                            this.close_all_popovers(cx);
+                                            this.format_menu_open = opening;
+                                            cx.notify();
+                                        }))
                                 })
+                                .when(format_disabled, |el| el.cursor_default().opacity(0.55))
                                 .border_1()
-                                .border_color(if app.format_menu_open {
+                                .border_color(if app.format_menu_open && !format_disabled {
                                     pal.accent
                                 } else {
                                     pal.border_subtle
@@ -434,30 +490,78 @@ pub fn render(
                                 .flex()
                                 .items_center()
                                 .justify_between()
+                                .gap(px(10.0))
                                 .font_family(FONT_MONO)
-                                .text_size(px(FONT_CARD_TITLE))
+                                .text_size(px(FONT_SUB))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_primary)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let opening = !this.format_menu_open;
-                                    this.close_all_popovers(cx);
-                                    this.format_menu_open = opening;
-                                    cx.notify();
-                                }))
-                                .child(cur_fmt)
-                                .child(lucide_icon(
-                                    IconName::ChevronDown,
-                                    13.0,
-                                    pal.text_secondary,
-                                )),
+                                .child(div().min_w(px(0.0)).truncate().child(cur_fmt))
+                                .when(!dev.supported_formats.is_empty(), |el| {
+                                    el.child(lucide_icon(
+                                        IconName::ChevronDown,
+                                        13.0,
+                                        pal.text_secondary,
+                                    ))
+                                }),
                         )
                         .when_some(
-                            render_format_popover_floating(app, &dev, pal, None, CONTROL_HEIGHT, cx),
+                            render_format_popover_floating(
+                                app,
+                                &dev,
+                                pal,
+                                Some(bento_format_popover_w),
+                                CONTROL_HEIGHT,
+                                cx,
+                            ),
                             |el, pop| el.child(pop),
                         ),
                 ),
         );
     }
+
+    let right_info = div()
+        .when(stacked_hero, |el| el.w_full())
+        .when(!stacked_hero, |el| el.w(relative(0.5)).flex_none())
+        .overflow_hidden()
+        .px(px(20.0))
+        .py(px(18.0))
+        .flex()
+        .flex_col()
+        .justify_between()
+        .gap(px(16.0))
+        .child(
+            div()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .id("bento-device-title")
+                        .text_size(px(FONT_HERO))
+                        .line_height(px(LINE_HERO))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(pal.text_primary)
+                        .truncate()
+                        .when(display_name.chars().count() > 20, |el| {
+                            el.tooltip(text_tooltip(display_name.clone()))
+                        })
+                        .child(display_name),
+                )
+                .child(badges)
+                .when(!meta.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(FONT_SUB))
+                            .text_color(pal.text_secondary)
+                            .truncate()
+                            .child(meta),
+                    )
+                }),
+        )
+        .child(bottom_controls);
 
     let hero_card = card_box(pal)
         .p(px(0.0))
@@ -484,11 +588,9 @@ pub fn render(
     // 2. Adaptive 2x2 Bento Grid (exact `.bento-grid`: gap 12px)
     let vol_pct = (dev.volume * 100.0).round() as i32;
     let anim_vol_pct = app.anim.sample("bento-vol-arc", vol_pct as f32, 180);
-    let safe_cap = if dev.is_hardware_dac() && app.settings.safe_volume_limit_enabled {
-        Some(app.settings.safe_volume_limit_percent as f32 / 100.0)
-    } else {
-        None
-    };
+    let safe_cap = app
+        .active_safe_volume_cap_percent(&dev)
+        .map(|pct| pct as f32 / 100.0);
     let ep_mute = ep_id.clone();
     let cur_muted = dev.muted;
     let entity_vol = cx.entity().downgrade();
@@ -500,8 +602,168 @@ pub fn render(
         && dev.capabilities.as_ref().is_some_and(|c| c.has_dac_balance)
         && app.draft_hw.is_some();
 
-    // Card 1: Volume & Balance
-    let mut vol_card = card_box(pal)
+    let mut vol_body = div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .id("bento-mute-btn")
+                        .cursor_pointer()
+                        .w(px(30.0))
+                        .h(px(30.0))
+                        .rounded(px(RADIUS_MINI))
+                        .hover({
+                            let h = pal.bg_elevated;
+                            move |s| s.bg(h)
+                        })
+                        .active({
+                            let a = pal.bg_elevated_hover;
+                            move |s| s.bg(a)
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_mute(ep_mute.clone(), cx);
+                        }))
+                        .child(lucide_icon(
+                            if cur_muted {
+                                IconName::VolumeX
+                            } else {
+                                IconName::Volume2
+                            },
+                            18.0,
+                            if cur_muted {
+                                pal.text_muted
+                            } else {
+                                pal.text_secondary
+                            },
+                        )),
+                )
+                .child(div().flex_1().child(interactive_slider_full(
+                    "bento-vol-slider",
+                    dev.volume,
+                    0.0,
+                    1.0,
+                    0.01,
+                    safe_cap,
+                    false,
+                    cur_muted,
+                    pal,
+                    move |v, _, cx| {
+                        let _ = entity_vol.update(cx, |this, cx| {
+                            this.set_volume(ep_vol.clone(), v, cx);
+                        });
+                    },
+                    Some(move |v: f32, _: &mut Window, cx: &mut App| {
+                        let _ = entity_vol_commit.update(cx, |this, cx| {
+                            this.commit_volume(ep_vol_commit.clone(), v, cx);
+                        });
+                    }),
+                )))
+                .child(volume_arc_canvas(anim_vol_pct, vol_pct, cur_muted, pal)),
+        );
+
+    if has_bal {
+        if let (Some(caps), Some(hw)) = (dev.capabilities.as_ref(), app.draft_hw.as_ref()) {
+            let bal = hw.dac_balance.unwrap_or(0);
+            let max_b = caps.balance_max.unwrap_or(30) as f32;
+            vol_body = vol_body.child(
+                div()
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(pal.border_subtle)
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(FONT_SUB))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_secondary)
+                                    .child(t(lang, "balance")),
+                            )
+                            .child(
+                                div()
+                                    .id("bento-bal-reset")
+                                    .cursor_pointer()
+                                    .min_w(px(64.0))
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(RADIUS_MINI))
+                                    .hover({
+                                        let h = pal.subtle_hover_bg();
+                                        move |s| s.bg(h)
+                                    })
+                                    .text_right()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(FONT_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.accent)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.apply_hw_patch(
+                                            HardwareControlsPatch {
+                                                dac_balance: Some(0),
+                                                ..Default::default()
+                                            },
+                                            false,
+                                            false,
+                                            false,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(format_balance_label(bal, lang)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h(px(32.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .w(px(12.0))
+                                    .text_center()
+                                    .text_size(px(FONT_CAPTION))
+                                    .text_color(pal.text_muted)
+                                    .child("L"),
+                            )
+                            .child(div().flex_1().child(build_balance_slider(
+                                "bento-bal-slider",
+                                bal,
+                                max_b,
+                                true,
+                                pal,
+                                cx,
+                            )))
+                            .child(
+                                div()
+                                    .w(px(12.0))
+                                    .text_center()
+                                    .text_size(px(FONT_CAPTION))
+                                    .text_color(pal.text_muted)
+                                    .child("R"),
+                            ),
+                    ),
+            );
+        }
+    }
+
+    let vol_card = card_box(pal)
         .flex_1()
         .min_w(px(280.0))
         .overflow_hidden()
@@ -547,177 +809,7 @@ pub fn render(
                     ))
                 }),
         )
-        .child(
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .justify_center()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.0))
-                        .child(
-                            div()
-                                .id("bento-mute-btn")
-                                .cursor_pointer()
-                                .w(px(30.0))
-                                .h(px(30.0))
-                                .rounded(px(RADIUS_MINI))
-                                .hover({
-                                    let h = pal.bg_elevated;
-                                    move |s| s.bg(h)
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_mute(ep_mute.clone(), cx);
-                                }))
-                                .child(lucide_icon(
-                                    if cur_muted {
-                                        IconName::VolumeX
-                                    } else {
-                                        IconName::Volume2
-                                    },
-                                    18.0,
-                                    if cur_muted {
-                                        pal.text_muted
-                                    } else {
-                                        pal.text_secondary
-                                    },
-                                )),
-                        )
-                        .child(div().flex_1().child(interactive_slider_full(
-                            "bento-vol-slider",
-                            dev.volume,
-                            0.0,
-                            1.0,
-                            0.01,
-                            safe_cap,
-                            false,
-                            cur_muted,
-                            pal,
-                            move |v, _, cx| {
-                                let _ = entity_vol.update(cx, |this, cx| {
-                                    this.set_volume(ep_vol.clone(), v, cx);
-                                });
-                            },
-                            Some(move |v: f32, _: &mut Window, cx: &mut App| {
-                                let _ = entity_vol_commit.update(cx, |this, cx| {
-                                    this.commit_volume(ep_vol_commit.clone(), v, cx);
-                                });
-                            }),
-                        )))
-                        .child(volume_arc_canvas(anim_vol_pct, vol_pct, cur_muted, pal)),
-                ),
-        );
-
-    if has_bal {
-        if let (Some(caps), Some(hw)) = (dev.capabilities.as_ref(), app.draft_hw.as_ref()) {
-            let bal = hw.dac_balance.unwrap_or(0);
-            let max_b = caps.balance_max.unwrap_or(30) as f32;
-            let entity_bal = cx.entity().downgrade();
-            let bal_text = if bal == 0 {
-                t(lang, "balanceCenter")
-            } else if bal < 0 {
-                format!("L +{}", bal.abs())
-            } else {
-                format!("R +{bal}")
-            };
-            vol_card = vol_card.child(
-                div()
-                    .pt(px(12.0))
-                    .border_t_1()
-                    .border_color(pal.border_subtle)
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(FONT_SUB))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text_secondary)
-                                    .child(t(lang, "balance")),
-                            )
-                            .child(
-                                div()
-                                    .id("bento-bal-reset")
-                                    .cursor_pointer()
-                                    .text_size(px(FONT_CAPTION))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.accent)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.apply_hw_patch(
-                                            HardwareControlsPatch {
-                                                dac_balance: Some(0),
-                                                ..Default::default()
-                                            },
-                                            false,
-                                            false,
-                                            false,
-                                            cx,
-                                        );
-                                    }))
-                                    .child(bal_text),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .h(px(32.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .w(px(12.0))
-                                    .text_center()
-                                    .text_size(px(FONT_CAPTION))
-                                    .text_color(pal.text_muted)
-                                    .child("L"),
-                            )
-                            .child(div().flex_1().child(interactive_slider(
-                                "bento-bal-slider",
-                                bal as f32,
-                                -max_b,
-                                max_b,
-                                1.0,
-                                None,
-                                pal,
-                                move |v, _, cx| {
-                                    let _ = entity_bal.update(cx, |this, cx| {
-                                        this.apply_hw_patch(
-                                            HardwareControlsPatch {
-                                                dac_balance: Some(v.round() as i8),
-                                                ..Default::default()
-                                            },
-                                            false,
-                                            false,
-                                            true,
-                                            cx,
-                                        );
-                                    });
-                                },
-                            )))
-                            .child(
-                                div()
-                                    .w(px(12.0))
-                                    .text_center()
-                                    .text_size(px(FONT_CAPTION))
-                                    .text_color(pal.text_muted)
-                                    .child("R"),
-                            ),
-                    ),
-            );
-        }
-    }
+        .child(vol_body);
 
     // Card 2: Power & Amp
     let mut row2 = div()
@@ -729,12 +821,8 @@ pub fn render(
 
     if app.settings.dashboard_show_amp {
         if let (Some(caps), Some(hw)) = (dev.capabilities.as_ref(), app.draft_hw.as_ref()) {
-            let has_amp = caps.has_gain_mode
-                || caps.has_dac_work_mode
-                || caps.has_led_switch
-                || caps.has_dre_switch
-                || caps.has_depop_switch;
-            if has_amp {
+            let amp_items = build_amp_control_items(app, &dev, caps, hw, false, pal, cx);
+            if !amp_items.is_empty() {
                 let mut rows_box = div()
                     .flex_1()
                     .flex()
@@ -742,53 +830,30 @@ pub fn render(
                     .justify_center()
                     .gap(px(12.0));
 
-                if caps.has_gain_mode {
-                    if let Some(cur) = hw.gain_mode {
-                        let modes: Vec<GainMode> = if caps.has_medium_gain {
-                            vec![GainMode::Low, GainMode::Medium, GainMode::High]
-                        } else {
-                            vec![GainMode::Low, GainMode::High]
-                        };
-                        let seg_w = if modes.len() == 3 { 280.0 } else { 224.0 };
-                        let active_idx = modes.iter().position(|&m| m == cur).unwrap_or(0);
-                        let labels: Vec<(String, SharedString)> = modes
-                            .iter()
-                            .map(|&m| {
-                                (
-                                    format!("bento-gain-{m:?}"),
-                                    SharedString::from(format_gain_mode(m, lang)),
-                                )
-                            })
-                            .collect();
-                        let entity = cx.entity().downgrade();
-                        let track = animated_pill_segmented(
-                            "bento-gain-seg",
-                            &labels,
-                            active_idx,
-                            false,
-                            false,
-                            false,
-                            &app.anim,
-                            pal,
-                            move |idx, _, cx| {
-                                if let Some(&m) = modes.get(idx) {
-                                    let _ = entity.update(cx, |this, cx| {
-                                        this.apply_hw_patch(
-                                            HardwareControlsPatch {
-                                                gain_mode: Some(m),
-                                                ..Default::default()
-                                            },
-                                            false,
-                                            false,
-                                            false,
-                                            cx,
-                                        );
-                                    });
-                                }
-                            },
-                        )
-                        .w(px(seg_w))
-                        .max_w_full();
+                for item in amp_items {
+                    let label_el = div()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_size(px(FONT_SUB))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(pal.text_secondary)
+                        .child(item.label);
+                    if let Some(row_id) = item.row_id {
+                        let mut row = div()
+                            .id(row_id)
+                            .min_h(px(38.0))
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .child(label_el)
+                            .child(item.control);
+                        if let Some(tip) = item.tooltip {
+                            row = row.tooltip(text_tooltip(tip));
+                        }
+                        rows_box = rows_box.child(row);
+                    } else {
                         rows_box = rows_box.child(
                             div()
                                 .min_h(px(38.0))
@@ -797,274 +862,8 @@ pub fn render(
                                 .items_center()
                                 .justify_between()
                                 .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .min_w(px(0.0))
-                                        .truncate()
-                                        .text_size(px(FONT_SUB))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_secondary)
-                                        .child(t(lang, "gainMode")),
-                                )
-                                .child(track),
-                        );
-                    }
-                }
-
-                if caps.has_dac_work_mode {
-                    if let Some(cur) = hw.dac_work_mode {
-                        let labels = vec![
-                            (
-                                "bento-wm-ab".into(),
-                                SharedString::from(format_work_mode(
-                                    DacWorkMode::ClassAB,
-                                    &dev,
-                                    lang,
-                                )),
-                            ),
-                            (
-                                "bento-wm-h".into(),
-                                SharedString::from(format_work_mode(
-                                    DacWorkMode::ClassH,
-                                    &dev,
-                                    lang,
-                                )),
-                            ),
-                        ];
-                        let entity = cx.entity().downgrade();
-                        let track = animated_pill_segmented(
-                            "bento-wm-seg",
-                            &labels,
-                            if cur == DacWorkMode::ClassH { 1 } else { 0 },
-                            false,
-                            false,
-                            false,
-                            &app.anim,
-                            pal,
-                            move |idx, _, cx| {
-                                let wm = if idx == 1 {
-                                    DacWorkMode::ClassH
-                                } else {
-                                    DacWorkMode::ClassAB
-                                };
-                                let _ = entity.update(cx, |this, cx| {
-                                    this.apply_hw_patch(
-                                        HardwareControlsPatch {
-                                            dac_work_mode: Some(wm),
-                                            ..Default::default()
-                                        },
-                                        false,
-                                        false,
-                                        false,
-                                        cx,
-                                    );
-                                });
-                            },
-                        )
-                        .w(px(224.0))
-                        .max_w_full();
-                        rows_box = rows_box.child(
-                            div()
-                                .min_h(px(38.0))
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(10.0))
-                                .child(
-                                    div()
-                                        .min_w(px(0.0))
-                                        .truncate()
-                                        .text_size(px(FONT_SUB))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_secondary)
-                                        .child(t(lang, "dacWorkMode")),
-                                )
-                                .child(track),
-                        );
-                    }
-                }
-
-                if caps.has_led_switch {
-                    if let Some(cur) = hw.led_enabled {
-                        let labels = vec![
-                            (
-                                "bento-led-off".into(),
-                                SharedString::from(t(lang, "ledOff")),
-                            ),
-                            ("bento-led-on".into(), SharedString::from(t(lang, "ledOn"))),
-                        ];
-                        let entity = cx.entity().downgrade();
-                        let track = animated_pill_segmented(
-                            "bento-led-seg",
-                            &labels,
-                            if cur { 1 } else { 0 },
-                            false,
-                            false,
-                            true,
-                            &app.anim,
-                            pal,
-                            move |idx, _, cx| {
-                                let enabled = idx == 1;
-                                let _ = entity.update(cx, |this, cx| {
-                                    this.apply_hw_patch(
-                                        HardwareControlsPatch {
-                                            led_enabled: Some(enabled),
-                                            ..Default::default()
-                                        },
-                                        enabled,
-                                        false,
-                                        false,
-                                        cx,
-                                    );
-                                });
-                            },
-                        )
-                        .w(px(224.0))
-                        .max_w_full();
-                        rows_box = rows_box.child(
-                            div()
-                                .id("bento-led-row")
-                                .min_h(px(38.0))
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(10.0))
-                                .tooltip(text_tooltip(t(lang, "ledEnableTooltip")))
-                                .child(
-                                    div()
-                                        .min_w(px(0.0))
-                                        .truncate()
-                                        .text_size(px(FONT_SUB))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_secondary)
-                                        .child(t(lang, "ledIndicator")),
-                                )
-                                .child(track),
-                        );
-                    }
-                }
-
-                if caps.has_dre_switch {
-                    if let Some(cur) = hw.dre_enabled {
-                        let labels = vec![
-                            (
-                                "bento-dre-off".into(),
-                                SharedString::from(t(lang, "ledOff")),
-                            ),
-                            ("bento-dre-on".into(), SharedString::from(t(lang, "ledOn"))),
-                        ];
-                        let entity = cx.entity().downgrade();
-                        let track = animated_pill_segmented(
-                            "bento-dre-seg",
-                            &labels,
-                            if cur { 1 } else { 0 },
-                            false,
-                            false,
-                            false,
-                            &app.anim,
-                            pal,
-                            move |idx, _, cx| {
-                                let _ = entity.update(cx, |this, cx| {
-                                    this.apply_hw_patch(
-                                        HardwareControlsPatch {
-                                            dre_enabled: Some(idx == 1),
-                                            ..Default::default()
-                                        },
-                                        false,
-                                        false,
-                                        false,
-                                        cx,
-                                    );
-                                });
-                            },
-                        )
-                        .w(px(224.0))
-                        .max_w_full();
-                        rows_box = rows_box.child(
-                            div()
-                                .id("bento-dre-row")
-                                .min_h(px(38.0))
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(10.0))
-                                .tooltip(text_tooltip(t(lang, "dreTooltip")))
-                                .child(
-                                    div()
-                                        .min_w(px(0.0))
-                                        .truncate()
-                                        .text_size(px(FONT_SUB))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_secondary)
-                                        .child(t(lang, "dreSwitch")),
-                                )
-                                .child(track),
-                        );
-                    }
-                }
-
-                if caps.has_depop_switch {
-                    if let Some(cur) = hw.depop_enabled {
-                        let labels = vec![
-                            (
-                                "bento-depop-off".into(),
-                                SharedString::from(t(lang, "ledOff")),
-                            ),
-                            (
-                                "bento-depop-on".into(),
-                                SharedString::from(t(lang, "ledOn")),
-                            ),
-                        ];
-                        let entity = cx.entity().downgrade();
-                        let track = animated_pill_segmented(
-                            "bento-depop-seg",
-                            &labels,
-                            if cur { 1 } else { 0 },
-                            false,
-                            false,
-                            false,
-                            &app.anim,
-                            pal,
-                            move |idx, _, cx| {
-                                let _ = entity.update(cx, |this, cx| {
-                                    this.apply_hw_patch(
-                                        HardwareControlsPatch {
-                                            depop_enabled: Some(idx == 1),
-                                            ..Default::default()
-                                        },
-                                        false,
-                                        false,
-                                        false,
-                                        cx,
-                                    );
-                                });
-                            },
-                        )
-                        .w(px(224.0))
-                        .max_w_full();
-                        rows_box = rows_box.child(
-                            div()
-                                .id("bento-depop-row")
-                                .min_h(px(38.0))
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(10.0))
-                                .tooltip(text_tooltip(t(lang, "depopTooltip")))
-                                .child(
-                                    div()
-                                        .min_w(px(0.0))
-                                        .truncate()
-                                        .text_size(px(FONT_SUB))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_secondary)
-                                        .child(t(lang, "depopSwitch")),
-                                )
-                                .child(track),
+                                .child(label_el)
+                                .child(item.control),
                         );
                     }
                 }
@@ -1111,56 +910,7 @@ pub fn render(
             if caps.has_dac_filter {
                 has_row3 = true;
                 let cur_f = hw.dac_filter.unwrap_or(DacFilter::FastLL);
-                let filters: Vec<DacFilter> = if caps.dac_filters.is_empty() {
-                    vec![
-                        DacFilter::FastLL,
-                        DacFilter::FastPC,
-                        DacFilter::SlowLL,
-                        DacFilter::SlowPC,
-                        DacFilter::NonOS,
-                    ]
-                } else {
-                    caps.dac_filters.clone()
-                };
-                let active_idx = filters.iter().position(|&f| f == cur_f).unwrap_or(0);
-                let labels: Vec<(String, SharedString)> = filters
-                    .iter()
-                    .map(|&f| {
-                        (
-                            format!("bento-flt-{f:?}"),
-                            SharedString::from(format_dac_filter_short(f)),
-                        )
-                    })
-                    .collect();
-                let entity = cx.entity().downgrade();
-                let f_track = animated_pill_segmented(
-                    "bento-flt-seg",
-                    &labels,
-                    active_idx,
-                    false,
-                    true,
-                    false,
-                    &app.anim,
-                    pal,
-                    move |idx, _, cx| {
-                        if let Some(&f) = filters.get(idx) {
-                            let _ = entity.update(cx, |this, cx| {
-                                this.apply_hw_patch(
-                                    HardwareControlsPatch {
-                                        dac_filter: Some(f),
-                                        ..Default::default()
-                                    },
-                                    false,
-                                    false,
-                                    false,
-                                    cx,
-                                );
-                            });
-                        }
-                    },
-                )
-                .h(px(40.0))
-                .w_full();
+                let f_track = build_dac_filter_segmented(app, caps, cur_f, false, pal, cx).w_full();
                 let (prev_f, cur_morph_f, morph_t) = app.anim.sample_filter_morph(cur_f);
 
                 row3 = row3.child(
@@ -1184,6 +934,7 @@ pub fn render(
                                 .gap(px(10.0))
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .flex()
                                         .items_center()
                                         .gap(px(8.0))
@@ -1202,6 +953,9 @@ pub fn render(
                                 )
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .text_right()
                                         .text_size(px(FONT_SUB))
                                         .text_color(pal.text_secondary)
                                         .truncate()
@@ -1234,17 +988,26 @@ pub fn render(
         if show_peq || show_mic {
             has_row3 = true;
             let en = hw.peq_enabled;
-            let active_count = hw
-                .bands
-                .iter()
-                .filter(|b| b.enabled && (b.gain.abs() >= 0.05 || b.filter_type != FilterType::PK))
-                .count();
             let card_title = if show_peq && show_mic {
                 t(lang, "bentoPeqMic")
             } else if show_peq {
-                t(lang, "peqTitle")
+                if caps.uses_soft_eq_peq() {
+                    t(lang, "peqTitleSoft")
+                } else {
+                    t(lang, "peqTitle")
+                }
             } else {
                 t(lang, "micGain")
+            };
+
+            let peq_busy = app.peq_saving || app.switching_slot || app.peq_toggling_enabled;
+            let active_slot = if caps.peq_slots.len() > 1 {
+                caps.peq_slots
+                    .iter()
+                    .find(|s| s.value == hw.peq_slot as i32)
+                    .map(|s| s.label.clone())
+            } else {
+                None
             };
 
             let mut peq_card = card_box(pal)
@@ -1256,7 +1019,6 @@ pub fn render(
                 .pb(px(18.0))
                 .flex()
                 .flex_col()
-                .justify_between()
                 .gap(px(12.0))
                 .child(
                     div()
@@ -1264,8 +1026,11 @@ pub fn render(
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap(px(8.0))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w(px(0.0))
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
@@ -1276,6 +1041,8 @@ pub fn render(
                                 ))
                                 .child(
                                     div()
+                                        .min_w(px(0.0))
+                                        .truncate()
                                         .text_size(px(FONT_SECTION))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(pal.text_primary)
@@ -1292,19 +1059,32 @@ pub fn render(
                         .when(show_peq, |el| {
                             el.child(
                                 div()
+                                    .flex_shrink_0()
                                     .flex()
                                     .items_center()
                                     .gap(px(8.0))
                                     .when(caps.has_peq_toggle, |e| {
-                                        e.child(animated_toggle_switch(
-                                            "bento-peq-switch",
-                                            en,
-                                            &app.anim,
-                                            pal,
-                                            cx.listener(move |this, next, _, cx| {
-                                                this.toggle_peq_enabled(*next, cx);
-                                            }),
-                                        ))
+                                        if peq_busy {
+                                            e.child(
+                                                animated_toggle_switch_visual(
+                                                    "bento-peq-switch",
+                                                    en,
+                                                    &app.anim,
+                                                    pal,
+                                                )
+                                                .opacity(0.5),
+                                            )
+                                        } else {
+                                            e.child(animated_toggle_switch(
+                                                "bento-peq-switch",
+                                                en,
+                                                &app.anim,
+                                                pal,
+                                                cx.listener(move |this, next, _, cx| {
+                                                    this.toggle_peq_enabled(*next, cx);
+                                                }),
+                                            ))
+                                        }
                                     })
                                     .child(
                                         div()
@@ -1315,14 +1095,20 @@ pub fn render(
                                             .rounded(px(RADIUS_PILL))
                                             .bg(pal.bg_elevated)
                                             .hover({
+                                                let h = pal.bg_elevated_hover;
                                                 let b = pal.accent;
-                                                move |s| s.border_color(b)
+                                                move |s| s.bg(h).border_color(b)
+                                            })
+                                            .active({
+                                                let a = pal.bg_surface_hover;
+                                                move |s| s.bg(a)
                                             })
                                             .border_1()
                                             .border_color(pal.border_subtle)
                                             .flex()
                                             .items_center()
                                             .justify_center()
+                                            .tooltip(text_tooltip(t(lang, "bentoOpenPeqConsole")))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.navigate_to(ActivePage::Peq, cx);
                                             }))
@@ -1337,79 +1123,26 @@ pub fn render(
                 );
 
             if show_peq {
-                let band_summary = if en {
-                    format!(
-                        "{}/{} {}",
-                        active_count,
-                        hw.bands.len(),
-                        t(lang, "bentoBandsActive")
-                    )
-                } else {
-                    t(lang, "bentoPeqBypassed")
-                };
-                let preamp_str = if hw.global_gain_db > 0.0 {
-                    format!("Preamp +{:.1} dB", hw.global_gain_db)
-                } else {
-                    format!("Preamp {:.1} dB", hw.global_gain_db)
-                };
-                peq_card = peq_card.child(
-                    div()
-                        .id("bento-peq-preview-click")
-                        .cursor_pointer()
-                        .rounded(px(RADIUS_INNER))
-                        .bg(pal.bg_canvas)
-                        .border_1()
-                        .border_color(pal.border_subtle)
-                        .hover({
-                            let b = pal.accent.opacity(0.55);
-                            move |s| s.border_color(b)
-                        })
-                        .overflow_hidden()
-                        .flex()
-                        .flex_col()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.navigate_to(ActivePage::Peq, cx);
-                        }))
-                        .child(peq_mini_curve_canvas_ext(
-                            hw.bands.clone(),
-                            hw.global_gain_db,
-                            en,
-                            108.0,
-                            false,
-                            app.active_device()
-                                .and_then(|d| d.capabilities.as_ref())
-                                .is_some_and(|c| c.uses_shelf_slope()),
-                            app.active_sample_rate(),
-                            pal,
-                        ))
-                        .child(
-                            div()
-                                .h(px(30.0))
-                                .px(px(12.0))
-                                .border_t_1()
-                                .border_color(pal.border_subtle)
-                                .bg(pal.bg_surface.opacity(0.55))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .text_size(px(FONT_MICRO))
-                                .text_color(pal.text_secondary)
-                                .child(band_summary)
-                                .when(caps.has_global_gain, |el| el.child(preamp_str)),
-                        ),
-                );
+                peq_card = peq_card.child(build_peq_preview_surface(
+                    "bento-peq-preview-click",
+                    app,
+                    caps,
+                    hw,
+                    if show_mic { 108.0 } else { 148.0 },
+                    false,
+                    RADIUS_INNER,
+                    pal.bg_canvas,
+                    active_slot,
+                    pal,
+                    cx,
+                ));
             }
 
             if show_mic {
                 let mic = hw.mic_gain_db.unwrap_or(0.0);
-                let entity_mic = cx.entity().downgrade();
-                let mic_str = if mic > 0.0 {
-                    format!("+{mic:.1} dB")
-                } else {
-                    format!("{mic:.1} dB")
-                };
                 peq_card = peq_card.child(
                     div()
+                        .mt_auto()
                         .min_h(px(56.0))
                         .flex()
                         .flex_col()
@@ -1431,6 +1164,16 @@ pub fn render(
                                     div()
                                         .id("bento-mic-reset")
                                         .cursor_pointer()
+                                        .min_w(px(64.0))
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(RADIUS_MINI))
+                                        .hover({
+                                            let h = pal.subtle_hover_bg();
+                                            move |s| s.bg(h)
+                                        })
+                                        .text_right()
+                                        .font_family(FONT_MONO)
                                         .text_size(px(FONT_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(pal.accent)
@@ -1446,32 +1189,10 @@ pub fn render(
                                                 cx,
                                             );
                                         }))
-                                        .child(mic_str),
+                                        .child(format_mic_gain_label(mic)),
                                 ),
                         )
-                        .child(interactive_slider(
-                            "bento-mic-slider",
-                            mic,
-                            -15.0,
-                            15.0,
-                            0.5,
-                            None,
-                            pal,
-                            move |v, _, cx| {
-                                let _ = entity_mic.update(cx, |this, cx| {
-                                    this.apply_hw_patch(
-                                        HardwareControlsPatch {
-                                            mic_gain_db: Some(v),
-                                            ..Default::default()
-                                        },
-                                        false,
-                                        false,
-                                        true,
-                                        cx,
-                                    );
-                                });
-                            },
-                        )),
+                        .child(build_mic_gain_slider("bento-mic-slider", mic, pal, cx)),
                 );
             }
 
@@ -1483,11 +1204,18 @@ pub fn render(
         root_col = root_col.child(row3);
     }
 
-    if let Some(ex) = render_extra_controls_immersive(app, &dev, pal, cx) {
+    if let Some(ex) =
+        render_extra_controls_immersive(app, &dev, pal, false, false, narrow_extras, cx)
+    {
         root_col = root_col.child(card_box(pal).py(px(6.0)).child(ex));
     }
 
     if app.settings.dashboard_show_peq {
+        if let Some(soft_dsp_card) =
+            render_soft_dsp_extras_card(app, &dev, pal, None, narrow_extras, cx)
+        {
+            root_col = root_col.child(soft_dsp_card);
+        }
         if let Some(soft_eq_card) = render_soft_eq_card(app, &dev, pal, None, cx) {
             root_col = root_col.child(soft_eq_card);
         }

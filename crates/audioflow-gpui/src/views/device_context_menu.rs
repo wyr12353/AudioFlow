@@ -4,7 +4,7 @@ use gpui_kit::*;
 
 use crate::app::{AudioFlowApp, PopoverSlot};
 use crate::i18n::t;
-use crate::theme::{AppPalette, CONTROL_HEIGHT, FONT_MICRO, FONT_SUB, RADIUS_MINI};
+use crate::theme::{AppPalette, CONTROL_HEIGHT, FONT_MICRO, FONT_SUB, LINE_CAPTION, RADIUS_MINI};
 use crate::views::widgets::{frosted_popover_box, lucide_icon};
 
 pub fn render(
@@ -29,46 +29,57 @@ pub fn render(
     let alias_key = device.device_key.clone();
     let alias_name = device.name.clone();
     let hide_key = device.device_key.clone();
+    let is_selected = app.selected_endpoint_id.as_deref() == Some(device.endpoint_id.as_str());
     let is_default = device.is_default;
+    let is_busy = app.busy;
+    let hover_bg = pal.subtle_hover_bg();
+    let active_bg = pal.subtle_active_bg();
 
-    let menu_item =
-        |id: &'static str, label: String, selected: bool, danger: bool, pal: &AppPalette| {
-            div()
-                .id(id)
-                .cursor_pointer()
-                .h(px(CONTROL_HEIGHT))
-                .px(px(10.0))
-                .rounded(px(RADIUS_MINI))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .text_size(px(FONT_SUB))
-                .font_weight(if selected {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(if danger {
-                    pal.danger
-                } else if selected {
-                    pal.accent
-                } else {
-                    pal.text_primary
-                })
-                .hover({
-                    let hover = if danger {
-                        pal.danger_soft
-                    } else {
-                        pal.bg_elevated
-                    };
-                    move |style| style.bg(hover)
-                })
-                .child(div().flex_1().min_w(px(0.0)).truncate().child(label))
-                .when(selected, |row| {
-                    row.child(lucide_icon(IconName::Check, 14.0, pal.accent))
-                })
+    let menu_item = |id: &'static str,
+                     label: SharedString,
+                     selected: bool,
+                     disabled: bool,
+                     danger: bool,
+                     pal: &AppPalette| {
+        let hover = if danger { pal.danger_soft } else { hover_bg };
+        let press = if danger {
+            pal.danger.opacity(0.22)
+        } else {
+            active_bg
         };
+        div()
+            .id(id)
+            .when(!disabled, |el| {
+                el.cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .active(move |style| style.bg(press))
+            })
+            .when(disabled, |el| el.cursor_default().opacity(0.65))
+            .h(px(CONTROL_HEIGHT))
+            .px(px(10.0))
+            .rounded(px(RADIUS_MINI))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .text_size(px(FONT_SUB))
+            .font_weight(if selected {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            })
+            .text_color(if danger {
+                pal.danger
+            } else if selected {
+                pal.accent
+            } else {
+                pal.text_primary
+            })
+            .child(div().flex_1().min_w(px(0.0)).truncate().child(label))
+            .when(selected, |row| {
+                row.child(lucide_icon(IconName::Check, 14.0, pal.accent))
+            })
+    };
 
     let content = div()
         .p(px(6.0))
@@ -81,6 +92,7 @@ pub fn render(
                 .pt(px(6.0))
                 .pb(px(8.0))
                 .text_size(px(FONT_MICRO))
+                .line_height(px(LINE_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(pal.text_muted)
                 .truncate()
@@ -97,11 +109,15 @@ pub fn render(
             menu_item(
                 "device-menu-select",
                 t(lang, "deviceMenuSelect"),
-                app.selected_endpoint_id.as_deref() == Some(device.endpoint_id.as_str()),
+                is_selected,
+                is_selected,
                 false,
                 pal,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.any_popover_open() || is_selected {
+                    return;
+                }
                 this.close_all_popovers(cx);
                 this.select_device(endpoint_select.clone(), cx);
             })),
@@ -111,14 +127,16 @@ pub fn render(
                 "device-menu-default",
                 t(lang, "deviceMenuSetDefault"),
                 is_default,
+                is_default,
                 false,
                 pal,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.close_all_popovers(cx);
-                if !is_default {
-                    this.set_default_device(endpoint_default.clone(), cx);
+                if !this.any_popover_open() || is_default {
+                    return;
                 }
+                this.close_all_popovers(cx);
+                this.set_default_device(endpoint_default.clone(), cx);
             })),
         )
         .child(
@@ -127,9 +145,13 @@ pub fn render(
                 t(lang, "deviceMenuRename"),
                 false,
                 false,
+                false,
                 pal,
             )
             .on_click(cx.listener(move |this, _, window, cx| {
+                if !this.any_popover_open() {
+                    return;
+                }
                 this.close_all_popovers(cx);
                 this.open_device_alias_modal(alias_key.clone(), alias_name.clone(), window, cx);
             })),
@@ -139,10 +161,14 @@ pub fn render(
                 "device-menu-hide",
                 t(lang, "deviceMenuHide"),
                 false,
+                false,
                 true,
                 pal,
             )
             .on_click(cx.listener(move |this, _, window, cx| {
+                if !this.any_popover_open() {
+                    return;
+                }
                 this.close_all_popovers(cx);
                 this.toggle_device_hidden(hide_key.clone(), window, cx);
             })),
@@ -159,31 +185,39 @@ pub fn render(
                 "device-menu-refresh",
                 t(lang, "deviceMenuRefresh"),
                 false,
+                is_busy,
                 false,
                 pal,
             )
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.any_popover_open() || this.busy {
+                    return;
+                }
                 this.close_all_popovers(cx);
                 this.refresh_devices(cx);
             })),
         );
 
+    let slide_y = (1.0 - animation) * -6.0;
     Some(
         deferred(
-            div()
-                .id("device-context-menu-layer")
-                .absolute()
-                .left(px(menu.x))
-                .top(px(menu.y + (1.0 - animation) * 4.0))
+            anchored()
+                .position(point(px(menu.x), px(menu.y + slide_y)))
+                .anchor(Anchor::TopLeft)
+                .snap_to_window_with_margin(Edges::all(px(12.0)))
                 .child(
                     frosted_popover_box(pal)
+                        .id("device-context-menu-layer")
                         .w(px(224.0))
                         .occlude()
-                        .opacity(animation)
+                        .when(animation < 0.999, |el| el.opacity(animation))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
                         })
                         .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_scroll(|_, _, cx| {
                             cx.stop_propagation();
                         })
                         .child(content),

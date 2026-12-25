@@ -166,6 +166,8 @@ pub struct ProcessAutoSwitchState {
     slots: HashMap<String, DeviceTriggerSlot>,
     /// `(consecutive_failures, next_retry_at)` per device_key for restore retries.
     restore_retries: HashMap<String, (u32, Instant)>,
+    /// `(consecutive_failures, next_retry_at)` per device_key for failed apply retries.
+    apply_retries: HashMap<String, (u32, Instant)>,
 }
 
 const MAX_RESTORE_ATTEMPTS: u32 = 8;
@@ -179,6 +181,33 @@ impl ProcessAutoSwitchState {
     pub fn clear(&mut self) {
         self.slots.clear();
         self.restore_retries.clear();
+        self.apply_retries.clear();
+    }
+
+    pub fn apply_retry_due(&self, device_key: &str, now: Instant) -> bool {
+        match self.apply_retries.get(device_key) {
+            Some((fails, next_at)) if *fails > 0 => now >= *next_at,
+            _ => true,
+        }
+    }
+
+    pub fn record_apply_result(&mut self, device_key: &str, ok: bool, now: Instant) {
+        if ok {
+            self.apply_retries.remove(device_key);
+            return;
+        }
+        let fails = self
+            .apply_retries
+            .get(device_key)
+            .map(|(count, _)| *count)
+            .unwrap_or(0)
+            .saturating_add(1);
+        let shift = (fails - 1).min(5);
+        let backoff_ms = (2_000u64.saturating_mul(1u64 << shift)).min(60_000);
+        self.apply_retries.insert(
+            device_key.to_string(),
+            (fails, now + std::time::Duration::from_millis(backoff_ms)),
+        );
     }
 
     pub fn restore_retry_due(&self, device_key: &str, now: Instant) -> bool {
@@ -492,14 +521,17 @@ pub fn start_process_watcher(state: Arc<AppState>) {
                 continue;
             }
 
-            let profiles = lock_unpoison(&state.profiles).clone();
-            let any_triggers = profiles.iter().any(|p| !p.trigger_processes.is_empty());
-            let any_fg = profiles
-                .iter()
-                .any(|p| !p.trigger_processes.is_empty() && p.trigger_foreground_only);
-            let any_background = profiles
-                .iter()
-                .any(|p| !p.trigger_processes.is_empty() && !p.trigger_foreground_only);
+            let (any_triggers, any_fg, any_background) = {
+                let profiles = lock_unpoison(&state.profiles);
+                let any_triggers = profiles.iter().any(|p| !p.trigger_processes.is_empty());
+                let any_fg = profiles
+                    .iter()
+                    .any(|p| !p.trigger_processes.is_empty() && p.trigger_foreground_only);
+                let any_background = profiles
+                    .iter()
+                    .any(|p| !p.trigger_processes.is_empty() && !p.trigger_foreground_only);
+                (any_triggers, any_fg, any_background)
+            };
             sleep_dur = if any_fg {
                 FOREGROUND_POLL_INTERVAL
             } else {
@@ -512,6 +544,7 @@ pub fn start_process_watcher(state: Arc<AppState>) {
 
             let (running, fg_proc) =
                 enumerate_running_and_foreground(any_background, any_fg);
+            let profiles = lock_unpoison(&state.profiles).clone();
             let (devices, selected_ep) = {
                 let devs = lock_unpoison(&state.devices).clone();
                 let sel = lock_unpoison(&state.selected_endpoint).clone();
@@ -564,6 +597,12 @@ pub fn start_process_watcher(state: Arc<AppState>) {
                     matched_process,
                     capture_restore,
                 } => {
+                    let now = Instant::now();
+                    if !lock_unpoison(&state.process_switch).apply_retry_due(&device_key, now) {
+                        // Roll back the tentative slot so it retries once backoff expires.
+                        lock_unpoison(&state.process_switch).rollback_failed_apply(&device_key);
+                        continue;
+                    }
                     let Some(profile) = profiles.iter().find(|p| p.id == profile_id) else {
                         continue;
                     };
@@ -582,8 +621,10 @@ pub fn start_process_watcher(state: Arc<AppState>) {
                         false,
                     ) {
                         Ok(res) => {
-                            lock_unpoison(&state.process_switch)
-                                .mark_touched(&device_key, profile);
+                            let mut tracker = lock_unpoison(&state.process_switch);
+                            tracker.record_apply_result(&device_key, true, now);
+                            tracker.mark_touched(&device_key, profile);
+                            drop(tracker);
                             logger::info(
                                 "process_watcher",
                                 &format!(
@@ -605,8 +646,10 @@ pub fn start_process_watcher(state: Arc<AppState>) {
                                 }));
                         }
                         Err(err) => {
-                            lock_unpoison(&state.process_switch)
-                                .rollback_failed_apply(&device_key);
+                            let mut tracker = lock_unpoison(&state.process_switch);
+                            tracker.rollback_failed_apply(&device_key);
+                            tracker.record_apply_result(&device_key, false, now);
+                            drop(tracker);
                             logger::record(
                                 "WARN",
                                 "process_watcher",
@@ -766,7 +809,7 @@ fn enumerate_running_and_foreground(
                 OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
                     .ok()
                     .and_then(|handle| {
-                        let mut buf = vec![0u16; 512];
+                        let mut buf = [0u16; 512];
                         let mut len = buf.len() as u32;
                         let ok = QueryFullProcessImageNameW(
                             handle,

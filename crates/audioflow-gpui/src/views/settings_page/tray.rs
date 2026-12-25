@@ -15,8 +15,8 @@ pub(super) fn collect_tray_groups(
         let close_ctrl = settings_dropdown(
             "set-dd-close",
             vec![
-                ("tray", SharedString::from(t(lang, "closeActionTray"))),
-                ("exit", SharedString::from(t(lang, "closeActionExit"))),
+                ("tray", t(lang, "closeActionTray")),
+                ("exit", t(lang, "closeActionExit")),
             ],
             if s.close_to_tray { 0 } else { 1 },
             200.0,
@@ -212,10 +212,10 @@ pub(super) fn collect_tray_groups(
         for (id_prefix, slot_key, target, label, binding, kw) in hotkey_specs {
             let recording = app.recording_hotkey == Some(target);
             let conflict = app.hotkey_conflicts.contains_key(slot_key);
-            let btn_text = if recording {
+            let btn_text: SharedString = if recording {
                 t(lang, "hotkeyRecordingHint")
             } else if let Some(b) = binding {
-                b.display.clone()
+                SharedString::from(b.display.clone())
             } else {
                 t(lang, "hotkeyUnbound")
             };
@@ -307,8 +307,8 @@ pub(super) fn collect_tray_groups(
                 settings_dropdown(
                     "set-dd-hud-pos",
                     vec![
-                        ("top", SharedString::from(t(lang, "hudPosTop"))),
-                        ("bottom", SharedString::from(t(lang, "hudPosBottom"))),
+                        ("top", t(lang, "hudPosTop")),
+                        ("bottom", t(lang, "hudPosBottom")),
                     ],
                     if s.hud_position == "bottom" { 1 } else { 0 },
                     180.0,
@@ -327,7 +327,7 @@ pub(super) fn collect_tray_groups(
                             .events
                             .emit(audioflow_core::events::CoreEvent::HudNotice {
                                 title: "AudioFlow HUD".to_string(),
-                                subtitle: t(lang, "hudTestSample"),
+                                subtitle: t(lang, "hudTestSample").to_string(),
                                 badge: Some("PEQ ON".to_string()),
                                 kind: audioflow_core::events::HudNoticeKind::PeqOn,
                                 is_auto: false,
@@ -339,7 +339,8 @@ pub(super) fn collect_tray_groups(
             (
                 disabled_choice_display(pos_label, 180.0, pal),
                 action_btn("set-hud-test", t(lang, "hudTestBtn"), false, pal)
-                    .opacity(0.42)
+                    .opacity(0.45)
+                    .cursor_default()
                     .into_any_element(),
             )
         };

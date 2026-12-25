@@ -1,5 +1,8 @@
 use crate::smooth_scroll::SmoothScrollableElement;
-use audioflow_core::model::{DacWorkMode, FilterType};
+use audioflow_core::diagnostics::{
+    self, VerifyCheckStatus,
+};
+use audioflow_core::model::{DacWorkMode, FilterType, GainMode};
 use audioflow_core::storage;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
@@ -11,14 +14,14 @@ use crate::app::{ActiveModal, AudioFlowApp, AutoEqImportTab, AutoEqModalMode};
 use crate::i18n::t;
 use crate::platform::file_dialog;
 use crate::theme::{
-    AppPalette, FONT_BODY, FONT_CAPTION, FONT_MICRO, FONT_SECTION, FONT_SUB, LINE_SECTION,
-    RADIUS_CARD, RADIUS_CHECK, RADIUS_CONTROL, RADIUS_INNER, RADIUS_MINI, RADIUS_PILL, SPACE_3,
-    SPACE_4, SPACE_5,
+    AppPalette, FONT_BODY, FONT_CAPTION, FONT_MICRO, FONT_MONO, FONT_SECTION, FONT_SUB,
+    LINE_SECTION, RADIUS_CARD, RADIUS_CHECK, RADIUS_CONTROL, RADIUS_INNER, RADIUS_MINI,
+    RADIUS_PILL, SPACE_3, SPACE_4, SPACE_5,
 };
 use crate::views::widgets::{
-    action_btn, animated_pill_segmented, check_box, danger_btn, format_audio_format,
-    format_dac_filter_short, format_gain_mode, frosted_surface_box, icon_btn, lucide_icon, pill,
-    segmented_container, segmented_option,
+    action_btn, animated_pill_segmented, animated_toggle_switch, check_box, danger_btn,
+    format_audio_format, format_dac_filter_short, format_gain_mode, frosted_surface_box, icon_btn,
+    interactive_slider, lucide_icon, pill, segmented_container, segmented_option,
 };
 
 fn modal_frame(
@@ -31,18 +34,20 @@ fn modal_frame(
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
     let p = app.modal_progress.clamp(0.0, 1.0);
-    let slide_y = (1.0 - p) * 10.0;
+    let compact_pad = max_h.is_some_and(|mh| mh < 560.0);
     let card = frosted_surface_box(pal, RADIUS_CARD, pal.modal_bg, pal.border_strong)
         .id("modal-card")
         .w(px(width))
         .max_w_full()
         .when_some(max_h, |el, mh| el.max_h(px(mh)))
-        .mt(px(slide_y))
         .when(p < 0.999, |el| el.opacity(p))
         .flex()
         .flex_col()
         .overflow_hidden()
         .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .on_mouse_down(MouseButton::Right, |_, _, cx| {
             cx.stop_propagation();
         })
         .child(card_inner);
@@ -60,7 +65,7 @@ fn modal_frame(
             .flex()
             .items_center()
             .justify_center()
-            .p(px(24.0))
+            .p(px(if compact_pad { 14.0 } else { 24.0 }))
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
@@ -75,12 +80,18 @@ fn modal_frame(
             })
             .child(card)
             .when(app.modal_closing, |el| {
-                el.child(div().absolute().inset_0().occlude().on_mouse_down(
-                    MouseButton::Left,
-                    |_, _, cx| {
-                        cx.stop_propagation();
-                    },
-                ))
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                            cx.stop_propagation();
+                        }),
+                )
             }),
     )
     .with_priority(10)
@@ -181,7 +192,99 @@ fn modal_shell(
     modal_frame(width, Some(max_h), app, pal, card_inner, true, cx)
 }
 
-/// Compact, single-surface confirmation dialog without heavy header/footer divider bands.
+/// Compact, single-surface dialog without heavy header/footer divider bands.
+#[allow(clippy::too_many_arguments)]
+fn compact_dialog_shell(
+    width: f32,
+    title: impl Into<SharedString>,
+    message: impl Into<SharedString>,
+    icon: IconName,
+    danger_icon: bool,
+    show_close_x: bool,
+    actions: Div,
+    app: &AudioFlowApp,
+    pal: &AppPalette,
+    cx: &mut Context<AudioFlowApp>,
+) -> AnyElement {
+    let (icon_bg, icon_fg) = if danger_icon {
+        (pal.danger_soft, pal.danger)
+    } else {
+        (pal.accent_soft, pal.accent)
+    };
+
+    let header_left = div()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .child(
+            div()
+                .w(px(32.0))
+                .h(px(32.0))
+                .rounded(px(RADIUS_CONTROL))
+                .bg(icon_bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .child(lucide_icon(icon, 15.0, icon_fg)),
+        )
+        .child(
+            div()
+                .text_size(px(FONT_SECTION))
+                .line_height(px(LINE_SECTION))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(pal.text_primary)
+                .child(title.into()),
+        );
+
+    let header = if show_close_x {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .child(header_left)
+            .child(
+                icon_btn("modal-close-x", IconName::X, 15.0, pal).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.close_modal(cx);
+                    },
+                )),
+            )
+    } else {
+        header_left
+    };
+
+    let card_inner = div()
+        .relative()
+        .px(px(SPACE_5))
+        .pt(px(SPACE_4))
+        .pb(px(SPACE_4))
+        .flex()
+        .flex_col()
+        .gap(px(SPACE_3))
+        .child(header)
+        .child(
+            div()
+                .pl(px(42.0))
+                .pr(px(4.0))
+                .text_size(px(FONT_SUB))
+                .text_color(pal.text_secondary)
+                .child(message.into()),
+        )
+        .child(
+            actions
+                .pt(px(6.0))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap(px(10.0)),
+        );
+
+    modal_frame(width, Some(520.0), app, pal, card_inner, true, cx)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn confirm_modal_shell(
     title: impl Into<SharedString>,
@@ -198,90 +301,22 @@ fn confirm_modal_shell(
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
     let lang = app.lang();
-    let (icon_bg, icon_fg) = if danger_icon {
-        (pal.danger_soft, pal.danger)
-    } else {
-        (pal.accent_soft, pal.accent)
-    };
     let confirm_btn = if danger_icon {
         danger_btn(confirm_id, confirm_label, pal)
     } else {
         action_btn(confirm_id, confirm_label, true, pal)
     };
-
-    let card_inner = div()
-        .relative()
-        .px(px(SPACE_5))
-        .pt(px(SPACE_4))
-        .pb(px(SPACE_4))
-        .flex()
-        .flex_col()
-        .gap(px(SPACE_3))
+    let actions = div()
         .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .w(px(32.0))
-                                .h(px(32.0))
-                                .rounded(px(RADIUS_CONTROL))
-                                .bg(icon_bg)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .flex_shrink_0()
-                                .child(lucide_icon(icon, 15.0, icon_fg)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(FONT_SECTION))
-                                .line_height(px(LINE_SECTION))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(pal.text_primary)
-                                .child(title.into()),
-                        ),
-                )
-                .child(
-                    icon_btn("modal-close-x", IconName::X, 15.0, pal)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.close_modal(cx);
-                        })),
-                ),
+            action_btn(cancel_id, t(lang, "cancel"), false, pal).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.close_modal(cx);
+                },
+            )),
         )
-        .child(
-            div()
-                .pl(px(42.0))
-                .pr(px(4.0))
-                .text_size(px(FONT_SUB))
-                .text_color(pal.text_secondary)
-                .child(message.into()),
-        )
-        .child(
-            div()
-                .pt(px(6.0))
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap(px(8.0))
-                .child(
-                    action_btn(cancel_id, t(lang, "cancel"), false, pal).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.close_modal(cx);
-                        },
-                    )),
-                )
-                .child(confirm_btn.on_click(cx.listener(on_confirm))),
-        );
+        .child(confirm_btn.on_click(cx.listener(on_confirm)));
 
-    modal_frame(388.0, None, app, pal, card_inner, true, cx)
+    compact_dialog_shell(388.0, title, message, icon, danger_icon, true, actions, app, pal, cx)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -301,67 +336,26 @@ fn unsaved_peq_action_modal_shell(
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
     let lang = app.lang();
-    let card_inner = div()
-        .relative()
-        .px(px(SPACE_5))
-        .pt(px(SPACE_4))
-        .pb(px(SPACE_4))
-        .flex()
-        .flex_col()
-        .gap(px(SPACE_3))
+    let actions = div()
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .w(px(32.0))
-                        .h(px(32.0))
-                        .rounded(px(RADIUS_CONTROL))
-                        .bg(pal.danger_soft)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_shrink_0()
-                        .child(lucide_icon(IconName::TriangleAlert, 15.0, pal.danger)),
-                )
-                .child(
-                    div()
-                        .text_size(px(FONT_SECTION))
-                        .line_height(px(LINE_SECTION))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.text_primary)
-                        .child(title.into()),
-                ),
+            action_btn("quit-cancel", t(lang, "cancel"), false, pal)
+                .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
         )
-        .child(
-            div()
-                .pl(px(42.0))
-                .pr(px(4.0))
-                .text_size(px(FONT_SUB))
-                .text_color(pal.text_secondary)
-                .child(message.into()),
-        )
-        .child(
-            div()
-                .pt(px(6.0))
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap(px(8.0))
-                .child(
-                    action_btn("quit-cancel", t(lang, "cancel"), false, pal)
-                        .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
-                )
-                .child(danger_btn(discard_id, discard_label, pal).on_click(cx.listener(on_discard)))
-                .child(
-                    action_btn(primary_id, primary_label, true, pal)
-                        .on_click(cx.listener(on_primary)),
-                ),
-        );
+        .child(danger_btn(discard_id, discard_label, pal).on_click(cx.listener(on_discard)))
+        .child(action_btn(primary_id, primary_label, true, pal).on_click(cx.listener(on_primary)));
 
-    modal_frame(460.0, None, app, pal, card_inner, true, cx)
+    compact_dialog_shell(
+        460.0,
+        title,
+        message,
+        IconName::TriangleAlert,
+        true,
+        true,
+        actions,
+        app,
+        pal,
+        cx,
+    )
 }
 
 pub fn render_active_modal(
@@ -480,6 +474,10 @@ pub fn render_active_modal(
                 this.rta_enabled = defaults.peq_rta_default;
                 this.audio_meter.set_rta_enabled(this.rta_enabled);
                 this.sidebar_collapsed = defaults.sidebar_collapsed_default;
+                this.pinned_on_top = defaults.start_always_on_top;
+                if let Some(hwnd) = crate::platform::dwm::window_hwnd_raw(window) {
+                    crate::platform::dwm::set_always_on_top(hwnd, false);
+                }
                 this.update_settings_with(|s| *s = defaults.clone(), window, cx);
                 this.apply_default_target_preset();
                 this.close_modal(cx);
@@ -530,11 +528,10 @@ pub fn render_active_modal(
             let device_name = device_name.clone();
             Some(confirm_modal_shell(
                 t(lang, "confirmFactoryResetTitle"),
-                format!(
-                    "{} {}. {}",
-                    t(lang, "confirmFactoryResetMsg"),
-                    device_name,
-                    t(lang, "confirmFactoryResetWarning")
+                crate::i18n::t_fmt(
+                    lang,
+                    "confirmFactoryResetFull",
+                    &[("{name}", &device_name)],
                 ),
                 IconName::TriangleAlert,
                 true,
@@ -636,6 +633,39 @@ pub fn render_active_modal(
             pal,
             cx,
         )),
+        ActiveModal::HeadphonePreset { editing_id } => Some(render_headphone_modal(
+            app,
+            editing_id.clone(),
+            max_h,
+            pal,
+            cx,
+        )),
+        ActiveModal::ConfirmDeleteHeadphone { id, name } => {
+            let id = id.clone();
+            Some(confirm_modal_shell(
+                t(lang, "confirmDeleteHpTitle"),
+                format!("{} \"{name}\"?", t(lang, "delete")),
+                IconName::TriangleAlert,
+                true,
+                "hp-del-cancel",
+                "hp-del-confirm",
+                t(lang, "delete"),
+                app,
+                pal,
+                move |this, _, _, cx| this.delete_headphone_preset(id.clone(), cx),
+                cx,
+            ))
+        }
+        ActiveModal::DeviceInspector => {
+            Some(render_device_inspector_modal(app, max_h, pal, cx))
+        }
+        ActiveModal::HardwareVerify { endpoint_id } => Some(render_hardware_verify_modal(
+            app,
+            endpoint_id.clone(),
+            max_h,
+            pal,
+            cx,
+        )),
     }
 }
 
@@ -652,10 +682,11 @@ fn render_autoeq_modal(
         let export_txt = app.autoeq_export_text.clone();
         let copy_txt = export_txt.clone();
         let save_txt = export_txt.clone();
+        let export_h = (max_h - 210.0).clamp(140.0, 320.0);
 
         let body = div()
-            .px(px(22.0))
-            .py(px(18.0))
+            .px(px(20.0))
+            .py(px(16.0))
             .flex()
             .flex_col()
             .gap(px(12.0))
@@ -667,13 +698,14 @@ fn render_autoeq_modal(
             )
             .child(
                 div()
-                    .h(px(300.0))
+                    .h(px(export_h))
                     .px(px(14.0))
                     .py(px(12.0))
                     .rounded(px(RADIUS_INNER))
                     .bg(pal.bg_canvas)
                     .border_1()
                     .border_color(pal.border_subtle)
+                    .font_family(FONT_MONO)
                     .text_size(px(FONT_CAPTION))
                     .text_color(pal.text_primary)
                     .child(export_txt)
@@ -723,9 +755,11 @@ fn render_autoeq_modal(
                                             this.close_modal(cx);
                                             this.notify(t(this.lang(), "toastExported"), false, cx);
                                         }
-                                        Err(e) => {
-                                            this.notify(format!("Write failed: {e}"), true, cx)
-                                        }
+                                        Err(e) => this.notify(
+                                            format!("{}: {e}", t(this.lang(), "errWriteFailed")),
+                                            true,
+                                            cx,
+                                        ),
                                     }
                                 });
                             }),
@@ -778,7 +812,7 @@ fn render_autoeq_modal(
     )
     .size_full();
 
-    let tab_btn = |id: &'static str, icon: IconName, label: String, active: bool| {
+    let tab_btn = |id: &'static str, icon: IconName, label: SharedString, active: bool| {
         let fg = if active {
             pal.accent
         } else {
@@ -789,8 +823,9 @@ fn render_autoeq_modal(
             .id(id)
             .cursor_pointer()
             .flex_1()
+            .min_w(px(0.0))
             .py(px(11.0))
-            .px(px(12.0))
+            .px(px(10.0))
             .flex()
             .items_center()
             .justify_center()
@@ -800,7 +835,7 @@ fn render_autoeq_modal(
             .text_color(fg)
             .hover(move |s| if active { s } else { s.text_color(fg_hover) })
             .child(lucide_icon(icon, 14.0, fg))
-            .child(label)
+            .child(div().min_w(px(0.0)).truncate().child(label))
     };
 
     let tablist = div()
@@ -852,6 +887,7 @@ fn render_autoeq_modal(
                 ),
         );
 
+    let import_tab_h = (max_h - 190.0).clamp(180.0, 420.0);
     let (tab_body, footer, split_footer): (AnyElement, AnyElement, bool) = match app.autoeq_tab {
         AutoEqImportTab::Online => {
             let mut results_col = div().flex().flex_col();
@@ -949,17 +985,17 @@ fn render_autoeq_modal(
                 }
             }
 
-            let cache_text = match &app.autoeq_sync_info {
+            let cache_text: SharedString = match &app.autoeq_sync_info {
                 Some(info) if info.count > 0 => {
-                    format!("{}: {}", t(lang, "autoEqCacheCount"), info.count)
+                    format!("{}: {}", t(lang, "autoEqCacheCount"), info.count).into()
                 }
                 _ => t(lang, "autoEqNoCache"),
             };
 
             let b = div()
-                .px(px(22.0))
-                .py(px(18.0))
-                .h(px(420.0))
+                .px(px(20.0))
+                .py(px(16.0))
+                .h(px(import_tab_h))
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
@@ -980,16 +1016,49 @@ fn render_autoeq_modal(
                                 false,
                                 pal,
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.sync_autoeq_online(true, cx);
-                            })),
+                            .when(app.autoeq_syncing, |el| el.opacity(0.6).cursor_default())
+                            .when(!app.autoeq_syncing, |el| {
+                                el.on_click(cx.listener(|this, _, _, cx| {
+                                    this.sync_autoeq_online(true, cx);
+                                }))
+                            }),
                         ),
                 )
                 .child(
                     div()
-                        .text_size(px(FONT_CAPTION))
-                        .text_color(pal.text_muted)
-                        .child(cache_text),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(pal.text_muted)
+                                .child(cache_text),
+                        )
+                        .child(
+                            div()
+                                .id("aeq-smart-refit-online")
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.autoeq_smart_refit = !this.autoeq_smart_refit;
+                                    cx.notify();
+                                }))
+                                .child(check_box(
+                                    "aeq-refit-chk-online",
+                                    app.autoeq_smart_refit,
+                                    pal,
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_CAPTION))
+                                        .text_color(pal.text_secondary)
+                                        .child(t(lang, "autoEqSmartRefitLabel")),
+                                ),
+                        ),
                 )
                 .child(
                     div()
@@ -1023,17 +1092,50 @@ fn render_autoeq_modal(
         }
         AutoEqImportTab::Paste => {
             let b = div()
-                .px(px(22.0))
-                .py(px(18.0))
-                .h(px(420.0))
+                .px(px(20.0))
+                .py(px(16.0))
+                .h(px(import_tab_h))
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
                 .child(
                     div()
-                        .text_size(px(FONT_CAPTION))
-                        .text_color(pal.text_secondary)
-                        .child(t(lang, "importAutoEqHint")),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(pal.text_secondary)
+                                .child(t(lang, "importAutoEqHint")),
+                        )
+                        .child(
+                            div()
+                                .id("aeq-smart-refit-paste")
+                                .cursor_pointer()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.autoeq_smart_refit = !this.autoeq_smart_refit;
+                                    cx.notify();
+                                }))
+                                .child(check_box(
+                                    "aeq-refit-chk-paste",
+                                    app.autoeq_smart_refit,
+                                    pal,
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_CAPTION))
+                                        .text_color(pal.text_secondary)
+                                        .child(t(lang, "autoEqSmartRefitLabel")),
+                                ),
+                        ),
                 )
                 .child(
                     div()
@@ -1096,11 +1198,12 @@ fn render_autoeq_modal(
         }
         AutoEqImportTab::Fit => {
             let mut fit_col = div()
-                .px(px(22.0))
-                .py(px(18.0))
-                .h(px(420.0))
+                .px(px(20.0))
+                .py(px(16.0))
+                .h(px(import_tab_h))
                 .overflow_y_smooth_scrollbar()
                 .id("autoeq-fit-scroll")
+                .scrollbar_compact()
                 .scrollbar_inset_y(px(8.0))
                 .scrollbar_right(px(2.0))
                 .flex()
@@ -1182,129 +1285,37 @@ fn render_autoeq_modal(
                                 .text_color(pal.text_secondary)
                                 .child(t(lang, "autoFitTargetLabel")),
                         )
-                        .child(
-                            segmented_container(pal)
-                                .child(
+                        .child({
+                            let target_presets: [(&'static str, &'static str, SharedString); 8] = [
+                                ("fit-t-hie", "harman_ie_2019", t(lang, "targetHarmanIe")),
+                                ("fit-t-hoe", "harman_oe_2018", t(lang, "targetHarmanOe")),
+                                ("fit-t-ief", "ief_neutral_2023", t(lang, "targetIefNeutral")),
+                                ("fit-t-jm1", "jm1_5128", SharedString::new_static("JM-1")),
+                                ("fit-t-5128", "bk5128_df", SharedString::new_static("5128 DF")),
+                                ("fit-t-ief25", "ief_pref_2025", SharedString::new_static("IEF 2025")),
+                                ("fit-t-flat", "flat", t(lang, "targetFlat")),
+                                ("fit-t-custom", "custom", t(lang, "autoFitTargetCustom")),
+                            ];
+                            let mut seg = segmented_container(pal);
+                            for (elem_id, preset_id, label) in target_presets {
+                                seg = seg.child(
                                     segmented_option(
-                                        "fit-t-hie",
-                                        t(lang, "targetHarmanIe"),
-                                        app.fit_target_preset == "harman_ie_2019",
+                                        elem_id,
+                                        label,
+                                        app.fit_target_preset == preset_id,
                                         pal,
                                     )
                                     .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.fit_target_preset = "harman_ie_2019".into();
+                                        move |this, _, _, cx| {
+                                            this.fit_target_preset = preset_id.into();
                                             this.fit_result = None;
                                             cx.notify();
                                         },
                                     )),
-                                )
-                                .child(
-                                    segmented_option(
-                                        "fit-t-hoe",
-                                        t(lang, "targetHarmanOe"),
-                                        app.fit_target_preset == "harman_oe_2018",
-                                        pal,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.fit_target_preset = "harman_oe_2018".into();
-                                            this.fit_result = None;
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    segmented_option(
-                                        "fit-t-ief",
-                                        t(lang, "targetIefNeutral"),
-                                        app.fit_target_preset == "ief_neutral_2023",
-                                        pal,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.fit_target_preset = "ief_neutral_2023".into();
-                                            this.fit_result = None;
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    segmented_option(
-                                        "fit-t-jm1",
-                                        "JM-1",
-                                        app.fit_target_preset == "jm1_5128",
-                                        pal,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.fit_target_preset = "jm1_5128".into();
-                                            this.fit_result = None;
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    segmented_option(
-                                        "fit-t-5128",
-                                        "5128 DF",
-                                        app.fit_target_preset == "bk5128_df",
-                                        pal,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.fit_target_preset = "bk5128_df".into();
-                                            this.fit_result = None;
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    segmented_option(
-                                        "fit-t-ief25",
-                                        "IEF 2025",
-                                        app.fit_target_preset == "ief_pref_2025",
-                                        pal,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.fit_target_preset = "ief_pref_2025".into();
-                                            this.fit_result = None;
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    segmented_option(
-                                        "fit-t-flat",
-                                        t(lang, "targetFlat"),
-                                        app.fit_target_preset == "flat",
-                                        pal,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.fit_target_preset = "flat".into();
-                                            this.fit_result = None;
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    segmented_option(
-                                        "fit-t-custom",
-                                        t(lang, "autoFitTargetCustom"),
-                                        app.fit_target_preset == "custom",
-                                        pal,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.fit_target_preset = "custom".into();
-                                            this.fit_result = None;
-                                            cx.notify();
-                                        },
-                                    )),
-                                ),
-                        ),
+                                );
+                            }
+                            seg
+                        }),
                 );
 
             if app.fit_target_preset == "custom" {
@@ -1369,7 +1380,7 @@ fn render_autoeq_modal(
                                     .child(if app.fit_target_label.is_empty() {
                                         t(lang, "autoFitTargetCustom")
                                     } else {
-                                        app.fit_target_label.clone()
+                                        SharedString::from(app.fit_target_label.clone())
                                     }),
                             )
                             .when(!app.fit_target_csv.trim().is_empty(), |el| {
@@ -1444,17 +1455,20 @@ fn render_autoeq_modal(
                         .text_size(px(FONT_CAPTION))
                         .text_color(pal.text_primary)
                         .child(format!(
-                            "{}: {:.2} dB → {:.2} dB · Preamp {:+.1} dB ({} Bands)",
+                            "{}: {:.2} dB → {:.2} dB · {} {:+.1} dB ({} {})",
                             t(lang, "autoFitRmseSummary"),
                             res.rmse_before_db,
                             res.rmse_after_db,
+                            t(lang, "preampShort"),
                             res.recommended_preamp_db,
-                            res.bands.iter().filter(|b| b.enabled).count()
+                            res.bands.iter().filter(|b| b.enabled).count(),
+                            t(lang, "autoFitBandsUnit")
                         )),
                 );
             }
 
             let fitted_opt = app.fit_result.clone();
+            let fit_is_primary = fitted_opt.is_none();
             let f = div()
                 .w_full()
                 .flex()
@@ -1468,7 +1482,7 @@ fn render_autoeq_modal(
                         } else {
                             t(lang, "autoFitRunBtn")
                         },
-                        false,
+                        fit_is_primary,
                         pal,
                     )
                     .when(app.fit_running, |el| el.opacity(0.6).cursor_default())
@@ -1577,13 +1591,13 @@ fn render_profile_modal(
         }
         if app.profile_include_volume {
             if let Some(vp) = cur_vol_pct {
-                preview_chips.push(format!("Vol {vp}%"));
+                preview_chips.push(format!("{} {vp}%", t(lang, "previewVolLabel")));
             }
         }
         if app.profile_include_hardware {
             if let Some(hw) = &app.draft_hw {
                 if let Some(gm) = hw.gain_mode {
-                    preview_chips.push(format_gain_mode(gm, lang));
+                    preview_chips.push(format_gain_mode(gm, lang).to_string());
                 }
                 if let Some(wm) = hw.dac_work_mode {
                     preview_chips.push(if wm == DacWorkMode::ClassH {
@@ -1615,15 +1629,19 @@ fn render_profile_modal(
                     })
                     .count();
                 preview_chips.push(if hw.peq_enabled {
-                    format!("PEQ ({active_bands} bands)")
+                    crate::i18n::t_fmt(
+                        lang,
+                        "previewPeqBands",
+                        &[("{n}", &active_bands.to_string())],
+                    )
                 } else {
-                    "PEQ Off".into()
+                    t(lang, "previewPeqOff").to_string()
                 });
             }
         }
     }
 
-    let check_row = |id: &'static str, checked: bool, label: String| {
+    let check_row = |id: &'static str, checked: bool, label: SharedString| {
         div()
             .id(id)
             .cursor_pointer()
@@ -1705,11 +1723,11 @@ fn render_profile_modal(
 
     let matching_profiles = app.matching_profiles_for_active();
     if !is_editing && !matching_profiles.is_empty() {
-        let cur_target_label = app
+        let cur_target_label: SharedString = app
             .profile_overwrite_id
             .as_deref()
             .and_then(|id| matching_profiles.iter().find(|p| p.id == id))
-            .map(|p| p.name.clone())
+            .map(|p| SharedString::from(p.name.clone()))
             .unwrap_or_else(|| t(lang, "createNewOption"));
         let is_open = app.profile_overwrite_menu_open;
         let mut opt_list = div()
@@ -1904,7 +1922,7 @@ fn render_profile_modal(
                 check_row(
                     "prof-inc-vol",
                     app.profile_include_volume,
-                    format!("{} ({vp}%)", t(lang, "includeVolume")),
+                    format!("{} ({vp}%)", t(lang, "includeVolume")).into(),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.profile_include_volume = !this.profile_include_volume;
@@ -2034,10 +2052,10 @@ fn render_profile_modal(
         .child({
             let recording =
                 app.recording_hotkey == Some(crate::app::HotkeyRecordTarget::ProfileDraft);
-            let label = if recording {
+            let label: SharedString = if recording {
                 t(lang, "hotkeyRecordingHint")
             } else if let Some(ref b) = app.profile_hotkey {
-                b.display.clone()
+                SharedString::from(b.display.clone())
             } else {
                 t(lang, "hotkeyUnbound")
             };
@@ -2126,9 +2144,10 @@ fn render_profile_modal(
         app,
         pal,
         body_col
-            .max_h(px((max_h - 140.0).max(200.0)))
+            .max_h(px((max_h - 140.0).max(180.0)))
             .overflow_y_smooth_scrollbar()
             .id("prof-modal-scroll")
+            .scrollbar_compact()
             .scrollbar_inset_y(px(8.0))
             .scrollbar_right(px(2.0))
             .into_any_element(),
@@ -2147,11 +2166,11 @@ fn render_share_card_modal(
     let theme_opts = vec![
         (
             "sc-dark".to_string(),
-            SharedString::from(t(lang, "themeDark")),
+            t(lang, "themeDark"),
         ),
         (
             "sc-light".to_string(),
-            SharedString::from(t(lang, "themeLight")),
+            t(lang, "themeLight"),
         ),
     ];
     let entity_sc = cx.entity().downgrade();
@@ -2241,9 +2260,10 @@ fn render_share_card_modal(
             .into_any_element()
     };
 
+    let stage_h = (max_h - 250.0).clamp(160.0, 390.0);
     let body = div()
-        .px(px(22.0))
-        .py(px(18.0))
+        .px(px(20.0))
+        .py(px(16.0))
         .flex()
         .flex_col()
         .gap(px(14.0))
@@ -2256,7 +2276,7 @@ fn render_share_card_modal(
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(240.0))
+                        .min_w(px(220.0))
                         .flex()
                         .flex_col()
                         .gap(px(5.0))
@@ -2284,7 +2304,7 @@ fn render_share_card_modal(
         )
         .child(
             div()
-                .h(px(390.0))
+                .h(px(stage_h))
                 .rounded(px(RADIUS_INNER))
                 .bg(pal.bg_canvas)
                 .border_1()
@@ -2373,8 +2393,8 @@ fn render_edit_device_alias(
     let dk_save = device_key.clone();
     let dk_clear = device_key;
     let body = div()
-        .px(px(22.0))
-        .py(px(18.0))
+        .px(px(20.0))
+        .py(px(16.0))
         .flex()
         .flex_col()
         .gap(px(12.0))
@@ -2462,6 +2482,829 @@ fn render_edit_device_alias(
         IconName::Pencil,
         false,
         440.0,
+        max_h,
+        true,
+        app,
+        pal,
+        body,
+        footer,
+        cx,
+    )
+}
+
+fn render_headphone_modal(
+    app: &AudioFlowApp,
+    editing_id: Option<String>,
+    max_h: f32,
+    pal: &AppPalette,
+    cx: &mut Context<AudioFlowApp>,
+) -> AnyElement {
+    let lang = app.lang();
+    let is_edit = editing_id.is_some();
+    let weak = cx.entity().downgrade();
+
+    let form_factors: [(&str, SharedString); 5] = [
+        ("iem", t(lang, "hpFormIem")),
+        ("overear", t(lang, "hpFormOverEar")),
+        ("earbud", t(lang, "hpFormEarbud")),
+        ("speaker", t(lang, "hpFormSpeaker")),
+        ("other", t(lang, "hpFormOther")),
+    ];
+    let ff_idx = form_factors
+        .iter()
+        .position(|(k, _)| *k == app.hp_form_factor)
+        .unwrap_or(0);
+    let ff_opts: Vec<(String, SharedString)> = form_factors
+        .iter()
+        .map(|(k, lbl)| (format!("hp-ff-{k}"), lbl.clone()))
+        .collect();
+    let ff_seg = animated_pill_segmented(
+        "hp-ff-seg",
+        &ff_opts,
+        ff_idx,
+        false,
+        true,
+        false,
+        &app.anim,
+        pal,
+        {
+            let weak = weak.clone();
+            move |idx, _window, cx| {
+                let key = ["iem", "overear", "earbud", "speaker", "other"]
+                    .get(idx)
+                    .copied()
+                    .unwrap_or("iem");
+                let _ = weak.update(cx, |this, cx| {
+                    this.hp_form_factor = key.to_string();
+                    cx.notify();
+                });
+            }
+        },
+    );
+
+    let gain_opts: Vec<(String, SharedString)> = vec![
+        ("hp-gain-none".to_string(), t(lang, "hpRecGainNone")),
+        ("hp-gain-low".to_string(), t(lang, "lowGain")),
+        ("hp-gain-med".to_string(), t(lang, "mediumGain")),
+        ("hp-gain-high".to_string(), t(lang, "highGain")),
+    ];
+    let gain_idx = match app.hp_recommended_gain {
+        None => 0,
+        Some(GainMode::Low) => 1,
+        Some(GainMode::Medium) => 2,
+        Some(GainMode::High) => 3,
+    };
+    let gain_seg = animated_pill_segmented(
+        "hp-gain-seg",
+        &gain_opts,
+        gain_idx,
+        false,
+        true,
+        false,
+        &app.anim,
+        pal,
+        {
+            let weak = weak.clone();
+            move |idx, _window, cx| {
+                let gm = match idx {
+                    1 => Some(GainMode::Low),
+                    2 => Some(GainMode::Medium),
+                    3 => Some(GainMode::High),
+                    _ => None,
+                };
+                let _ = weak.update(cx, |this, cx| {
+                    this.hp_recommended_gain = gm;
+                    cx.notify();
+                });
+            }
+        },
+    );
+
+    let mut body_col = div()
+        .px(px(20.0))
+        .py(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(pal.text_secondary)
+                        .child(t(lang, "hpNameLabel")),
+                )
+                .child(Input::new(&app.hp_name_input).cleanable(true)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(pal.text_secondary)
+                        .child(t(lang, "hpFormFactorLabel")),
+                )
+                .child(ff_seg),
+        )
+        .child(
+            div()
+                .p(px(12.0))
+                .rounded(px(RADIUS_INNER))
+                .bg(pal.bg_canvas)
+                .border_1()
+                .border_color(pal.border_subtle)
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_BODY))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_primary)
+                                        .child(t(lang, "hpSafeCapLabel")),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_MICRO))
+                                        .text_color(pal.text_muted)
+                                        .child(t(lang, "hpSafeCapDesc")),
+                                ),
+                        )
+                        .child(animated_toggle_switch(
+                            "hp-safe-cap-toggle",
+                            app.hp_safe_cap_enabled,
+                            &app.anim,
+                            pal,
+                            {
+                                let weak = weak.clone();
+                                move |checked, _, cx| {
+                                    let checked = *checked;
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.hp_safe_cap_enabled = checked;
+                                        cx.notify();
+                                    });
+                                }
+                            },
+                        )),
+                )
+                .when(app.hp_safe_cap_enabled, |el| {
+                    let weak = weak.clone();
+                    el.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(div().flex_1().child(interactive_slider(
+                                "hp-safe-cap-slider",
+                                app.hp_safe_cap_percent as f32,
+                                20.0,
+                                100.0,
+                                1.0,
+                                None,
+                                pal,
+                                move |v, _, cx| {
+                                    let pct = v.round().clamp(20.0, 100.0) as u8;
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.hp_safe_cap_percent = pct;
+                                        cx.notify();
+                                    });
+                                },
+                            )))
+                            .child(
+                                div()
+                                    .w(px(44.0))
+                                    .text_right()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(FONT_CAPTION))
+                                    .text_color(pal.text_primary)
+                                    .child(format!("{}%", app.hp_safe_cap_percent)),
+                            ),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(pal.text_secondary)
+                        .child(t(lang, "hpRecGainLabel")),
+                )
+                .child(gain_seg),
+        );
+
+    if is_edit && app.draft_hw.is_some() {
+        let row_hover = pal.subtle_hover_bg();
+        body_col = body_col.child(
+            div()
+                .id("hp-capture-peq-row")
+                .cursor_pointer()
+                .px(px(8.0))
+                .py(px(6.0))
+                .rounded(px(RADIUS_MINI))
+                .hover(move |s| s.bg(row_hover))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.hp_capture_current_peq = !this.hp_capture_current_peq;
+                    cx.notify();
+                }))
+                .child(check_box("hp-capture-peq-chk", app.hp_capture_current_peq, pal))
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .text_color(pal.text_secondary)
+                        .child(t(lang, "hpCapturePeqLabel")),
+                ),
+        );
+    }
+
+    let body_scroll = div()
+        .max_h(px((max_h - 140.0).clamp(180.0, 460.0)))
+        .overflow_y_smooth_scrollbar()
+        .id("hp-modal-scroll")
+        .scrollbar_compact()
+        .scrollbar_inset_y(px(4.0))
+        .scrollbar_right(px(2.0))
+        .child(body_col)
+        .into_any_element();
+
+    let edit_id_save = editing_id;
+    let footer = div()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .child(
+            action_btn("hp-modal-cancel", t(lang, "cancel"), false, pal).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.close_modal(cx);
+                },
+            )),
+        )
+        .child(
+            action_btn("hp-modal-save", t(lang, "save"), true, pal)
+                .when(app.profile_io_busy, |el| el.opacity(0.6).cursor_default())
+                .when(!app.profile_io_busy, |el| {
+                    el.on_click(cx.listener(move |this, _, _, cx| {
+                        this.save_headphone_preset(edit_id_save.clone(), cx);
+                    }))
+                }),
+        )
+        .into_any_element();
+
+    modal_shell(
+        if is_edit {
+            t(lang, "hpModalEditTitle")
+        } else {
+            t(lang, "hpModalNewTitle")
+        },
+        IconName::Headphones,
+        false,
+        520.0,
+        max_h,
+        false,
+        app,
+        pal,
+        body_scroll,
+        footer,
+        cx,
+    )
+}
+
+fn render_device_inspector_modal(
+    app: &AudioFlowApp,
+    max_h: f32,
+    pal: &AppPalette,
+    cx: &mut Context<AudioFlowApp>,
+) -> AnyElement {
+    let lang = app.lang();
+    let list_h = (max_h - 170.0).clamp(180.0, 460.0);
+
+    let mut list = div().flex().flex_col().gap(px(10.0)).pr(px(10.0));
+    if app.inspector_busy {
+        list = list.child(
+            div()
+                .py(px(40.0))
+                .text_center()
+                .text_size(px(FONT_SUB))
+                .text_color(pal.text_muted)
+                .child(t(lang, "inspectorScanning")),
+        );
+    } else if app.inspector_reports.is_empty() {
+        list = list.child(
+            div()
+                .py(px(40.0))
+                .text_center()
+                .text_size(px(FONT_SUB))
+                .text_color(pal.text_muted)
+                .child(t(lang, "inspectorEmpty")),
+        );
+    } else {
+        for (idx, rep) in app.inspector_reports.iter().enumerate() {
+            let md_text = diagnostics::format_device_request_markdown(rep);
+            let mut card = div()
+                .p(px(12.0))
+                .rounded(px(RADIUS_INNER))
+                .bg(pal.bg_canvas)
+                .border_1()
+                .border_color(pal.border_subtle)
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .min_w(px(0.0))
+                                                .text_size(px(FONT_BODY))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.text_primary)
+                                                .truncate()
+                                                .child(rep.device_name.clone()),
+                                        )
+                                        .when_some(rep.vid_pid.clone(), |el, vp| {
+                                            el.child(pill(vp, pal.bg_surface, pal.text_secondary))
+                                        })
+                                        .child(if let Some(ref drv) = rep.matched_driver {
+                                            pill(
+                                                format!(
+                                                    "{}: {drv}",
+                                                    t(lang, "inspectorMatchedDriver")
+                                                ),
+                                                pal.ok_soft,
+                                                pal.ok,
+                                            )
+                                        } else {
+                                            pill(
+                                                t(lang, "inspectorUnmatched"),
+                                                pal.warn_soft,
+                                                pal.warn,
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_MICRO))
+                                        .text_color(pal.text_muted)
+                                        .child(rep.protocol_hint.clone()),
+                                ),
+                        )
+                        .child(
+                            action_btn(
+                                SharedString::from(format!("insp-copy-{idx}")),
+                                t(lang, "inspectorCopyMdBtn"),
+                                false,
+                                pal,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(md_text.clone()));
+                                this.notify(t(this.lang(), "copied"), false, cx);
+                            })),
+                        ),
+                );
+
+            if rep.interfaces.is_empty() {
+                card = card.child(
+                    div()
+                        .text_size(px(FONT_MICRO))
+                        .text_color(pal.text_muted)
+                        .child(t(lang, "inspectorNoInterfaces")),
+                );
+            } else {
+                let mut if_col = div().flex().flex_col().gap(px(4.0));
+                for iface in &rep.interfaces {
+                    let rids = if iface.output_report_ids.is_empty() {
+                        "—".to_string()
+                    } else {
+                        iface
+                            .output_report_ids
+                            .iter()
+                            .map(|r| format!("0x{r:02X}"))
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    };
+                    let row_str = format!(
+                        "[{}] {:04X}:{:04X} · UP 0x{:04X}:0x{:04X} · I/O/F {}/{}/{}B · OutIDs {}",
+                        iface.transport,
+                        iface.vid,
+                        iface.pid,
+                        iface.usage_page,
+                        iface.usage,
+                        iface.input_report_len,
+                        iface.output_report_len,
+                        iface.feature_report_len,
+                        rids
+                    );
+                    if_col = if_col.child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(RADIUS_MINI))
+                            .bg(pal.bg_surface)
+                            .font_family(FONT_MONO)
+                            .text_size(px(FONT_MICRO))
+                            .text_color(pal.text_secondary)
+                            .child(row_str),
+                    );
+                }
+                card = card.child(if_col);
+            }
+            list = list.child(card);
+        }
+    }
+
+    let body = div()
+        .px(px(20.0))
+        .py(px(14.0))
+        .h(px(list_h))
+        .overflow_hidden()
+        .child(
+            list.h_full()
+                .overflow_y_smooth_scrollbar()
+                .id("inspector-scroll")
+                .scrollbar_compact()
+                .scrollbar_inset_y(px(6.0))
+                .scrollbar_right(px(2.0)),
+        )
+        .into_any_element();
+
+    let footer = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(
+            action_btn(
+                "insp-rescan",
+                if app.inspector_busy {
+                    t(lang, "inspectorScanning")
+                } else {
+                    t(lang, "inspectorRescanBtn")
+                },
+                false,
+                pal,
+            )
+            .when(app.inspector_busy, |el| el.opacity(0.6).cursor_default())
+            .when(!app.inspector_busy, |el| {
+                el.on_click(cx.listener(|this, _, _, cx| {
+                    this.run_device_inspector(cx);
+                }))
+            }),
+        )
+        .child(
+            action_btn("insp-close", t(lang, "close"), true, pal).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.close_modal(cx);
+                },
+            )),
+        )
+        .into_any_element();
+
+    modal_shell(
+        t(lang, "inspectorModalTitle"),
+        IconName::Search,
+        false,
+        740.0,
+        max_h,
+        true,
+        app,
+        pal,
+        body,
+        footer,
+        cx,
+    )
+}
+
+fn render_hardware_verify_modal(
+    app: &AudioFlowApp,
+    endpoint_id: String,
+    max_h: f32,
+    pal: &AppPalette,
+    cx: &mut Context<AudioFlowApp>,
+) -> AnyElement {
+    let lang = app.lang();
+    let list_h = (max_h - 170.0).clamp(200.0, 460.0);
+
+    let mut content = div().flex().flex_col().gap(px(12.0)).pr(px(10.0));
+    if app.verify_busy {
+        content = content.child(
+            div()
+                .py(px(40.0))
+                .text_center()
+                .text_size(px(FONT_SUB))
+                .text_color(pal.text_muted)
+                .child(t(lang, "verifyRunning")),
+        );
+    } else if let Some(ref err) = app.verify_error {
+        content = content.child(
+            div()
+                .p(px(14.0))
+                .rounded(px(RADIUS_INNER))
+                .bg(pal.danger_soft)
+                .border_1()
+                .border_color(pal.danger.opacity(0.35))
+                .text_size(px(FONT_SUB))
+                .text_color(pal.danger)
+                .child(err.clone()),
+        );
+    } else if let Some(ref rep) = app.verify_report {
+        content = content.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(FONT_BODY))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_primary)
+                        .child(rep.device_name.clone()),
+                )
+                .child(pill(rep.vid_pid.clone(), pal.bg_surface, pal.text_secondary))
+                .child(pill(rep.driver_id.clone(), pal.accent_soft, pal.accent))
+                .when_some(rep.firmware_version.clone(), |el, fw| {
+                    el.child(pill(format!("FW {fw}"), pal.bg_surface, pal.text_secondary))
+                }),
+        );
+
+        let mut checks_col = div().flex().flex_col().gap(px(6.0)).child(
+            div()
+                .text_size(px(FONT_CAPTION))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(pal.text_secondary)
+                .child(t(lang, "verifyAutoChecksTitle")),
+        );
+        for c in &rep.checks {
+            let (st_text, st_bg, st_fg) = match c.status {
+                VerifyCheckStatus::Pass => ("PASS", pal.ok_soft, pal.ok),
+                VerifyCheckStatus::Fail => ("FAIL", pal.danger_soft, pal.danger),
+                VerifyCheckStatus::Skip => ("SKIP", pal.bg_surface, pal.text_muted),
+            };
+            checks_col = checks_col.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(RADIUS_INNER))
+                    .bg(pal.bg_canvas)
+                    .border_1()
+                    .border_color(pal.border_subtle)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(FONT_SUB))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_primary)
+                                    .child(c.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(FONT_MICRO))
+                                    .text_color(pal.text_muted)
+                                    .child(c.detail.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .whitespace_nowrap()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(FONT_MICRO))
+                                    .text_color(pal.text_muted)
+                                    .child(format!("{} ms", c.duration_ms)),
+                            )
+                            .child(pill(st_text, st_bg, st_fg)),
+                    ),
+            );
+        }
+        content = content.child(checks_col);
+
+        let manual_row = |id: &'static str,
+                          chk_id: &'static str,
+                          checked: bool,
+                          label: SharedString| {
+            let row_hover = pal.subtle_hover_bg();
+            div()
+                .id(id)
+                .cursor_pointer()
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(RADIUS_CONTROL))
+                .bg(pal.bg_canvas)
+                .border_1()
+                .border_color(pal.border_subtle)
+                .hover(move |s| s.bg(row_hover))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(check_box(chk_id, checked, pal))
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .text_color(pal.text_primary)
+                        .child(label),
+                )
+        };
+
+        content = content.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_secondary)
+                        .child(t(lang, "verifyManualChecksTitle")),
+                )
+                .child(
+                    manual_row(
+                        "ver-man-gain",
+                        "ver-chk-gain",
+                        app.verify_manual_gain,
+                        t(lang, "verifyManualGain"),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.verify_manual_gain = !this.verify_manual_gain;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    manual_row(
+                        "ver-man-filter",
+                        "ver-chk-filter",
+                        app.verify_manual_filter,
+                        t(lang, "verifyManualFilter"),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.verify_manual_filter = !this.verify_manual_filter;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    manual_row(
+                        "ver-man-peq",
+                        "ver-chk-peq",
+                        app.verify_manual_peq,
+                        t(lang, "verifyManualPeq"),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.verify_manual_peq = !this.verify_manual_peq;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    manual_row(
+                        "ver-man-led",
+                        "ver-chk-led",
+                        app.verify_manual_led,
+                        t(lang, "verifyManualLed"),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.verify_manual_led = !this.verify_manual_led;
+                        cx.notify();
+                    })),
+                ),
+        );
+    }
+
+    let body = div()
+        .px(px(20.0))
+        .py(px(14.0))
+        .h(px(list_h))
+        .overflow_hidden()
+        .child(
+            content
+                .h_full()
+                .overflow_y_smooth_scrollbar()
+                .id("verify-scroll")
+                .scrollbar_compact()
+                .scrollbar_inset_y(px(6.0))
+                .scrollbar_right(px(2.0)),
+        )
+        .into_any_element();
+
+    let ep_rerun = endpoint_id;
+    let copy_md = app.verify_report.as_ref().map(|rep| {
+        diagnostics::format_hardware_verification_markdown(
+            rep,
+            app.verify_manual_gain,
+            app.verify_manual_filter,
+            app.verify_manual_peq,
+            app.verify_manual_led,
+        )
+    });
+
+    let footer = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(
+            action_btn(
+                "ver-rerun",
+                if app.verify_busy {
+                    t(lang, "verifyRunning")
+                } else {
+                    t(lang, "verifyRerunBtn")
+                },
+                false,
+                pal,
+            )
+            .when(app.verify_busy, |el| el.opacity(0.6).cursor_default())
+            .when(!app.verify_busy, |el| {
+                el.on_click(cx.listener(move |this, _, _, cx| {
+                    this.run_hardware_verify(ep_rerun.clone(), cx);
+                }))
+            }),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .when_some(copy_md, |el, md| {
+                    el.child(
+                        action_btn("ver-copy-md", t(lang, "verifyCopyMdBtn"), true, pal).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(md.clone()));
+                                this.notify(t(this.lang(), "copied"), false, cx);
+                            }),
+                        ),
+                    )
+                })
+                .child(
+                    action_btn("ver-close", t(lang, "close"), false, pal).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.close_modal(cx);
+                        },
+                    )),
+                ),
+        )
+        .into_any_element();
+
+    modal_shell(
+        t(lang, "verifyModalTitle"),
+        IconName::Check,
+        false,
+        660.0,
         max_h,
         true,
         app,

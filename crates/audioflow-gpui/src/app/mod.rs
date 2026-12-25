@@ -13,21 +13,22 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use audioflow_core::audio_meter::{AudioMeterEngine, MeterSnapshot};
+use audioflow_core::audio_meter::AudioMeterEngine;
 use audioflow_core::autoeq_online::{self, AutoEqIndexEntry, AutoEqSyncResult};
 use audioflow_core::biquad::{
     clamp_global_gain_db, compute_combined_curve_at, compute_perceptual_loudness_db_at,
     recommended_preamp_db, DEFAULT_SAMPLE_RATE as DEFAULT_EQ_SAMPLE_RATE,
 };
+use audioflow_core::device_db;
 use audioflow_core::device_images;
 use audioflow_core::diagnostics;
 use audioflow_core::eq_fit::{self, CurveOverlayData, EqFitRequest, EqFitResult};
 use audioflow_core::events::CoreEvent;
 use audioflow_core::model::{
-    effective_system_volume, AppDiagnostics, AppSettings, AppUpdateProgress, AudioFormat,
-    FilterType, HardwareControlsPatch, HardwareSnapshot, HardwareState, HotkeyBinding, PeqBand,
-    SavedTargetCurve, SavedThemeImage, SceneProfile, SoftEqEngineStatus, SoftEqInstallProgress,
-    UnifiedDevice, UpdateCheckResult,
+    effective_system_volume_with_cap, AppDiagnostics, AppSettings, AppUpdateProgress, AudioFormat,
+    FilterType, GainMode, HardwareControlsPatch, HardwareSnapshot, HardwareState, HeadphonePreset,
+    HotkeyBinding, PeqBand, SavedTargetCurve, SavedThemeImage, SceneProfile, SoftDspExtras,
+    SoftEqEngineStatus, SoftEqInstallProgress, UnifiedDevice, UpdateCheckResult,
 };
 use audioflow_core::share_card::{self, ShareCardOptions, ShareCardViewMode};
 use audioflow_core::test_tone::{TestToneEngine, TestToneMode};
@@ -106,7 +107,7 @@ impl SettingsSection {
             }
             Self::Backup => (
                 "secData",
-                "backup export import restore data folder reset settings json 备份 导出 导入 恢复 数据 文件夹 重置",
+                "backup export import restore data folder reset settings json profiles headphones iem preset library 备份 导出 导入 恢复 数据 文件夹 重置 预设 耳机 耳机库 调音库",
             ),
             Self::Updates => (
                 "secAbout",
@@ -114,7 +115,7 @@ impl SettingsSection {
             ),
             Self::Diagnostics => (
                 "secDiagnostics",
-                "diagnostics logs report devices drivers copy debug 诊断 日志 报告 设备 驱动 复制",
+                "diagnostics logs report devices drivers copy debug probe inspector verify verifier hardware custom_device_db vid pid hid ble 诊断 日志 报告 设备 驱动 复制 探测 探测仪 验证 验证器 实机 自定义",
             ),
         };
         let localized = t(lang, label_key).to_lowercase();
@@ -214,6 +215,17 @@ pub enum ActiveModal {
         device_key: String,
         original_name: String,
     },
+    HeadphonePreset {
+        editing_id: Option<String>,
+    },
+    ConfirmDeleteHeadphone {
+        id: String,
+        name: String,
+    },
+    DeviceInspector,
+    HardwareVerify {
+        endpoint_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,9 +244,11 @@ pub enum HotkeyRecordTarget {
 pub enum PopoverSlot {
     Format,
     Profiles,
+    Headphones,
     Target,
     EqPreset,
     BandType(usize),
+    BandNodeContext(usize),
     DeviceContext,
     Settings(&'static str),
 }
@@ -263,13 +277,18 @@ pub struct AudioFlowApp {
     pub(crate) modal_focus: FocusHandle,
     modal_focus_pending: bool,
     modal_restore_focus_pending: bool,
+    pub(crate) root_focus_pending: bool,
+    pub(crate) reveal_window_pending: bool,
     allow_quit: Arc<AtomicBool>,
     pub devices: Vec<UnifiedDevice>,
     pub selected_endpoint_id: Option<String>,
     pub settings: AppSettings,
+    pub(crate) last_persisted_settings: AppSettings,
     pub profiles: Vec<SceneProfile>,
+    pub headphones: Vec<HeadphonePreset>,
     pub soft_eq_status: SoftEqEngineStatus,
     pub soft_eq_progress: Option<SoftEqInstallProgress>,
+    pub soft_eq_last_error: Option<String>,
     pub latest_update: Option<UpdateCheckResult>,
     pub update_progress: Option<AppUpdateProgress>,
     pub diagnostics_cache: Option<AppDiagnostics>,
@@ -280,11 +299,15 @@ pub struct AudioFlowApp {
     pub active_modal: ActiveModal,
     pub modal_closing: bool,
     pub modal_progress: f32,
+    modal_gen: u64,
     pub format_menu_open: bool,
     pub profiles_menu_open: bool,
+    pub headphones_menu_open: bool,
     pub target_menu_open: bool,
     pub eq_preset_menu_open: bool,
     pub band_type_menu_idx: Option<usize>,
+    pub band_node_context_menu: Option<(usize, f32, f32)>,
+    pub rendered_band_node_context_menu: Option<(usize, f32, f32)>,
     pub device_context_menu: Option<DeviceContextMenu>,
     pub settings_menu_open: Option<&'static str>,
     pub rendered_popover: Option<PopoverSlot>,
@@ -297,8 +320,10 @@ pub struct AudioFlowApp {
     pub backdrop_active: bool,
     pub busy: bool,
     pub data_operation_busy: bool,
-    profile_applying: bool,
-    profile_io_busy: bool,
+    pub format_saving: bool,
+    pub default_device_saving: bool,
+    pub profile_applying: bool,
+    pub profile_io_busy: bool,
     pending_profile_apply: Option<(String, Option<String>)>,
     apply_profile_after_peq_save: Option<(String, Option<String>)>,
     profile_after_ram_restore: Option<(String, Option<String>)>,
@@ -336,6 +361,10 @@ pub struct AudioFlowApp {
     pub draft_hw: Option<HardwareState>,
     pub selected_band_idx: usize,
     pub dragging_band_idx: Option<usize>,
+    pub(crate) peq_wheel_last_edit: Option<(usize, PeqChannelEdit, AbSlot, Instant)>,
+    pub(crate) soft_dsp_seq: u64,
+    pub(crate) soft_dsp_pending: Option<(String, audioflow_core::model::SoftDspExtras)>,
+    pub(crate) soft_dsp_timer_active: bool,
     pub editing_band_cell: Option<(usize, BandCellField)>,
     pub band_cell_input: Entity<InputState>,
     pub auto_preamp: bool,
@@ -343,6 +372,8 @@ pub struct AudioFlowApp {
     pub redo_stack: Vec<PeqSlotSnapshot>,
     pub ab_slot: AbSlot,
     pub ab_other: Option<PeqSlotSnapshot>,
+    pub(crate) ab_other_undo: Vec<PeqSlotSnapshot>,
+    pub(crate) ab_other_redo: Vec<PeqSlotSnapshot>,
     pub loudness_match: bool,
     pub target_preset_id: String,
     pub peq_view_mode: PeqViewMode,
@@ -352,7 +383,8 @@ pub struct AudioFlowApp {
     pub solo_band_idx: Option<usize>,
     pub rta_enabled: bool,
     pub audio_meter: AudioMeterEngine,
-    pub meter_snapshot: MeterSnapshot,
+    pub peq_meter_view: Entity<peq_editor::PeqMeterBarView>,
+    pub peq_rta_view: Entity<peq_editor::PeqRtaOverlayView>,
     pub meter_poll_active: bool,
     pub custom_targets: Vec<SavedTargetCurve>,
 
@@ -365,12 +397,14 @@ pub struct AudioFlowApp {
 
     // Modal state + text inputs
     pub autoeq_tab: AutoEqImportTab,
+    pub autoeq_smart_refit: bool,
     pub autoeq_search_input: Entity<InputState>,
     pub autoeq_paste_input: Entity<TextareaState>,
     pub autoeq_results: Vec<AutoEqIndexEntry>,
     pub autoeq_sync_info: Option<AutoEqSyncResult>,
     pub autoeq_syncing: bool,
     pub autoeq_applying_path: Option<String>,
+    pub autoeq_pasting: bool,
     autoeq_search_seq: u64,
     pub autoeq_export_text: String,
     pub fit_measured_input: Entity<TextareaState>,
@@ -414,6 +448,28 @@ pub struct AudioFlowApp {
     pub settings_search_input: Entity<InputState>,
     pub device_alias_input: Entity<InputState>,
     pub settings_query: String,
+
+    // Headphone preset editor modal state
+    pub hp_name_input: Entity<InputState>,
+    pub hp_form_factor: String,
+    pub hp_safe_cap_enabled: bool,
+    pub hp_safe_cap_percent: u8,
+    pub hp_recommended_gain: Option<GainMode>,
+    pub hp_capture_current_peq: bool,
+
+    // Community device inspector & hardware verifier state
+    pub inspector_reports: Vec<diagnostics::InspectedDeviceReport>,
+    pub inspector_busy: bool,
+    pub custom_db_status: device_db::CustomDeviceDbStatus,
+    pub custom_db_reloading: bool,
+    pub verify_report: Option<diagnostics::HardwareVerificationReport>,
+    pub verify_error: Option<String>,
+    pub verify_busy: bool,
+    pub(crate) verify_seq: u64,
+    pub verify_manual_gain: bool,
+    pub verify_manual_filter: bool,
+    pub verify_manual_peq: bool,
+    pub verify_manual_led: bool,
 
     // Resolved per-device references into the shared image library
     pub device_image_paths: HashMap<String, Option<String>>,
@@ -477,6 +533,7 @@ pub(super) fn sync_hw_non_peq_fields(target: &mut HardwareState, actual: &Hardwa
     target.dre_enabled = actual.dre_enabled;
     target.depop_enabled = actual.depop_enabled;
     target.extra_values = actual.extra_values.clone();
+    target.soft_dsp_extras = actual.soft_dsp_extras;
 }
 
 pub(super) fn peq_sync_matches(current: &HardwareState, actual: &HardwareState) -> bool {
@@ -497,6 +554,7 @@ impl AudioFlowApp {
         let settings = lock_unpoison(&state.settings).clone();
         let devices = lock_unpoison(&state.devices).clone();
         let profiles = lock_unpoison(&state.profiles).clone();
+        let headphones = lock_unpoison(&state.headphones).clone();
         let soft_eq_status = audioflow_core::native_apo::engine_status();
         let latest_update = lock_unpoison(&state.latest_update).clone();
         let selected_endpoint_id = devices
@@ -563,7 +621,7 @@ impl AudioFlowApp {
         let profile_name_sub = cx.subscribe(
             &profile_name_input,
             |this: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
+                if matches!(event, InputEvent::PressEnter { .. }) && !this.modal_closing {
                     if let ActiveModal::Profile { editing_id } = this.active_modal.clone() {
                         this.save_current_profile(editing_id, cx);
                     }
@@ -574,7 +632,7 @@ impl AudioFlowApp {
             &profile_proc_input,
             window,
             |this: &mut Self, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
+                if matches!(event, InputEvent::PressEnter { .. }) && !this.modal_closing {
                     this.add_profile_process_from_input(window, cx);
                 }
             },
@@ -584,11 +642,23 @@ impl AudioFlowApp {
         });
         let device_alias_input = cx
             .new(|cx| InputState::new(window, cx).placeholder(t(&lang, "deviceAliasPlaceholder")));
+        let hp_name_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder(t(&lang, "hpNamePlaceholder")));
+        let hp_name_sub = cx.subscribe(
+            &hp_name_input,
+            |this: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) && !this.modal_closing {
+                    if let ActiveModal::HeadphonePreset { editing_id } = this.active_modal.clone() {
+                        this.save_headphone_preset(editing_id, cx);
+                    }
+                }
+            },
+        );
         let device_alias_sub = cx.subscribe_in(
             &device_alias_input,
             window,
             |this: &mut Self, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
+                if matches!(event, InputEvent::PressEnter { .. }) && !this.modal_closing {
                     if let ActiveModal::EditDeviceAlias { device_key, .. } =
                         this.active_modal.clone()
                     {
@@ -703,11 +773,14 @@ impl AudioFlowApp {
                 this.sync_audio_meter_for_active(cx);
             } else {
                 this.audio_meter.stop();
-                this.meter_snapshot = MeterSnapshot::default();
+                this.clear_meter_views(cx);
             }
         });
 
         let self_entity = cx.entity();
+        let self_weak = self_entity.downgrade();
+        let peq_meter_view = cx.new(|_| peq_editor::PeqMeterBarView::new(self_weak.clone()));
+        let peq_rta_view = cx.new(|_| peq_editor::PeqRtaOverlayView::new(self_weak));
         let hero_backdrop_view =
             cx.new(|cx| dashboard_immersive::HeroBackdropView::new(self_entity, cx));
         let hero_backdrop_bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
@@ -718,10 +791,13 @@ impl AudioFlowApp {
             allow_quit,
             devices,
             selected_endpoint_id,
+            last_persisted_settings: settings.clone(),
             settings,
             profiles,
+            headphones,
             soft_eq_status,
             soft_eq_progress: None,
+            soft_eq_last_error: None,
             latest_update,
             update_progress: None,
             diagnostics_cache: None,
@@ -731,14 +807,20 @@ impl AudioFlowApp {
             active_modal: ActiveModal::None,
             modal_closing: false,
             modal_progress: 0.0,
+            modal_gen: 0,
             modal_focus,
             modal_focus_pending: false,
             modal_restore_focus_pending: false,
+            root_focus_pending: false,
+            reveal_window_pending: false,
             format_menu_open: false,
             profiles_menu_open: false,
+            headphones_menu_open: false,
             target_menu_open: false,
             eq_preset_menu_open: false,
             band_type_menu_idx: None,
+            band_node_context_menu: None,
+            rendered_band_node_context_menu: None,
             device_context_menu: None,
             settings_menu_open: None,
             rendered_popover: None,
@@ -751,6 +833,8 @@ impl AudioFlowApp {
             backdrop_active,
             busy: false,
             data_operation_busy: false,
+            format_saving: false,
+            default_device_saving: false,
             profile_applying: false,
             profile_io_busy: false,
             pending_profile_apply: None,
@@ -788,6 +872,10 @@ impl AudioFlowApp {
             draft_hw: initial_hw.clone(),
             selected_band_idx: 0,
             dragging_band_idx: None,
+            peq_wheel_last_edit: None,
+            soft_dsp_seq: 0,
+            soft_dsp_pending: None,
+            soft_dsp_timer_active: false,
             editing_band_cell: None,
             band_cell_input,
             auto_preamp,
@@ -795,6 +883,8 @@ impl AudioFlowApp {
             redo_stack: Vec::new(),
             ab_slot: AbSlot::A,
             ab_other: None,
+            ab_other_undo: Vec::new(),
+            ab_other_redo: Vec::new(),
             loudness_match: loudness_match_init,
             target_preset_id: "none".into(),
             peq_view_mode: PeqViewMode::Response,
@@ -808,7 +898,8 @@ impl AudioFlowApp {
             solo_band_idx: None,
             rta_enabled: rta_init,
             audio_meter: AudioMeterEngine::new(),
-            meter_snapshot: MeterSnapshot::default(),
+            peq_meter_view,
+            peq_rta_view,
             meter_poll_active: false,
             custom_targets: storage::load_custom_targets(),
             test_tone: TestToneEngine::new(),
@@ -817,12 +908,14 @@ impl AudioFlowApp {
             test_tone_freq: 1000.0,
             test_tone_level_db: -24.0,
             autoeq_tab: AutoEqImportTab::Online,
+            autoeq_smart_refit: true,
             autoeq_search_input,
             autoeq_paste_input,
             autoeq_results,
             autoeq_sync_info: None,
             autoeq_syncing: false,
             autoeq_applying_path: None,
+            autoeq_pasting: false,
             autoeq_search_seq: 0,
             autoeq_export_text: String::new(),
             fit_measured_input,
@@ -863,6 +956,24 @@ impl AudioFlowApp {
             settings_search_input,
             device_alias_input,
             settings_query: String::new(),
+            hp_name_input,
+            hp_form_factor: "iem".to_string(),
+            hp_safe_cap_enabled: false,
+            hp_safe_cap_percent: 60,
+            hp_recommended_gain: None,
+            hp_capture_current_peq: true,
+            inspector_reports: Vec::new(),
+            inspector_busy: false,
+            custom_db_status: device_db::custom_device_db_status(),
+            custom_db_reloading: false,
+            verify_report: None,
+            verify_error: None,
+            verify_busy: false,
+            verify_seq: 0,
+            verify_manual_gain: false,
+            verify_manual_filter: false,
+            verify_manual_peq: false,
+            verify_manual_led: false,
             device_image_paths: HashMap::new(),
             theme_images: Vec::new(),
             theme_image_paths: HashMap::new(),
@@ -873,6 +984,7 @@ impl AudioFlowApp {
             _subscriptions: vec![
                 settings_search_subscription,
                 device_alias_sub,
+                hp_name_sub,
                 autoeq_search_subscription,
                 fit_measured_sub,
                 fit_target_sub,
@@ -933,11 +1045,19 @@ impl AudioFlowApp {
             return true;
         }
 
-        if self.state.startup_scan_complete.load(Ordering::Acquire)
-            && (reduce_motion
-                || now.duration_since(self.splash_started_at)
-                    >= Duration::from_millis(SPLASH_LOGO_ANIMATION_MS))
+        let elapsed = now.duration_since(self.splash_started_at);
+        let scan_done = self.state.startup_scan_complete.load(Ordering::Acquire);
+        let timed_out = !scan_done && elapsed >= Duration::from_millis(SPLASH_MAX_WAIT_MS);
+        if (scan_done || timed_out)
+            && (reduce_motion || elapsed >= Duration::from_millis(SPLASH_LOGO_ANIMATION_MS))
         {
+            if timed_out {
+                audioflow_core::logger::record(
+                    "WARN",
+                    "app",
+                    "startup device scan exceeded splash timeout; entering main window while scan completes in background",
+                );
+            }
             if reduce_motion {
                 self.finish_splash(window, cx);
                 return false;
@@ -1109,6 +1229,9 @@ impl AudioFlowApp {
         self.device_alias_input.update(cx, |s, cx| {
             s.set_placeholder(t(&lang, "deviceAliasPlaceholder"), window, cx);
         });
+        self.hp_name_input.update(cx, |s, cx| {
+            s.set_placeholder(t(&lang, "hpNamePlaceholder"), window, cx);
+        });
     }
 
     pub fn device_display_name(&self, dev: &UnifiedDevice) -> String {
@@ -1144,6 +1267,24 @@ impl AudioFlowApp {
         // the selected section on every keystroke is unnecessary and jarring.
         self.settings_query = query;
         cx.notify();
+    }
+
+    pub fn active_headphone_for(&self, dev: &UnifiedDevice) -> Option<&HeadphonePreset> {
+        let id = self.settings.active_headphone_ids.get(&dev.device_key)?;
+        self.headphones.iter().find(|h| h.id == *id)
+    }
+
+    pub fn active_safe_volume_cap_percent(&self, dev: &UnifiedDevice) -> Option<u8> {
+        if let Some(hp_cap) = self
+            .active_headphone_for(dev)
+            .and_then(|hp| hp.safe_volume_limit_percent)
+        {
+            return Some(hp_cap.clamp(20, 100));
+        }
+        if dev.is_hardware_dac() && self.settings.safe_volume_limit_enabled {
+            return Some(self.settings.safe_volume_limit_percent.clamp(20, 100));
+        }
+        None
     }
 
     pub fn active_device(&self) -> Option<&UnifiedDevice> {
@@ -1228,8 +1369,9 @@ impl AudioFlowApp {
         self.toast_seq += 1;
         let seq = self.toast_seq;
         let text = text.into();
+        let ttl_ms = if is_error { 5200 } else { 3600 };
         self.toast = Some(ToastBanner {
-            text: text.clone(),
+            text,
             is_error,
             seq,
             dismissing: false,
@@ -1237,7 +1379,7 @@ impl AudioFlowApp {
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(3800))
+                .timer(Duration::from_millis(ttl_ms))
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(banner) = &mut this.toast {
@@ -1251,17 +1393,72 @@ impl AudioFlowApp {
         .detach();
     }
 
+    pub fn dismiss_toast(&mut self, cx: &mut Context<Self>) {
+        if let Some(banner) = &mut self.toast {
+            if !banner.dismissing {
+                banner.dismissing = true;
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn is_active_modal_device_bound(&self) -> bool {
+        matches!(
+            self.active_modal,
+            ActiveModal::AutoEq(_)
+                | ActiveModal::ShareCard
+                | ActiveModal::Profile { .. }
+                | ActiveModal::HardwareVerify { .. }
+                | ActiveModal::ConfirmWriteOnlyCommit
+                | ActiveModal::ConfirmFactoryReset { .. }
+                | ActiveModal::ConfirmSwitchDevice { .. }
+                | ActiveModal::ConfirmQuitUnsavedPeq
+        )
+    }
+
+    pub fn clear_popovers_silent(&mut self) {
+        self.format_menu_open = false;
+        self.profiles_menu_open = false;
+        self.headphones_menu_open = false;
+        self.target_menu_open = false;
+        self.eq_preset_menu_open = false;
+        self.band_type_menu_idx = None;
+        self.band_node_context_menu = None;
+        self.rendered_band_node_context_menu = None;
+        self.device_context_menu = None;
+        self.settings_menu_open = None;
+        self.rendered_popover = None;
+        self.rendered_device_context_menu = None;
+    }
+
+    pub fn reset_device_scoped_animations(&self) {
+        self.anim.reset_matching(
+            |k| {
+                k.starts_with("bento-")
+                    || k.starts_with("imm-")
+                    || k.starts_with("extra-")
+                    || k.starts_with("soft-dsp-")
+                    || k == "hero-photo-actions"
+            },
+            true,
+        );
+    }
+
     pub fn open_popover_slot(&self) -> Option<PopoverSlot> {
         if self.format_menu_open {
             Some(PopoverSlot::Format)
         } else if self.profiles_menu_open {
             Some(PopoverSlot::Profiles)
+        } else if self.headphones_menu_open {
+            Some(PopoverSlot::Headphones)
         } else if self.target_menu_open {
             Some(PopoverSlot::Target)
         } else if self.eq_preset_menu_open {
             Some(PopoverSlot::EqPreset)
         } else if let Some(idx) = self.band_type_menu_idx {
             Some(PopoverSlot::BandType(idx))
+        } else if let Some((idx, _, _)) = self.band_node_context_menu {
+            Some(PopoverSlot::BandNodeContext(idx))
         } else if self.device_context_menu.is_some() {
             Some(PopoverSlot::DeviceContext)
         } else {
@@ -1277,9 +1474,11 @@ impl AudioFlowApp {
         if self.any_popover_open() {
             self.format_menu_open = false;
             self.profiles_menu_open = false;
+            self.headphones_menu_open = false;
             self.target_menu_open = false;
             self.eq_preset_menu_open = false;
             self.band_type_menu_idx = None;
+            self.band_node_context_menu = None;
             self.device_context_menu = None;
             self.settings_menu_open = None;
             cx.notify();
@@ -1287,16 +1486,15 @@ impl AudioFlowApp {
     }
 
     pub fn open_modal(&mut self, modal: ActiveModal, cx: &mut Context<Self>) {
-        self.format_menu_open = false;
-        self.profiles_menu_open = false;
-        self.target_menu_open = false;
-        self.eq_preset_menu_open = false;
-        self.band_type_menu_idx = None;
-        self.device_context_menu = None;
-        self.settings_menu_open = None;
-        self.rendered_popover = None;
+        self.clear_popovers_silent();
+        self.recording_hotkey = None;
+        self.editing_band_cell = None;
+        self.dragging_band_idx = None;
+        self.profile_overwrite_menu_open = false;
+        self.hero_media_hovered = false;
         self.active_modal = modal;
         self.modal_closing = false;
+        self.modal_gen = self.modal_gen.wrapping_add(1);
         self.modal_focus_pending = true;
         self.modal_restore_focus_pending = false;
         cx.notify();
@@ -1307,21 +1505,21 @@ impl AudioFlowApp {
         endpoint_id: String,
         x: f32,
         y: f32,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.close_all_popovers(cx);
-        let viewport = window.viewport_size();
         self.device_context_menu = Some(DeviceContextMenu {
             endpoint_id,
-            x: (x + 6.0).clamp(8.0, (f32::from(viewport.width) - 244.0).max(8.0)),
-            y: y.clamp(44.0, (f32::from(viewport.height) - 292.0).max(44.0)),
+            x: (x + 4.0).max(8.0),
+            y: (y + 4.0).max(crate::theme::CONTROL_HEIGHT + 4.0),
         });
         cx.notify();
     }
 
     pub fn close_modal(&mut self, cx: &mut Context<Self>) {
         self.recording_hotkey = None;
+        self.profile_overwrite_menu_open = false;
         if matches!(self.active_modal, ActiveModal::None) || self.modal_closing {
             return;
         }
@@ -1333,17 +1531,27 @@ impl AudioFlowApp {
     pub fn navigate_to(&mut self, page: ActivePage, cx: &mut Context<Self>) {
         self.recording_hotkey = None;
         if self.active_page != page {
+            let prev_page = self.active_page;
             self.close_all_popovers(cx);
+            self.editing_band_cell = None;
+            self.dragging_band_idx = None;
+            self.hero_media_hovered = false;
             if page != ActivePage::Peq {
                 self.test_tone.stop();
+                self.test_tone_open = false;
                 if self.solo_band_idx.take().is_some() {
                     self.schedule_live_ram_preview(cx);
                 }
                 self.audio_meter.stop();
-                self.meter_snapshot = MeterSnapshot::default();
+                self.clear_meter_views(cx);
             }
             if page == ActivePage::Settings {
                 self.refresh_diagnostics(cx);
+            }
+            if prev_page == ActivePage::Settings && page != ActivePage::Settings {
+                self.root_focus_pending = true;
+                // Snap sidebar width spring so returning from Settings never replays stale motion.
+                self.anim.reset_matching(|k| k == "sidebar-width", false);
             }
             self.active_page = page;
             if page == ActivePage::Peq {
@@ -1354,15 +1562,20 @@ impl AudioFlowApp {
         }
     }
 
+    pub(crate) fn clear_meter_views(&self, cx: &mut Context<Self>) {
+        self.peq_meter_view.update(cx, |v, cx| v.clear(cx));
+        self.peq_rta_view.update(cx, |v, cx| v.clear(cx));
+    }
+
     pub fn sync_audio_meter_for_active(&mut self, cx: &mut Context<Self>) {
         if self.active_page != ActivePage::Peq || !self.window_visible {
             self.audio_meter.stop();
-            self.meter_snapshot = MeterSnapshot::default();
+            self.clear_meter_views(cx);
             return;
         }
         let Some(ep_id) = self.selected_endpoint_id.clone() else {
             self.audio_meter.stop();
-            self.meter_snapshot = MeterSnapshot::default();
+            self.clear_meter_views(cx);
             return;
         };
         self.audio_meter.start(ep_id, self.rta_enabled);
@@ -1370,31 +1583,70 @@ impl AudioFlowApp {
             return;
         }
         self.meter_poll_active = true;
-        cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(33))
-                .await;
-            let keep_going = this
-                .update(cx, |this, cx| {
-                    if this.active_page != ActivePage::Peq
-                        || !this.window_visible
-                        || this.selected_endpoint_id.is_none()
-                    {
-                        this.audio_meter.stop();
-                        this.meter_snapshot = MeterSnapshot::default();
-                        this.meter_poll_active = false;
-                        return false;
+        cx.spawn(async move |this, cx| {
+            let mut gr_tick: u8 = 0;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(33))
+                    .await;
+                let poll_info = this
+                    .update(cx, |this, cx| {
+                        if this.active_page != ActivePage::Peq
+                            || !this.window_visible
+                            || this.selected_endpoint_id.is_none()
+                        {
+                            this.audio_meter.stop();
+                            this.clear_meter_views(cx);
+                            this.meter_poll_active = false;
+                            return None;
+                        }
+                        // Notify ONLY the leaf meter and RTA entities — never `AudioFlowApp` —
+                        // so 30 FPS music playback does zero root-app re-renders.
+                        let snapshot = this.audio_meter.snapshot();
+                        this.peq_meter_view
+                            .update(cx, |v, cx| v.update_snapshot(&snapshot, cx));
+                        if this.rta_enabled {
+                            this.peq_rta_view
+                                .update(cx, |v, cx| v.update_spectrum(snapshot.spectrum, cx));
+                        }
+                        let gr_ep = this.active_device().and_then(|d| {
+                            let limiter_on = this
+                                .draft_hw
+                                .as_ref()
+                                .is_some_and(|h| h.peq_enabled && h.soft_dsp_extras.limiter_enabled);
+                            if d.uses_soft_eq_peq() && limiter_on {
+                                Some(d.endpoint_id.clone())
+                            } else {
+                                None
+                            }
+                        });
+                        if gr_ep.is_none() {
+                            this.peq_meter_view
+                                .update(cx, |v, cx| v.update_limiter_gr_mdb(0, cx));
+                        }
+                        Some(gr_ep)
+                    })
+                    .unwrap_or(None);
+                let Some(gr_ep) = poll_info else {
+                    break;
+                };
+                gr_tick = gr_tick.wrapping_add(1);
+                if gr_tick.is_multiple_of(8) {
+                    if let Some(ep_id) = gr_ep {
+                        let gr_mdb = cx
+                            .background_executor()
+                            .spawn(async move {
+                                audioflow_core::native_apo::read_endpoint_limiter_gr_mdb(&ep_id)
+                            })
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            if this.active_page == ActivePage::Peq {
+                                this.peq_meter_view
+                                    .update(cx, |v, cx| v.update_limiter_gr_mdb(gr_mdb, cx));
+                            }
+                        });
                     }
-                    let snapshot = this.audio_meter.snapshot();
-                    if snapshot != this.meter_snapshot {
-                        this.meter_snapshot = snapshot;
-                        cx.notify();
-                    }
-                    true
-                })
-                .unwrap_or(false);
-            if !keep_going {
-                break;
+                }
             }
         })
         .detach();
@@ -1452,30 +1704,74 @@ impl Render for AudioFlowApp {
         let reduce_motion = cx.reduce_motion();
         self.anim.set_reduce_motion(reduce_motion);
 
+        if self.reveal_window_pending {
+            self.reveal_window_pending = false;
+            if let Some(hwnd) = dwm::window_hwnd_raw(window) {
+                dwm::show_and_focus_window(hwnd);
+            }
+            cx.activate(true);
+            window.activate_window();
+        }
+
         let modal_open = !matches!(self.active_modal, ActiveModal::None) && !self.modal_closing;
-        let modal_presence = Presence::new("modal-presence", modal_open)
-            .transition(Transition::new(Duration::from_millis(if reduce_motion {
-                0
-            } else if modal_open {
-                200
-            } else {
-                180
-            })))
-            .sample(window, cx);
+        let modal_presence = Presence::new(
+            ElementId::from(("modal-presence", self.modal_gen as usize)),
+            modal_open,
+        )
+        .transition(Transition::new(Duration::from_millis(if reduce_motion {
+            0
+        } else if modal_open {
+            200
+        } else {
+            180
+        })))
+        .sample(window, cx);
         self.modal_progress = modal_presence.progress;
         if !modal_presence.should_render() && self.modal_closing {
             self.active_modal = ActiveModal::None;
             self.modal_closing = false;
         }
-        // Modal focus scope: move focus into the dialog when it opens and
-        // restore the main window focus after it has fully closed.
+        // Modal focus scope: auto-focus the primary text input when present,
+        // otherwise focus the dialog frame, and restore window focus after close.
         if modal_open && self.modal_focus_pending {
             self.modal_focus_pending = false;
-            self.modal_focus.focus(window, cx);
+            match &self.active_modal {
+                ActiveModal::Profile { .. } => {
+                    self.profile_name_input
+                        .update(cx, |input, cx| input.focus(window, cx));
+                }
+                ActiveModal::EditDeviceAlias { .. } => {
+                    self.device_alias_input
+                        .update(cx, |input, cx| input.focus(window, cx));
+                }
+                ActiveModal::HeadphonePreset { .. } => {
+                    self.hp_name_input
+                        .update(cx, |input, cx| input.focus(window, cx));
+                }
+                ActiveModal::AutoEq(AutoEqModalMode::Import)
+                    if self.autoeq_tab == AutoEqImportTab::Online =>
+                {
+                    self.autoeq_search_input
+                        .update(cx, |input, cx| input.focus(window, cx));
+                }
+                ActiveModal::ShareCard => {
+                    self.share_subtitle_input
+                        .update(cx, |input, cx| input.focus(window, cx));
+                }
+                _ => {
+                    self.modal_focus.focus(window, cx);
+                }
+            }
         }
         if matches!(self.active_modal, ActiveModal::None) && self.modal_restore_focus_pending {
             self.modal_restore_focus_pending = false;
             self.root_focus.focus(window, cx);
+        }
+        if self.root_focus_pending {
+            self.root_focus_pending = false;
+            if matches!(self.active_modal, ActiveModal::None) && self.editing_band_cell.is_none() {
+                self.root_focus.focus(window, cx);
+            }
         }
 
         let current_popover = self.open_popover_slot();
@@ -1486,6 +1782,9 @@ impl Render for AudioFlowApp {
             }
             if slot == PopoverSlot::DeviceContext {
                 self.rendered_device_context_menu = self.device_context_menu.clone();
+            }
+            if matches!(slot, PopoverSlot::BandNodeContext(_)) {
+                self.rendered_band_node_context_menu = self.band_node_context_menu;
             }
         }
         let popover_presence = Presence::new(
@@ -1504,18 +1803,23 @@ impl Render for AudioFlowApp {
         if !popover_presence.should_render() && current_popover.is_none() {
             self.rendered_popover = None;
             self.rendered_device_context_menu = None;
+            self.rendered_band_node_context_menu = None;
         }
 
         let toast_visible = self.toast.as_ref().is_some_and(|t| !t.dismissing);
-        let toast_presence = Presence::new("toast-presence", toast_visible)
-            .transition(Transition::new(Duration::from_millis(if reduce_motion {
-                0
-            } else if toast_visible {
-                240
-            } else {
-                200
-            })))
-            .sample(window, cx);
+        let toast_key = self.toast.as_ref().map(|t| t.seq).unwrap_or(0) as usize;
+        let toast_presence = Presence::new(
+            ElementId::from(("toast-presence", toast_key)),
+            toast_visible,
+        )
+        .transition(Transition::new(Duration::from_millis(if reduce_motion {
+            0
+        } else if toast_visible {
+            220
+        } else {
+            180
+        })))
+        .sample(window, cx);
         if !toast_presence.should_render() && !toast_visible {
             self.toast = None;
         }
@@ -1611,6 +1915,10 @@ impl Render for AudioFlowApp {
             root = root.child(menu);
         }
 
+        if let Some(menu) = peq_editor::render_band_node_context_menu(self, &pal, cx) {
+            root = root.child(menu);
+        }
+
         if let Some(modal_el) = modals::render_active_modal(self, &pal, window, cx) {
             root = root.child(modal_el);
         }
@@ -1618,51 +1926,95 @@ impl Render for AudioFlowApp {
         if let Some(toast) = &self.toast {
             let tp = toast_presence.progress.clamp(0.0, 1.0);
             if toast_presence.should_render() && tp > 0.005 {
+                let modal_visible = !matches!(self.active_modal, ActiveModal::None);
                 let offset_y = (1.0 - tp) * 14.0;
-                let (glaze, border, fg) = if toast.is_error {
+                let (glaze, border, fg, icon) = if toast.is_error {
                     let glaze: Hsla = if pal.dark {
-                        rgba(0x2d1519c4).into()
+                        rgba(0x2d1519d6).into()
                     } else {
-                        rgba(0xfff1f2d6).into()
+                        rgba(0xfff1f2e6).into()
                     };
-                    (glaze, pal.danger, pal.danger)
+                    (
+                        glaze,
+                        pal.danger,
+                        pal.danger,
+                        gpui_kit::assets::IconName::CircleAlert,
+                    )
                 } else {
-                    (pal.popover_bg, pal.border_strong, pal.text_primary)
+                    (
+                        pal.popover_bg,
+                        pal.border_strong,
+                        pal.text_primary,
+                        gpui_kit::assets::IconName::CircleCheck,
+                    )
                 };
-                let toast_el = crate::views::widgets::frosted_surface_box(
+                let icon_color = if toast.is_error { pal.danger } else { pal.ok };
+                let toast_box = crate::views::widgets::frosted_surface_box(
                     &pal,
                     crate::theme::RADIUS_POPOVER,
                     glaze,
                     border,
                 )
+                .id("app-toast-banner")
+                .cursor_pointer()
+                .occlude()
                 .absolute()
-                .bottom(px(18.0 - offset_y))
                 .right(px(22.0))
-                .max_w(px(440.0))
+                .max_w(px(420.0))
+                .when(modal_visible, |el| {
+                    el.top(px(crate::theme::CONTROL_HEIGHT + 12.0 - offset_y))
+                })
+                .when(!modal_visible, |el| el.bottom(px(18.0 - offset_y)))
                 .when(tp < 0.999, |el| el.opacity(tp))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.dismiss_toast(cx);
+                }))
                 .child(
                     div()
                         .relative()
-                        .px(px(16.0))
-                        .py(px(12.0))
-                        .text_color(fg)
-                        .text_size(px(crate::theme::FONT_BODY))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(toast.text.clone()),
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(crate::views::widgets::lucide_icon(icon, 16.0, icon_color))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_color(fg)
+                                .text_size(px(crate::theme::FONT_SUB))
+                                .line_height(px(crate::theme::LINE_BODY))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(toast.text.clone()),
+                        )
+                        .child(crate::views::widgets::lucide_icon(
+                            gpui_kit::assets::IconName::X,
+                            13.0,
+                            pal.text_muted,
+                        )),
                 );
-                root = root.child(deferred(toast_el).with_priority(20));
+                root = root.child(deferred(toast_box).with_priority(20));
             }
         }
 
         if let Some((ripple, p)) = self.anim.active_theme_ripple() {
             let fade = (1.0 - p).clamp(0.0, 1.0);
+            let top_inset = if pal.translucent {
+                crate::theme::CONTROL_HEIGHT
+            } else {
+                0.0
+            };
             let ripple_overlay = canvas(
                 |bounds, _, _| bounds,
                 move |bounds, _, window, _| {
                     let w = f32::from(bounds.size.width).max(1.0);
                     let h = f32::from(bounds.size.height).max(1.0);
-                    let ox = ripple.origin_x;
-                    let oy = ripple.origin_y;
+                    let ox = ripple.origin_x - f32::from(bounds.origin.x);
+                    let oy = ripple.origin_y - f32::from(bounds.origin.y);
                     let max_r = ox.max(w - ox).hypot(oy.max(h - oy)) + 8.0;
                     let r = (p * max_r).max(0.5);
                     let bw = max_r;
@@ -1672,7 +2024,10 @@ impl Render for AudioFlowApp {
                     // live new theme while the outer ring covers the un-revealed region in the
                     // previous theme's background color, expanding smoothly from click origin.
                     let mask_bounds = Bounds::new(
-                        point(px(ox - outer_r), px(oy - outer_r)),
+                        point(
+                            px(f32::from(bounds.origin.x) + ox - outer_r),
+                            px(f32::from(bounds.origin.y) + oy - outer_r),
+                        ),
                         size(px(outer_r * 2.0), px(outer_r * 2.0)),
                     );
                     window.paint_quad(quad(
@@ -1686,7 +2041,10 @@ impl Render for AudioFlowApp {
 
                     // Crisp subtle frontier edge ring along the expanding reveal circle
                     let edge_bounds = Bounds::new(
-                        point(px(ox - r), px(oy - r)),
+                        point(
+                            px(f32::from(bounds.origin.x) + ox - r),
+                            px(f32::from(bounds.origin.y) + oy - r),
+                        ),
                         size(px(r * 2.0), px(r * 2.0)),
                     );
                     window.paint_quad(quad(
@@ -1701,11 +2059,17 @@ impl Render for AudioFlowApp {
             )
             .size_full();
             root = root.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .overflow_hidden()
-                    .child(ripple_overlay),
+                deferred(
+                    div()
+                        .absolute()
+                        .top(px(top_inset))
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .overflow_hidden()
+                        .child(ripple_overlay),
+                )
+                .with_priority(30),
             );
         }
 
@@ -1778,6 +2142,7 @@ impl Render for AudioFlowApp {
 }
 
 const SPLASH_LOGO_ANIMATION_MS: u64 = 720;
+const SPLASH_MAX_WAIT_MS: u64 = 4_000;
 const SPLASH_LOGO_FADE_MS: u64 = 140;
 const SPLASH_BACKDROP_FADE_MS: u64 = 220;
 const SPLASH_CONTENT_FADE_MS: u64 = 220;

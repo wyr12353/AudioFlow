@@ -26,36 +26,39 @@ impl AudioFlowApp {
                 }
                 if Instant::now() >= next_apo_status_poll {
                     next_apo_status_poll = Instant::now() + Duration::from_secs(2);
-                    // Registry/file probing runs on the background executor so
-                    // the UI thread never blocks on native APO status polls.
-                    let poll_state_bg = Arc::clone(&poll_state);
-                    let status_changed = cx
-                        .background_executor()
-                        .spawn(async move { poll_state_bg.refresh_native_apo_status() })
-                        .await;
-                    let updated_statuses = status_changed.then(|| {
-                        lock_unpoison(&poll_state.devices)
-                            .iter()
-                            .filter_map(|device| {
-                                device
-                                    .soft_eq_status
-                                    .map(|status| (device.endpoint_id.clone(), status))
-                            })
-                            .collect::<HashMap<_, _>>()
-                    });
-                    let _ = this.update(cx, |this, cx| {
-                        if let Some(statuses) = updated_statuses {
-                            for device in &mut this.devices {
-                                if let Some(status) = statuses.get(&device.endpoint_id) {
-                                    device.soft_eq_status = Some(*status);
+                    // Skip background APO registry/file probing while minimized/hidden in tray.
+                    if poll_state.is_live_sync_window_visible() {
+                        // Registry/file probing runs on the background executor so
+                        // the UI thread never blocks on native APO status polls.
+                        let poll_state_bg = Arc::clone(&poll_state);
+                        let status_changed = cx
+                            .background_executor()
+                            .spawn(async move { poll_state_bg.refresh_native_apo_status() })
+                            .await;
+                        let updated_statuses = status_changed.then(|| {
+                            lock_unpoison(&poll_state.devices)
+                                .iter()
+                                .filter_map(|device| {
+                                    device
+                                        .soft_eq_status
+                                        .map(|status| (device.endpoint_id.clone(), status))
+                                })
+                                .collect::<HashMap<_, _>>()
+                        });
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some(statuses) = updated_statuses {
+                                for device in &mut this.devices {
+                                    if let Some(status) = statuses.get(&device.endpoint_id) {
+                                        device.soft_eq_status = Some(*status);
+                                    }
                                 }
                             }
-                        }
-                        let activated = this.maybe_activate_soft_eq_silent();
-                        if status_changed || activated {
-                            cx.notify();
-                        }
-                    });
+                            let activated = this.maybe_activate_soft_eq_silent();
+                            if status_changed || activated {
+                                cx.notify();
+                            }
+                        });
+                    }
                 }
                 let empty_boot = lock_unpoison(&poll_state.devices).is_empty();
                 cx.background_executor()
@@ -165,7 +168,7 @@ impl AudioFlowApp {
                         Some(pname) => {
                             format!("{} {pname}", t(lang, "toastProcessRestoredProfile"))
                         }
-                        None => t(lang, "toastProcessRestored"),
+                        None => t(lang, "toastProcessRestored").to_string(),
                     };
                     format!("{} · {detail}", evt.process_name)
                 } else {
@@ -190,12 +193,17 @@ impl AudioFlowApp {
                 let finished = matches!(prog.stage.as_str(), "done" | "error" | "canceled");
                 let stage = prog.stage.clone();
                 let message = prog.message.clone();
+                if !finished {
+                    self.soft_eq_last_error = None;
+                }
                 self.soft_eq_progress = if finished { None } else { Some(prog) };
                 if finished {
                     self.soft_eq_status = audioflow_core::native_apo::engine_status();
                     match stage.as_str() {
                         "done" => {
-                            let text = message.unwrap_or_else(|| t(self.lang(), "toastSoftEqReady"));
+                            self.soft_eq_last_error = None;
+                            let text = message
+                                .unwrap_or_else(|| t(self.lang(), "toastSoftEqReady").to_string());
                             self.notify(text, false, cx);
                             self.refresh_devices_silent(cx);
                         }
@@ -203,11 +211,12 @@ impl AudioFlowApp {
                             let text = t(self.lang(), "toastSoftEqCanceled");
                             self.notify(text, false, cx);
                         }
-                        "error" => self.notify(
-                            message.unwrap_or_else(|| t(self.lang(), "softEqStageError")),
-                            true,
-                            cx,
-                        ),
+                        "error" => {
+                            let err_text = message
+                                .unwrap_or_else(|| t(self.lang(), "softEqStageError").to_string());
+                            self.soft_eq_last_error = Some(err_text.clone());
+                            self.notify(err_text, true, cx);
+                        }
                         _ => {}
                     }
                 }
@@ -221,6 +230,10 @@ impl AudioFlowApp {
                 profile_id,
                 device_key,
             } => self.request_apply_profile(profile_id, device_key, cx),
+            CoreEvent::HeadphoneApplyRequested {
+                headphone_id,
+                endpoint_id,
+            } => self.apply_headphone_preset_for_endpoint(headphone_id, endpoint_id, cx),
             CoreEvent::QuitRequested => self.request_quit(cx),
             CoreEvent::HudNotice { .. } => {}
         }
@@ -229,6 +242,10 @@ impl AudioFlowApp {
     pub fn sync_from_core(&mut self) {
         let next_devices = lock_unpoison(&self.state.devices).clone();
         let next_profiles = lock_unpoison(&self.state.profiles).clone();
+        let next_headphones = lock_unpoison(&self.state.headphones).clone();
+        let next_active_hps = lock_unpoison(&self.state.settings)
+            .active_headphone_ids
+            .clone();
         let prev_sel = self.selected_endpoint_id.clone();
         let removed_endpoints: Vec<String> = self
             .devices
@@ -243,6 +260,9 @@ impl AudioFlowApp {
 
         self.devices = next_devices;
         self.profiles = next_profiles;
+        self.headphones = next_headphones;
+        self.settings.active_headphone_ids = next_active_hps.clone();
+        self.last_persisted_settings.active_headphone_ids = next_active_hps;
         for endpoint_id in removed_endpoints {
             self.volume_queue.invalidate(&endpoint_id);
             self.peq_ram.invalidate(&endpoint_id, Some(&self.state));
@@ -270,12 +290,29 @@ impl AudioFlowApp {
             };
             *lock_unpoison(&self.state.selected_endpoint) = self.selected_endpoint_id.clone();
             self.active_profile_id = None;
+            self.share_curve_label = None;
+            self.fit_result = None;
+            self.hero_media_hovered = false;
             self.editing_band_cell = None;
             self.dragging_band_idx = None;
+            self.clear_popovers_silent();
+            self.reset_device_scoped_animations();
+            if self.is_active_modal_device_bound() {
+                self.active_modal = ActiveModal::None;
+                self.modal_closing = false;
+                self.profile_overwrite_menu_open = false;
+            }
             self.reset_peq_draft_from_active();
-            if self.active_page != ActivePage::Peq || self.selected_endpoint_id.is_none() {
+            if self.active_page == ActivePage::Peq {
+                if let Some(ep_id) = self.selected_endpoint_id.clone() {
+                    if self.window_visible {
+                        self.audio_meter.start(ep_id, self.rta_enabled);
+                    }
+                } else {
+                    self.audio_meter.stop();
+                }
+            } else {
                 self.audio_meter.stop();
-                self.meter_snapshot = MeterSnapshot::default();
             }
         } else if !self.is_peq_dirty() && self.solo_band_idx.is_none() {
             let hw = self.active_device().and_then(|d| d.hardware.clone());
@@ -287,6 +324,20 @@ impl AudioFlowApp {
             }
             if let Some(draft) = self.draft_hw.as_mut() {
                 sync_hw_non_peq_fields(draft, &hw);
+            }
+        }
+        // Clear dangling device context menu if its target disappeared.
+        if let Some(menu) = &self.device_context_menu {
+            if !self
+                .devices
+                .iter()
+                .any(|d| d.endpoint_id == menu.endpoint_id)
+            {
+                self.device_context_menu = None;
+                self.rendered_device_context_menu = None;
+                if self.rendered_popover == Some(PopoverSlot::DeviceContext) {
+                    self.rendered_popover = None;
+                }
             }
         }
         if self.active_page == ActivePage::Peq
@@ -301,8 +352,8 @@ impl AudioFlowApp {
             // capabilities and a draft. Returning to the device page is better
             // than leaving the user on a blank page after an unplug.
             self.active_page = ActivePage::Device;
+            self.clear_popovers_silent();
             self.audio_meter.stop();
-            self.meter_snapshot = MeterSnapshot::default();
         }
         self.refresh_all_device_images_silent();
         self.soft_eq_status = audioflow_core::native_apo::engine_status();
@@ -366,10 +417,18 @@ impl AudioFlowApp {
         self.selected_band_idx = 0;
         self.editing_band_cell = None;
         self.dragging_band_idx = None;
+        self.peq_wheel_last_edit = None;
+        self.band_node_context_menu = None;
+        self.rendered_band_node_context_menu = None;
+        if matches!(self.rendered_popover, Some(PopoverSlot::BandNodeContext(_))) {
+            self.rendered_popover = None;
+        }
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.ab_slot = AbSlot::A;
         self.ab_other = None;
+        self.ab_other_undo.clear();
+        self.ab_other_redo.clear();
         self.solo_band_idx = None;
         self.peq_channel_edit = if self.draft_hw.as_ref().is_some_and(|h| h.dual_channel_peq) {
             PeqChannelEdit::Left
@@ -395,7 +454,9 @@ impl AudioFlowApp {
         self.recording_hotkey = None;
         if self.selected_endpoint_id.as_deref() == Some(endpoint_id.as_str()) {
             if self.active_page == ActivePage::Settings {
+                self.close_all_popovers(cx);
                 self.active_page = ActivePage::Device;
+                self.root_focus_pending = true;
                 cx.notify();
             }
             return;
@@ -447,19 +508,22 @@ impl AudioFlowApp {
         *lock_unpoison(&self.state.selected_endpoint) = Some(endpoint_id);
         self.active_page = ActivePage::Device;
         self.audio_meter.stop();
-        self.meter_snapshot = MeterSnapshot::default();
+        self.clear_meter_views(cx);
         self.active_profile_id = None;
         self.share_curve_label = None;
+        self.fit_result = None;
+        self.hero_media_hovered = false;
         self.apply_default_target_preset();
         self.peq_view_mode = PeqViewMode::Response;
         self.editing_band_cell = None;
         self.dragging_band_idx = None;
-        self.format_menu_open = false;
-        self.profiles_menu_open = false;
-        self.target_menu_open = false;
-        self.eq_preset_menu_open = false;
-        self.band_type_menu_idx = None;
-        self.settings_menu_open = None;
+        self.clear_popovers_silent();
+        self.reset_device_scoped_animations();
+        if self.is_active_modal_device_bound() {
+            self.active_modal = ActiveModal::None;
+            self.modal_closing = false;
+            self.profile_overwrite_menu_open = false;
+        }
         self.reset_peq_draft_from_active();
         self.load_device_image_for_active(cx);
         cx.notify();
@@ -689,40 +753,49 @@ impl AudioFlowApp {
     }
 
     pub fn add_custom_theme_image(&mut self, cx: &mut Context<Self>) {
+        if self.data_operation_busy {
+            return;
+        }
         let target = self.image_library_target_key();
         let dialog = rfd::FileDialog::new()
             .add_filter("Image", &["png", "jpg", "jpeg", "webp"])
             .set_title(t(self.lang(), "themeImageAddBtn"));
-        file_dialog::pick_file(cx, dialog, move |_this, src, cx| {
+        file_dialog::pick_file(cx, dialog, move |this, src, cx| {
+            this.data_operation_busy = true;
+            cx.notify();
             cx.spawn(async move |this, cx| {
                 let res = cx
                     .background_executor()
                     .spawn(async move { device_images::add_theme_image(&src) })
                     .await;
-                let _ = this.update(cx, |this, cx| match res {
-                    Ok(saved) => {
-                        let saved_id = saved.id.clone();
-                        if let Some(p) = device_images::resolve_theme_image_path(&saved) {
-                            this.theme_image_paths.insert(saved_id.clone(), p);
+                let _ = this.update(cx, |this, cx| {
+                    this.data_operation_busy = false;
+                    match res {
+                        Ok(saved) => {
+                            let saved_id = saved.id.clone();
+                            if let Some(p) = device_images::resolve_theme_image_path(&saved) {
+                                this.theme_image_paths.insert(saved_id.clone(), p);
+                            }
+                            if !this.theme_images.iter().any(|item| item.id == saved_id) {
+                                this.theme_images.push(saved);
+                            }
+                            let mut assigned = true;
+                            if let Some(target) = target {
+                                assigned = this.assign_library_image_to_device(
+                                    target,
+                                    Some(saved_id),
+                                    true,
+                                    cx,
+                                );
+                            }
+                            if assigned {
+                                let message = t(this.lang(), "toastThemeImageAdded");
+                                this.notify(message, false, cx);
+                            }
                         }
-                        if !this.theme_images.iter().any(|item| item.id == saved_id) {
-                            this.theme_images.push(saved);
-                        }
-                        let mut assigned = true;
-                        if let Some(target) = target {
-                            assigned = this.assign_library_image_to_device(
-                                target,
-                                Some(saved_id),
-                                true,
-                                cx,
-                            );
-                        }
-                        if assigned {
-                            let message = t(this.lang(), "toastThemeImageAdded");
-                            this.notify(message, false, cx);
-                        }
+                        Err(e) => this.notify(e, true, cx),
                     }
-                    Err(e) => this.notify(e, true, cx),
+                    cx.notify();
                 });
             })
             .detach();
@@ -730,32 +803,48 @@ impl AudioFlowApp {
     }
 
     pub fn delete_custom_theme_image(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.data_operation_busy {
+            return;
+        }
+        self.data_operation_busy = true;
+        cx.notify();
+        let state = Arc::clone(&self.state);
         let mut next = self.settings.clone();
         next.device_image_ids.retain(|_, image_id| image_id != &id);
         if next.active_theme_image_id.as_deref() == Some(id.as_str()) {
             next.active_theme_image_id = None;
         }
-        let saved = match apply_settings_atomic(&self.state, next) {
-            Ok(saved) => saved,
-            Err(error) => {
-                self.notify(error, true, cx);
-                return;
-            }
-        };
-        self.settings = saved;
-        match device_images::delete_theme_image(&id) {
-            Ok(remaining) => {
-                backdrop_blur::invalidate_all_custom_photos();
-                self.theme_images_after_delete(remaining, &id, cx);
-                self.refresh_all_device_images_silent();
-                self.close_modal(cx);
-            }
-            Err(e) => {
-                self.reload_theme_images_cache();
-                self.refresh_all_device_images_silent();
-                self.notify(e, true, cx);
-            }
-        }
+        cx.spawn(async move |this, cx| {
+            let id_bg = id.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let saved = apply_settings_atomic(&state, next)?;
+                    let remaining = device_images::delete_theme_image(&id_bg)?;
+                    Ok::<(AppSettings, Vec<SavedThemeImage>), String>((saved, remaining))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.data_operation_busy = false;
+                match res {
+                    Ok((saved, remaining)) => {
+                        this.last_persisted_settings = saved.clone();
+                        this.settings = saved;
+                        backdrop_blur::invalidate_all_custom_photos();
+                        this.theme_images_after_delete(remaining, &id, cx);
+                        this.refresh_all_device_images_silent();
+                        this.close_modal(cx);
+                    }
+                    Err(e) => {
+                        this.reload_theme_images_cache();
+                        this.refresh_all_device_images_silent();
+                        this.notify(e, true, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn theme_images_after_delete(

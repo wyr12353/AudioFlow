@@ -459,11 +459,16 @@ fn read_jds_response(ch: &SerialChannel, timeout_ms: u64) -> Result<Vec<u8>, Str
     .map_err(|error| format!("JDS Labs response timeout: {error}"))
 }
 
+#[derive(Debug, Default)]
+struct JdsDeviceMeta {
+    active_slot: u8,
+    filter_layout: Option<JdsFilterLayout>,
+    sections: HashMap<u8, Value>,
+    saved_peq: HashMap<u8, (f32, Vec<PeqBand>)>,
+}
+
 pub struct JdsLabsElementDriver {
-    active_slots: Mutex<HashMap<String, u8>>,
-    filter_layouts: Mutex<HashMap<String, JdsFilterLayout>>,
-    sections: Mutex<HashMap<String, Value>>,
-    saved_peq: Mutex<HashMap<String, (f32, Vec<PeqBand>)>>,
+    devices: Mutex<HashMap<String, JdsDeviceMeta>>,
 }
 
 impl Default for JdsLabsElementDriver {
@@ -475,46 +480,25 @@ impl Default for JdsLabsElementDriver {
 impl JdsLabsElementDriver {
     pub fn new() -> Self {
         Self {
-            active_slots: Mutex::new(HashMap::new()),
-            filter_layouts: Mutex::new(HashMap::new()),
-            sections: Mutex::new(HashMap::new()),
-            saved_peq: Mutex::new(HashMap::new()),
+            devices: Mutex::new(HashMap::new()),
         }
     }
 
     fn slot_for(&self, path: &str) -> u8 {
-        lock_unpoison(&self.active_slots)
+        lock_unpoison(&self.devices)
             .get(&path.to_ascii_lowercase())
-            .copied()
+            .map(|m| m.active_slot)
             .unwrap_or(0)
     }
 
-    fn filter_layout_for(&self, path: &str) -> Option<JdsFilterLayout> {
-        lock_unpoison(&self.filter_layouts)
-            .get(&path.to_ascii_lowercase())
-            .copied()
-    }
-
-    fn remember_filter_layout(&self, path: &str, layout: JdsFilterLayout) {
-        lock_unpoison(&self.filter_layouts).insert(path.to_ascii_lowercase(), layout);
-    }
-
-    fn section_cache_key(path: &str, slot: u8) -> String {
-        format!("{}|{slot}", path.to_ascii_lowercase())
-    }
-
-    fn section_for(&self, path: &str, slot: u8) -> Option<Value> {
-        lock_unpoison(&self.sections)
-            .get(&Self::section_cache_key(path, slot))
-            .cloned()
-    }
-
     fn remember_describe(&self, path: &str, slot: u8, state: &JdsDescribeState) {
-        self.remember_filter_layout(path, state.layout);
-        lock_unpoison(&self.sections).insert(
-            Self::section_cache_key(path, slot),
-            state.flattened_section.clone(),
-        );
+        let mut guard = lock_unpoison(&self.devices);
+        let meta = guard.entry(path.to_ascii_lowercase()).or_default();
+        if let Some(hw_slot) = state.output_slot {
+            meta.active_slot = hw_slot;
+        }
+        meta.filter_layout = Some(state.layout);
+        meta.sections.insert(slot, state.flattened_section.clone());
     }
 }
 
@@ -546,34 +530,19 @@ impl DacDriver for JdsLabsElementDriver {
             peq_gain_min: JDS_BAND_GAIN_MIN,
             peq_gain_max: JDS_BAND_GAIN_MAX,
             peq_q_max: Some(JDS_Q_MAX),
-            shelf_q_is_slope: false,
             filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
             supports_ram_preview: true,
             has_peq_toggle: true,
             has_global_gain: true,
             global_gain_range_db: Some((JDS_PREAMP_MIN, JDS_PREAMP_MAX)),
-            has_gain_mode: false,
-            has_medium_gain: false,
-            has_dac_filter: false,
-            dac_filters: Vec::new(),
-            has_dac_work_mode: false,
-            dac_work_mode_labels: None,
-            has_dac_balance: false,
-            balance_max: None,
-            has_mic_gain: false,
-            has_led_switch: false,
-            has_dre_switch: false,
-            has_depop_switch: false,
-            peq_slots: Vec::new(),
             extra_controls: vec![ExtraControlSpec::select_reloading(
                 "jds_output_slot",
                 "EQ 输出通道",
                 "EQ Output Channel",
                 &[(0, "Headphone"), (1, "RCA")],
             )],
-            is_software_eq: false,
-            write_only: false,
             instant_commit: true,
+            ..Default::default()
         })
     }
 
@@ -585,38 +554,26 @@ impl DacDriver for JdsLabsElementDriver {
         let raw_str = String::from_utf8_lossy(&resp);
         let state = parse_jds_describe_state(&raw_str, requested_slot)?;
         let slot = state.output_slot.unwrap_or(requested_slot);
-        if state.output_slot.is_some() {
-            lock_unpoison(&self.active_slots).insert(path.to_ascii_lowercase(), slot);
-        }
         self.remember_describe(path, slot, &state);
         let global_gain_db = state.preamp_db;
         let bands = state.bands;
         let peq_enabled = bands.iter().any(|b| b.gain.abs() > 0.01) || global_gain_db.abs() > 0.01;
         if peq_enabled {
-            lock_unpoison(&self.saved_peq).insert(
-                Self::section_cache_key(path, slot),
-                (global_gain_db, bands.clone()),
-            );
+            lock_unpoison(&self.devices)
+                .entry(path.to_ascii_lowercase())
+                .or_default()
+                .saved_peq
+                .insert(slot, (global_gain_db, bands.clone()));
         }
         let mut extra_values = BTreeMap::new();
         extra_values.insert("jds_output_slot".to_string(), i32::from(slot));
         Ok(HardwareState {
-            firmware_version: None,
             peq_slot: slot,
             peq_enabled,
             global_gain_db,
             bands,
-            gain_mode: None,
-            dac_filter: None,
-            dac_work_mode: None,
-            dac_balance: None,
-            mic_gain_db: None,
-            led_enabled: None,
-            dre_enabled: None,
-            depop_enabled: None,
             extra_values,
-            dual_channel_peq: false,
-            bands_right: Vec::new(),
+            ..Default::default()
         })
     }
 
@@ -627,10 +584,20 @@ impl DacDriver for JdsLabsElementDriver {
         global_gain_db: f32,
         bands: &[PeqBand],
     ) -> Result<(), String> {
-        let mut effective_slot = self.slot_for(path);
+        let key = path.to_ascii_lowercase();
+        let (mut effective_slot, mut layout, mut flattened_section) = {
+            let guard = lock_unpoison(&self.devices);
+            if let Some(meta) = guard.get(&key) {
+                (
+                    meta.active_slot,
+                    meta.filter_layout,
+                    meta.sections.get(&meta.active_slot).cloned(),
+                )
+            } else {
+                (0, None, None)
+            }
+        };
         let ch = SerialChannel::open_path(path, JDS_BAUD)?;
-        let mut layout = self.filter_layout_for(path);
-        let mut flattened_section = self.section_for(path, effective_slot);
         if layout.is_none() || flattened_section.is_none() {
             ch.write_all(&build_jds_describe_cmd())?;
             let describe = read_jds_response(&ch, 3000)?;
@@ -638,7 +605,6 @@ impl DacDriver for JdsLabsElementDriver {
                 parse_jds_describe_state(&String::from_utf8_lossy(&describe), effective_slot)?;
             if let Some(hw_slot) = state.output_slot {
                 effective_slot = hw_slot;
-                lock_unpoison(&self.active_slots).insert(path.to_ascii_lowercase(), hw_slot);
             }
             self.remember_describe(path, effective_slot, &state);
             layout = Some(state.layout);
@@ -662,10 +628,11 @@ impl DacDriver for JdsLabsElementDriver {
             }
         }
         if bands.iter().any(|b| b.enabled && b.gain.abs() > 0.01) || global_gain_db.abs() > 0.01 {
-            lock_unpoison(&self.saved_peq).insert(
-                Self::section_cache_key(path, effective_slot),
-                (global_gain_db, bands.to_vec()),
-            );
+            lock_unpoison(&self.devices)
+                .entry(key)
+                .or_default()
+                .saved_peq
+                .insert(effective_slot, (global_gain_db, bands.to_vec()));
         }
         Ok(())
     }
@@ -703,9 +670,9 @@ impl DacDriver for JdsLabsElementDriver {
                 .collect();
             return self.apply_peq_ram(path, effective_slot, 0.0, &flat);
         }
-        let cached = lock_unpoison(&self.saved_peq)
-            .get(&Self::section_cache_key(path, effective_slot))
-            .cloned();
+        let cached = lock_unpoison(&self.devices)
+            .get(&path.to_ascii_lowercase())
+            .and_then(|m| m.saved_peq.get(&effective_slot).cloned());
         if let Some((saved_gain, saved_bands)) = cached {
             return self.apply_peq_ram(path, effective_slot, saved_gain, &saved_bands);
         }
@@ -734,7 +701,10 @@ impl DacDriver for JdsLabsElementDriver {
                     let _ = path;
                     return Err("JDS Labs serial requires Windows".to_string());
                 }
-                lock_unpoison(&self.active_slots).insert(path.to_ascii_lowercase(), slot);
+                lock_unpoison(&self.devices)
+                    .entry(path.to_ascii_lowercase())
+                    .or_default()
+                    .active_slot = slot;
                 Ok(())
             }
             _ => Err(format!("Unsupported JDS Labs extra control: {key}")),
@@ -922,6 +892,7 @@ impl DacDriver for FiioSerialDriver {
             peq_gain_max: 12.0,
             peq_q_max: Some(FIIO_SERIAL_Q_MAX),
             shelf_q_is_slope: false,
+            peq_uses_soft_eq: false,
             filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
             supports_ram_preview: true,
             has_peq_toggle: true,
@@ -1022,6 +993,7 @@ impl DacDriver for FiioSerialDriver {
             extra_values: Default::default(),
             dual_channel_peq: false,
             bands_right: Vec::new(),
+            soft_dsp_extras: Default::default(),
         })
     }
 

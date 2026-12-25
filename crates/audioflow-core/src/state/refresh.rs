@@ -141,7 +141,7 @@ impl AppState {
             ) = if let Some(idx) = matched_idx {
                 let (h, drv, caps) = &matched_hids[idx];
                 used_hid_paths.insert(h.path.clone());
-                let hw_state = prev_hw_by_path
+                let mut hw_state = prev_hw_by_path
                     .get(&h.path.to_ascii_lowercase())
                     .cloned()
                     .or_else(|| {
@@ -163,6 +163,33 @@ impl AppState {
                             }
                         }
                     });
+                // Hybrid 0-PEQ Hardware DAC + AudioFlow DSP Soft EQ fusion:
+                // Hardware DACs with 0 hardware PEQ bands (LUNA/SPACE, Shanling UA/H/EH,
+                // iBasso DC-Elite/Nunchaku, etc.) keep all hardware controls AND can mount
+                // AudioFlow DSP for 10-32 band dual-channel PEQ + Soft DSP enhancements.
+                let (final_caps, final_soft_status) = if caps.peq_bands == 0 {
+                    let soft_status = crate::native_apo::endpoint_status(&ep.id, engine.installed);
+                    if soft_status.engine_installed && soft_status.endpoint_enabled {
+                        let soft_hw = soft_eq::extract_endpoint_guid(&ep.id)
+                            .and_then(|g| soft_store.get(&g))
+                            .map(soft_eq::entry_to_hardware_state)
+                            .unwrap_or_else(soft_eq::default_hardware_state);
+                        // Only merge into `hw_state` when hardware readback actually succeeded;
+                        // leaving `hw_state = None` on transient read_state failure lets hotplug
+                        // perform follow-up probes instead of caching an empty hardware snapshot.
+                        if let Some(hw) = hw_state.as_mut() {
+                            soft_eq::merge_soft_eq_into_hardware_state(hw, &soft_hw);
+                        }
+                        (
+                            soft_eq::merge_hybrid_soft_eq_capabilities(caps.clone()),
+                            Some(soft_status),
+                        )
+                    } else {
+                        (caps.clone(), Some(soft_status))
+                    }
+                } else {
+                    (caps.clone(), None)
+                };
                 (
                     Some(h.vid),
                     Some(h.pid),
@@ -170,13 +197,13 @@ impl AppState {
                     h.product.clone(),
                     h.serial.clone(),
                     Some(h.path.clone()),
-                    Some(caps.clone()),
+                    Some(final_caps),
                     hw_state,
-                    None,
+                    final_soft_status,
                 )
             } else {
                 let soft_status = crate::native_apo::endpoint_status(&ep.id, engine.installed);
-                if soft_status.endpoint_enabled {
+                if soft_status.engine_installed && soft_status.endpoint_enabled {
                     let hw_state = soft_eq::extract_endpoint_guid(&ep.id)
                         .and_then(|g| soft_store.get(&g))
                         .map(soft_eq::entry_to_hardware_state)
@@ -308,6 +335,15 @@ impl AppState {
                 .unwrap_or(false);
             if !still_exists {
                 *sel = unified.first().map(|d| d.endpoint_id.clone());
+            }
+        }
+
+        // Sync live Windows endpoint volumes into Dynamic Equal-Loudness snapshots
+        // (startup `publish_store` runs before endpoints are enumerated, and hotplug
+        // reconnects may bring an endpoint back at a different volume).
+        for dev in &unified {
+            if dev.uses_soft_eq_peq() && dev.volume_known {
+                self.sync_soft_eq_volume(&dev.endpoint_id, dev.volume);
             }
         }
 
@@ -570,6 +606,7 @@ mod tests {
                 extra_values: Default::default(),
                 dual_channel_peq: false,
                 bands_right: Vec::new(),
+                soft_dsp_extras: Default::default(),
             }),
             soft_eq_status: None,
             art_kind: Default::default(),

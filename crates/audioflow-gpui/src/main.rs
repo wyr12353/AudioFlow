@@ -27,8 +27,10 @@ use crate::platform::single_instance::SingleInstanceGuard;
 use crate::platform::tray;
 use crate::platform::ShellCommand;
 
-const WINDOW_MIN_WIDTH: f32 = 980.0;
-const WINDOW_MIN_HEIGHT: f32 = 680.0;
+pub(crate) const WINDOW_MIN_WIDTH: f32 = 760.0;
+pub(crate) const WINDOW_MIN_HEIGHT: f32 = 540.0;
+const WINDOW_PERSIST_MIN_WIDTH: f32 = 480.0;
+const WINDOW_PERSIST_MIN_HEIGHT: f32 = 360.0;
 const WINDOW_DEFAULT_WIDTH: f32 = 1060.0;
 const WINDOW_DEFAULT_HEIGHT: f32 = 720.0;
 
@@ -49,8 +51,8 @@ fn capture_window_bounds(window: &Window, cx: &App) -> Option<audioflow_core::mo
     let height = f32::from(rect.size.height);
     if !width.is_finite()
         || !height.is_finite()
-        || width < WINDOW_MIN_WIDTH
-        || height < WINDOW_MIN_HEIGHT
+        || width < WINDOW_PERSIST_MIN_WIDTH
+        || height < WINDOW_PERSIST_MIN_HEIGHT
     {
         return None;
     }
@@ -68,7 +70,7 @@ fn capture_window_bounds(window: &Window, cx: &App) -> Option<audioflow_core::mo
     })
 }
 
-fn persist_window_bounds(state: &AppState, window: &Window, cx: &App) {
+pub(crate) fn persist_window_bounds(state: &AppState, window: &Window, cx: &App) {
     if !lock_unpoison(&state.settings).remember_window_bounds {
         return;
     }
@@ -106,12 +108,31 @@ fn persist_window_bounds(state: &AppState, window: &Window, cx: &App) {
 fn resolve_initial_window(
     settings: &audioflow_core::model::AppSettings,
     cx: &App,
-) -> (WindowBounds, Option<DisplayId>) {
+) -> (WindowBounds, Option<DisplayId>, Size<Pixels>) {
+    let clamp_min_for = |display: Option<&Rc<dyn PlatformDisplay>>| -> Size<Pixels> {
+        if let Some(d) = display {
+            let visible = d.visible_bounds();
+            let vis_w = f32::from(visible.size.width).max(WINDOW_PERSIST_MIN_WIDTH);
+            let vis_h = f32::from(visible.size.height).max(WINDOW_PERSIST_MIN_HEIGHT);
+            size(
+                px(WINDOW_MIN_WIDTH.min(vis_w)),
+                px(WINDOW_MIN_HEIGHT.min(vis_h)),
+            )
+        } else {
+            size(px(WINDOW_MIN_WIDTH), px(WINDOW_MIN_HEIGHT))
+        }
+    };
     let default_bounds = || {
-        WindowBounds::centered(
+        let primary = cx.primary_display();
+        let min_sz = clamp_min_for(primary.as_ref());
+        (
+            WindowBounds::centered(
+                None,
+                size(px(WINDOW_DEFAULT_WIDTH), px(WINDOW_DEFAULT_HEIGHT)),
+                cx,
+            ),
             None,
-            size(px(WINDOW_DEFAULT_WIDTH), px(WINDOW_DEFAULT_HEIGHT)),
-            cx,
+            min_sz,
         )
     };
     let Some(saved) = settings
@@ -119,7 +140,7 @@ fn resolve_initial_window(
         .then(|| settings.window_bounds.clone())
         .flatten()
     else {
-        return (default_bounds(), None);
+        return default_bounds();
     };
 
     let displays = cx.displays();
@@ -153,10 +174,11 @@ fn resolve_initial_window(
         .or_else(|| cx.primary_display())
         .or_else(|| displays.first().cloned())
     else {
-        return (default_bounds(), None);
+        return default_bounds();
     };
 
     let display_id = display.id();
+    let min_sz = clamp_min_for(Some(&display));
     let visible = display.visible_bounds();
     let vis_left = f32::from(visible.origin.x);
     let vis_top = f32::from(visible.origin.y);
@@ -178,7 +200,7 @@ fn resolve_initial_window(
     } else {
         WindowBounds::Windowed(rect)
     };
-    (bounds, Some(display_id))
+    (bounds, Some(display_id), min_sz)
 }
 
 fn main() {
@@ -273,7 +295,7 @@ fn main() {
             gpui_kit::init(cx);
 
             let settings = lock_unpoison(&state_for_app.settings).clone();
-            let (bounds, display_id) = resolve_initial_window(&settings, cx);
+            let (bounds, display_id, min_window_size) = resolve_initial_window(&settings, cx);
             let initial_material = if settings.skip_splash {
                 settings.chrome_material.as_str()
             } else {
@@ -293,7 +315,7 @@ fn main() {
                 is_resizable: true,
                 is_minimizable: true,
                 window_background: dwm::initial_background_for_material(initial_material),
-                window_min_size: Some(size(px(980.0), px(680.0))),
+                window_min_size: Some(min_window_size),
                 app_id: Some("com.audioflow.desktop".into()),
                 ..Default::default()
             };
@@ -376,12 +398,10 @@ fn main() {
                                 let _ = cx.update_window(win_handle, |_, window, cx| {
                                     // The tray/update quit path bypasses the
                                     // window-close handler, so save geometry here too.
+                                    // Avoid flashing a hidden tray window onto screen;
+                                    // AudioFlowApp will reveal the window only if an
+                                    // unsaved-PEQ confirmation modal is needed.
                                     persist_window_bounds(&quit_state, window, cx);
-                                    if let Some(hwnd) = dwm::window_hwnd_raw(window) {
-                                        dwm::show_and_focus_window(hwnd);
-                                    }
-                                    cx.activate(true);
-                                    window.activate_window();
                                     quit_state.events.emit(CoreEvent::QuitRequested);
                                 });
                             }

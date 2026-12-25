@@ -46,6 +46,10 @@ pub enum CoreEvent {
         profile_id: String,
         device_key: Option<String>,
     },
+    HeadphoneApplyRequested {
+        headphone_id: String,
+        endpoint_id: String,
+    },
     QuitRequested,
     HudNotice {
         title: String,

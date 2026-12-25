@@ -17,6 +17,7 @@ pub mod logger;
 pub mod model;
 pub mod native_apo;
 pub mod process_watcher;
+mod render_common;
 pub mod share_card;
 pub mod soft_eq;
 pub mod state;

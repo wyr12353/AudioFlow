@@ -1,5 +1,5 @@
 use super::*;
-use crate::theme::{FONT_MICRO, RADIUS_CONTROL};
+use crate::theme::{FONT_CAPTION, FONT_MICRO, RADIUS_CONTROL};
 
 pub(super) fn render_test_tone_panel(
     app: &AudioFlowApp,
@@ -116,8 +116,11 @@ pub(super) fn render_test_tone_panel(
                                 .min_w(px(240.0))
                                 .child(
                                     div()
-                                        .w(px(64.0))
-                                        .text_xs()
+                                        .w(px(68.0))
+                                        .flex_shrink_0()
+                                        .text_right()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(FONT_CAPTION))
                                         .text_color(pal.text_secondary)
                                         .child(format!("{} Hz", app.test_tone_freq.round() as u32)),
                                 )
@@ -147,16 +150,24 @@ pub(super) fn render_test_tone_panel(
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .w(px(280.0))
+                            .flex_1()
+                            .min_w(px(220.0))
+                            .max_w(px(320.0))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .flex_shrink_0()
+                                    .text_size(px(FONT_CAPTION))
                                     .text_color(pal.text_muted)
+                                    .whitespace_nowrap()
                                     .child(t(lang, "testToneVolume")),
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .w(px(64.0))
+                                    .flex_shrink_0()
+                                    .text_right()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(FONT_CAPTION))
                                     .text_color(pal.text_secondary)
                                     .child(format!("{:.0} dBFS", app.test_tone_level_db)),
                             )

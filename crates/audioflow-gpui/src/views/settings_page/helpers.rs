@@ -45,6 +45,9 @@ pub(super) fn settings_dropdown<T: Into<SharedString>>(
                     pal,
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    if !this.any_popover_open() {
+                        return;
+                    }
                     this.settings_menu_open = None;
                     cb(this, idx, window, cx);
                 })),
@@ -190,53 +193,46 @@ impl FilteredGroup {
     pub(super) fn push_row(
         &mut self,
         query: &str,
-        title: String,
-        desc: Option<String>,
+        title: impl Into<SharedString>,
+        desc: Option<SharedString>,
         keywords: &str,
         control: AnyElement,
         pal: &AppPalette,
     ) -> bool {
-        self.push_row_inner(query, title, desc, keywords, control, pal, false)
+        self.push_row_inner(query, title.into(), desc, keywords, control, pal, true)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn push_hint(
         &mut self,
         query: &str,
-        title: String,
-        desc: Option<String>,
+        title: impl Into<SharedString>,
+        desc: Option<SharedString>,
         keywords: &str,
         control: AnyElement,
         pal: &AppPalette,
     ) -> bool {
-        self.push_row_inner(query, title, desc, keywords, control, pal, true)
+        self.push_row_inner(query, title.into(), desc, keywords, control, pal, true)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn push_row_inner(
         &mut self,
         query: &str,
-        title: String,
-        desc: Option<String>,
+        title: SharedString,
+        desc: Option<SharedString>,
         keywords: &str,
         control: AnyElement,
         pal: &AppPalette,
         show_description: bool,
     ) -> bool {
-        if !setting_matches(query, &title, desc.as_deref(), keywords) {
+        if !setting_matches(query, title.as_ref(), desc.as_deref(), keywords) {
             return false;
         }
         let first = self.rows.is_empty();
         self.rows.push(
-            setting_row_inner(
-                title,
-                desc.map(SharedString::from),
-                control,
-                first,
-                pal,
-                show_description,
-            )
-            .into_any_element(),
+            setting_row_inner(title, desc, control, first, pal, show_description)
+                .into_any_element(),
         );
         true
     }
@@ -299,19 +295,22 @@ pub(super) fn disabled_choice_display(
 ) -> AnyElement {
     let label = label.into();
     div()
-        .w(px(width))
+        .cursor_default()
+        .w(px(width.max(168.0)))
+        .max_w_full()
         .h(px(CONTROL_HEIGHT))
-        .px(px(12.0))
+        .px(px(SPACE_3))
         .rounded(px(RADIUS_CONTROL))
         .bg(pal.bg_elevated)
         .border_1()
         .border_color(pal.border_subtle)
-        .opacity(0.42)
+        .opacity(0.45)
         .flex()
         .items_center()
         .justify_between()
         .gap(px(8.0))
         .text_size(px(FONT_SUB))
+        .font_weight(FontWeight::MEDIUM)
         .text_color(pal.text_primary)
         .child(div().flex_1().min_w(px(0.0)).truncate().child(label))
         .child(lucide_icon(IconName::ChevronDown, 13.0, pal.text_secondary))
@@ -328,6 +327,7 @@ pub(super) fn settings_select_trigger(
     pal: &AppPalette,
     cx: &mut Context<AudioFlowApp>,
 ) -> Stateful<Div> {
+    let active_bg = pal.bg_surface_hover;
     div()
         .id(menu_id)
         .cursor_pointer()
@@ -342,6 +342,7 @@ pub(super) fn settings_select_trigger(
             let b = pal.border_strong;
             move |st| st.bg(h).border_color(b)
         })
+        .active(move |st| st.bg(active_bg))
         .border_1()
         .border_color(if is_open {
             pal.accent
@@ -395,9 +396,13 @@ pub(super) fn settings_popover_option(
             let h = if active {
                 pal.accent_soft
             } else {
-                pal.bg_elevated
+                pal.subtle_hover_bg()
             };
             move |st| st.bg(h)
+        })
+        .active({
+            let a = pal.subtle_active_bg();
+            move |st| if active { st } else { st.bg(a) }
         })
         .text_size(px(FONT_BODY))
         .line_height(px(LINE_BODY))

@@ -118,6 +118,14 @@ pub fn match_ibasso_non_peq(vid: u16, pid: u16) -> Option<(&'static str, IbassoF
     }
 }
 
+const DEFAULT_FAMILY_B: IbassoFamily = IbassoFamily::FamilyB {
+    has_gain_mode: true,
+    has_medium_gain: false,
+    has_balance: true,
+    has_work_mode: false,
+    sharp_only_filters: false,
+};
+
 pub struct IbassoDriver {
     cache: Mutex<HashMap<String, IbassoCache>>,
 }
@@ -127,6 +135,21 @@ impl IbassoDriver {
         Self {
             cache: Mutex::new(HashMap::new()),
         }
+    }
+
+    #[cfg(windows)]
+    fn read_cached_entry(&self, path: &str) -> (String, IbassoCache) {
+        let key = path.to_ascii_lowercase();
+        let entry = lock_unpoison(&self.cache)
+            .get(&key)
+            .cloned()
+            .unwrap_or_default();
+        (key, entry)
+    }
+
+    #[cfg(windows)]
+    fn update_cache(&self, key: String, f: impl FnOnce(&mut IbassoCache)) {
+        f(lock_unpoison(&self.cache).entry(key).or_default());
     }
 
     #[cfg(windows)]
@@ -291,16 +314,6 @@ impl DacDriver for IbassoDriver {
             driver_id: self.id().to_string(),
             driver_name: self.display_name().to_string(),
             scheme_label: Some(format!("{model_label} (HW Only)")),
-            peq_bands: 0,
-            peq_gain_min: 0.0,
-            peq_gain_max: 0.0,
-            peq_q_max: None,
-            shelf_q_is_slope: false,
-            filter_types: Vec::new(),
-            supports_ram_preview: false,
-            has_peq_toggle: false,
-            has_global_gain: false,
-            global_gain_range_db: None,
             has_gain_mode,
             has_medium_gain,
             has_dac_filter: true,
@@ -309,31 +322,17 @@ impl DacDriver for IbassoDriver {
             dac_work_mode_labels,
             has_dac_balance,
             balance_max,
-            has_mic_gain: false,
-            has_led_switch: false,
-            has_dre_switch: false,
-            has_depop_switch: false,
-            peq_slots: Vec::new(),
             extra_controls,
-            is_software_eq: false,
             write_only: matches!(family, IbassoFamily::FamilyC { .. }),
             instant_commit: true,
+            ..Default::default()
         })
     }
 
     #[cfg(windows)]
-    fn read_state(&self, path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
-        let key = path.to_ascii_lowercase();
-        let family = lock_unpoison(&self.cache)
-            .get(&key)
-            .and_then(|c| c.family)
-            .unwrap_or(IbassoFamily::FamilyB {
-                has_gain_mode: true,
-                has_medium_gain: false,
-                has_balance: true,
-                has_work_mode: false,
-                sharp_only_filters: false,
-            });
+    fn read_state(&self, path: &str, caps: &DriverCapabilities) -> Result<HardwareState, String> {
+        let (key, cached) = self.read_cached_entry(path);
+        let family = cached.family.unwrap_or(DEFAULT_FAMILY_B);
 
         match family {
             IbassoFamily::FamilyB {
@@ -387,9 +386,7 @@ impl DacDriver for IbassoDriver {
                         (0, 0, 0, 0, None)
                     };
 
-                {
-                    let mut guard = lock_unpoison(&self.cache);
-                    let e = guard.entry(key).or_default();
+                self.update_cache(key, |e| {
                     e.family = Some(family);
                     e.filter = filter_raw;
                     e.spdif_mode = spdif_mode;
@@ -400,10 +397,10 @@ impl DacDriver for IbassoDriver {
                     e.key_control = key_control;
                     e.screen_time = screen_time;
                     e.work_mode = work_mode_raw;
-                }
+                });
 
                 let mut extra_values = BTreeMap::new();
-                for spec in &_caps.extra_controls {
+                for spec in &caps.extra_controls {
                     match spec.key.as_str() {
                         "hw_volume" => {
                             if let Some(v) = hw_volume {
@@ -425,29 +422,12 @@ impl DacDriver for IbassoDriver {
 
                 Ok(HardwareState {
                     firmware_version: fw,
-                    peq_slot: 0,
-                    peq_enabled: false,
-                    global_gain_db: 0.0,
-                    bands: Vec::new(),
-                    gain_mode: if has_gain_mode {
-                        Some(decode_ibasso_gain(gain_raw))
-                    } else {
-                        None
-                    },
+                    gain_mode: has_gain_mode.then(|| decode_ibasso_gain(gain_raw)),
                     dac_filter: Some(dac_filter),
                     dac_work_mode,
-                    dac_balance: if has_balance {
-                        Some((balance_raw as i8).clamp(-20, 20))
-                    } else {
-                        None
-                    },
-                    mic_gain_db: None,
-                    led_enabled: None,
-                    dre_enabled: None,
-                    depop_enabled: None,
+                    dac_balance: has_balance.then(|| (balance_raw as i8).clamp(-20, 20)),
                     extra_values,
-                    dual_channel_peq: false,
-                    bands_right: Vec::new(),
+                    ..Default::default()
                 })
             }
             IbassoFamily::FamilyC { has_fpga_version } => {
@@ -458,10 +438,6 @@ impl DacDriver for IbassoDriver {
                 } else {
                     None
                 };
-                let cached = lock_unpoison(&self.cache)
-                    .get(&key)
-                    .cloned()
-                    .unwrap_or_default();
                 let cached_balance = if cached.balance <= 20 {
                     cached.balance as i8 - 10
                 } else {
@@ -476,21 +452,12 @@ impl DacDriver for IbassoDriver {
                 extra_values.insert("hw_volume".to_string(), i32::from(cached_volume));
                 Ok(HardwareState {
                     firmware_version,
-                    peq_slot: 0,
-                    peq_enabled: false,
-                    global_gain_db: 0.0,
-                    bands: Vec::new(),
                     gain_mode: Some(GainMode::Low),
                     dac_filter: Some(DacFilter::FastPC),
                     dac_work_mode: Some(DacWorkMode::ClassAB),
                     dac_balance: Some(cached_balance),
-                    mic_gain_db: None,
-                    led_enabled: None,
-                    dre_enabled: None,
-                    depop_enabled: None,
                     extra_values,
-                    dual_channel_peq: false,
-                    bands_right: Vec::new(),
+                    ..Default::default()
                 })
             }
         }
@@ -521,24 +488,14 @@ impl DacDriver for IbassoDriver {
 
     #[cfg(windows)]
     fn set_gain_mode(&self, path: &str, mode: GainMode) -> Result<(), String> {
-        let key = path.to_ascii_lowercase();
-        let entry = lock_unpoison(&self.cache)
-            .get(&key)
-            .cloned()
-            .unwrap_or_default();
+        let (key, entry) = self.read_cached_entry(path);
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
         let g = encode_ibasso_gain(mode);
-        match entry.family.unwrap_or(IbassoFamily::FamilyB {
-            has_gain_mode: true,
-            has_medium_gain: false,
-            has_balance: true,
-            has_work_mode: false,
-            sharp_only_filters: false,
-        }) {
+        match entry.family.unwrap_or(DEFAULT_FAMILY_B) {
             IbassoFamily::FamilyB { .. } => {
                 let pkt = build_family_b_spdif_bal_gain(entry.spdif_mode, entry.balance, g);
                 ch.send_output_payload(0x00, &pkt, 500)?;
-                lock_unpoison(&self.cache).entry(key).or_default().gain = g;
+                self.update_cache(key, |e| e.gain = g);
                 Ok(())
             }
             IbassoFamily::FamilyC { .. } => {
@@ -551,24 +508,14 @@ impl DacDriver for IbassoDriver {
 
     #[cfg(windows)]
     fn set_dac_filter(&self, path: &str, filter: DacFilter) -> Result<(), String> {
-        let key = path.to_ascii_lowercase();
-        let entry = lock_unpoison(&self.cache)
-            .get(&key)
-            .cloned()
-            .unwrap_or_default();
+        let (key, entry) = self.read_cached_entry(path);
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
         let f = encode_ibasso_filter(filter);
-        match entry.family.unwrap_or(IbassoFamily::FamilyB {
-            has_gain_mode: true,
-            has_medium_gain: false,
-            has_balance: true,
-            has_work_mode: false,
-            sharp_only_filters: false,
-        }) {
+        match entry.family.unwrap_or(DEFAULT_FAMILY_B) {
             IbassoFamily::FamilyB { .. } => {
                 let pkt = build_family_b_filter(f, entry.hp_filter);
                 ch.send_output_payload(0x00, &pkt, 500)?;
-                lock_unpoison(&self.cache).entry(key).or_default().filter = f;
+                self.update_cache(key, |e| e.filter = f);
                 Ok(())
             }
             IbassoFamily::FamilyC { .. } => {
@@ -581,11 +528,7 @@ impl DacDriver for IbassoDriver {
 
     #[cfg(windows)]
     fn set_dac_work_mode(&self, path: &str, mode: DacWorkMode) -> Result<(), String> {
-        let key = path.to_ascii_lowercase();
-        let entry = lock_unpoison(&self.cache)
-            .get(&key)
-            .cloned()
-            .unwrap_or_default();
+        let (key, entry) = self.read_cached_entry(path);
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
         match entry.family {
             Some(IbassoFamily::FamilyB {
@@ -600,7 +543,7 @@ impl DacDriver for IbassoDriver {
                     wm,
                 );
                 ch.send_output_payload(0x00, &pkt, 500)?;
-                lock_unpoison(&self.cache).entry(key).or_default().work_mode = wm;
+                self.update_cache(key, |e| e.work_mode = wm);
                 Ok(())
             }
             Some(IbassoFamily::FamilyC { .. }) => {
@@ -614,11 +557,7 @@ impl DacDriver for IbassoDriver {
 
     #[cfg(windows)]
     fn set_dac_balance(&self, path: &str, balance: i8) -> Result<(), String> {
-        let key = path.to_ascii_lowercase();
-        let entry = lock_unpoison(&self.cache)
-            .get(&key)
-            .cloned()
-            .unwrap_or_default();
+        let (key, entry) = self.read_cached_entry(path);
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
         match entry.family {
             Some(IbassoFamily::FamilyB {
@@ -627,7 +566,7 @@ impl DacDriver for IbassoDriver {
                 let bal = balance.clamp(-20, 20) as u8;
                 let pkt = build_family_b_spdif_bal_gain(entry.spdif_mode, bal, entry.gain);
                 ch.send_output_payload(0x00, &pkt, 500)?;
-                lock_unpoison(&self.cache).entry(key).or_default().balance = bal;
+                self.update_cache(key, |e| e.balance = bal);
                 Ok(())
             }
             Some(IbassoFamily::FamilyC { .. }) => {
@@ -639,7 +578,7 @@ impl DacDriver for IbassoDriver {
                 };
                 let (left, right) = family_c_channel_hw(volume, bal);
                 write_family_c_channel_volumes(&ch, left, right)?;
-                lock_unpoison(&self.cache).entry(key).or_default().balance = (bal + 10) as u8;
+                self.update_cache(key, |e| e.balance = (bal + 10) as u8);
                 Ok(())
             }
             _ => Err("This iBasso model does not support channel balance".to_string()),
@@ -648,11 +587,7 @@ impl DacDriver for IbassoDriver {
 
     #[cfg(windows)]
     fn set_extra_control(&self, path: &str, key: &str, value: i32) -> Result<(), String> {
-        let map_key = path.to_ascii_lowercase();
-        let entry = lock_unpoison(&self.cache)
-            .get(&map_key)
-            .cloned()
-            .unwrap_or_default();
+        let (map_key, entry) = self.read_cached_entry(path);
         let Some(family) = entry.family else {
             return Err("Extra controls are not supported on this iBasso model".to_string());
         };
@@ -666,10 +601,7 @@ impl DacDriver for IbassoDriver {
             };
             let (left, right) = family_c_channel_hw(volume, raw_balance as i8 - 10);
             write_family_c_channel_volumes(&ch, left, right)?;
-            lock_unpoison(&self.cache)
-                .entry(map_key)
-                .or_default()
-                .volume = volume;
+            self.update_cache(map_key, |e| e.volume = volume);
             return Ok(());
         }
         let IbassoFamily::FamilyB {
@@ -693,30 +625,21 @@ impl DacDriver for IbassoDriver {
                 let hp = u8::from(value != 0);
                 let pkt = build_family_b_filter(entry.filter, hp);
                 ch.send_output_payload(0x00, &pkt, 500)?;
-                lock_unpoison(&self.cache)
-                    .entry(map_key)
-                    .or_default()
-                    .hp_filter = hp;
+                self.update_cache(map_key, |e| e.hp_filter = hp);
                 Ok(())
             }
             "ibasso_dsd_filter" => {
                 let dsd = (value.clamp(0, 2)) as u8;
                 let pkt = build_family_b_filter(entry.filter, dsd);
                 ch.send_output_payload(0x00, &pkt, 500)?;
-                lock_unpoison(&self.cache)
-                    .entry(map_key)
-                    .or_default()
-                    .hp_filter = dsd;
+                self.update_cache(map_key, |e| e.hp_filter = dsd);
                 Ok(())
             }
             "ibasso_spdif" => {
                 let spdif = u8::from(value != 0);
                 let pkt = build_family_b_spdif_bal_gain(spdif, entry.balance, entry.gain);
                 ch.send_output_payload(0x00, &pkt, 500)?;
-                lock_unpoison(&self.cache)
-                    .entry(map_key)
-                    .or_default()
-                    .spdif_mode = spdif;
+                self.update_cache(map_key, |e| e.spdif_mode = spdif);
                 Ok(())
             }
             _ => Err(format!("Unsupported iBasso extra control: {key}")),

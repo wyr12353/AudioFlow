@@ -1,14 +1,15 @@
 use std::io::Cursor;
 
 use cosmic_text::{Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache, Weight};
-use tiny_skia::{
-    Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Rect, Stroke,
-    StrokeDash, Transform,
-};
+use tiny_skia::{Color, Paint, PathBuilder, Pixmap, Rect, Transform};
 
 use crate::biquad::{compute_combined_curve, compute_deviation_curve, freq_to_norm_x, sample_freqs};
 use crate::eq_fit::CurveOverlayData;
 use crate::model::{FilterType, PeqBand};
+use crate::render_common::{
+    blit_text_buffer, fill_path, round_rect_path, stroke_path_styled as stroke_path, text_engine,
+};
+use crate::state::lock_unpoison;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShareCardViewMode {
@@ -41,46 +42,6 @@ fn hex_color(r: u8, g: u8, b: u8) -> Color {
 fn text_rgb(c: Color) -> TextColor {
     let u = c.to_color_u8();
     TextColor::rgba(u.red(), u.green(), u.blue(), u.alpha())
-}
-
-fn round_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
-    let r = r.min(w * 0.5).min(h * 0.5);
-    let k = 0.552_284_8 * r;
-    let mut pb = PathBuilder::new();
-    pb.move_to(x + r, y);
-    pb.line_to(x + w - r, y);
-    pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
-    pb.line_to(x + w, y + h - r);
-    pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
-    pb.line_to(x + r, y + h);
-    pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
-    pb.line_to(x, y + r);
-    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
-    pb.close();
-    pb.finish()
-}
-
-fn fill_path(pixmap: &mut Pixmap, path: &Path, color: Color) {
-    let mut paint = Paint::default();
-    paint.set_color(color);
-    paint.anti_alias = true;
-    pixmap.fill_path(path, &paint, FillRule::Winding, Transform::identity(), None);
-}
-
-fn stroke_path(pixmap: &mut Pixmap, path: &Path, color: Color, width: f32, dash: Option<&[f32]>) {
-    let mut paint = Paint::default();
-    paint.set_color(color);
-    paint.anti_alias = true;
-    let mut stroke = Stroke {
-        width,
-        line_cap: LineCap::Round,
-        line_join: LineJoin::Round,
-        ..Stroke::default()
-    };
-    if let Some(d) = dash {
-        stroke.dash = StrokeDash::new(d.to_vec(), 0.0);
-    }
-    pixmap.stroke_path(path, &paint, &stroke, Transform::identity(), None);
 }
 
 #[derive(Clone, Copy)]
@@ -128,37 +89,15 @@ fn draw_text(
         HAlign::Right => x - line_w,
     };
 
-    let pw = pixmap.width() as i32;
-    let ph = pixmap.height() as i32;
-    let data = pixmap.data_mut();
-    let tc = text_rgb(color);
-
-    buffer.draw(font_system, swash_cache, tc, |gx, gy, w, h, c| {
-        if c.a() == 0 || w == 0 || h == 0 {
-            return;
-        }
-        let px = origin_x.round() as i32 + gx;
-        let py = y.round() as i32 + gy;
-        if px < 0 || py < 0 || px >= pw || py >= ph {
-            return;
-        }
-        let sa = c.a() as f32 / 255.0;
-        let sr = c.r() as f32;
-        let sg = c.g() as f32;
-        let sb = c.b() as f32;
-        let idx = ((py * pw + px) * 4) as usize;
-        let dr = data[idx] as f32;
-        let dg = data[idx + 1] as f32;
-        let db = data[idx + 2] as f32;
-        let da = data[idx + 3] as f32;
-
-        // tiny-skia Pixmap stores premultiplied RGBA
-        let inv = 1.0 - sa;
-        data[idx] = (sr * sa + dr * inv).clamp(0.0, 255.0) as u8;
-        data[idx + 1] = (sg * sa + dg * inv).clamp(0.0, 255.0) as u8;
-        data[idx + 2] = (sb * sa + db * inv).clamp(0.0, 255.0) as u8;
-        data[idx + 3] = (sa * 255.0 + da * inv).clamp(0.0, 255.0) as u8;
-    });
+    blit_text_buffer(
+        pixmap,
+        &mut buffer,
+        font_system,
+        swash_cache,
+        origin_x.round() as i32,
+        y.round() as i32,
+        text_rgb(color),
+    );
 }
 
 fn filter_type_label(ft: FilterType) -> &'static str {
@@ -201,8 +140,10 @@ pub fn render_share_card_png(opts: &ShareCardOptions) -> Result<Vec<u8>, String>
 
     let mut pixmap =
         Pixmap::new(width, height).ok_or_else(|| "Failed to allocate share card surface".to_string())?;
-    let mut font_system = FontSystem::new();
-    let mut swash_cache = SwashCache::new();
+    let mut engine_guard = lock_unpoison(text_engine());
+    let engine = &mut *engine_guard;
+    let font_system = &mut engine.font_system;
+    let swash_cache = &mut engine.swash_cache;
 
     let (bg, card, border, grid, grid_zero, text, muted, accent, target_c, raw_c, eqd_c, pill_bg) =
         if opts.dark {
@@ -256,8 +197,8 @@ pub fn render_share_card_png(opts: &ShareCardOptions) -> Result<Vec<u8>, String>
 
     draw_text(
         &mut pixmap,
-        &mut font_system,
-        &mut swash_cache,
+        font_system,
+        swash_cache,
         &opts.device_name,
         inner_x + 26.0,
         pad + 24.0,
@@ -280,8 +221,8 @@ pub fn render_share_card_png(opts: &ShareCardOptions) -> Result<Vec<u8>, String>
     };
     draw_text(
         &mut pixmap,
-        &mut font_system,
-        &mut swash_cache,
+        font_system,
+        swash_cache,
         &sub_text,
         inner_x + 26.0,
         pad + 64.0,
@@ -325,8 +266,8 @@ pub fn render_share_card_png(opts: &ShareCardOptions) -> Result<Vec<u8>, String>
     }
     draw_text(
         &mut pixmap,
-        &mut font_system,
-        &mut swash_cache,
+        font_system,
+        swash_cache,
         &badge_text,
         inner_x + inner_w - badge_w * 0.5,
         pad + 43.0,
@@ -374,8 +315,8 @@ pub fn render_share_card_png(opts: &ShareCardOptions) -> Result<Vec<u8>, String>
         };
         draw_text(
             &mut pixmap,
-            &mut font_system,
-            &mut swash_cache,
+            font_system,
+            swash_cache,
             &label,
             x,
             plot_b + 10.0,
@@ -406,8 +347,8 @@ pub fn render_share_card_png(opts: &ShareCardOptions) -> Result<Vec<u8>, String>
         };
         draw_text(
             &mut pixmap,
-            &mut font_system,
-            &mut swash_cache,
+            font_system,
+            swash_cache,
             &label,
             plot_l - 12.0,
             y - 9.0,
@@ -477,8 +418,8 @@ pub fn render_share_card_png(opts: &ShareCardOptions) -> Result<Vec<u8>, String>
             }
             draw_text(
                 &mut pixmap,
-                &mut font_system,
-                &mut swash_cache,
+                font_system,
+                swash_cache,
                 &(b.index + 1).to_string(),
                 cx,
                 cy - 7.5,
@@ -513,8 +454,8 @@ pub fn render_share_card_png(opts: &ShareCardOptions) -> Result<Vec<u8>, String>
         ] {
             draw_text(
                 &mut pixmap,
-                &mut font_system,
-                &mut swash_cache,
+                font_system,
+                swash_cache,
                 label,
                 cx + dx,
                 table_top + 13.0,
@@ -561,8 +502,8 @@ pub fn render_share_card_png(opts: &ShareCardOptions) -> Result<Vec<u8>, String>
 
         draw_text(
             &mut pixmap,
-            &mut font_system,
-            &mut swash_cache,
+            font_system,
+            swash_cache,
             &format!("{:02}", b.index + 1),
             cx + 18.0,
             ry + 10.0,
@@ -574,8 +515,8 @@ pub fn render_share_card_png(opts: &ShareCardOptions) -> Result<Vec<u8>, String>
         );
         draw_text(
             &mut pixmap,
-            &mut font_system,
-            &mut swash_cache,
+            font_system,
+            swash_cache,
             filter_type_label(b.filter_type),
             cx + 74.0,
             ry + 10.0,
@@ -587,8 +528,8 @@ pub fn render_share_card_png(opts: &ShareCardOptions) -> Result<Vec<u8>, String>
         );
         draw_text(
             &mut pixmap,
-            &mut font_system,
-            &mut swash_cache,
+            font_system,
+            swash_cache,
             &format!("{} Hz", b.freq.round() as u32),
             cx + 180.0,
             ry + 10.0,
@@ -600,8 +541,8 @@ pub fn render_share_card_png(opts: &ShareCardOptions) -> Result<Vec<u8>, String>
         );
         draw_text(
             &mut pixmap,
-            &mut font_system,
-            &mut swash_cache,
+            font_system,
+            swash_cache,
             &gain_str,
             cx + col_w * 0.58,
             ry + 10.0,
@@ -613,8 +554,8 @@ pub fn render_share_card_png(opts: &ShareCardOptions) -> Result<Vec<u8>, String>
         );
         draw_text(
             &mut pixmap,
-            &mut font_system,
-            &mut swash_cache,
+            font_system,
+            swash_cache,
             &format!("{:.2}", b.q),
             cx + col_w * 0.82,
             ry + 10.0,
@@ -630,8 +571,8 @@ pub fn render_share_card_png(opts: &ShareCardOptions) -> Result<Vec<u8>, String>
     let footer_y = h_f - pad - 34.0;
     draw_text(
         &mut pixmap,
-        &mut font_system,
-        &mut swash_cache,
+        font_system,
+        swash_cache,
         "AudioFlow · Multi-Brand DAC & Parametric EQ Control Center",
         inner_x,
         footer_y,
@@ -643,8 +584,8 @@ pub fn render_share_card_png(opts: &ShareCardOptions) -> Result<Vec<u8>, String>
     );
     draw_text(
         &mut pixmap,
-        &mut font_system,
-        &mut swash_cache,
+        font_system,
+        swash_cache,
         &format!("v{}", crate::APP_VERSION),
         inner_x + inner_w,
         footer_y,
