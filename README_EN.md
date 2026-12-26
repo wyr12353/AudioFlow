@@ -173,7 +173,7 @@ cargo build --release -p audioflow-gpui
 # Optional: build full release assets & Inno Setup installer (pass -Arch arm64 and /DAPP_ARCH=arm64 on ARM64)
 ./native/audioflow-apo/build-release.ps1 -Arch x64
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.7.0" /DAPP_ARCH=x64 installer\audioflow.iss
+iscc /DAPP_VERSION="0.8.0" /DAPP_ARCH=x64 installer\audioflow.iss
 ```
 
 ### Workspace Layout

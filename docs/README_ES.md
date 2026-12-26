@@ -92,7 +92,7 @@ cargo test --workspace
 cargo build --release -p audioflow-gpui
 ./native/audioflow-apo/build-release.ps1 -Arch x64
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.7.0" /DAPP_ARCH=x64 installer\audioflow.iss
+iscc /DAPP_VERSION="0.8.0" /DAPP_ARCH=x64 installer\audioflow.iss
 ```
 
 ---

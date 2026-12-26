@@ -177,7 +177,7 @@ cargo build --release -p audioflow-gpui
 # 可选：构建完整发布产物与 Inno Setup 安装包（先编译原生 APO 与宿主工具；ARM64 下传入 -Arch arm64 与 /DAPP_ARCH=arm64）
 ./native/audioflow-apo/build-release.ps1 -Arch x64
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.7.0" /DAPP_ARCH=x64 installer\audioflow.iss
+iscc /DAPP_VERSION="0.8.0" /DAPP_ARCH=x64 installer\audioflow.iss
 ```
 
 ### 工作区结构

@@ -4,6 +4,76 @@ All notable changes to AudioFlow are documented here. / 本项目的重要变更
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-27
+
+### 💻 Windows ARM64 原生支持与双架构便携 ZIP
+
+- **Windows ARM64 原生支持（与 x64 100% 功能对等）**：
+  - 完整适配 `aarch64-pc-windows-msvc` 原生构建、原生 ARM64 AudioFlow APO 编译与 `ApoSmokeTest` COM 冒烟校验；
+  - 内置官方 `libusb-win32 v1.4.0.2` 微软 WHQL 签名 ARM64 驱动（`arm64/libusb0.sys`、`libusb0.dll`、`install-filter.exe`，共用 `libusb0.cat`），ARM64 设备同样支持一键安装/卸载 EP0 过滤驱动；
+  - 应用内自动更新器支持识别 ARM64 PE 头（`0xAA64`）并按当前 CPU 架构精准匹配对应发行包；
+  - GitHub Actions CI 与 Release 升级为 `windows-latest`（x64）+ `windows-11-arm`（ARM64）双架构矩阵，并在打包前强制校验所有产出物的 PE 架构。
+- **绿色便携 ZIP 版（x64 & ARM64）**：
+  - Release 新增双架构便携版压缩包，内置 `portable.flag` 标记：检测到程序同目录存在该文件时，配置、预设、耳机库与缓存自动写入 `<exe_dir>/data/`，解压即用（删除 `portable.flag` 即恢复使用 `%APPDATA%\AudioFlow`）；
+  - 便携模式下自动更新改为引导前往官方 Release 页下载对应架构便携 ZIP，避免误用安装程序覆盖，并在「设置 → 更新与关于」显示 `Portable` 徽章。
+
+### 🎛️ 分区 FFT 卷积器（APO Protocol v5）与系统能效优化
+
+- **低延迟分区 FFT 卷积器（Convolver / `.wav` IR）**：
+  - 在 `audioflow-dsp` 中实现纯 Rust 零实时堆分配的均匀分区 Overlap-Save 立体声卷积器（`B = 256`、`N = 512`，相位对齐干湿比延迟线，最高支持 131,072 taps / 8 MB），内置 RIFF/WAVE 解析（16/24/32-bit PCM、32/64-bit IEEE Float 及 `WAVE_FORMAT_EXTENSIBLE`）与增益不变 Catmull-Rom 跨采样率重采样；
+  - APO 共享协议升级至 **v5**（新增受 ACL 保护的 `irs/` 共享目录与本地备份、孤立 IR 自动清理），在「AudioFlow 音频增强 DSP」卡片新增卷积器开关、加载/清除 `.wav`、干湿比 Mix 与 `±24 dB` 卷积增益（支持 8 国语言）；
+  - *提示：若本机已有端点绑定旧版 v4 APO，更新后在设备卡片点击一次「安装 / 修复到当前设备」即可升级注册引擎至 v5。*
+- **零轮询托盘待机与低写入 APO 心跳**：
+  - 彻底移除托盘隐藏时的 40 ms 事件轮询与 50 ms 托盘命令轮询，改用零依赖 `AsyncSignal` / `AsyncChannel` 事件驱动阻塞桥接，托盘常驻时零定时器唤醒；
+  - APO 稳态心跳写注册表周期从 1 秒放宽至 5 秒（减少 80% HKLM 写入，保持启动瞬间首次心跳秒级激活），超时窗口在 `audioflow-apo-protocol`、`audioflow-apo-host` 与 `native_apo` 统一对齐为 15 秒。
+
+### 🎨 动效升级、文档焕新与代码重构
+
+- **真帧到帧 GPU 圆形扩散主题切换动画**：在 D3D11 着色器中新增圆形镂空 SDF，切换深浅色前抓取实时窗口帧，实现无闪烁、无缝闭合、可中途平滑反向收回的单圆扩散转场（无连续点击残影，支持 `reduce_motion`）。
+- **模块化拆分与 8 语种 README 焕新**：将 `modals.rs`、`widgets.rs`、`app/mod.rs`、`walkplay.rs`、`shanling.rs` 5 个超大单文件无损拆分为职责清晰的子模块目录；更新全部 8 语种 README 首屏 4K 宣传图及 ARM64 / 便携 ZIP / 卷积器说明。
+
+### 📦 发行包与校验（四版本全覆盖）
+
+- **Windows x64 安装包**：`AudioFlow_0.8.0_x64-setup.exe`
+- **Windows x64 便携版**：`AudioFlow_0.8.0_x64-portable.zip`
+- **Windows ARM64 安装包**：`AudioFlow_0.8.0_arm64-setup.exe`
+- **Windows ARM64 便携版**：`AudioFlow_0.8.0_arm64-portable.zip`
+- **SHA-256 校验文件**：`SHA256SUMS.txt`
+
+### 💻 Native Windows ARM64 & Dual-Arch Portable ZIPs (English)
+
+- **Native Windows ARM64 Support (Full Feature Parity with x64)**:
+  - Full `aarch64-pc-windows-msvc` native build, native ARM64 AudioFlow APO DLL compilation and `ApoSmokeTest` COM verification;
+  - Bundled official `libusb-win32 v1.4.0.2` Microsoft WHQL-signed ARM64 filter driver (`arm64/libusb0.sys`, `libusb0.dll`, `install-filter.exe` sharing `libusb0.cat`) for one-click EP0 driver installation on ARM64;
+  - In-app updater accepts ARM64 PE headers (`0xAA64`) and strictly matches the running CPU architecture;
+  - GitHub Actions CI & Release upgraded to dual-architecture `windows-latest` (x64) + `windows-11-arm` (ARM64) matrices with mandatory PE machine header verification.
+- **Portable ZIP Distributions (x64 & ARM64)**:
+  - Ships with a `portable.flag` marker so settings, presets, headphone library, and caches are stored in `<exe_dir>/data/` (delete `portable.flag` to revert to `%APPDATA%\AudioFlow`);
+  - In portable mode, the updater directs users to the official GitHub Release page for the matching portable ZIP instead of launching the installer, and displays a `Portable` badge in Settings → Updates.
+
+### 🎛️ Partitioned FFT Convolver (APO Protocol v5) & Efficiency (English)
+
+- **Low-Latency Partitioned FFT Convolver (`.wav` Impulse Responses)**:
+  - Pure-Rust, zero-RT-allocation uniform partitioned overlap-save stereo/mono convolver (`B = 256`, `N = 512`, phase-aligned dry/wet delay line, up to 131,072 taps / 8 MB) with built-in RIFF/WAVE decoding (16/24/32-bit PCM, 32/64-bit IEEE Float, `WAVE_FORMAT_EXTENSIBLE`) and gain-invariant Catmull-Rom sample-rate resampling;
+  - Upgraded APO protocol to **v5** (ACL-hardened shared `irs/` folder, local backup, automatic orphan IR cleanup) with aligned UI controls (Toggle, Load/Clear `.wav`, Wet/Dry Mix, `±24 dB` Convolver Gain) localized across all 8 languages;
+  - *Note: Endpoints previously bound to APO v4 only need one click on **Install / Repair** in the device card to update the registered engine to v5.*
+- **Zero-Polling Tray Idle & Lower APO Heartbeat Writes**:
+  - Replaced the 40 ms UI event polling loop and 50 ms tray shell polling loop with zero-dependency `AsyncSignal`/`AsyncChannel` blocking bridges so idle tray wakeups drop to zero;
+  - Relaxed steady-state APO heartbeat registry writes from 1 s to 5 s (80% fewer HKLM writes while keeping instant startup heartbeat detection) with a unified 15 s staleness window across protocol, host, and core.
+
+### 🎨 Theme Reveal Animation, Modular Refactor & Docs (English)
+
+- **True Frame-to-Frame GPU Circular Theme Reveal**: Added a D3D11 circular-cutout SDF shader over a live captured window frame with a single continuous reversible reveal state machine (zero flash, zero pinhole, no nested rings on rapid clicks, respects `reduce_motion`).
+- **Modular Splits & Updated 8-Locale READMEs**: Split 5 oversized source files (`modals.rs`, `widgets.rs`, `app/mod.rs`, `walkplay.rs`, `shanling.rs`) into cohesive submodule directories and refreshed all 8 localized READMEs with 4K promo hero visuals plus ARM64, Portable ZIP, and Convolver docs.
+
+### 📦 Release Assets & Checksums (English)
+
+- **Windows x64 Installer**: `AudioFlow_0.8.0_x64-setup.exe`
+- **Windows x64 Portable ZIP**: `AudioFlow_0.8.0_x64-portable.zip`
+- **Windows ARM64 Installer**: `AudioFlow_0.8.0_arm64-setup.exe`
+- **Windows ARM64 Portable ZIP**: `AudioFlow_0.8.0_arm64-portable.zip`
+- **SHA-256 Checksums**: `SHA256SUMS.txt`
+
 ## [0.7.0] - 2026-12-25
 
 ### 🎛️ AudioFlow DSP、PEQ 与调音体验
