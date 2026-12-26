@@ -309,14 +309,16 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         shell: pwsh
         run: |
           $tag = "${{ needs.prepare.outputs.tag }}"
+          $repo = "${{ github.repository }}"
           $notes = "release-bundle/release-notes/notes.md"
           $files = @(Get-ChildItem -Path "release-assets" -File | Sort-Object Name | ForEach-Object { $_.FullName })
           $exists = $true
           try {
-            gh release view $tag *> $null
+            gh release view $tag -R $repo *> $null
             if ($LASTEXITCODE -ne 0) { $exists = $false }
           } catch {
             $exists = $false
@@ -324,12 +326,12 @@ jobs:
 
           if ($exists) {
             # Published release assets are immutable; fail instead of overwriting.
-            & gh release upload $tag @files
+            & gh release upload $tag -R $repo @files
             if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
-            & gh release edit $tag --title "AudioFlow $tag" --notes-file $notes
+            & gh release edit $tag -R $repo --title "AudioFlow $tag" --notes-file $notes
             if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
           } else {
-            $args = @("release", "create", $tag) + $files + @("--title", "AudioFlow $tag", "--notes-file", $notes)
+            $args = @("release", "create", $tag, "-R", $repo) + $files + @("--title", "AudioFlow $tag", "--notes-file", $notes)
             if ("${{ needs.prepare.outputs.prerelease }}" -eq "True") {
               $args += "--prerelease"
             } else {
