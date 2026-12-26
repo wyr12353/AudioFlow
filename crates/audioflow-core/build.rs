@@ -18,7 +18,9 @@ fn main() {
         .parent()
         .and_then(Path::parent)
         .expect("workspace root");
-    let dist = workspace.join("target").join("dist");
+    let dist = std::env::var_os("AUDIOFLOW_DIST_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace.join("target").join("dist"));
     let dll = dist.join("AudioFlowApo.dll");
     let script = dist.join("native").join("endpoint-manager.ps1");
 
@@ -29,6 +31,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", dll.display());
     println!("cargo:rerun-if-changed={}", script.display());
     println!("cargo:rerun-if-env-changed=AUDIOFLOW_ALLOW_MISSING_APO");
+    println!("cargo:rerun-if-env-changed=AUDIOFLOW_DIST_DIR");
 
     let dll_hash = sha256_file_hex(&dll).unwrap_or_default();
     let script_hash = sha256_file_hex(&script).unwrap_or_default();

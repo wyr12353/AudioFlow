@@ -1061,7 +1061,8 @@ if ($Action -eq "Install" -or $Action -eq "InstallBest") {
             }
     )
     if ($missingVcRuntime.Count -gt 0) {
-        throw ("AudioFlow DSP requires the Microsoft Visual C++ 2015-2022 Redistributable (x64). Missing: " +
+        $vcArch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "ARM64" } else { "x64" }
+        throw ("AudioFlow DSP requires the Microsoft Visual C++ 2015-2022 Redistributable ($vcArch). Missing: " +
             ($missingVcRuntime -join ", "))
     }
     $resolvedProbe = Resolve-ProbePath

@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -24,8 +25,18 @@ env:
 
 jobs:
   verify:
-    name: Clippy & Tests (Windows x64 GPUI)
-    runs-on: windows-latest
+    name: Clippy & Tests (Windows ${{ matrix.arch }} GPUI)
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            pe_machine: "0x8664"
+          - arch: arm64
+            runner: windows-11-arm
+            pe_machine: "0xAA64"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,7 +54,7 @@ jobs:
       - name: Restore Rust cache
         uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
-          shared-key: windows-gpui-dev
+          shared-key: windows-gpui-dev-${{ matrix.arch }}
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           cache-on-failure: false
 
@@ -61,12 +72,12 @@ jobs:
 
       - name: Build and smoke-test native APO
         shell: pwsh
-        run: ./native/audioflow-apo-probe/build.ps1
+        run: ./native/audioflow-apo-probe/build.ps1 -Arch ${{ matrix.arch }}
 
       - name: Build release APO host assets
         shell: pwsh
         run: |
-          ./native/audioflow-apo/build-release.ps1
+          ./native/audioflow-apo/build-release.ps1 -Arch ${{ matrix.arch }}
           $required = @(
             "target\dist\AudioFlowApo.dll",
             "target\dist\audioflow-apo-host.exe",
@@ -75,6 +86,15 @@ jobs:
           foreach ($file in $required) {
             if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
               throw "Missing native release asset: $file"
+            }
+          }
+          $expectedMachine = [Convert]::ToUInt16("${{ matrix.pe_machine }}", 16)
+          foreach ($bin in @("target\dist\AudioFlowApo.dll", "target\dist\audioflow-apo-host.exe")) {
+            $bytes = [System.IO.File]::ReadAllBytes($bin)
+            $peOff = [BitConverter]::ToUInt32($bytes, 0x3c)
+            $machine = [BitConverter]::ToUInt16($bytes, $peOff + 4)
+            if ($machine -ne $expectedMachine) {
+              throw ("{0} has PE machine 0x{1:X4}, expected 0x{2:X4}" -f $bin, $machine, $expectedMachine)
             }
           }
 

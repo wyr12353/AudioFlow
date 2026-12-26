@@ -67,10 +67,17 @@ fn find_rc_exe() -> Option<std::path::PathBuf> {
     versions.sort();
     versions.reverse();
 
+    let arch_dirs: &[&str] = if cfg!(target_arch = "aarch64") {
+        &["arm64", "x64"]
+    } else {
+        &["x64", "arm64"]
+    };
     for ver in versions {
-        let candidate = ver.join("x64").join("rc.exe");
-        if candidate.exists() {
-            return Some(candidate);
+        for arch in arch_dirs {
+            let candidate = ver.join(arch).join("rc.exe");
+            if candidate.exists() {
+                return Some(candidate);
+            }
         }
     }
     None

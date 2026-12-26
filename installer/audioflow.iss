@@ -1,5 +1,6 @@
 ﻿; AudioFlow Windows Installer (Inno Setup 6.3+; CI pinned to 6.7.1)
-; Build: ISCC.exe /DAPP_VERSION=0.7.0 installer\audioflow.iss
+; Build: ISCC.exe /DAPP_VERSION=0.7.0 /DAPP_ARCH=x64 installer\audioflow.iss
+;        ISCC.exe /DAPP_VERSION=0.7.0 /DAPP_ARCH=arm64 installer\audioflow.iss
 
 #ifndef APP_VERSION
   #define APP_VERSION "0.7.0"
@@ -8,6 +9,19 @@
 ; still pass a numeric value here.
 #ifndef APP_VERSION_QUAD
   #define APP_VERSION_QUAD APP_VERSION
+#endif
+#ifndef APP_ARCH
+  #define APP_ARCH "x64"
+#endif
+#ifndef DIST_DIR
+  #define DIST_DIR "..\target\dist"
+#endif
+#if APP_ARCH == "arm64"
+  #define APP_INNO_ARCH "arm64"
+#elif APP_ARCH == "x64"
+  #define APP_INNO_ARCH "x64os"
+#else
+  #error Unsupported APP_ARCH (expected "x64" or "arm64")
 #endif
 
 #define AppName "AudioFlow"
@@ -28,10 +42,11 @@ DisableProgramGroupPage=yes
 DisableWelcomePage=no
 DisableDirPage=yes
 UsePreviousAppDir=no
-ArchitecturesAllowed=x64os
+ArchitecturesAllowed={#APP_INNO_ARCH}
+ArchitecturesInstallIn64BitMode={#APP_INNO_ARCH}
 PrivilegesRequired=lowest
 OutputDir=out
-OutputBaseFilename=AudioFlow_{#APP_VERSION}_x64-setup
+OutputBaseFilename=AudioFlow_{#APP_VERSION}_{#APP_ARCH}-setup
 SetupIconFile=..\assets\icons\icon.ico
 UninstallDisplayIcon={app}\{#AppExeName}
 UninstallDisplayName={#AppName}
@@ -72,13 +87,13 @@ Type: files; Name: "{app}\uninstall.exe"
 ; running app is stopped in PrepareToInstall and files are overwritten below.
 
 [Files]
-Source: "..\target\dist\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\target\dist\AudioFlowApo.dll"; DestDir: "{app}"; DestName: "AudioFlowApo-{#APP_VERSION}.dll"; Flags: skipifsourcedoesntexist uninsneveruninstall; Check: ApoDllNeedsInstall
+Source: "{#DIST_DIR}\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#DIST_DIR}\AudioFlowApo.dll"; DestDir: "{app}"; DestName: "AudioFlowApo-{#APP_VERSION}.dll"; Flags: skipifsourcedoesntexist uninsneveruninstall; Check: ApoDllNeedsInstall
 ; Expose the source DLL to [Code] so PrepareToInstall can avoid stopping audiodg
 ; when the already-installed engine DLL is byte-identical.
-Source: "..\target\dist\AudioFlowApo.dll"; Flags: dontcopy
-Source: "..\target\dist\audioflow-apo-host.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "..\target\dist\native\endpoint-manager.ps1"; DestDir: "{app}\native"; Flags: ignoreversion skipifsourcedoesntexist uninsneveruninstall
+Source: "{#DIST_DIR}\AudioFlowApo.dll"; Flags: dontcopy
+Source: "{#DIST_DIR}\audioflow-apo-host.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#DIST_DIR}\native\endpoint-manager.ps1"; DestDir: "{app}\native"; Flags: ignoreversion skipifsourcedoesntexist uninsneveruninstall
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename: "{app}\{#AppExeName}"
