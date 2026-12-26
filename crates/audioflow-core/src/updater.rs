@@ -45,8 +45,8 @@ fn validate_pe_executable(path: &Path) -> Result<(), String> {
         return Err("Downloaded file has an invalid PE header".to_string());
     }
     let machine = u16::from_le_bytes([pe_header[4], pe_header[5]]);
-    // Inno Setup's bootstrap is typically x86 even for a 64-bit payload.
-    if machine != 0x014c && machine != 0x8664 {
+    // Inno Setup's bootstrap is typically x86 even for a 64-bit payload; accept x86, x64, and ARM64.
+    if !matches!(machine, 0x014c | 0x8664 | 0xAA64) {
         return Err(format!(
             "Downloaded executable targets an unsupported CPU (0x{machine:04x})"
         ));
@@ -188,15 +188,49 @@ pub fn is_newer_version(current: &str, candidate: &str) -> bool {
     cand > cur
 }
 
-fn pick_installer_asset(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
-    assets
+fn current_installer_arch_tag() -> &'static str {
+    #[cfg(target_arch = "aarch64")]
+    {
+        "arm64"
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        "x64"
+    }
+}
+
+fn pick_installer_asset_for_arch<'a>(
+    assets: &'a [GitHubAsset],
+    arch: &str,
+) -> Option<&'a GitHubAsset> {
+    let arch_suffix = format!("_{arch}-setup.exe");
+    if let Some(exact) = assets
         .iter()
-        .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
-        .or_else(|| {
-            assets
-                .iter()
-                .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
-        })
+        .find(|a| a.name.to_ascii_lowercase().ends_with(&arch_suffix))
+    {
+        return Some(exact);
+    }
+    // Never fall back to an x64-only installer on ARM64: Inno's `ArchitecturesAllowed=x64os`
+    // rejects it at launch. On x64, keep legacy fallback for older single-arch releases.
+    if arch == "x64" {
+        return assets
+            .iter()
+            .find(|a| {
+                let lc = a.name.to_ascii_lowercase();
+                lc.ends_with("-setup.exe") && !lc.ends_with("_arm64-setup.exe")
+            })
+            .or_else(|| {
+                assets.iter().find(|a| {
+                    let lc = a.name.to_ascii_lowercase();
+                    lc.ends_with(".exe") && !lc.contains("_arm64")
+                })
+            });
+    }
+    None
+}
+
+fn pick_installer_asset(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
+    pick_installer_asset_for_arch(assets, current_installer_arch_tag())
 }
 
 fn pick_checksum_asset(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
@@ -240,7 +274,8 @@ fn parse_web_latest_json(current_version: &str, body: &str) -> Result<UpdateChec
         serde_json::from_str(body).map_err(|e| format!("Invalid GitHub web release JSON: {e}"))?;
     let tag = parsed.tag_name.trim().to_string();
     let latest_version = tag.trim_start_matches(['v', 'V']).to_string();
-    let asset_name = format!("AudioFlow_{latest_version}_x64-setup.exe");
+    let arch = current_installer_arch_tag();
+    let asset_name = format!("AudioFlow_{latest_version}_{arch}-setup.exe");
     let asset_url = format!("{GITHUB_REPO_URL}/releases/download/{tag}/{asset_name}");
     let checksum_url = format!("{GITHUB_REPO_URL}/releases/download/{tag}/SHA256SUMS.txt");
     Ok(UpdateCheckResult {
@@ -1285,6 +1320,60 @@ mod tests {
         fs::write(&path, bytes).unwrap();
         assert!(validate_pe_executable(&path).is_ok());
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn pe_validation_accepts_arm64_machine() {
+        let path =
+            std::env::temp_dir().join(format!("audioflow_pe_arm64_{}.exe", std::process::id()));
+        let mut bytes = vec![0u8; 1_000_100];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c..0x40].copy_from_slice(&0x80_u32.to_le_bytes());
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        bytes[0x84..0x86].copy_from_slice(&0xAA64_u16.to_le_bytes());
+        bytes[0x98..0x9a].copy_from_slice(&0x20b_u16.to_le_bytes());
+        fs::write(&path, bytes).unwrap();
+        assert!(validate_pe_executable(&path).is_ok());
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn pick_installer_asset_matches_target_architecture() {
+        let dual_assets = vec![
+            GitHubAsset {
+                name: "AudioFlow_0.7.1_x64-setup.exe".into(),
+                browser_download_url: "https://github.com/wyr12353/AudioFlow/releases/download/v0.7.1/AudioFlow_0.7.1_x64-setup.exe".into(),
+                size: 100,
+            },
+            GitHubAsset {
+                name: "AudioFlow_0.7.1_arm64-setup.exe".into(),
+                browser_download_url: "https://github.com/wyr12353/AudioFlow/releases/download/v0.7.1/AudioFlow_0.7.1_arm64-setup.exe".into(),
+                size: 100,
+            },
+            GitHubAsset {
+                name: "SHA256SUMS.txt".into(),
+                browser_download_url: "https://github.com/wyr12353/AudioFlow/releases/download/v0.7.1/SHA256SUMS.txt".into(),
+                size: 10,
+            },
+        ];
+        assert_eq!(
+            pick_installer_asset_for_arch(&dual_assets, "x64").map(|a| a.name.as_str()),
+            Some("AudioFlow_0.7.1_x64-setup.exe")
+        );
+        assert_eq!(
+            pick_installer_asset_for_arch(&dual_assets, "arm64").map(|a| a.name.as_str()),
+            Some("AudioFlow_0.7.1_arm64-setup.exe")
+        );
+
+        let x64_only = &dual_assets[..1];
+        assert_eq!(
+            pick_installer_asset_for_arch(x64_only, "x64").map(|a| a.name.as_str()),
+            Some("AudioFlow_0.7.1_x64-setup.exe")
+        );
+        assert!(
+            pick_installer_asset_for_arch(x64_only, "arm64").is_none(),
+            "ARM64 updater must not pick an x64-only installer"
+        );
     }
 
     #[test]

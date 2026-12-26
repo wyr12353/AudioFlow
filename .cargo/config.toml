@@ -5,3 +5,6 @@ build-dist = "build --profile dist -p audioflow-gpui"
 
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld"
+
+[target.aarch64-pc-windows-msvc]
+linker = "rust-lld"

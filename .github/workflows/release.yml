@@ -26,9 +26,13 @@ env:
   SCCACHE_GHA_ENABLED: "true"
 
 jobs:
-  build-and-release:
-    name: Build GPUI Inno Setup Installer & Publish Release
-    runs-on: windows-latest
+  prepare:
+    name: Verify Tag, CI & Release Notes
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - name: Resolve release tag
         id: meta
@@ -67,21 +71,6 @@ jobs:
             throw "Tag version v$version does not match Cargo.toml version $($Matches[1])"
           }
 
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-
-      - name: Setup sccache
-        uses: Mozilla-Actions/sccache-action@fd02668681acd5f960e1372061bee5e3e987195c # v0.0.11
-        with:
-          version: "v0.21.0"
-
-      - name: Restore release Rust cache
-        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
-        with:
-          shared-key: windows-gpui-release
-          save-if: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' }}
-          cache-on-failure: false
-
       - name: Verify Commit CI
         env:
           GH_TOKEN: ${{ github.token }}
@@ -97,13 +86,72 @@ jobs:
           }
           Write-Host "Verified successful CI run for $sha"
 
+      - name: Extract Release Notes
+        shell: pwsh
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          $content = Get-Content CHANGELOG.md -Raw -Encoding UTF8
+          $pattern = '(?ms)^## \[' + [regex]::Escape($version) + '\].*?(?=^## \[|\z)'
+          $match = [regex]::Match($content, $pattern)
+          if (-not $match.Success) {
+            throw "CHANGELOG.md does not contain a section for $version"
+          }
+          New-Item -ItemType Directory -Path "release-notes" -Force | Out-Null
+          [System.IO.File]::WriteAllText(
+            "release-notes/notes.md",
+            $match.Value.Trim() + "`n",
+            (New-Object System.Text.UTF8Encoding($false))
+          )
+
+      - name: Upload release notes artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-notes
+          path: release-notes/notes.md
+          if-no-files-found: error
+
+  build:
+    name: Build Installer (Windows ${{ matrix.arch }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            pe_machine: "0x8664"
+          - arch: arm64
+            runner: windows-11-arm
+            pe_machine: "0xAA64"
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Setup sccache
+        uses: Mozilla-Actions/sccache-action@fd02668681acd5f960e1372061bee5e3e987195c # v0.0.11
+        with:
+          version: "v0.21.0"
+
+      - name: Restore release Rust cache
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          shared-key: windows-gpui-release-${{ matrix.arch }}
+          save-if: ${{ startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' }}
+          cache-on-failure: false
+
       # Native assets must be built before the GPUI binary: audioflow-core's
       # build script embeds SHA-256 digests of the packaged APO DLL and
       # endpoint-manager script for the elevated installer's integrity checks.
       - name: Build native APO and host assets
         shell: pwsh
         run: |
-          ./native/audioflow-apo/build-release.ps1
+          ./native/audioflow-apo/build-release.ps1 -Arch ${{ matrix.arch }}
           $required = @(
             "target\dist\AudioFlowApo.dll",
             "target\dist\audioflow-apo-host.exe",
@@ -117,6 +165,19 @@ jobs:
 
       - name: Build Distribution Binary (Fat LTO)
         run: cargo build --profile dist -p audioflow-gpui
+
+      - name: Verify Distribution PE Architecture
+        shell: pwsh
+        run: |
+          $expectedMachine = [Convert]::ToUInt16("${{ matrix.pe_machine }}", 16)
+          foreach ($bin in @("target\dist\audioflow.exe", "target\dist\AudioFlowApo.dll", "target\dist\audioflow-apo-host.exe")) {
+            $bytes = [System.IO.File]::ReadAllBytes($bin)
+            $peOff = [BitConverter]::ToUInt32($bytes, 0x3c)
+            $machine = [BitConverter]::ToUInt16($bytes, $peOff + 4)
+            if ($machine -ne $expectedMachine) {
+              throw ("{0} has PE machine 0x{1:X4}, expected 0x{2:X4}" -f $bin, $machine, $expectedMachine)
+            }
+          }
 
       - name: Show sccache stats
         if: always()
@@ -152,51 +213,71 @@ jobs:
       - name: Build Inno Setup Installer
         shell: pwsh
         run: |
-          $version = "${{ steps.meta.outputs.version }}"
-          & ISCC.exe "/DAPP_VERSION=$version" "/DAPP_VERSION_QUAD=$($version.Split('-')[0])" "installer\audioflow.iss"
+          $version = "${{ needs.prepare.outputs.version }}"
+          & ISCC.exe `
+            "/DAPP_VERSION=$version" `
+            "/DAPP_VERSION_QUAD=$($version.Split('-')[0])" `
+            "/DAPP_ARCH=${{ matrix.arch }}" `
+            "installer\audioflow.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
-      - name: Generate SHA256SUMS.txt
-        id: bundle
-        shell: pwsh
-        run: |
-          $exe = Get-ChildItem -Path "installer\out\*-setup.exe" | Select-Object -First 1
-          if (-not $exe) { throw "Inno Setup installer not found" }
-          $hash = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          $sumsPath = Join-Path $exe.DirectoryName "SHA256SUMS.txt"
-          [System.IO.File]::WriteAllText($sumsPath, "$hash  $($exe.Name)`n", (New-Object System.Text.UTF8Encoding($false)))
-          "exe=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "sums=$sumsPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          Write-Host "Prepared $($exe.Name) ($hash)"
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: installer-${{ matrix.arch }}
+          path: installer/out/AudioFlow_*_${{ matrix.arch }}-setup.exe
+          if-no-files-found: error
 
-      - name: Extract Release Notes
-        id: notes
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: release-bundle
+
+      - name: Generate SHA256SUMS.txt
         shell: pwsh
         run: |
-          $version = "${{ steps.meta.outputs.version }}"
-          $content = Get-Content CHANGELOG.md -Raw -Encoding UTF8
-          $pattern = '(?ms)^## \[' + [regex]::Escape($version) + '\].*?(?=^## \[|\z)'
-          $match = [regex]::Match($content, $pattern)
-          if (-not $match.Success) {
-            throw "CHANGELOG.md does not contain a section for $version"
+          $version = "${{ needs.prepare.outputs.version }}"
+          $outDir = "release-assets"
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+
+          $expected = @(
+            "AudioFlow_${version}_x64-setup.exe",
+            "AudioFlow_${version}_arm64-setup.exe"
+          ) | Sort-Object
+
+          $lines = @()
+          foreach ($name in $expected) {
+            $found = Get-ChildItem -Path "release-bundle" -Recurse -Filter $name | Select-Object -First 1
+            if (-not $found) {
+              throw "Expected release installer not found: $name"
+            }
+            $dest = Join-Path $outDir $name
+            Copy-Item -LiteralPath $found.FullName -Destination $dest -Force
+            $hash = (Get-FileHash -Path $dest -Algorithm SHA256).Hash.ToLowerInvariant()
+            $lines += "$hash  $name"
+            Write-Host "Prepared $name ($hash)"
           }
-          $notes = Join-Path $env:RUNNER_TEMP "audioflow-release-$version.md"
+
+          $sumsPath = Join-Path $outDir "SHA256SUMS.txt"
           [System.IO.File]::WriteAllText(
-            $notes,
-            $match.Value.Trim() + "`n",
+            $sumsPath,
+            ($lines -join "`n") + "`n",
             (New-Object System.Text.UTF8Encoding($false))
           )
-          "file=$notes" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
-          $tag = "${{ steps.meta.outputs.tag }}"
-          $exe = "${{ steps.bundle.outputs.exe }}"
-          $sums = "${{ steps.bundle.outputs.sums }}"
-          $notes = "${{ steps.notes.outputs.file }}"
+          $tag = "${{ needs.prepare.outputs.tag }}"
+          $notes = "release-bundle/release-notes/notes.md"
+          $files = @(Get-ChildItem -Path "release-assets" -File | Sort-Object Name | ForEach-Object { $_.FullName })
           $exists = $true
           try {
             gh release view $tag *> $null
@@ -207,14 +288,17 @@ jobs:
 
           if ($exists) {
             # Published release assets are immutable; fail instead of overwriting.
-            gh release upload $tag $exe $sums
-            gh release edit $tag --title "AudioFlow $tag" --notes-file $notes
+            & gh release upload $tag @files
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+            & gh release edit $tag --title "AudioFlow $tag" --notes-file $notes
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
           } else {
-            $args = @("release", "create", $tag, $exe, $sums, "--title", "AudioFlow $tag", "--notes-file", $notes)
-            if ("${{ steps.meta.outputs.prerelease }}" -eq "True") {
+            $args = @("release", "create", $tag) + $files + @("--title", "AudioFlow $tag", "--notes-file", $notes)
+            if ("${{ needs.prepare.outputs.prerelease }}" -eq "True") {
               $args += "--prerelease"
             } else {
               $args += "--latest"
             }
             & gh @args
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
           }

@@ -3,9 +3,9 @@
 //!
 //! Security & UX design:
 //! - AudioFlow itself stays a standard non-elevated desktop app.
-//! - The official Microsoft WHQL catalog (`libusb0.cat`) + EV-signed x64 `libusb0.sys`,
+//! - The official Microsoft WHQL catalog (`libusb0.cat`) + EV-signed x64/ARM64 `libusb0.sys`,
 //!   `libusb0.dll`, and `install-filter.exe` (LGPL v2.1, v1.4.0.2) are embedded directly
-//!   into the binary so offline installation works with zero external vendor software.
+//!   into the binary (per target architecture) so offline installation works with zero external vendor software.
 //! - When the user clicks "Install Built-in Driver" (or "Uninstall"), AudioFlow spawns
 //!   itself once with `ShellExecuteExW("runas")` using `--install-libusb0-filter` /
 //!   `--uninstall-libusb0-filter`.
@@ -26,12 +26,20 @@ use crate::model::{UnifiedDevice, UsbPnpIdentity};
 pub const CLI_INSTALL_ARG: &str = "--install-libusb0-filter";
 pub const CLI_UNINSTALL_ARG: &str = "--uninstall-libusb0-filter";
 
-#[cfg(windows)]
-const LIBUSB0_SYS: &[u8] = include_bytes!("../assets/libusb0/libusb0.sys");
-#[cfg(windows)]
-const LIBUSB0_DLL: &[u8] = include_bytes!("../assets/libusb0/libusb0.dll");
-#[cfg(windows)]
-const INSTALL_FILTER_EXE: &[u8] = include_bytes!("../assets/libusb0/install-filter.exe");
+#[cfg(all(windows, target_arch = "x86_64"))]
+const LIBUSB0_SYS: &[u8] = include_bytes!("../assets/libusb0/x64/libusb0.sys");
+#[cfg(all(windows, target_arch = "x86_64"))]
+const LIBUSB0_DLL: &[u8] = include_bytes!("../assets/libusb0/x64/libusb0.dll");
+#[cfg(all(windows, target_arch = "x86_64"))]
+const INSTALL_FILTER_EXE: &[u8] = include_bytes!("../assets/libusb0/x64/install-filter.exe");
+
+#[cfg(all(windows, target_arch = "aarch64"))]
+const LIBUSB0_SYS: &[u8] = include_bytes!("../assets/libusb0/arm64/libusb0.sys");
+#[cfg(all(windows, target_arch = "aarch64"))]
+const LIBUSB0_DLL: &[u8] = include_bytes!("../assets/libusb0/arm64/libusb0.dll");
+#[cfg(all(windows, target_arch = "aarch64"))]
+const INSTALL_FILTER_EXE: &[u8] = include_bytes!("../assets/libusb0/arm64/install-filter.exe");
+
 #[cfg(windows)]
 const LIBUSB0_CAT: &[u8] = include_bytes!("../assets/libusb0/libusb0.cat");
 
@@ -1485,9 +1493,20 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn embedded_libusb0_assets_are_non_empty_valid_pe_and_cat() {
-        assert_eq!(&LIBUSB0_SYS[..2], b"MZ");
-        assert_eq!(&LIBUSB0_DLL[..2], b"MZ");
-        assert_eq!(&INSTALL_FILTER_EXE[..2], b"MZ");
+        fn pe_machine(bytes: &[u8]) -> u16 {
+            assert_eq!(&bytes[..2], b"MZ");
+            let off = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
+            assert_eq!(&bytes[off..off + 4], b"PE\0\0");
+            u16::from_le_bytes(bytes[off + 4..off + 6].try_into().unwrap())
+        }
+        #[cfg(target_arch = "x86_64")]
+        const EXPECTED_MACHINE: u16 = 0x8664;
+        #[cfg(target_arch = "aarch64")]
+        const EXPECTED_MACHINE: u16 = 0xAA64;
+
+        assert_eq!(pe_machine(LIBUSB0_SYS), EXPECTED_MACHINE);
+        assert_eq!(pe_machine(LIBUSB0_DLL), EXPECTED_MACHINE);
+        assert_eq!(pe_machine(INSTALL_FILTER_EXE), EXPECTED_MACHINE);
         assert!(LIBUSB0_CAT.len() > 1000);
     }
 

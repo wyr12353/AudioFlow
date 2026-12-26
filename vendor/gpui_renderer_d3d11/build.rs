@@ -148,17 +148,24 @@ mod shader_compilation {
             return PathBuf::from(path);
         }
 
+        // `fxc.exe` runs on the build host and outputs architecture-independent DXBC `.cso`.
+        // Prefer the host SDK tool directory so cross-compilation (e.g. x64 -> aarch64) works,
+        // falling back to target_arch and x86_64 if needed.
         let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
-        let sdk = find_msvc_tools::find_windows_sdk(&target_arch)
-            .unwrap_or_else(|| panic!("Failed to find the Windows SDK"));
-        sdk.path()
-            .map(|directory| directory.join("fxc.exe"))
-            .find(|path| path.is_file())
-            .unwrap_or_else(|| {
-                panic!(
-                    "Failed to find fxc.exe in Windows SDK {}. Set GPUI_FXC_PATH to its location.",
-                    sdk.sdk_version()
-                )
-            })
+        let host_arch = std::env::consts::ARCH;
+        for arch in [host_arch, target_arch.as_str(), "x86_64"] {
+            if let Some(sdk) = find_msvc_tools::find_windows_sdk(arch)
+                && let Some(path) = sdk
+                    .path()
+                    .map(|directory| directory.join("fxc.exe"))
+                    .find(|path| path.is_file())
+            {
+                return path;
+            }
+        }
+        panic!(
+            "Failed to find fxc.exe in Windows SDK (host={host_arch}, target={target_arch}). \
+             Set GPUI_FXC_PATH to its location."
+        );
     }
 }
