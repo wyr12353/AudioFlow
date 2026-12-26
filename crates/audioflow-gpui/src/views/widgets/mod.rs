@@ -1,0 +1,947 @@
+mod artwork;
+mod controls;
+mod graphs;
+
+pub use artwork::*;
+pub use controls::*;
+pub use graphs::*;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::f32::consts::PI;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+use std::sync::Arc;
+
+thread_local! {
+    /// Persists active slider drag `(element_id, last_value)` across GPUI re-renders
+    /// so `on_mouse_up` / `on_mouse_up_out` reliably fires `on_commit` after `cx.notify()`.
+    static ACTIVE_SLIDER_DRAG: RefCell<Option<(String, f32)>> = const { RefCell::new(None) };
+    static ACTIVE_SWITCH_DRAG: RefCell<Option<(String, f32)>> = const { RefCell::new(None) };
+    static SWITCH_DRAG_START: RefCell<Option<(String, f32, f32)>> = const { RefCell::new(None) };
+    static SUPPRESS_SWITCH_CLICK: Cell<bool> = const { Cell::new(false) };
+}
+
+use audioflow_core::biquad::{compute_combined_curve_at, freq_to_norm_x, sample_freqs};
+use audioflow_core::model::{
+    AudioFormat, DacFilter, DacWorkMode, DeviceArtworkKind, FilterType, GainMode, HardwareState,
+    PeqBand, SceneProfile, SoftEqDeviceStatus, SoftEqInstallProgress, UnifiedDevice,
+};
+use gpui_kit::assets::IconName;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use crate::anim::{lerp_f32, lerp_hsla, AnimState, SpringPreset};
+use crate::backdrop_blur;
+use crate::i18n::{is_chinese_lang, t};
+use crate::theme::{
+    contrast_on_color, AppPalette, CONTROL_HEIGHT, FONT_CAPTION, FONT_MICRO, FONT_MONO, FONT_NANO,
+    FONT_SUB, LINE_CAPTION, RADIUS_CARD, RADIUS_CHECK, RADIUS_CONTROL, RADIUS_MINI, RADIUS_PILL,
+    RADIUS_POPOVER, SPACE_4, SPACE_5,
+};
+
+/// Returns the explicit right-hand-side status for a routed output device.
+pub fn soft_eq_status_badge(
+    lang: &str,
+    status: &SoftEqDeviceStatus,
+    pal: &AppPalette,
+) -> (SharedString, Hsla, Hsla) {
+    if !status.engine_installed {
+        (
+            t(lang, "softEqNotInstalledBadge"),
+            pal.bg_elevated,
+            pal.text_muted,
+        )
+    } else if !status.endpoint_enabled {
+        (
+            t(lang, "softEqUnboundBadge"),
+            pal.bg_elevated,
+            pal.text_muted,
+        )
+    } else if status.pending_verification {
+        (t(lang, "softEqPendingBadge"), pal.warn_soft, pal.warn)
+    } else if !status.eq_enabled {
+        (
+            t(lang, "softEqDisabledBadge"),
+            pal.bg_elevated,
+            pal.text_secondary,
+        )
+    } else if status.runtime_active {
+        (t(lang, "softEqActiveBadge"), pal.ok_soft, pal.ok)
+    } else {
+        (t(lang, "softEqBoundBadge"), pal.warn_soft, pal.warn)
+    }
+}
+
+pub fn soft_eq_progress_label(lang: &str, prog: &SoftEqInstallProgress) -> SharedString {
+    match prog.stage.as_str() {
+        "installing" | "repairing" => prog
+            .message
+            .clone()
+            .map(SharedString::from)
+            .unwrap_or_else(|| t(lang, "softEqStageInstalling")),
+        "removing" => t(lang, "softEqStageRemoving"),
+        "uninstalling" => t(lang, "softEqStageUninstalling"),
+        "error" => prog
+            .message
+            .clone()
+            .map(SharedString::from)
+            .unwrap_or_else(|| t(lang, "softEqStageError")),
+        _ => SharedString::from(prog.message.clone().unwrap_or_else(|| prog.stage.clone())),
+    }
+}
+
+/// Compact badge label for the settings engine row; the full stage message is
+/// shown in the row description so long instructions never stretch a pill.
+pub fn soft_eq_progress_badge(lang: &str, prog: &SoftEqInstallProgress) -> SharedString {
+    match prog.stage.as_str() {
+        "installing" | "repairing" | "preparing" => t(lang, "softEqBadgeConfiguring"),
+        "removing" => t(lang, "softEqBadgeRemoving"),
+        "uninstalling" => t(lang, "softEqBadgeUninstalling"),
+        "error" => t(lang, "softEqBadgeFailed"),
+        _ => t(lang, "softEqBadgeConfiguring"),
+    }
+}
+
+pub fn text_tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let tip: SharedString = text.into();
+    move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+}
+
+struct FrostedTooltipView {
+    text: SharedString,
+    pal: AppPalette,
+}
+
+impl Render for FrostedTooltipView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().child(
+            frosted_surface_box(
+                &self.pal,
+                RADIUS_CONTROL,
+                self.pal.popover_bg,
+                self.pal.border_strong,
+            )
+            .px(px(10.0))
+            .py(px(6.0))
+            .max_w(px(300.0))
+            .text_size(px(FONT_CAPTION))
+            .line_height(px(LINE_CAPTION))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(self.pal.text_primary)
+            .child(self.text.clone()),
+        )
+    }
+}
+
+/// Tooltip with the same GPU-blurred frosted surface used by popovers.
+pub fn frosted_text_tooltip(
+    text: impl Into<SharedString>,
+    pal: &AppPalette,
+) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let tip: SharedString = text.into();
+    let pal = *pal;
+    move |_, cx| {
+        cx.new(|_| FrostedTooltipView {
+            text: tip.clone(),
+            pal,
+        })
+        .into()
+    }
+}
+
+pub fn lucide_icon(icon: IconName, size_px: f32, color: Hsla) -> AnyElement {
+    svg()
+        .path(icon.path())
+        .flex_shrink_0()
+        .size(px(size_px))
+        .text_color(color)
+        .into_any_element()
+}
+
+/// Smoothly rotated Lucide `RefreshCw`-style dual-arc icon rendered on GPU canvas for 60fps spin.
+pub fn refresh_icon_canvas(angle_rad: f32, size_px: f32, color: Hsla) -> AnyElement {
+    canvas(
+        |bounds, _, _| bounds,
+        move |bounds, _, window, _| {
+            let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+            let r = (size_px * 0.36).max(3.0);
+            let stroke_w = (size_px * 0.105).clamp(1.4, 2.2);
+            let rot = |theta: f32, rad: f32| {
+                let a = theta + angle_rad;
+                point(px(cx + rad * a.cos()), px(cy + rad * a.sin()))
+            };
+
+            // Two opposite 145-degree arcs matching Lucide RefreshCw geometry
+            for half in 0..2 {
+                let base = if half == 0 { -2.55_f32 } else { PI - 2.55_f32 };
+                let span = 2.25_f32;
+                let steps = 16usize;
+                let mut arc = PathBuilder::stroke(px(stroke_w));
+                arc.move_to(rot(base, r));
+                for i in 1..=steps {
+                    let t = i as f32 / steps as f32;
+                    arc.line_to(rot(base + span * t, r));
+                }
+                if let Ok(path) = arc.build() {
+                    window.paint_path(path, color);
+                }
+
+                // Arrowhead at the leading tip of each arc
+                let tip_theta = base + span;
+                let tip = rot(tip_theta, r);
+                let tangent = tip_theta + angle_rad + PI * 0.5;
+                let head_len = r * 0.46;
+                let wing1 = point(
+                    px(f32::from(tip.x) - head_len * (tangent - 0.65).cos()),
+                    px(f32::from(tip.y) - head_len * (tangent - 0.65).sin()),
+                );
+                let wing2 = point(
+                    px(f32::from(tip.x) - head_len * (tangent + 0.65).cos()),
+                    px(f32::from(tip.y) - head_len * (tangent + 0.65).sin()),
+                );
+                let mut head = PathBuilder::stroke(px(stroke_w));
+                head.move_to(wing1);
+                head.line_to(tip);
+                head.line_to(wing2);
+                if let Ok(path) = head.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .flex_shrink_0()
+    .size(px(size_px))
+    .into_any_element()
+}
+
+pub fn format_audio_format(f: AudioFormat) -> String {
+    let khz = if f.sample_rate.is_multiple_of(1000) {
+        format!("{}", f.sample_rate / 1000)
+    } else {
+        format!("{:.1}", f.sample_rate as f32 / 1000.0)
+    };
+    format!("{}-bit · {} kHz", f.bit_depth, khz)
+}
+
+pub fn format_gain_mode(mode: GainMode, lang: &str) -> SharedString {
+    match mode {
+        GainMode::Low => t(lang, "lowGain"),
+        GainMode::Medium => t(lang, "mediumGain"),
+        GainMode::High => t(lang, "highGain"),
+    }
+}
+
+pub fn format_dac_filter_short(filter: DacFilter) -> &'static str {
+    match filter {
+        DacFilter::FastLL => "FAST-LL",
+        DacFilter::FastPC => "FAST-PC",
+        DacFilter::SlowLL => "SLOW-LL",
+        DacFilter::SlowPC => "SLOW-PC",
+        DacFilter::NonOS => "NON-OS",
+    }
+}
+
+pub fn format_dac_filter_desc(filter: DacFilter, lang: &str) -> SharedString {
+    match filter {
+        DacFilter::FastLL => t(lang, "filterDescFastLL"),
+        DacFilter::FastPC => t(lang, "filterDescFastPC"),
+        DacFilter::SlowLL => t(lang, "filterDescSlowLL"),
+        DacFilter::SlowPC => t(lang, "filterDescSlowPC"),
+        DacFilter::NonOS => t(lang, "filterDescNonOS"),
+    }
+}
+
+pub fn format_work_mode(mode: DacWorkMode, dev: &UnifiedDevice, lang: &str) -> String {
+    if let Some(labels) = dev
+        .capabilities
+        .as_ref()
+        .and_then(|c| c.dac_work_mode_labels.as_ref())
+    {
+        let zh = is_chinese_lang(lang);
+        return match mode {
+            DacWorkMode::ClassAB => {
+                if zh {
+                    labels.ab_zh.clone()
+                } else {
+                    labels.ab_en.clone()
+                }
+            }
+            DacWorkMode::ClassH => {
+                if zh {
+                    labels.h_zh.clone()
+                } else {
+                    labels.h_en.clone()
+                }
+            }
+        };
+    }
+    match mode {
+        DacWorkMode::ClassAB => "Class AB".into(),
+        DacWorkMode::ClassH => "Class H".into(),
+    }
+}
+
+pub fn is_peq_dirty(committed: Option<&HardwareState>, draft: Option<&HardwareState>) -> bool {
+    let (Some(c), Some(d)) = (committed, draft) else {
+        return false;
+    };
+    // Single source of truth for the edit/sync tolerance, shared with core.
+    !audioflow_core::state::peq_states_match_for_sync(c, d)
+}
+
+pub fn device_matches_profile(profile: &SceneProfile, device_key: Option<&str>) -> bool {
+    match (&profile.device_key, device_key) {
+        (Some(pk), Some(dk)) => pk == dk,
+        _ => true,
+    }
+}
+
+pub fn format_profile_summary(p: &SceneProfile, lang: &str) -> String {
+    let mut parts = Vec::new();
+    if let Some(fmt) = p.audio_format {
+        parts.push(format_audio_format(fmt));
+    }
+    if let Some(vol) = p.volume {
+        if vol.is_finite() {
+            parts.push(format!(
+                "{} {}%",
+                t(lang, "volumeLabel"),
+                (vol * 100.0).round() as i32
+            ));
+        }
+    }
+    if let Some(hw) = &p.hardware {
+        if let Some(gm) = hw.gain_mode {
+            parts.push(format_gain_mode(gm, lang).to_string());
+        }
+        if let Some(wm) = hw.dac_work_mode {
+            parts.push(if wm == DacWorkMode::ClassH {
+                "Class H".into()
+            } else {
+                "Class AB".into()
+            });
+        }
+        if let Some(flt) = hw.dac_filter {
+            parts.push(format_dac_filter_short(flt).into());
+        }
+        parts.push(
+            if hw.peq_enabled {
+                t(lang, "peqOn")
+            } else {
+                t(lang, "peqOff")
+            }
+            .to_string(),
+        );
+    }
+    if !p.trigger_processes.is_empty() {
+        if p.trigger_processes.len() == 1 {
+            parts.push(p.trigger_processes[0].clone());
+        } else {
+            parts.push(format!(
+                "{} +{}",
+                p.trigger_processes[0],
+                p.trigger_processes.len() - 1
+            ));
+        }
+    }
+    parts.join(" · ")
+}
+
+/// Standard 18px Soft Carbon / Layered Frosted Card.
+pub fn card_box(pal: &AppPalette) -> Div {
+    card_box_plain(pal)
+}
+
+/// Card surface without hover or click-driven border feedback.
+pub fn card_box_plain(pal: &AppPalette) -> Div {
+    div()
+        .bg(pal.bg_surface)
+        .border_1()
+        .border_color(pal.border_subtle)
+        .rounded(px(RADIUS_CARD))
+        .px(px(SPACE_5))
+        .py(px(SPACE_4))
+}
+
+/// Clean silky frosted glass card with optional GPU-clipped Gaussian backdrop blur
+/// (used over custom device photos or opaque Hero atmosphere; omitted on plain
+/// translucent Acrylic/Mica so live OS desktop blur shines cleanly through).
+pub fn immersive_glass_box_blurred(
+    pal: &AppPalette,
+    backdrop_bounds: Rc<Cell<Bounds<Pixels>>>,
+    blurred_backdrop: Option<Arc<RenderImage>>,
+) -> Div {
+    let glaze = pal.glass_surface;
+
+    if let Some(blurred) = blurred_backdrop {
+        let texture_bottom = backdrop_blur::opaque_image_bottom_color(&blurred);
+        let bg_layer = canvas(
+            |bounds, _, _| bounds,
+            move |card_bounds, _, window, _| {
+                let inner_r = px(RADIUS_CARD - 1.0);
+                let radii = Corners::all(inner_r);
+                let bg_bounds = backdrop_bounds.get();
+                if let Some(fallback) = texture_bottom {
+                    window.paint_quad(fill(card_bounds, fallback).corner_radii(radii));
+                }
+                if bg_bounds.size.width > Pixels::ZERO && bg_bounds.size.height > Pixels::ZERO {
+                    let img_bounds = backdrop_blur::padded_image_bounds(bg_bounds, &blurred);
+                    let _ = window.paint_image(
+                        card_bounds,
+                        img_bounds,
+                        radii,
+                        blurred.clone(),
+                        0,
+                        false,
+                    );
+                }
+                window.paint_quad(fill(card_bounds, glaze).corner_radii(inner_r));
+            },
+        )
+        .size_full();
+
+        div()
+            .relative()
+            .border_1()
+            .border_color(pal.glass_border)
+            .rounded(px(RADIUS_CARD))
+            .child(div().absolute().inset_0().child(bg_layer))
+    } else {
+        div()
+            .bg(glaze)
+            .border_1()
+            .border_color(pal.glass_border)
+            .rounded(px(RADIUS_CARD))
+    }
+}
+
+/// Shared frosted floating surface for popovers and modals. The blur is sampled
+/// directly from the current GPU render target by the custom D3D backdrop blur.
+pub fn frosted_surface_box(pal: &AppPalette, radius_px: f32, glaze: Hsla, border: Hsla) -> Div {
+    let saturation = if pal.dark { 1.25 } else { 1.18 };
+    let bg_layer = canvas(
+        |bounds, _, _| bounds,
+        move |box_bounds, _, window, _| {
+            window.paint_backdrop_blur(
+                box_bounds,
+                Corners::all(px(radius_px)),
+                px(20.0),
+                glaze,
+                saturation,
+                1.0,
+            );
+        },
+    )
+    .size_full();
+
+    div()
+        .relative()
+        .rounded(px(radius_px))
+        .shadow_lg()
+        .child(div().absolute().inset_0().child(bg_layer))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(radius_px))
+                .border_1()
+                .border_color(border),
+        )
+}
+
+/// Frosted floating popover container (`RADIUS_POPOVER = 14px`).
+pub fn frosted_popover_box(pal: &AppPalette) -> Div {
+    frosted_surface_box(pal, RADIUS_POPOVER, pal.popover_bg, pal.border_strong)
+}
+
+/// Deferred, window-edge-snapping frosted popover anchored 6px below its trigger.
+/// Mount inside a zero-height sibling `div().relative().h(px(0.0))` directly after the trigger.
+pub fn anchored_popover_shell(
+    pal: &AppPalette,
+    anchor: Anchor,
+    offset_x: f32,
+    p_anim: f32,
+    content: Div,
+) -> Deferred {
+    let p_anim = p_anim.clamp(0.0, 1.0);
+    let slide_y = (1.0 - p_anim) * -6.0;
+    deferred(
+        anchored()
+            .anchor(anchor)
+            .offset(point(px(offset_x), px(6.0 + slide_y)))
+            .snap_to_window_with_margin(Edges::all(px(12.0)))
+            .child(
+                frosted_popover_box(pal)
+                    .occlude()
+                    .when(p_anim < 0.999, |el| el.opacity(p_anim))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_scroll(|_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(content),
+            ),
+    )
+    .with_priority(2)
+}
+
+/// Pre-blurred hero backdrop used by floating chips/buttons over the static
+/// hero image. Sampling this texture costs one sprite draw instead of a full
+/// GPU backdrop-blur pass per control.
+#[derive(Clone)]
+pub struct BlurBackdrop {
+    pub bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub blurred: Option<Arc<RenderImage>>,
+}
+
+fn gpu_blur_underlay(
+    pal: &AppPalette,
+    backdrop: Option<BlurBackdrop>,
+    radius: f32,
+    glaze: Hsla,
+) -> Option<AnyElement> {
+    let backdrop = backdrop?;
+    if let Some(blurred) = backdrop.blurred {
+        let bounds_slot = backdrop.bounds;
+        return Some(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(radius))
+                .overflow_hidden()
+                .child(
+                    canvas(
+                        |bounds, _, _| bounds,
+                        move |bounds, _, window, _| {
+                            // Pill radii are a 999px sentinel; paint_quad does not
+                            // clamp them, so clamp once for both the sprite and quad.
+                            let radii = Corners::all(px(radius))
+                                .clamp_radii_for_quad_size(bounds.size);
+                            let bg_bounds = bounds_slot.get();
+                            if bg_bounds.size.width > Pixels::ZERO
+                                && bg_bounds.size.height > Pixels::ZERO
+                            {
+                                let img_bounds =
+                                    backdrop_blur::padded_image_bounds(bg_bounds, &blurred);
+                                let _ = window.paint_image(
+                                    bounds,
+                                    img_bounds,
+                                    radii,
+                                    blurred.clone(),
+                                    0,
+                                    false,
+                                );
+                            }
+                            window.paint_quad(fill(bounds, glaze).corner_radii(radii));
+                        },
+                    )
+                    .size_full(),
+                )
+                .into_any_element(),
+        );
+    }
+    let saturation = if pal.dark { 1.25 } else { 1.18 };
+    Some(
+        div()
+            .absolute()
+            .inset_0()
+            .rounded(px(radius))
+            .overflow_hidden()
+            .child(
+                canvas(
+                    |bounds, _, _| bounds,
+                    move |bounds, _, window, _| {
+                        window.paint_backdrop_blur(
+                            bounds,
+                            Corners::all(px(radius)),
+                            px(20.0),
+                            glaze,
+                            saturation,
+                            1.0,
+                        );
+                    },
+                )
+                .size_full(),
+            )
+            .into_any_element(),
+    )
+}
+
+fn pill_frame(bg: Hsla, fg: Hsla) -> Div {
+    div()
+        .relative()
+        .h(px(26.0))
+        .px(px(10.0))
+        .flex_shrink_0()
+        .rounded(px(RADIUS_PILL))
+        .bg(bg)
+        .text_color(fg)
+        .text_size(px(FONT_MICRO))
+        .line_height(px(LINE_CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+}
+
+fn frosted_pill_frame(
+    bg: Hsla,
+    fg: Hsla,
+    pal: &AppPalette,
+    backdrop: Option<BlurBackdrop>,
+) -> Div {
+    // All blurred capsules share the same neutral glass surface as glass
+    // buttons; semantic color stays on the icon/text and border only.
+    let underlay = gpu_blur_underlay(pal, backdrop, RADIUS_PILL, pal.glass_btn_bg);
+    let has_underlay = underlay.is_some();
+    let mut frame = div()
+        .relative()
+        .h(px(26.0))
+        .px(px(10.0))
+        .flex_shrink_0()
+        .rounded(px(RADIUS_PILL))
+        .when(!has_underlay, |el| el.bg(bg))
+        .text_color(fg)
+        .text_size(px(FONT_MICRO))
+        .line_height(px(LINE_CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .gap(px(5.0));
+    if let Some(underlay) = underlay {
+        frame = frame.child(underlay);
+    }
+    frame.child(
+        div()
+            .absolute()
+            .inset_0()
+            .rounded(px(RADIUS_PILL))
+            .border_1()
+            .border_color(pal.border_strong),
+    )
+}
+
+fn pill_content(icon: Option<IconName>, text: SharedString, fg: Hsla) -> Div {
+    div()
+        .relative()
+        .min_w(px(0.0))
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .whitespace_nowrap()
+        .when_some(icon, |el, icon| el.child(lucide_icon(icon, 12.5, fg)))
+        .child(div().truncate().child(text))
+}
+
+/// Standard compact badge shared by headers, cards, and settings.
+pub fn pill(text: impl Into<SharedString>, bg: Hsla, fg: Hsla) -> Div {
+    pill_frame(bg, fg).child(pill_content(None, text.into(), fg))
+}
+
+pub fn frosted_pill(
+    text: impl Into<SharedString>,
+    bg: Hsla,
+    fg: Hsla,
+    pal: &AppPalette,
+    backdrop: Option<BlurBackdrop>,
+) -> Div {
+    frosted_pill_frame(bg, fg, pal, backdrop).child(pill_content(None, text.into(), fg))
+}
+
+pub fn pill_with_icon(icon: IconName, text: impl Into<SharedString>, bg: Hsla, fg: Hsla) -> Div {
+    pill_frame(bg, fg).child(pill_content(Some(icon), text.into(), fg))
+}
+
+pub fn frosted_pill_with_icon(
+    icon: IconName,
+    text: impl Into<SharedString>,
+    bg: Hsla,
+    fg: Hsla,
+    pal: &AppPalette,
+    backdrop: Option<BlurBackdrop>,
+) -> Div {
+    frosted_pill_frame(bg, fg, pal, backdrop).child(pill_content(Some(icon), text.into(), fg))
+}
+
+/// Shared button frame used by every standard action button.
+pub fn action_btn_frame(
+    id: impl Into<ElementId>,
+    primary: bool,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    let (bg, hover_bg, active_bg, fg, border, border_hover) = if primary {
+        (
+            pal.accent,
+            pal.accent_hover,
+            pal.accent.opacity(0.86),
+            pal.accent_contrast,
+            transparent_black(),
+            transparent_black(),
+        )
+    } else {
+        (
+            pal.bg_elevated,
+            pal.bg_elevated_hover,
+            pal.bg_surface_hover,
+            pal.text_primary,
+            pal.border_subtle,
+            pal.border_strong,
+        )
+    };
+    div()
+        .id(id)
+        .cursor_pointer()
+        .h(px(CONTROL_HEIGHT))
+        .px(px(14.0))
+        .flex_shrink_0()
+        .rounded(px(RADIUS_CONTROL))
+        .bg(bg)
+        .hover(move |s| s.bg(hover_bg).border_color(border_hover))
+        .active(move |s| s.bg(active_bg))
+        .border_1()
+        .border_color(border)
+        .text_color(fg)
+        .text_size(px(FONT_SUB))
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0))
+}
+
+/// Standard `.btn.btn-sm` (height 36px, padding 0 14px, radius 10px, font-size 14px).
+pub fn action_btn(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    primary: bool,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    action_btn_frame(id, primary, pal).child(label.into())
+}
+
+/// Standard action button with a leading 14px icon.
+pub fn action_btn_with_icon(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    label: impl Into<SharedString>,
+    primary: bool,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    let fg = if primary {
+        pal.accent_contrast
+    } else {
+        pal.text_primary
+    };
+    action_btn_frame(id, primary, pal)
+        .child(lucide_icon(icon, 14.0, fg))
+        .child(label.into())
+}
+
+/// Standard square 32px icon button for modal headers and compact toolbars.
+pub fn icon_btn(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    size_px: f32,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    let hover_bg = pal.bg_elevated;
+    let active_bg = pal.bg_elevated_hover;
+    div()
+        .id(id)
+        .cursor_pointer()
+        .w(px(32.0))
+        .h(px(32.0))
+        .flex_shrink_0()
+        .rounded(px(RADIUS_MINI))
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover(move |s| s.bg(hover_bg))
+        .active(move |s| s.bg(active_bg))
+        .child(lucide_icon(icon, size_px, pal.text_secondary))
+}
+
+/// Shared 6px progress bar used by update and soft-EQ progress surfaces.
+pub fn progress_bar(percent: f32, color: Hsla, track: Hsla) -> Div {
+    let clamped = if percent <= 0.001 {
+        0.0
+    } else {
+        percent.clamp(0.02, 1.0)
+    };
+    div()
+        .w_full()
+        .h(px(6.0))
+        .rounded(px(RADIUS_PILL))
+        .bg(track)
+        .overflow_hidden()
+        .when(clamped > 0.0, |el| {
+            el.child(
+                div()
+                    .h_full()
+                    .w(relative(clamped))
+                    .rounded(px(RADIUS_PILL))
+                    .bg(color),
+            )
+        })
+}
+
+/// Shared caption above a settings card group.
+pub fn group_label(text: impl Into<SharedString>, pal: &AppPalette) -> Div {
+    div()
+        .pl(px(4.0))
+        .text_size(px(FONT_CAPTION))
+        .line_height(px(LINE_CAPTION))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(pal.text_muted)
+        .child(text.into())
+}
+
+/// Semi-transparent frosted hero button matching `.immersive-hero-actions .btn`.
+pub fn glass_btn(
+    id: impl Into<ElementId>,
+    icon: Option<IconName>,
+    label: impl Into<SharedString>,
+    trailing_chevron: bool,
+    pal: &AppPalette,
+    backdrop: Option<BlurBackdrop>,
+) -> Stateful<Div> {
+    let hover_bg = pal.glass_btn_hover;
+    let active_bg = pal.subtle_active_bg();
+    let border = pal.glass_btn_border;
+    let hover_border = pal.border_strong;
+    let fg = pal.text_primary;
+    let muted = pal.text_secondary;
+    let element_id: ElementId = id.into();
+    let underlay = gpu_blur_underlay(pal, backdrop, RADIUS_CONTROL, pal.glass_btn_bg);
+    let has_underlay = underlay.is_some();
+    let mut button = div()
+        .id(element_id.clone())
+        .cursor_pointer()
+        .relative()
+        .h(px(CONTROL_HEIGHT))
+        .px(px(14.0))
+        .flex_shrink_0()
+        .rounded(px(RADIUS_CONTROL))
+        .when(!has_underlay, |el| {
+            el.bg(pal.glass_btn_bg)
+                .border_1()
+                .border_color(border)
+                .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+                .active(move |s| s.bg(active_bg))
+        })
+        .text_color(fg)
+        .text_size(px(FONT_SUB))
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0));
+    if let Some(underlay) = underlay {
+        button = button.child(underlay).child(
+            div()
+                .id((element_id, "glass-overlay"))
+                .absolute()
+                .inset_0()
+                .rounded(px(RADIUS_CONTROL))
+                .border_1()
+                .border_color(border)
+                // Hover lives above the underlay texture so it is not hidden.
+                .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+                .active(move |s| s.bg(active_bg)),
+        );
+    }
+    let content = div()
+        .relative()
+        .min_w(px(0.0))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .when_some(icon, |el, ic| el.child(lucide_icon(ic, 14.0, muted)))
+        .child(div().min_w(px(0.0)).truncate().child(label.into()))
+        .when(trailing_chevron, |el| {
+            el.child(lucide_icon(IconName::ChevronDown, 13.0, pal.text_muted))
+        });
+    button.child(content)
+}
+
+/// Compact semi-transparent frosted pill chip button.
+pub fn glass_pill_btn(
+    id: impl Into<ElementId>,
+    pal: &AppPalette,
+    backdrop: Option<BlurBackdrop>,
+) -> Stateful<Div> {
+    let hover_bg = pal.glass_btn_hover;
+    let active_bg = pal.subtle_active_bg();
+    let hover_border = pal.border_strong;
+    let element_id: ElementId = id.into();
+    let underlay = gpu_blur_underlay(pal, backdrop, RADIUS_PILL, pal.glass_btn_bg);
+    let has_underlay = underlay.is_some();
+    let mut button = div()
+        .id(element_id.clone())
+        .cursor_pointer()
+        .relative()
+        .flex_shrink_0()
+        .rounded(px(RADIUS_PILL))
+        .when(!has_underlay, |el| {
+            el.bg(pal.glass_btn_bg)
+                .border_1()
+                .border_color(pal.glass_btn_border)
+                .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+                .active(move |s| s.bg(active_bg))
+        });
+    if let Some(underlay) = underlay {
+        button = button.child(underlay).child(
+            div()
+                .id((element_id, "glass-pill-overlay"))
+                .absolute()
+                .inset_0()
+                .rounded(px(RADIUS_PILL))
+                .border_1()
+                .border_color(pal.glass_btn_border)
+                .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+                .active(move |s| s.bg(active_bg)),
+        );
+    }
+    button
+}
+
+pub fn danger_btn(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    let danger = pal.danger;
+    let hover_fg = contrast_on_color(danger);
+    let active_bg = danger.opacity(0.84);
+    div()
+        .id(id)
+        .cursor_pointer()
+        .h(px(CONTROL_HEIGHT))
+        .px(px(14.0))
+        .flex_shrink_0()
+        .rounded(px(RADIUS_CONTROL))
+        .bg(pal.danger_soft)
+        .hover(move |s| s.bg(danger).text_color(hover_fg))
+        .active(move |s| s.bg(active_bg).text_color(hover_fg))
+        .border_1()
+        .border_color(pal.danger.opacity(0.35))
+        .text_color(pal.danger)
+        .text_size(px(FONT_SUB))
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0))
+        .child(label.into())
+}
+

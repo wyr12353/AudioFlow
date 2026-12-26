@@ -49,6 +49,12 @@ uint32_t audioflow_dsp_process(
     const float *input,
     float *output,
     uint32_t frame_count);
+uint32_t audioflow_dsp_attach_convolver_wav(
+    void *processor,
+    const uint8_t *wav_bytes,
+    size_t wav_len,
+    double mix,
+    double gain_db);
 uint32_t audioflow_dsp_take_peak_gr_mdb(void *processor);
 
 #ifdef __cplusplus

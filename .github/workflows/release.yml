@@ -239,6 +239,11 @@ jobs:
           Copy-Item -LiteralPath "target\dist\audioflow-apo-host.exe" -Destination (Join-Path $appDir "audioflow-apo-host.exe") -Force
           Copy-Item -LiteralPath "target\dist\native\endpoint-manager.ps1" -Destination (Join-Path $nativeDir "endpoint-manager.ps1") -Force
           Copy-Item -LiteralPath "LICENSE" -Destination (Join-Path $appDir "LICENSE") -Force
+          [System.IO.File]::WriteAllText(
+            (Join-Path $appDir "portable.flag"),
+            "AudioFlow portable mode marker. Delete this file to store settings in %APPDATA%\AudioFlow.`n",
+            (New-Object System.Text.UTF8Encoding($false))
+          )
 
           New-Item -ItemType Directory -Path "installer\out" -Force | Out-Null
           $zipPath = "installer\out\AudioFlow_${version}_${arch}-portable.zip"

@@ -20,6 +20,7 @@
 #include <mutex>
 #include <new>
 #include <thread>
+#include <vector>
 
 #include "AudioFlowDsp.h"
 
@@ -36,8 +37,9 @@ constexpr GUID kAudioFlowApoClsid{
     {0xa0, 0x5a, 0x40, 0x73, 0x2c, 0xb1, 0x89, 0x8f}};
 
 constexpr uint32_t kProtocolMagic = 0x51454641;
-constexpr uint32_t kProtocolVersion = 4;
+constexpr uint32_t kProtocolVersion = 5;
 constexpr size_t kMaxBands = 32;
+constexpr size_t kMaxIrBytes = 8 * 1024 * 1024;
 constexpr uintptr_t kBypassTokenValue = 1;
 
 struct SharedBand {
@@ -57,6 +59,11 @@ struct SharedDspOptions {
     double loudnessStrength;
     double loudnessRefVolume;
     double currentVolume;
+    uint32_t convolverEnabled;
+    uint32_t convolverReserved;
+    double convolverMix;
+    double convolverGainDb;
+    uint64_t convolverIrHash;
 };
 
 struct SharedEqData {
@@ -77,9 +84,9 @@ struct SharedEqSnapshot {
 };
 
 static_assert(sizeof(SharedBand) == 32);
-static_assert(sizeof(SharedDspOptions) == 48);
-static_assert(sizeof(SharedEqData) == 2120);
-static_assert(sizeof(SharedEqSnapshot) == 2136);
+static_assert(sizeof(SharedDspOptions) == 80);
+static_assert(sizeof(SharedEqData) == 2152);
+static_assert(sizeof(SharedEqSnapshot) == 2168);
 static_assert(sizeof(APOInitSystemEffects3) <= 128);
 
 std::atomic<LONG> g_activeObjects{0};
@@ -87,6 +94,7 @@ std::atomic<LONG> g_serverLocks{0};
 HMODULE g_module{nullptr};
 std::once_flag g_sharedSnapshotsDirectoryOnce;
 wchar_t g_sharedSnapshotsDirectory[32768]{};
+wchar_t g_sharedIrsDirectory[32768]{};
 
 class AudioFlowModule : public ATL::CAtlDllModuleT<AudioFlowModule> {};
 AudioFlowModule g_atlModule;
@@ -222,8 +230,68 @@ const wchar_t* SharedSnapshotsDirectory() {
             std::size(g_sharedSnapshotsDirectory),
             L"%ls\\Documents\\AudioFlow\\Apo\\snapshots",
             publicRoot);
+        StringCchPrintfW(
+            g_sharedIrsDirectory,
+            std::size(g_sharedIrsDirectory),
+            L"%ls\\Documents\\AudioFlow\\Apo\\irs",
+            publicRoot);
     });
     return g_sharedSnapshotsDirectory;
+}
+
+bool TryReadEndpointIr(const wchar_t *endpointGuid, std::vector<uint8_t> *outBytes) {
+    if (outBytes == nullptr) {
+        return false;
+    }
+    outBytes->clear();
+    wchar_t compact[33]{};
+    CompactEndpointGuid(endpointGuid, compact);
+    if (compact[0] == L'\0') {
+        return false;
+    }
+    (void)SharedSnapshotsDirectory();
+    wchar_t path[32768]{};
+    if (FAILED(StringCchPrintfW(
+            path,
+            std::size(path),
+            L"%ls\\%ls.wav",
+            g_sharedIrsDirectory,
+            compact))) {
+        return false;
+    }
+    HANDLE file = CreateFileW(
+        path,
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    LARGE_INTEGER fileSize{};
+    if (!GetFileSizeEx(file, &fileSize) || fileSize.QuadPart <= 44 ||
+        static_cast<uint64_t>(fileSize.QuadPart) > kMaxIrBytes) {
+        CloseHandle(file);
+        return false;
+    }
+    const size_t total = static_cast<size_t>(fileSize.QuadPart);
+    outBytes->resize(total);
+    size_t offset = 0;
+    while (offset < total) {
+        DWORD chunk = static_cast<DWORD>(std::min<size_t>(total - offset, 65536U));
+        DWORD readBytes = 0;
+        if (!ReadFile(file, outBytes->data() + offset, chunk, &readBytes, nullptr) ||
+            readBytes == 0) {
+            CloseHandle(file);
+            outBytes->clear();
+            return false;
+        }
+        offset += readBytes;
+    }
+    CloseHandle(file);
+    return true;
 }
 
 bool ReadEndpointGuid(
@@ -907,11 +975,15 @@ private:
             return nullptr;
         }
         const bool eqActive = sharedData.enabled != 0;
+        const bool convolverActive =
+            sharedData.options.convolverEnabled != 0 &&
+            sharedData.options.convolverIrHash != 0;
         const bool extrasActive =
             sharedData.options.limiterEnabled != 0 ||
             sharedData.options.crossfeedMode != 0 ||
             sharedData.options.channelMode != 0 ||
             sharedData.options.loudnessEnabled != 0 ||
+            convolverActive ||
             (std::isfinite(sharedData.options.balanceDb) &&
              std::abs(sharedData.options.balanceDb) > 0.01);
         if (!eqActive && !extrasActive) {
@@ -967,7 +1039,7 @@ private:
         dspOptions.current_volume = std::isfinite(sharedData.options.currentVolume)
                                         ? std::clamp(sharedData.options.currentVolume, 0.02, 1.0)
                                         : 0.75;
-        return audioflow_dsp_create_v2(
+        void *proc = audioflow_dsp_create_v2(
             sampleRate_,
             channels_,
             globalGain,
@@ -978,6 +1050,24 @@ private:
                 ? static_cast<uint32_t>(kMaxBands)
                 : 0U,
             &dspOptions);
+        if (proc != nullptr && convolverActive) {
+            std::vector<uint8_t> irBytes;
+            if (TryReadEndpointIr(endpointGuid_, &irBytes)) {
+                const double mix = std::isfinite(sharedData.options.convolverMix)
+                                       ? std::clamp(sharedData.options.convolverMix, 0.0, 1.0)
+                                       : 1.0;
+                const double gainDb = std::isfinite(sharedData.options.convolverGainDb)
+                                          ? std::clamp(sharedData.options.convolverGainDb, -24.0, 24.0)
+                                          : 0.0;
+                audioflow_dsp_attach_convolver_wav(
+                    proc,
+                    irBytes.data(),
+                    irBytes.size(),
+                    mix,
+                    gainDb);
+            }
+        }
+        return proc;
     }
 
     void DrainRetired() noexcept {
@@ -1020,9 +1110,10 @@ private:
         auto lastHeartbeat = std::chrono::steady_clock::now();
         while (controlRunning_.load(std::memory_order_acquire)) {
             bool shouldReadConfig = false;
+            const DWORD waitMs = heldGrMdb > 0U ? 250U : 500U;
             if (sharedConfigWatch_ != nullptr) {
                 const DWORD waitResult =
-                    WaitForSingleObject(sharedConfigWatch_, 250);
+                    WaitForSingleObject(sharedConfigWatch_, waitMs);
                 if (waitResult == WAIT_OBJECT_0) {
                     shouldReadConfig = true;
                     if (!FindNextChangeNotification(sharedConfigWatch_)) {
@@ -1034,14 +1125,17 @@ private:
                     CloseSharedConfig();
                 }
             } else {
-                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                std::this_thread::sleep_for(std::chrono::milliseconds(waitMs));
                 shouldReadConfig = true;
             }
             if (!controlRunning_.load(std::memory_order_acquire)) {
                 break;
             }
             const auto now = std::chrono::steady_clock::now();
-            if (now - lastHeartbeat >= std::chrono::seconds(1)) {
+            // Startup already wrote an immediate heartbeat above; steady-state
+            // refreshes every 5s (matching HEARTBEAT_STALE_SECS = 15s) to cut
+            // idle HKLM registry writes by 80%.
+            if (now - lastHeartbeat >= std::chrono::seconds(5)) {
                 WriteEndpointHeartbeat(endpointGuid_);
                 lastHeartbeat = now;
             }

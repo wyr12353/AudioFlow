@@ -167,6 +167,9 @@ pub(super) fn render_updates(
                         )
                         .font_family(FONT_MONO),
                     )
+                    .when(audioflow_core::storage::is_portable_mode(), |el| {
+                        el.child(pill("Portable", pal.accent_soft, pal.accent))
+                    })
                     .child(pill("GPL-3.0", pal.bg_elevated, pal.text_secondary)),
             )
             .child(

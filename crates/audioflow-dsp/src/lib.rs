@@ -1,3 +1,5 @@
+pub mod convolver;
+
 use std::cell::UnsafeCell;
 use std::f64::consts::TAU;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -567,6 +569,7 @@ struct DspState {
     balance_right: f64,
     channel_mode: ChannelMode,
     crossfeed: Bs2bCrossfeed,
+    convolver: Option<Box<convolver::PartitionedConvolver>>,
     limiter: SoftLimiter,
     loudness_active: bool,
     chains: Vec<ChannelChain>,
@@ -687,11 +690,27 @@ impl DspProcessor {
                 balance_right,
                 channel_mode: options.channel_mode,
                 crossfeed,
+                convolver: None,
                 limiter,
                 loudness_active,
                 chains,
             }),
         })
+    }
+
+    /// Attaches a WAV impulse response partitioned FFT convolver to this processor
+    /// (must be called on the control thread before handing the processor to the RT thread).
+    pub fn attach_convolver_wav(
+        &mut self,
+        wav_bytes: &[u8],
+        mix: f64,
+        gain_db: f64,
+    ) -> Result<(), String> {
+        let conv =
+            convolver::PartitionedConvolver::from_wav_bytes(wav_bytes, self.sample_rate, mix, gain_db)?;
+        self.state.get_mut().convolver = Some(Box::new(conv));
+        self.bypass = false;
+        Ok(())
     }
 
     pub fn sample_rate_hz(&self) -> f64 {
@@ -816,6 +835,9 @@ impl DspState {
             chain.reset();
         }
         self.crossfeed.reset();
+        if let Some(conv) = self.convolver.as_mut() {
+            conv.reset();
+        }
         self.limiter.reset();
     }
 
@@ -852,6 +874,15 @@ impl DspState {
             }
             frame[0] *= self.balance_left;
             frame[1] *= self.balance_right;
+            if let Some(conv) = self.convolver.as_mut() {
+                let (l, r) = conv.process_stereo(frame[0], frame[1]);
+                frame[0] = l;
+                frame[1] = r;
+            }
+        } else if frame.len() == 1 {
+            if let Some(conv) = self.convolver.as_mut() {
+                frame[0] = conv.process_stereo(frame[0], frame[0]).0;
+            }
         }
         // 3. Soft anti-clipping limiter (stereo-linked across channels), or transparent
         //    soft ceiling when dynamic loudness boosts bass/treble with limiter off.
@@ -1023,6 +1054,27 @@ pub unsafe extern "C" fn audioflow_dsp_create_v2(
         }
     }))
     .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn audioflow_dsp_attach_convolver_wav(
+    processor: *mut DspProcessor,
+    wav_bytes: *const u8,
+    wav_len: usize,
+    mix: f64,
+    gain_db: f64,
+) -> u32 {
+    if processor.is_null() || wav_bytes.is_null() || wav_len == 0 || wav_len > convolver::MAX_IR_BYTES
+    {
+        return 0;
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let proc_ref = &mut *processor;
+        let slice = std::slice::from_raw_parts(wav_bytes, wav_len);
+        u32::from(proc_ref.attach_convolver_wav(slice, mix, gain_db).is_ok())
+    }))
+    .unwrap_or(0)
 }
 
 #[no_mangle]

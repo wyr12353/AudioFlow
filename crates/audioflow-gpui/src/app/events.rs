@@ -1,69 +1,111 @@
 use super::*;
 
+enum UiWakeEvent {
+    Core(Box<CoreEvent>),
+    PhotoPreloaded,
+}
+
 impl AudioFlowApp {
     pub(super) fn subscribe_core_events(&self, cx: &mut Context<Self>) {
         let rx = self.state.events.subscribe();
-        let poll_state = Arc::clone(&self.state);
-        cx.spawn(async move |this, cx| {
-            let mut last_photo_generation = backdrop_blur::photo_preload_generation();
-            let mut next_apo_status_poll = Instant::now() + Duration::from_secs(2);
-            let mut batch = Vec::new();
-            loop {
-                while let Ok(ev) = rx.try_recv() {
-                    batch.push(ev);
-                }
-                let photo_generation = backdrop_blur::photo_preload_generation();
-                let photo_changed = photo_generation != last_photo_generation;
-                if !batch.is_empty() || photo_changed {
-                    let events = std::mem::take(&mut batch);
-                    let _ = this.update(cx, |this, cx| {
-                        for ev in events {
-                            this.handle_core_event(ev, cx);
-                        }
-                        cx.notify();
-                    });
-                    last_photo_generation = photo_generation;
-                }
-                if Instant::now() >= next_apo_status_poll {
-                    next_apo_status_poll = Instant::now() + Duration::from_secs(2);
-                    // Skip background APO registry/file probing while minimized/hidden in tray.
-                    if poll_state.is_live_sync_window_visible() {
-                        // Registry/file probing runs on the background executor so
-                        // the UI thread never blocks on native APO status polls.
-                        let poll_state_bg = Arc::clone(&poll_state);
-                        let status_changed = cx
-                            .background_executor()
-                            .spawn(async move { poll_state_bg.refresh_native_apo_status() })
-                            .await;
-                        let updated_statuses = status_changed.then(|| {
-                            lock_unpoison(&poll_state.devices)
-                                .iter()
-                                .filter_map(|device| {
-                                    device
-                                        .soft_eq_status
-                                        .map(|status| (device.endpoint_id.clone(), status))
-                                })
-                                .collect::<HashMap<_, _>>()
-                        });
-                        let _ = this.update(cx, |this, cx| {
-                            if let Some(statuses) = updated_statuses {
-                                for device in &mut this.devices {
-                                    if let Some(status) = statuses.get(&device.endpoint_id) {
-                                        device.soft_eq_status = Some(*status);
-                                    }
-                                }
-                            }
-                            let activated = this.maybe_activate_soft_eq_silent();
-                            if status_changed || activated {
-                                cx.notify();
-                            }
-                        });
+        let (wake_tx, wake_rx) = crate::platform::async_wake::async_channel::<UiWakeEvent>();
+
+        // Wake the UI immediately when an async custom background photo finishes decoding.
+        let photo_tx = wake_tx.clone();
+        backdrop_blur::set_photo_preload_wake(move || {
+            let _ = photo_tx.send(UiWakeEvent::PhotoPreloaded);
+        });
+
+        // Blocking bridge thread waits on CoreEvent's Condvar (0% CPU, 0 timers when idle
+        // in tray) and immediately wakes the GPUI task on any incoming core event.
+        let _ = std::thread::Builder::new()
+            .name("audioflow-core-event-bridge".into())
+            .spawn(move || {
+                while let Ok(ev) = rx.recv() {
+                    if !wake_tx.send(UiWakeEvent::Core(Box::new(ev))) {
+                        break;
                     }
                 }
-                let empty_boot = lock_unpoison(&poll_state.devices).is_empty();
-                cx.background_executor()
-                    .timer(Duration::from_millis(if empty_boot { 15 } else { 40 }))
+            });
+
+        // Task 1: Purely event-driven CoreEvent & photo-preload dispatcher (zero timers).
+        cx.spawn(async move |this, cx| {
+            let mut batch = Vec::new();
+            while let Some(first) = wake_rx.recv().await {
+                let mut photo_changed = false;
+                match first {
+                    UiWakeEvent::Core(ev) => batch.push(*ev),
+                    UiWakeEvent::PhotoPreloaded => photo_changed = true,
+                }
+                while let Some(next) = wake_rx.try_recv() {
+                    match next {
+                        UiWakeEvent::Core(ev) => batch.push(*ev),
+                        UiWakeEvent::PhotoPreloaded => photo_changed = true,
+                    }
+                }
+                if !batch.is_empty() || photo_changed {
+                    let events = std::mem::take(&mut batch);
+                    if this
+                        .update(cx, |this, cx| {
+                            for ev in events {
+                                this.handle_core_event(ev, cx);
+                            }
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+
+        // Task 2: Native APO status monitor. Completely parks with zero timers while
+        // hidden in the system tray, waking immediately when the window becomes visible.
+        let poll_state = Arc::clone(&self.state);
+        let apo_poll_wake = Arc::clone(&self.apo_poll_wake);
+        cx.spawn(async move |this, cx| {
+            loop {
+                if !poll_state.is_live_sync_window_visible() {
+                    apo_poll_wake.wait().await;
+                    continue;
+                }
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                if !poll_state.is_live_sync_window_visible() {
+                    continue;
+                }
+                let poll_state_bg = Arc::clone(&poll_state);
+                let status_changed = cx
+                    .background_executor()
+                    .spawn(async move { poll_state_bg.refresh_native_apo_status() })
                     .await;
+                let updated_statuses = status_changed.then(|| {
+                    lock_unpoison(&poll_state.devices)
+                        .iter()
+                        .filter_map(|device| {
+                            device
+                                .soft_eq_status
+                                .map(|status| (device.endpoint_id.clone(), status))
+                        })
+                        .collect::<HashMap<_, _>>()
+                });
+                let alive = this.update(cx, |this, cx| {
+                    if let Some(statuses) = updated_statuses {
+                        for device in &mut this.devices {
+                            if let Some(status) = statuses.get(&device.endpoint_id) {
+                                device.soft_eq_status = Some(*status);
+                            }
+                        }
+                    }
+                    let activated = this.maybe_activate_soft_eq_silent();
+                    if status_changed || activated {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
             }
         })
         .detach();

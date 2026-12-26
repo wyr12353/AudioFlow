@@ -386,7 +386,7 @@ impl DriverCapabilities {
 }
 
 /// Advanced real-time DSP modules running inside AudioFlow DSP (Soft EQ / hybrid 0-PEQ DACs).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SoftDspExtras {
     #[serde(default)]
@@ -408,6 +408,21 @@ pub struct SoftDspExtras {
     /// Reference Windows volume 0.1..=1.0 where dynamic loudness drops to 0 dB
     #[serde(default = "default_loudness_ref")]
     pub loudness_ref_volume: f32,
+    /// Partitioned FFT WAV impulse response convolver
+    #[serde(default)]
+    pub convolver_enabled: bool,
+    /// Convolver dry/wet mix 0.0..=1.0 (default 1.0 = 100% wet)
+    #[serde(default = "default_convolver_mix")]
+    pub convolver_mix: f32,
+    /// Convolver wet gain in dB (-24.0..=+24.0)
+    #[serde(default)]
+    pub convolver_gain_db: f32,
+    /// Display filename of the loaded WAV impulse response
+    #[serde(default)]
+    pub convolver_ir_name: Option<String>,
+    /// 64-bit FNV-1a hash of the loaded WAV IR bytes (0 = none loaded)
+    #[serde(default)]
+    pub convolver_ir_hash: u64,
 }
 
 fn default_loudness_strength() -> f32 {
@@ -416,6 +431,10 @@ fn default_loudness_strength() -> f32 {
 
 fn default_loudness_ref() -> f32 {
     0.75
+}
+
+fn default_convolver_mix() -> f32 {
+    1.0
 }
 
 impl Default for SoftDspExtras {
@@ -428,6 +447,11 @@ impl Default for SoftDspExtras {
             loudness_enabled: false,
             loudness_strength: default_loudness_strength(),
             loudness_ref_volume: default_loudness_ref(),
+            convolver_enabled: false,
+            convolver_mix: default_convolver_mix(),
+            convolver_gain_db: 0.0,
+            convolver_ir_name: None,
+            convolver_ir_hash: 0,
         }
     }
 }
@@ -451,6 +475,25 @@ impl SoftDspExtras {
         } else {
             0.75
         };
+        self.convolver_mix = if self.convolver_mix.is_finite() {
+            self.convolver_mix.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self.convolver_gain_db = if self.convolver_gain_db.is_finite() {
+            (self.convolver_gain_db.clamp(-24.0, 24.0) * 2.0).round() / 2.0
+        } else {
+            0.0
+        };
+        self.convolver_ir_name = self.convolver_ir_name.and_then(|s| {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.chars().take(120).collect())
+        });
+        if self.convolver_ir_hash == 0 || self.convolver_ir_name.is_none() {
+            self.convolver_enabled = false;
+            self.convolver_ir_hash = 0;
+            self.convolver_ir_name = None;
+        }
         self
     }
 
@@ -460,6 +503,7 @@ impl SoftDspExtras {
             || self.channel_mode != 0
             || self.balance_db.abs() > 0.01
             || self.loudness_enabled
+            || (self.convolver_enabled && self.convolver_ir_hash != 0)
     }
 }
 

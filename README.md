@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./docs/banner.jpg" alt="AudioFlow" width="100%" />
+  <img src="./docs/promo/01-hero-overview.png" alt="AudioFlow — 原生 Windows 音频控制中心总览" width="100%" />
 </p>
 
 <h1 align="center">AudioFlow</h1>
@@ -23,7 +23,7 @@
   <a href="https://github.com/wyr12353/AudioFlow/actions/workflows/ci.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/wyr12353/AudioFlow/ci.yml?logo=githubactions&logoColor=white&label=CI&style=flat-square" alt="CI Status" />
   </a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64)-0078d4?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64%20%7C%20ARM64)-0078d4?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/UI-GPUI%20%2B%20gpui--kit-24C8DB?style=flat-square" alt="GPUI" />
   <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=white&style=flat-square" alt="Rust 2021" />
   <a href="./LICENSE">
@@ -43,10 +43,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/wyr12353/AudioFlow/releases/latest">📦 下载最新安装包</a> ·
+  <a href="https://github.com/wyr12353/AudioFlow/releases/latest">📦 下载安装版 / 便携 ZIP（x64 & ARM64）</a> ·
   <a href="./SUPPORTED_DEVICES.md">📋 完整支持设备清单</a> ·
   <a href="./CHANGELOG.md">📝 更新日志</a> ·
   <a href="https://github.com/wyr12353/AudioFlow/issues/new/choose">🐛 反馈与新设备适配</a>
+</p>
+
+<p align="center">
+  <img src="./docs/promo/02-peq-autoeq-refit.png" alt="AudioFlow 交互式 PEQ、AutoEQ 曲线库与智能频段重拟合" width="100%" />
 </p>
 
 ---
@@ -101,7 +105,7 @@
 - **按机型能力动态呈现**：推力增益（2/3 档）、DAC 数字滤波、功放模式（Class AB / Class H / 电子管 / 晶体管 / Boost / 单双 DAC）、左右声道平衡、麦克风增益与 ENC 降噪、LED 开关，以及 DRE、DEPOP、RME Crossfeed & 动态等响度、HPF、S/PDIF 输出、屏幕亮度与自动待机等进阶项。
 - **内置 WHQL 签名 `libusb-win32` 过滤驱动（免手动折腾）**：天使吉米（LUNA AT / LUNA / SPACE）与山灵 / ONIX / EarFun A 代小尾巴插入后，直接在控制台或设置里**一键安装 / 卸载**，无需外部软件；平时以标准用户权限运行，仅在安装/卸载时触发一次 UAC。助手先校验已验证解码器允许名单，再按当前播放端点的 USB ContainerId 与设备实例精确挂载，避免误伤共享 PID 的其他设备。
 - **自适应后台硬件同步**：自动回读机身实体按键与旋钮变化；窗口隐藏自动暂停、空闲自动退避降频、检测到外部变化后短时加速，亦可在设置中关闭以减少 USB 通信。
-- **原生 AudioFlow DSP 系统软 EQ 与音频增强（APO Protocol v4）**：为无硬件 EQ 的纯解码、板载声卡、蓝牙耳机提供 10–32 段双声道 PEQ 与 15 ms 平滑过渡，同时内置 **防削波软限幅器（`-0.1 dBFS` + 实时 GR）**、**纯衰减 L/R 声道平衡（`-12..+12 dB`）**、**声道模式（立体声 / 单声道 / 左右互换）**、**BS2B 耳机交叉馈送** 与 **ISO-226 动态等响度补偿**；对 Tanchjim / Shanling / iBasso 等 **0-PEQ 硬件小尾巴支持「硬件控制 + 软 DSP 融合」模式**。APO 当前尚未通过 WHQL 签名，首次启用需管理员授权；在受保护音频环境中会启用可回滚的兼容开关，还原设备或卸载时自动恢复。
+- **原生 AudioFlow DSP 系统软 EQ 与音频增强（APO Protocol v5）**：为无硬件 EQ 的纯解码、板载声卡、蓝牙耳机提供 10–32 段双声道 PEQ 与 15 ms 平滑过渡，同时内置 **分区 FFT 卷积器（支持加载 AutoEQ FIR / REW / 声场 `.wav` 脉冲响应，带干湿比与卷积增益）**、**防削波软限幅器（`-0.1 dBFS` + 实时 GR）**、**纯衰减 L/R 声道平衡（`-12..+12 dB`）**、**声道模式（立体声 / 单声道 / 左右互换）**、**BS2B 耳机交叉馈送** 与 **ISO-226 动态等响度补偿**；对 Tanchjim / Shanling / iBasso 等 **0-PEQ 硬件小尾巴支持「硬件控制 + 软 DSP 融合」模式**。APO 当前尚未通过 WHQL 签名，首次启用需管理员授权；在受保护音频环境中会启用可回滚的兼容开关，还原设备或卸载时自动恢复。
 
 ### ⚡ 全局热键、悬浮 HUD 与场景自动化
 - **全局快捷键（7 组系统热键 + 任意预设热键）**：支持绑定「切换默认输出」「开关 PEQ」「切换增益」「静音」「音量 + / -（可自选 `1% / 2% / 5%` 步进）」「老板键显示/隐藏主窗口」以及任意场景预设，实时检测系统热键冲突。
@@ -143,17 +147,19 @@
 
 ## 📦 安装与快速上手
 
-1. 前往 [GitHub Releases](https://github.com/wyr12353/AudioFlow/releases/latest) 下载最新的 Windows x64 安装包（`AudioFlow_x.x.x_x64-setup.exe`），内置自动更新与 `SHA256SUMS.txt` 完整性校验。安装包为当前用户安装到 `%LOCALAPPDATA%\AudioFlow`，安装、更新与日常运行都不需要管理员权限；只有启用/停用软 EQ 或安装内置兼容性驱动时才会请求一次 UAC。
+1. 前往 [GitHub Releases](https://github.com/wyr12353/AudioFlow/releases/latest) 按系统架构（**Windows x64** / **Windows ARM64**）下载对应发行包（均附 `SHA256SUMS.txt` 校验）：
+   - **安装版**：`AudioFlow_x.x.x_x64-setup.exe` / `AudioFlow_x.x.x_arm64-setup.exe`，安装到当前用户 `%LOCALAPPDATA%\AudioFlow`，支持应用内 SHA-256 校验自动更新；安装、更新与日常运行都不需要管理员权限，只有启用/停用软 EQ 或安装内置兼容性驱动时才会请求一次 UAC。
+   - **绿色便携 ZIP 版**：`AudioFlow_x.x.x_x64-portable.zip` / `AudioFlow_x.x.x_arm64-portable.zip`，解压即用；内置 `portable.flag` 标记，配置、预设、耳机库与缓存自动保存在程序同目录 `data/` 下（删除 `portable.flag` 即恢复使用 `%APPDATA%\AudioFlow`）。
 2. 插入 USB 解码耳放 / 小尾巴或连接蓝牙耳机，启动 AudioFlow 即可自动识别设备并读取当前硬件状态。
-3. 若使用天使吉米 LUNA AT / LUNA / SPACE 或山灵 A 代设备，点击控制台卡片内的「**一键安装内置驱动**」即可直接解锁硬件控制。
-4. 若设备无内置硬件 EQ（纯解码、0-PEQ 硬件小尾巴、板载声卡、普通蓝牙耳机），可在设备卡片内为当前输出安装 **AudioFlow DSP**，启用 10–32 段双声道 PEQ、防削波软限幅与 BS2B / 动态等响度等音频增强（系统需预先安装 Microsoft Visual C++ 2015–2022 Redistributable (x64)）。
+3. 若使用天使吉米 LUNA AT / LUNA / SPACE 或山灵 A 代设备，点击控制台卡片内的「**一键安装内置驱动**」即可直接解锁硬件控制（x64 与 ARM64 均内置对应架构的微软 WHQL 签名 `libusb-win32` 驱动）。
+4. 若设备无内置硬件 EQ（纯解码、0-PEQ 硬件小尾巴、板载声卡、普通蓝牙耳机），可在设备卡片内为当前输出安装 **AudioFlow DSP**，启用 10–32 段双声道 PEQ、分区 FFT 卷积器（`.wav` IR）、防削波软限幅与 BS2B / 动态等响度等音频增强（系统需预先安装对应架构的 Microsoft Visual C++ 2015–2022 Redistributable）。
 
 ---
 
 ## 🛠️ 从源码构建
 
 ### 环境要求
-- Windows 10 / 11 (x64)
+- Windows 10 / 11（x64 或 ARM64）
 - [Rust](https://www.rust-lang.org/)（stable MSVC 工具链）
 - 可选：Visual Studio C++ 构建工具（构建原生 APO DLL）与 [Inno Setup 6](https://jrsoftware.org/isinfo.php)（`ISCC.exe`，打包安装程序时需要）
 
@@ -168,10 +174,10 @@ cargo run -p audioflow-gpui
 # 构建 Release 原生可执行文件
 cargo build --release -p audioflow-gpui
 
-# 可选：构建完整发布产物与 Inno Setup 安装包（先编译原生 APO 与宿主工具）
-./native/audioflow-apo/build-release.ps1
+# 可选：构建完整发布产物与 Inno Setup 安装包（先编译原生 APO 与宿主工具；ARM64 下传入 -Arch arm64 与 /DAPP_ARCH=arm64）
+./native/audioflow-apo/build-release.ps1 -Arch x64
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.7.0" installer\audioflow.iss
+iscc /DAPP_VERSION="0.7.0" /DAPP_ARCH=x64 installer\audioflow.iss
 ```
 
 ### 工作区结构
@@ -181,8 +187,8 @@ AudioFlow/
 ├── crates/
 │   ├── audioflow-core/         # 多品牌驱动协议、传输层、Windows 音频控制、PEQ 拟合、RTA、耳机库与持久化
 │   ├── audioflow-gpui/         # GPUI 原生界面、主题材质、全局热键、悬浮 HUD、系统托盘与后台调度器
-│   ├── audioflow-apo-protocol/ # APO 与主程序共享的 v4 快照协议
-│   ├── audioflow-dsp/          # 实时 DSP 处理核心（PEQ、软限幅、BS2B 交叉馈送、平衡、动态等响度）
+│   ├── audioflow-apo-protocol/ # APO 与主程序共享的 v5 快照与 IR 协议
+│   ├── audioflow-dsp/          # 实时 DSP 处理核心（PEQ、分区 FFT 卷积器、软限幅、BS2B 交叉馈送、平衡、动态等响度）
 │   └── audioflow-apo-host/     # APO 端点诊断与探针工具
 ├── native/               # APO DLL、端点管理脚本与构建脚本
 ├── device-db/            # 185 个具名型号识别规则与能力元数据（协议族匹配覆盖 300+ 机型）

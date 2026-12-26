@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./banner.jpg" alt="AudioFlow" width="100%" />
+  <img src="./promo/01-hero-overview.png" alt="AudioFlow — Centre de contrôle audio Windows natif" width="100%" />
 </p>
 
 <h1 align="center">AudioFlow</h1>
@@ -19,7 +19,7 @@
   <a href="https://github.com/wyr12353/AudioFlow/actions/workflows/ci.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/wyr12353/AudioFlow/ci.yml?logo=githubactions&logoColor=white&label=CI&style=flat-square" alt="CI Status" />
   </a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64)-0078d4?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64%20%7C%20ARM64)-0078d4?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/UI-GPUI%20%2B%20gpui--kit-24C8DB?style=flat-square" alt="GPUI" />
   <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=white&style=flat-square" alt="Rust 2021" />
   <a href="../LICENSE">
@@ -39,10 +39,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/wyr12353/AudioFlow/releases/latest">📦 Télécharger l'installeur</a> ·
+  <a href="https://github.com/wyr12353/AudioFlow/releases/latest">📦 Installeur / ZIP Portable (x64 & ARM64)</a> ·
   <a href="../SUPPORTED_DEVICES.md">📋 Liste des appareils</a> ·
   <a href="../CHANGELOG.md">📝 Journal des modifications</a> ·
   <a href="https://github.com/wyr12353/AudioFlow/issues/new/choose">🐛 Signaler / Demander un appareil</a>
+</p>
+
+<p align="center">
+  <img src="./promo/02-peq-autoeq-refit.png" alt="AudioFlow Studio PEQ interactif, bibliothèque AutoEQ et réajustement intelligent" width="100%" />
 </p>
 
 ---
@@ -73,22 +77,22 @@
 
 - **Console PEQ interactive & Bibliothèque de casques** : courbe logarithmique glisser-déposer, molette pour le Q (Maj fin), double-clic pour ajouter une bande, menu contextuel clic droit, copier/coller AutoEQ (`Ctrl+C/V`), réajustement intelligent du nombre de bandes, bibliothèque de casques indépendante (`headphones.json` + sous-menu zone de notification + plafond de volume par casque), double canal G/D, RTA temps réel WASAPI, test A/B à sonie égale, signaux acoustiques, bibliothèque AutoEQ 8 850+, ajustement automatique CSV et cartes PNG.
 - **Contrôle multimarque & pilote `libusb-win32` WHQL intégré** : USB HID, USB-MIDI (RME ADI-2), USB Série, Bluetooth SPP, WinRT BLE et EP0. Installation/désinstallation en un clic pour Tanchjim (LUNA AT / LUNA / SPACE) et Shanling / ONIX / EarFun A-Gen, sans droits admin au quotidien.
-- **AudioFlow DSP — EQ système & améliorations audio (APO v4)** : PEQ double canal 10–32 bandes, limiteur doux (`-0,1 dBFS` + GR en direct), balance G/D, mode Stéréo/Mono/Inversé, crossfeed BS2B, loudness dynamique ISO-226 et **fusion hybride sur les DAC matériels sans PEQ** (APO non signé ; approbation administrateur initiale et commutateur de compatibilité réversible).
+- **AudioFlow DSP — EQ système & améliorations audio (APO v5)** : PEQ double canal 10–32 bandes, convolueur FFT partitionné (réponses impulsionnelles `.wav` avec mixage Dry/Wet & gain), limiteur doux (`-0,1 dBFS` + GR en direct), balance G/D, mode Stéréo/Mono/Inversé, crossfeed BS2B, loudness dynamique ISO-226 et **fusion hybride sur les DAC matériels sans PEQ** (APO non signé ; approbation administrateur initiale et commutateur de compatibilité réversible).
 - **Raccourcis globaux, HUD, outils communautaires & 8 langues** : 7 raccourcis globaux (changer de sortie, basculer PEQ, gain, muet, volume +/- avec pas réglable, afficher/masquer la fenêtre) + raccourcis par profil, HUD Win32 flottant, bascule auto par application, **Inspecteur d’appareils**, **Vérificateur matériel**, rechargement à chaud `custom_device_db.json`, sauvegarde JSON et mises à jour SHA-256.
 
 ---
 
 ## 📦 Téléchargement & Compilation
 
-Téléchargez `AudioFlow_x.x.x_x64-setup.exe` sur [Releases](https://github.com/wyr12353/AudioFlow/releases/latest) ou compilez depuis les sources :
+Téléchargez l'installeur **Windows x64** / **Windows ARM64** (`AudioFlow_x.x.x_{x64|arm64}-setup.exe`) ou l'archive portable ZIP (`AudioFlow_x.x.x_{x64|arm64}-portable.zip`, incluant `portable.flag` pour stocker vos données dans `data/` à côté de l'exécutable) sur [Releases](https://github.com/wyr12353/AudioFlow/releases/latest), ou compilez depuis les sources :
 
 ```powershell
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release -p audioflow-gpui
-./native/audioflow-apo/build-release.ps1
+./native/audioflow-apo/build-release.ps1 -Arch x64
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.7.0" installer\audioflow.iss
+iscc /DAPP_VERSION="0.7.0" /DAPP_ARCH=x64 installer\audioflow.iss
 ```
 
 ---

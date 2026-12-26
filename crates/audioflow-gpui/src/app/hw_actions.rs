@@ -213,6 +213,20 @@ impl AudioFlowApp {
         }
     }
 
+    pub fn mutate_soft_dsp_extras(
+        &mut self,
+        mutate: impl FnOnce(&mut SoftDspExtras),
+        cx: &mut Context<Self>,
+    ) {
+        let mut next = self
+            .draft_hw
+            .as_ref()
+            .map(|h| h.soft_dsp_extras.clone())
+            .unwrap_or_default();
+        mutate(&mut next);
+        self.update_soft_dsp_extras(next, cx);
+    }
+
     pub fn update_soft_dsp_extras(&mut self, extras: SoftDspExtras, cx: &mut Context<Self>) {
         if self.soft_eq_progress.is_some() {
             return;
@@ -222,10 +236,10 @@ impl AudioFlowApp {
         };
         let clean = extras.sanitized();
         if let Some(d) = self.draft_hw.as_mut() {
-            d.soft_dsp_extras = clean;
+            d.soft_dsp_extras = clean.clone();
         }
         if let Some(c) = self.committed_hw.as_mut() {
-            c.soft_dsp_extras = clean;
+            c.soft_dsp_extras = clean.clone();
         }
         self.soft_dsp_seq = self.soft_dsp_seq.wrapping_add(1);
         self.soft_dsp_pending = Some((ep_id, clean));
@@ -268,7 +282,7 @@ impl AudioFlowApp {
                                     .find(|d| d.endpoint_id == target_ep)
                                 {
                                     if let Some(hw) = dev.hardware.as_mut() {
-                                        hw.soft_dsp_extras = saved;
+                                        hw.soft_dsp_extras = saved.clone();
                                     }
                                 }
                                 if is_latest
@@ -276,7 +290,7 @@ impl AudioFlowApp {
                                         == Some(target_ep.as_str())
                                 {
                                     if let Some(d) = this.draft_hw.as_mut() {
-                                        d.soft_dsp_extras = saved;
+                                        d.soft_dsp_extras = saved.clone();
                                     }
                                     if let Some(c) = this.committed_hw.as_mut() {
                                         c.soft_dsp_extras = saved;
@@ -295,10 +309,10 @@ impl AudioFlowApp {
                                         .iter()
                                         .find(|d| d.endpoint_id == target_ep)
                                         .and_then(|d| d.hardware.as_ref())
-                                        .map(|h| h.soft_dsp_extras)
+                                        .map(|h| h.soft_dsp_extras.clone())
                                         .unwrap_or_default();
                                     if let Some(d) = this.draft_hw.as_mut() {
-                                        d.soft_dsp_extras = persisted;
+                                        d.soft_dsp_extras = persisted.clone();
                                     }
                                     if let Some(c) = this.committed_hw.as_mut() {
                                         c.soft_dsp_extras = persisted;
@@ -320,6 +334,111 @@ impl AudioFlowApp {
                     break;
                 }
             }
+        })
+        .detach();
+    }
+
+    pub fn pick_convolver_ir(&mut self, cx: &mut Context<Self>) {
+        if self.soft_eq_progress.is_some() {
+            return;
+        }
+        let Some(ep_id) = self.selected_endpoint_id.clone() else {
+            return;
+        };
+        let dialog = rfd::FileDialog::new().add_filter("WAV Impulse Response", &["wav", "WAV"]);
+        crate::platform::file_dialog::pick_file(cx, dialog, move |this, path, cx| {
+            let state = Arc::clone(&this.state);
+            let target_ep = ep_id.clone();
+            cx.spawn(async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { state.load_convolver_ir(&ep_id, &path) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    match res {
+                        Ok((saved, info)) => {
+                            if let Some(dev) = this
+                                .devices
+                                .iter_mut()
+                                .find(|d| d.endpoint_id == target_ep)
+                            {
+                                if let Some(hw) = dev.hardware.as_mut() {
+                                    hw.soft_dsp_extras = saved.clone();
+                                }
+                            }
+                            if this.selected_endpoint_id.as_deref() == Some(target_ep.as_str()) {
+                                if let Some(d) = this.draft_hw.as_mut() {
+                                    d.soft_dsp_extras = saved.clone();
+                                }
+                                if let Some(c) = this.committed_hw.as_mut() {
+                                    c.soft_dsp_extras = saved.clone();
+                                }
+                            }
+                            let name = saved.convolver_ir_name.as_deref().unwrap_or("IR.wav");
+                            let rate_str = format!("{:.1}", info.sample_rate as f64 / 1000.0);
+                            let taps_str = info.frames.to_string();
+                            let msg = crate::i18n::t_fmt(
+                                this.lang(),
+                                "toastConvolverLoaded",
+                                &[
+                                    ("{name}", name),
+                                    ("{rate}", rate_str.as_str()),
+                                    ("{taps}", taps_str.as_str()),
+                                ],
+                            );
+                            this.notify(msg, false, cx);
+                        }
+                        Err(err) => {
+                            this.notify(err, true, cx);
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        });
+    }
+
+    pub fn clear_convolver_ir(&mut self, cx: &mut Context<Self>) {
+        if self.soft_eq_progress.is_some() {
+            return;
+        }
+        let Some(ep_id) = self.selected_endpoint_id.clone() else {
+            return;
+        };
+        let state = Arc::clone(&self.state);
+        let target_ep = ep_id.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { state.clear_convolver_ir(&ep_id) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match res {
+                    Ok(saved) => {
+                        if let Some(dev) = this
+                            .devices
+                            .iter_mut()
+                            .find(|d| d.endpoint_id == target_ep)
+                        {
+                            if let Some(hw) = dev.hardware.as_mut() {
+                                hw.soft_dsp_extras = saved.clone();
+                            }
+                        }
+                        if this.selected_endpoint_id.as_deref() == Some(target_ep.as_str()) {
+                            if let Some(d) = this.draft_hw.as_mut() {
+                                d.soft_dsp_extras = saved.clone();
+                            }
+                            if let Some(c) = this.committed_hw.as_mut() {
+                                c.soft_dsp_extras = saved;
+                            }
+                        }
+                        this.notify(t(this.lang(), "toastConvolverCleared"), false, cx);
+                    }
+                    Err(err) => this.notify(err, true, cx),
+                }
+                cx.notify();
+            });
         })
         .detach();
     }

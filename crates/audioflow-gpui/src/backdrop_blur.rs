@@ -71,6 +71,24 @@ struct PhotoPreloadState {
 
 static PHOTO_PRELOAD: OnceLock<Mutex<PhotoPreloadState>> = OnceLock::new();
 static PHOTO_PRELOAD_GENERATION: AtomicU64 = AtomicU64::new(0);
+static PHOTO_PRELOAD_WAKE: Mutex<Option<Box<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+
+pub fn set_photo_preload_wake(callback: impl Fn() + Send + Sync + 'static) {
+    *PHOTO_PRELOAD_WAKE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(callback));
+}
+
+fn notify_photo_preload_ready() {
+    PHOTO_PRELOAD_GENERATION.fetch_add(1, Ordering::Release);
+    if let Some(cb) = PHOTO_PRELOAD_WAKE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+    {
+        cb();
+    }
+}
 
 fn photo_preload_state() -> &'static Mutex<PhotoPreloadState> {
     PHOTO_PRELOAD.get_or_init(|| {
@@ -119,7 +137,7 @@ fn request_photo_preload(path: &Path) {
                 };
             }
             drop(state);
-            PHOTO_PRELOAD_GENERATION.fetch_add(1, Ordering::Release);
+            notify_photo_preload_ready();
         })
         .is_err()
     {

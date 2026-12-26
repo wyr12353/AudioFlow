@@ -5,6 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use audioflow_apo_protocol::{
     compact_endpoint_guid, snapshot_path, SharedEqSnapshot, APO_RUNTIME_REG_PATH,
+    HEARTBEAT_STALE_SECS,
 };
 
 const STARTUP_VALUE_NAME: &str = "AudioFlowApoHost";
@@ -253,7 +254,7 @@ fn endpoint_heartbeat_fresh(endpoint_id: &str) -> bool {
 }
 
 fn heartbeat_fresh_at(heartbeat: Option<u64>, now: u64) -> bool {
-    heartbeat.is_some_and(|heartbeat| now.saturating_sub(heartbeat) <= 5)
+    heartbeat.is_some_and(|heartbeat| now.saturating_sub(heartbeat) <= HEARTBEAT_STALE_SECS)
 }
 
 fn endpoint_engine_ready(endpoint_id: &str) -> bool {
@@ -373,8 +374,8 @@ mod tests {
 
     #[test]
     fn heartbeat_window_and_endpoint_id_parsing() {
-        assert!(heartbeat_fresh_at(Some(100), 105));
-        assert!(!heartbeat_fresh_at(Some(100), 106));
+        assert!(heartbeat_fresh_at(Some(100), 100 + HEARTBEAT_STALE_SECS));
+        assert!(!heartbeat_fresh_at(Some(100), 100 + HEARTBEAT_STALE_SECS + 1));
         assert!(!heartbeat_fresh_at(None, 100));
         let endpoint = "{0.0.0.00000000}.{EE4B0538-6E62-4EEB-BB22-B1DA3CAF8F37}";
         assert_eq!(

@@ -3,9 +3,12 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_MAGIC: u32 = 0x5145_4641;
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 pub const MAX_BANDS: usize = 32;
 pub const APO_RUNTIME_REG_PATH: &str = r"SOFTWARE\AudioFlow\ApoProbe\Runtime";
+/// Maximum age (seconds) for an APO runtime heartbeat before it is considered stale.
+/// The APO writes an immediate heartbeat on startup and refreshes it every 5 seconds.
+pub const HEARTBEAT_STALE_SECS: u64 = 15;
 
 pub fn shared_state_dir() -> PathBuf {
     std::env::var_os("PUBLIC")
@@ -18,6 +21,10 @@ pub fn shared_state_dir() -> PathBuf {
 
 pub fn snapshots_dir() -> PathBuf {
     shared_state_dir().join("snapshots")
+}
+
+pub fn irs_dir() -> PathBuf {
+    shared_state_dir().join("irs")
 }
 
 /// Normalize either a full WASAPI endpoint ID (`{0.0.0.00000000}.{GUID}`) or
@@ -35,6 +42,10 @@ pub fn compact_endpoint_guid(value: &str) -> Option<String> {
 pub fn snapshot_path(endpoint_guid: &str) -> Option<PathBuf> {
     compact_endpoint_guid(endpoint_guid)
         .map(|compact| snapshots_dir().join(format!("{compact}.bin")))
+}
+
+pub fn ir_path(endpoint_guid: &str) -> Option<PathBuf> {
+    compact_endpoint_guid(endpoint_guid).map(|compact| irs_dir().join(format!("{compact}.wav")))
 }
 
 #[repr(C)]
@@ -66,6 +77,15 @@ pub struct SharedDspOptions {
     pub loudness_ref_volume: f64,
     /// Current Windows endpoint volume 0.0..=1.0 pushed live by AudioFlow
     pub current_volume: f64,
+    /// 0 = off, 1 = partitioned FFT WAV convolver enabled
+    pub convolver_enabled: u32,
+    pub convolver_reserved: u32,
+    /// Dry/wet mix 0.0..=1.0 (1.0 = 100% wet)
+    pub convolver_mix: f64,
+    /// Convolver wet output gain in dB (-24.0..=+24.0)
+    pub convolver_gain_db: f64,
+    /// 64-bit hash of active IR WAV file so swapping IR forces APO reload
+    pub convolver_ir_hash: u64,
 }
 
 impl Default for SharedDspOptions {
@@ -79,6 +99,11 @@ impl Default for SharedDspOptions {
             loudness_strength: 0.5,
             loudness_ref_volume: 0.75,
             current_volume: 0.75,
+            convolver_enabled: 0,
+            convolver_reserved: 0,
+            convolver_mix: 1.0,
+            convolver_gain_db: 0.0,
+            convolver_ir_hash: 0,
         }
     }
 }
@@ -122,7 +147,7 @@ pub struct SharedEqSnapshot {
 impl SharedEqSnapshot {
     pub const BYTES: usize = std::mem::size_of::<Self>();
 
-    const _LAYOUT: () = assert!(Self::BYTES == 2136);
+    const _LAYOUT: () = assert!(Self::BYTES == 2168);
 
     pub fn new(generation: u64, data: SharedEqData) -> Self {
         Self {

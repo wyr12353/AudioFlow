@@ -623,7 +623,7 @@ pub fn render_soft_dsp_extras_card(
         return None;
     }
     let hw = app.draft_hw.as_ref()?;
-    let extras = hw.soft_dsp_extras;
+    let extras = hw.soft_dsp_extras.clone();
     let lang = app.lang();
     let is_glass = glass.is_some();
 
@@ -653,9 +653,9 @@ pub fn render_soft_dsp_extras_card(
         &app.anim,
         pal,
         move |idx, _, cx| {
-            let mut next = extras;
-            next.crossfeed_mode = idx as u8;
-            let _ = ent_cf.update(cx, |this, cx| this.update_soft_dsp_extras(next, cx));
+            let _ = ent_cf.update(cx, |this, cx| {
+                this.mutate_soft_dsp_extras(|e| e.crossfeed_mode = idx as u8, cx);
+            });
         },
     );
 
@@ -675,9 +675,9 @@ pub fn render_soft_dsp_extras_card(
         &app.anim,
         pal,
         move |idx, _, cx| {
-            let mut next = extras;
-            next.channel_mode = idx as u8;
-            let _ = ent_ch.update(cx, |this, cx| this.update_soft_dsp_extras(next, cx));
+            let _ = ent_ch.update(cx, |this, cx| {
+                this.mutate_soft_dsp_extras(|e| e.channel_mode = idx as u8, cx);
+            });
         },
     );
 
@@ -765,9 +765,7 @@ pub fn render_soft_dsp_extras_card(
                             &app.anim,
                             pal,
                             cx.listener(move |this, next_on, _, cx| {
-                                let mut next = extras;
-                                next.limiter_enabled = *next_on;
-                                this.update_soft_dsp_extras(next, cx);
+                                this.mutate_soft_dsp_extras(|e| e.limiter_enabled = *next_on, cx);
                             }),
                         ))
                         .child(
@@ -805,9 +803,7 @@ pub fn render_soft_dsp_extras_card(
                             &app.anim,
                             pal,
                             cx.listener(move |this, next_on, _, cx| {
-                                let mut next = extras;
-                                next.loudness_enabled = *next_on;
-                                this.update_soft_dsp_extras(next, cx);
+                                this.mutate_soft_dsp_extras(|e| e.loudness_enabled = *next_on, cx);
                             }),
                         ))
                         .child(
@@ -917,9 +913,7 @@ pub fn render_soft_dsp_extras_card(
                                         .hover(move |s| s.bg(hover_bg))
                                         .active(move |s| s.bg(active_bg))
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            let mut next = extras;
-                                            next.balance_db = 0.0;
-                                            this.update_soft_dsp_extras(next, cx);
+                                            this.mutate_soft_dsp_extras(|e| e.balance_db = 0.0, cx);
                                         }))
                                 })
                                 .child(bal_label)
@@ -937,10 +931,11 @@ pub fn render_soft_dsp_extras_card(
                             0.5,
                             pal,
                             move |v, _, cx| {
-                                let mut next = extras;
-                                next.balance_db = (v * 2.0).round() / 2.0;
                                 let _ = ent_bal.update(cx, |this, cx| {
-                                    this.update_soft_dsp_extras(next, cx);
+                                    this.mutate_soft_dsp_extras(
+                                        |e| e.balance_db = (v * 2.0).round() / 2.0,
+                                        cx,
+                                    );
                                 });
                             },
                         )),
@@ -995,10 +990,11 @@ pub fn render_soft_dsp_extras_card(
                                 None,
                                 pal,
                                 move |v, _, cx| {
-                                    let mut next = extras;
-                                    next.loudness_strength = v;
                                     let _ = ent_loud_str.update(cx, |this, cx| {
-                                        this.update_soft_dsp_extras(next, cx);
+                                        this.mutate_soft_dsp_extras(
+                                            |e| e.loudness_strength = v,
+                                            cx,
+                                        );
                                     });
                                 },
                             )),
@@ -1048,10 +1044,330 @@ pub fn render_soft_dsp_extras_card(
                                 None,
                                 pal,
                                 move |v, _, cx| {
-                                    let mut next = extras;
-                                    next.loudness_ref_volume = v;
                                     let _ = ent_loud_ref.update(cx, |this, cx| {
-                                        this.update_soft_dsp_extras(next, cx);
+                                        this.mutate_soft_dsp_extras(
+                                            |e| e.loudness_ref_volume = v,
+                                            cx,
+                                        );
+                                    });
+                                },
+                            )),
+                    ),
+            );
+    }
+
+    // Row 5: Partitioned FFT Convolver (WAV Impulse Response)
+    // Uses the same responsive toggle+subtitle grammar as Row 1, paired with a strictly
+    // 32px-aligned IR file pill + Load + Clear control strip that honors glass/plain surfaces.
+    let has_ir = extras.convolver_ir_hash != 0 && extras.convolver_ir_name.is_some();
+    let ir_display = extras
+        .convolver_ir_name
+        .clone()
+        .unwrap_or_else(|| t(lang, "softDspConvolverEmpty").to_string());
+    let ent_conv_mix = cx.entity().downgrade();
+    let ent_conv_gain = cx.entity().downgrade();
+    let recessed_bg = if is_glass {
+        pal.glass_recessed
+    } else {
+        pal.bg_elevated
+    };
+    let load_btn_bg = if is_glass {
+        pal.glass_recessed
+    } else {
+        pal.bg_elevated
+    };
+    let load_btn_hover = if is_glass {
+        pal.subtle_hover_bg()
+    } else {
+        pal.bg_elevated_hover
+    };
+    let load_btn_active = if is_glass {
+        pal.subtle_active_bg()
+    } else {
+        pal.border_subtle
+    };
+    let clear_hover = load_btn_hover;
+    let clear_active = load_btn_active;
+    card = card.child(
+        div()
+            .py(px(12.0))
+            .border_t_1()
+            .border_color(pal.border_subtle)
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_x(px(18.0))
+            .gap_y(px(10.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(240.0))
+                    .max_w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(animated_toggle_switch(
+                        "soft-dsp-convolver",
+                        extras.convolver_enabled && has_ir,
+                        &app.anim,
+                        pal,
+                        cx.listener(move |this, next_on, _, cx| {
+                            let cur_has_ir = this
+                                .draft_hw
+                                .as_ref()
+                                .is_some_and(|h| h.soft_dsp_extras.convolver_ir_hash != 0);
+                            if *next_on && !cur_has_ir {
+                                this.pick_convolver_ir(cx);
+                                return;
+                            }
+                            this.mutate_soft_dsp_extras(|e| e.convolver_enabled = *next_on, cx);
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(FONT_SUB))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_primary)
+                                    .child(t(lang, "softDspConvolverLabel")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(FONT_MICRO))
+                                    .text_color(pal.text_muted)
+                                    .child(t(lang, "softDspConvolverDesc")),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .when(narrow, |el| el.w_full())
+                    .when(!narrow, |el| el.w(px(320.0)).max_w_full())
+                    .min_w(px(0.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .h(px(32.0))
+                            .px(px(10.0))
+                            .rounded(px(RADIUS_INNER))
+                            .bg(recessed_bg)
+                            .border_1()
+                            .border_color(if has_ir && extras.convolver_enabled {
+                                pal.accent.opacity(0.40)
+                            } else {
+                                pal.border_subtle
+                            })
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .min_w(px(0.0))
+                                    .truncate()
+                                    .text_size(px(FONT_CAPTION))
+                                    .text_color(if has_ir {
+                                        pal.text_primary
+                                    } else {
+                                        pal.text_muted
+                                    })
+                                    .child(ir_display),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("soft-dsp-convolver-load")
+                            .h(px(32.0))
+                            .px(px(12.0))
+                            .flex_shrink_0()
+                            .rounded(px(RADIUS_INNER))
+                            .bg(load_btn_bg)
+                            .border_1()
+                            .border_color(pal.border_subtle)
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_size(px(FONT_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_primary)
+                            .when(!dsp_busy, |el| {
+                                el.cursor_pointer()
+                                    .hover(move |s| s.bg(load_btn_hover))
+                                    .active(move |s| s.bg(load_btn_active))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.pick_convolver_ir(cx);
+                                    }))
+                            })
+                            .child(lucide_icon(IconName::FolderOpen, 13.0, pal.text_secondary))
+                            .child(t(lang, "softDspConvolverLoad")),
+                    )
+                    .when(has_ir, |el| {
+                        el.child(
+                            div()
+                                .id("soft-dsp-convolver-clear")
+                                .w(px(32.0))
+                                .h(px(32.0))
+                                .flex_shrink_0()
+                                .rounded(px(RADIUS_INNER))
+                                .bg(load_btn_bg)
+                                .border_1()
+                                .border_color(pal.border_subtle)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .tooltip(text_tooltip(t(lang, "softDspConvolverClear")))
+                                .when(!dsp_busy, |el| {
+                                    el.cursor_pointer()
+                                        .hover(move |s| s.bg(clear_hover))
+                                        .active(move |s| s.bg(clear_active))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.clear_convolver_ir(cx);
+                                        }))
+                                })
+                                .child(lucide_icon(IconName::X, 13.0, pal.text_secondary)),
+                        )
+                    }),
+            ),
+    );
+
+    if has_ir && extras.convolver_enabled {
+        let mix_pct = (extras.convolver_mix * 100.0).round() as i32;
+        let gain_nonzero = extras.convolver_gain_db.abs() >= 0.05;
+        let gain_label = if !gain_nonzero {
+            "0.0 dB".to_string()
+        } else {
+            format!("{:+.1} dB", extras.convolver_gain_db)
+        };
+        card = card
+            .child(
+                row_grid(narrow)
+                    .py(px(10.0))
+                    .border_t_1()
+                    .border_color(pal.border_subtle)
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .min_w(px(0.0))
+                                    .truncate()
+                                    .text_size(px(FONT_SUB))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_secondary)
+                                    .child(t(lang, "softDspConvolverMix")),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(FONT_CAPTION))
+                                    .text_color(pal.text_muted)
+                                    .child(format!("{mix_pct}%")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .when(!narrow, |el| el.col_span(2))
+                            .min_w(px(0.0))
+                            .child(interactive_slider(
+                                "soft-dsp-convolver-mix",
+                                extras.convolver_mix,
+                                0.0,
+                                1.0,
+                                0.05,
+                                None,
+                                pal,
+                                move |v, _, cx| {
+                                    let _ = ent_conv_mix.update(cx, |this, cx| {
+                                        this.mutate_soft_dsp_extras(|e| e.convolver_mix = v, cx);
+                                    });
+                                },
+                            )),
+                    ),
+            )
+            .child(
+                row_grid(narrow)
+                    .py(px(10.0))
+                    .border_t_1()
+                    .border_color(pal.border_subtle)
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .min_w(px(0.0))
+                                    .truncate()
+                                    .text_size(px(FONT_SUB))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_secondary)
+                                    .child(t(lang, "softDspConvolverGain")),
+                            )
+                            .child({
+                                let hover_bg = pal.subtle_hover_bg();
+                                let active_bg = pal.subtle_active_bg();
+                                div()
+                                    .id("soft-dsp-convolver-gain-reset")
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(RADIUS_MINI))
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(FONT_CAPTION))
+                                    .text_color(if gain_nonzero {
+                                        pal.accent
+                                    } else {
+                                        pal.text_muted
+                                    })
+                                    .tooltip(text_tooltip("0.0 dB"))
+                                    .when(!dsp_busy, |el| {
+                                        el.cursor_pointer()
+                                            .hover(move |s| s.bg(hover_bg))
+                                            .active(move |s| s.bg(active_bg))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.mutate_soft_dsp_extras(
+                                                    |e| e.convolver_gain_db = 0.0,
+                                                    cx,
+                                                );
+                                            }))
+                                    })
+                                    .child(gain_label)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .when(!narrow, |el| el.col_span(2))
+                            .min_w(px(0.0))
+                            .child(interactive_slider_with_ticks(
+                                "soft-dsp-convolver-gain",
+                                extras.convolver_gain_db,
+                                -24.0,
+                                24.0,
+                                0.5,
+                                pal,
+                                move |v, _, cx| {
+                                    let _ = ent_conv_gain.update(cx, |this, cx| {
+                                        this.mutate_soft_dsp_extras(
+                                            |e| e.convolver_gain_db = (v * 2.0).round() / 2.0,
+                                            cx,
+                                        );
                                     });
                                 },
                             )),

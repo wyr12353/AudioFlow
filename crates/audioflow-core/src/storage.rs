@@ -20,14 +20,47 @@ pub(crate) fn fnv1a_hex(input: &str) -> String {
     format!("{hash:016x}")
 }
 
+/// Marker file placed next to `audioflow.exe` in portable ZIP distributions.
+/// When present, all AudioFlow configuration, presets, logs, and caches live under `<exe_dir>/data`.
+pub const PORTABLE_MARKER_FILE: &str = "portable.flag";
+
+fn portable_dir_for_exe_dir(exe_dir: Option<&Path>) -> Option<PathBuf> {
+    let dir = exe_dir?;
+    dir.join(PORTABLE_MARKER_FILE)
+        .exists()
+        .then(|| dir.join("data"))
+}
+
+fn resolve_app_data_dir(exe_dir: Option<&Path>, appdata: Option<&str>) -> PathBuf {
+    if let Some(portable_data) = portable_dir_for_exe_dir(exe_dir) {
+        return portable_data;
+    }
+    if let Some(appdata) = appdata.filter(|s| !s.trim().is_empty()) {
+        PathBuf::from(appdata).join("AudioFlow")
+    } else {
+        PathBuf::from(".audioflow")
+    }
+}
+
+/// Returns `true` when running from a portable ZIP directory containing `portable.flag`.
+pub fn is_portable_mode() -> bool {
+    static PORTABLE: OnceLock<bool> = OnceLock::new();
+    *PORTABLE.get_or_init(|| {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        portable_dir_for_exe_dir(exe_dir.as_deref()).is_some()
+    })
+}
+
 pub fn app_data_dir() -> PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = if let Ok(appdata) = std::env::var("APPDATA") {
-            PathBuf::from(appdata).join("AudioFlow")
-        } else {
-            PathBuf::from(".audioflow")
-        };
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        let appdata = std::env::var("APPDATA").ok();
+        let dir = resolve_app_data_dir(exe_dir.as_deref(), appdata.as_deref());
         let _ = fs::create_dir_all(&dir);
         dir
     })
@@ -1742,5 +1775,28 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
         assert_eq!(parsed.headphones[0].id, "hp-1");
         assert_eq!(parsed.headphones[0].name, "HD 600");
         assert_eq!(parsed.headphones[0].safe_volume_limit_percent, Some(20));
+    }
+
+    #[test]
+    fn portable_marker_redirects_app_data_dir_next_to_executable() {
+        let tmp = std::env::temp_dir().join(format!(
+            "audioflow_portable_dir_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        assert_eq!(
+            resolve_app_data_dir(Some(&tmp), Some(r"C:\Users\Test\AppData\Roaming")),
+            PathBuf::from(r"C:\Users\Test\AppData\Roaming").join("AudioFlow")
+        );
+
+        fs::write(tmp.join(PORTABLE_MARKER_FILE), b"portable\n").unwrap();
+        assert_eq!(
+            resolve_app_data_dir(Some(&tmp), Some(r"C:\Users\Test\AppData\Roaming")),
+            tmp.join("data")
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

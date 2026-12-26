@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./banner.jpg" alt="AudioFlow" width="100%" />
+  <img src="./promo/01-hero-overview.png" alt="AudioFlow — Windows 네이티브 오디오 제어 센터 개요" width="100%" />
 </p>
 
 <h1 align="center">AudioFlow</h1>
@@ -19,7 +19,7 @@
   <a href="https://github.com/wyr12353/AudioFlow/actions/workflows/ci.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/wyr12353/AudioFlow/ci.yml?logo=githubactions&logoColor=white&label=CI&style=flat-square" alt="CI Status" />
   </a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64)-0078d4?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64%20%7C%20ARM64)-0078d4?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/UI-GPUI%20%2B%20gpui--kit-24C8DB?style=flat-square" alt="GPUI" />
   <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=white&style=flat-square" alt="Rust 2021" />
   <a href="../LICENSE">
@@ -39,10 +39,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/wyr12353/AudioFlow/releases/latest">📦 설치 파일 다운로드</a> ·
+  <a href="https://github.com/wyr12353/AudioFlow/releases/latest">📦 설치 파일 / 포터블 ZIP 다운로드 (x64 & ARM64)</a> ·
   <a href="../SUPPORTED_DEVICES.md">📋 지원 기기 목록</a> ·
   <a href="../CHANGELOG.md">📝 변경 기록</a> ·
   <a href="https://github.com/wyr12353/AudioFlow/issues/new/choose">🐛 제보 및 기기 요청</a>
+</p>
+
+<p align="center">
+  <img src="./promo/02-peq-autoeq-refit.png" alt="AudioFlow 인터랙티브 PEQ, AutoEQ 라이브러리 및 스마트 밴드 리핏" width="100%" />
 </p>
 
 ---
@@ -73,22 +77,22 @@
 
 - **인터랙티브 PEQ 콘솔 & 독립 헤드폰 라이브러리**: 로그 그래프 드래그, 휠 Q 조절(Shift 미세 조정), 빈 공간 더블클릭 추가, 우클릭 메뉴, `Ctrl+C/V` AutoEQ 클립보드 전송, 스마트 밴드 수 리핏, 독립 헤드폰 라이브러리(`headphones.json` / 이어폰별 안전 볼륨 상한 / 트레이 하위 메뉴), 좌우 독립 듀얼 채널 PEQ, WASAPI 실시간 RTA, 등음량 A/B 비교, 내장 테스트 톤, 8,850+ AutoEQ 라이브러리 & 실측 FR 자동 피팅, PNG 공유 카드.
 - **멀티 브랜드 제어 & WHQL 서명 내장 `libusb-win32` 원클릭 드라이버**: USB HID / USB-MIDI(RME ADI-2) / USB 시리얼 / 블루투스 SPP / WinRT BLE / EP0 기본 지원. Tanchjim(LUNA AT / LUNA / SPACE) 및 Shanling / ONIX / EarFun A-Gen 장치는 앱 내에서 원클릭으로 필터 드라이버를 설치/제거할 수 있습니다(평상시 비관리자 실행).
-- **AudioFlow DSP 시스템 EQ 및 오디오 향상(APO v4)**: 10~32밴드 듀얼 채널 PEQ, 소프트 리미터(`-0.1 dBFS` + 실시간 GR), 좌우 밸런스, 스테레오/모노/좌우 반전, BS2B 크로스피드, ISO-226 동적 라우드니스 및 **0-PEQ 하드웨어 DAC 하이브리드 통합** 지원(미서명 APO로 최초 1회 관리자 승인 필요, 호환 스위치 자동 복원).
+- **AudioFlow DSP 시스템 EQ 및 오디오 향상(APO v5)**: 10~32밴드 듀얼 채널 PEQ, 분할 FFT 컨볼버(`.wav` IR 로드 · Mix/게인 지원), 소프트 리미터(`-0.1 dBFS` + 실시간 GR), 좌우 밸런스, 스테레오/모노/좌우 반전, BS2B 크로스피드, ISO-226 동적 라우드니스 및 **0-PEQ 하드웨어 DAC 하이브리드 통합** 지원(미서명 APO로 최초 1회 관리자 승인 필요, 호환 스위치 자동 복원).
 - **전역 단축키, HUD, 커뮤니티 도구 & 8개 언어**: 7가지 전역 단축키(출력 전환, PEQ, 게인, 음소거, 볼륨 증감 및 단계, 창 표시/숨기기) + 프로필 단축키, Win32 레이어드 HUD, 프로세스 자동 전환, **장치 탐색기**, **실기 하드웨어 검증기**, `custom_device_db.json` 핫 리로드, JSON 백업/복원, SHA-256 검증 자동 업데이트.
 
 ---
 
 ## 📦 다운로드 및 소스 빌드
 
-[Releases](https://github.com/wyr12353/AudioFlow/releases/latest)에서 `AudioFlow_x.x.x_x64-setup.exe`를 다운로드하거나 Rust로 직접 빌드하세요:
+[Releases](https://github.com/wyr12353/AudioFlow/releases/latest)에서 **Windows x64** / **Windows ARM64**용 설치 파일(`AudioFlow_x.x.x_{x64|arm64}-setup.exe`) 또는 포터블 ZIP(`AudioFlow_x.x.x_{x64|arm64}-portable.zip`, `portable.flag` 포함으로 실행 폴더 내 `data/`에 설정 저장)을 다운로드하거나 Rust로 직접 빌드하세요:
 
 ```powershell
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release -p audioflow-gpui
-./native/audioflow-apo/build-release.ps1
+./native/audioflow-apo/build-release.ps1 -Arch x64
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.7.0" installer\audioflow.iss
+iscc /DAPP_VERSION="0.7.0" /DAPP_ARCH=x64 installer\audioflow.iss
 ```
 
 ---

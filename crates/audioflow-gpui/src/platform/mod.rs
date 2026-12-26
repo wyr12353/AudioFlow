@@ -1,3 +1,4 @@
+pub mod async_wake;
 pub mod dwm;
 pub mod file_dialog;
 pub mod hotkeys;

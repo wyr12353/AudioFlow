@@ -328,7 +328,7 @@ pub fn entry_to_hardware_state(entry: &SoftEqEntry) -> HardwareState {
         extra_values: Default::default(),
         dual_channel_peq: entry.dual_channel_peq,
         bands_right,
-        soft_dsp_extras: entry.extras.sanitized(),
+        soft_dsp_extras: entry.extras.clone().sanitized(),
     }
 }
 
@@ -340,7 +340,7 @@ pub fn merge_soft_eq_into_hardware_state(hw: &mut HardwareState, soft: &Hardware
     hw.bands = soft.bands.clone();
     hw.dual_channel_peq = soft.dual_channel_peq;
     hw.bands_right = soft.bands_right.clone();
-    hw.soft_dsp_extras = soft.soft_dsp_extras.sanitized();
+    hw.soft_dsp_extras = soft.soft_dsp_extras.clone().sanitized();
 }
 
 pub fn default_hardware_state() -> HardwareState {

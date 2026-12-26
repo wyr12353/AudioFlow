@@ -1413,6 +1413,23 @@ impl AudioFlowApp {
         let Some(upd) = self.latest_update.clone() else {
             return;
         };
+        let is_portable_zip = audioflow_core::storage::is_portable_mode()
+            || upd
+                .asset_name
+                .as_deref()
+                .is_some_and(|name| name.to_ascii_lowercase().ends_with(".zip"));
+        if is_portable_zip {
+            let target = if !upd.release_url.is_empty() {
+                upd.release_url
+            } else if let Some(url) = upd.asset_url {
+                url
+            } else {
+                self.notify(t(self.lang(), "aboutUpdateFailed"), true, cx);
+                return;
+            };
+            cx.open_url(&target);
+            return;
+        }
         let Some(url) = upd.asset_url else {
             if !upd.release_url.is_empty() {
                 cx.open_url(&upd.release_url);

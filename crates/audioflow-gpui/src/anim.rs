@@ -543,6 +543,10 @@ impl AnimState {
     /// retract or resuming expand) without capturing a dirty mid-transition frame.
     /// Returns `true` if an active ripple was retargeted.
     pub fn retarget_theme_ripple(&self, target_frac: f32, accent: Hsla) -> bool {
+        if self.reduce_motion.get() {
+            self.cancel_theme_ripple();
+            return false;
+        }
         let now = Instant::now();
         let mut slot = self.theme_ripple.borrow_mut();
         let Some(r) = slot.as_mut() else {
@@ -562,7 +566,7 @@ impl AnimState {
         r.target_frac = target_frac;
         r.accent = accent;
         r.started = now;
-        r.duration = Duration::from_millis((400.0 * dist).clamp(150.0, 400.0) as u64);
+        r.duration = Duration::from_millis((400.0 * dist.sqrt()).clamp(80.0, 400.0) as u64);
         true
     }
 
@@ -801,5 +805,27 @@ mod tests {
             2.0
         );
         assert!(!anim.has_active());
+    }
+
+    #[test]
+    fn theme_ripple_retargets_and_respects_reduce_motion() {
+        let anim = AnimState::new();
+        anim.begin_frame();
+        let bg = Hsla::default();
+        let accent = Hsla::default();
+
+        anim.trigger_theme_ripple(100.0, 20.0, bg, accent, None, (1000.0, 700.0));
+        assert!(anim.active_theme_ripple().is_some());
+        assert!(anim.has_active());
+
+        // Retargeting mid-flight reverses the single active circle without spawning a second.
+        assert!(anim.retarget_theme_ripple(0.0, accent));
+        let (retracted, _) = anim.active_theme_ripple().expect("still active");
+        assert_eq!(retracted.target_frac, 0.0);
+
+        // Enabling reduce_motion immediately cancels any in-flight retarget.
+        anim.set_reduce_motion(true);
+        assert!(!anim.retarget_theme_ripple(1.0, accent));
+        assert!(anim.active_theme_ripple().is_none());
     }
 }

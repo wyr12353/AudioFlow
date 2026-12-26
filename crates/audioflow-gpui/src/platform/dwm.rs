@@ -671,7 +671,7 @@ pub fn capture_window_client_snapshot(hwnd_raw: isize) -> Option<std::sync::Arc<
         let byte_len = (width as usize)
             .checked_mul(height as usize)
             .and_then(|px| px.checked_mul(4));
-        let mut bgra = if captured {
+        let bgra = if captured {
             byte_len.map(|len| {
                 let slice = std::slice::from_raw_parts(bits as *const u8, len);
                 slice.to_vec()
@@ -685,8 +685,7 @@ pub fn capture_window_client_snapshot(hwnd_raw: isize) -> Option<std::sync::Arc<
         let _ = DeleteDC(hdc_mem);
         let _ = ReleaseDC(Some(hwnd), hdc_win);
 
-        let bgra = bgra.take()?;
-        let mut bgra = bgra;
+        let mut bgra = bgra?;
         // GDI PrintWindow does not guarantee alpha=255 on 32-bit DIBs; force full opacity
         // so the captured old window covers the live new theme cleanly outside the reveal circle.
         for px in bgra.as_chunks_mut::<4>().0 {

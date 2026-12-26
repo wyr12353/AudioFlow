@@ -368,8 +368,26 @@ fn main() {
                     return;
                 };
 
-                loop {
-                    while let Ok(cmd) = shell_rx.try_recv() {
+                // Event-driven bridge: blocks in OS condvar/mpsc wait (0% CPU, 0 timers
+                // when idle/hidden in tray) and wakes this GPUI task immediately on command.
+                let (shell_async_tx, shell_async_rx) =
+                    crate::platform::async_wake::async_channel::<ShellCommand>();
+                let _ = std::thread::Builder::new()
+                    .name("audioflow-shell-bridge".into())
+                    .spawn(move || {
+                        while let Ok(cmd) = shell_rx.recv() {
+                            if !shell_async_tx.send(cmd) {
+                                break;
+                            }
+                        }
+                    });
+
+                while let Some(first_cmd) = shell_async_rx.recv().await {
+                    let mut cmds = vec![first_cmd];
+                    while let Some(cmd) = shell_async_rx.try_recv() {
+                        cmds.push(cmd);
+                    }
+                    for cmd in cmds {
                         match cmd {
                             ShellCommand::ShowMainWindow => {
                                 let _ = cx.update_window(win_handle, |_, window, cx| {
@@ -407,9 +425,6 @@ fn main() {
                             }
                         }
                     }
-                    cx.background_executor()
-                        .timer(Duration::from_millis(50))
-                        .await;
                 }
             })
             .detach();

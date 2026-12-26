@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./docs/banner.jpg" alt="AudioFlow" width="100%" />
+  <img src="./docs/promo/01-hero-overview.png" alt="AudioFlow — Native Windows Audio Control Center Overview" width="100%" />
 </p>
 
 <h1 align="center">AudioFlow</h1>
@@ -19,7 +19,7 @@
   <a href="https://github.com/wyr12353/AudioFlow/actions/workflows/ci.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/wyr12353/AudioFlow/ci.yml?logo=githubactions&logoColor=white&label=CI&style=flat-square" alt="CI Status" />
   </a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64)-0078d4?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64%20%7C%20ARM64)-0078d4?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/UI-GPUI%20%2B%20gpui--kit-24C8DB?style=flat-square" alt="GPUI" />
   <img src="https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=white&style=flat-square" alt="Rust 2021" />
   <a href="./LICENSE">
@@ -39,10 +39,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/wyr12353/AudioFlow/releases/latest">📦 Download Installer</a> ·
+  <a href="https://github.com/wyr12353/AudioFlow/releases/latest">📦 Download Installer / Portable ZIP (x64 & ARM64)</a> ·
   <a href="./SUPPORTED_DEVICES.md">📋 Full Device Matrix</a> ·
   <a href="./CHANGELOG.md">📝 Changelog</a> ·
   <a href="https://github.com/wyr12353/AudioFlow/issues/new/choose">🐛 Report / Request Device</a>
+</p>
+
+<p align="center">
+  <img src="./docs/promo/02-peq-autoeq-refit.png" alt="AudioFlow Interactive PEQ Studio, AutoEQ Library & Smart Refit" width="100%" />
 </p>
 
 ---
@@ -97,7 +101,7 @@ Portable dongles, desktop DAC/amps, and DSP IEMs each come with fragmented tools
 - **Dynamic Hardware Controls**: 2/3-step gain, DAC digital filters, amp/work modes (Class AB / Class H / Tube / Solid-State / Boost / Single-Dual DAC), channel balance, mic gain & ENC, LED switch, DRE, DEPOP, RME Crossfeed & Loudness, HPF, S/PDIF output, display brightness, and auto-standby.
 - **Built-In WHQL-Signed `libusb-win32` Filter Driver**: One-click install & uninstall directly inside AudioFlow for Tanchjim (LUNA AT / LUNA / SPACE) and Shanling / ONIX / EarFun A-Gen dongles. The main app stays non-elevated; only the single-shot driver helper requests UAC. It first checks an allowlist of verified DACs, then attaches the filter to the selected playback endpoint's USB ContainerId and device instances so shared PIDs are not touched.
 - **Adaptive Live Hardware Sync**: Automatically reflects physical DAC button/knob changes while pausing when hidden, backing off when idle, and boosting briefly after external changes (can also be toggled off in Settings).
-- **Native AudioFlow DSP System EQ & Audio Enhancements (APO Protocol v4)**: Unlocks 10–32-band dual-channel PEQ with 15 ms smoothed transitions plus a **stereo-linked Soft Limiter (`-0.1 dBFS` + live GR)**, **attenuation-only L/R channel balance (`-12..+12 dB`)**, **channel mode (Stereo / Mono / L-R Swap)**, **BS2B headphone crossfeed**, and **ISO-226 dynamic loudness**. Also supports **Hybrid Fusion on 0-PEQ hardware DACs** (Tanchjim / Shanling / iBasso), keeping all native hardware controls alongside full Soft DSP. The APO is not WHQL-signed yet; initial setup requires administrator approval and enables a reversible compatibility switch on protected systems (automatically restored on endpoint restore or uninstall).
+- **Native AudioFlow DSP System EQ & Audio Enhancements (APO Protocol v5)**: Unlocks 10–32-band dual-channel PEQ with 15 ms smoothed transitions plus a **low-latency partitioned FFT Convolver (`.wav` impulse responses for AutoEQ FIR, REW, and HRIR with Wet/Dry mix & gain)**, **stereo-linked Soft Limiter (`-0.1 dBFS` + live GR)**, **attenuation-only L/R channel balance (`-12..+12 dB`)**, **channel mode (Stereo / Mono / L-R Swap)**, **BS2B headphone crossfeed**, and **ISO-226 dynamic loudness**. Also supports **Hybrid Fusion on 0-PEQ hardware DACs** (Tanchjim / Shanling / iBasso), keeping all native hardware controls alongside full Soft DSP. The APO is not WHQL-signed yet; initial setup requires administrator approval and enables a reversible compatibility switch on protected systems (automatically restored on endpoint restore or uninstall).
 
 ### ⚡ Global Hotkeys, Floating HUD & Automation
 - **Global Hotkeys (7 System Actions + Per-Profile Hotkeys)**: Bind Cycle Output, Toggle PEQ, Cycle Gain, Toggle Mute, Volume Up / Down (custom `1% / 2% / 5%` step), Show / Hide Main Window, and any scene profile — with live system conflict detection.
@@ -139,17 +143,19 @@ Portable dongles, desktop DAC/amps, and DSP IEMs each come with fragmented tools
 
 ## 📦 Download & Quick Start
 
-1. Download the latest Windows x64 installer (`AudioFlow_x.x.x_x64-setup.exe`, with SHA-256 verified auto-updates) from [GitHub Releases](https://github.com/wyr12353/AudioFlow/releases/latest). It installs per-user to `%LOCALAPPDATA%\AudioFlow`; installation, updates and normal use require no administrator rights. UAC is requested only when enabling soft EQ or installing the built-in compatibility driver.
+1. Download the build for your architecture (**Windows x64** or **Windows ARM64**, all verified in `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/wyr12353/AudioFlow/releases/latest):
+   - **Installer**: `AudioFlow_x.x.x_x64-setup.exe` / `AudioFlow_x.x.x_arm64-setup.exe` — installs per-user to `%LOCALAPPDATA%\AudioFlow` with SHA-256 verified in-app auto-updates. Installation, updates and normal use require no administrator rights; UAC is requested only when enabling soft EQ or installing the built-in compatibility driver.
+   - **Portable ZIP**: `AudioFlow_x.x.x_x64-portable.zip` / `AudioFlow_x.x.x_arm64-portable.zip` — extract and run. Ships with a `portable.flag` marker so all settings, presets, headphone library, and caches stay inside `<exe_dir>/data/` (delete `portable.flag` to use `%APPDATA%\AudioFlow` instead).
 2. Plug in your USB DAC / dongle or connect your Bluetooth headphones — AudioFlow automatically detects the device and reads its current hardware state.
-3. For Tanchjim LUNA AT / LUNA / SPACE or Shanling A-Gen devices, click **Install Built-in Driver** on the device card to unlock hardware control in one click.
-4. For devices without built-in hardware EQ (pure DACs, 0-PEQ dongles, onboard audio, Bluetooth headphones), install **AudioFlow DSP** from the device card to unlock 10–32-band dual-channel PEQ, soft limiter, BS2B crossfeed, L/R balance, and dynamic loudness (requires Microsoft Visual C++ 2015–2022 Redistributable (x64)).
+3. For Tanchjim LUNA AT / LUNA / SPACE or Shanling A-Gen devices, click **Install Built-in Driver** on the device card to unlock hardware control in one click (native WHQL-signed `libusb-win32` binaries are bundled for both x64 and ARM64).
+4. For devices without built-in hardware EQ (pure DACs, 0-PEQ dongles, onboard audio, Bluetooth headphones), install **AudioFlow DSP** from the device card to unlock 10–32-band dual-channel PEQ, partitioned FFT Convolver (`.wav` IR), soft limiter, BS2B crossfeed, L/R balance, and dynamic loudness (requires Microsoft Visual C++ 2015–2022 Redistributable matching your CPU architecture).
 
 ---
 
 ## 🛠️ Build from Source
 
 ### Prerequisites
-- Windows 10 / 11 (x64)
+- Windows 10 / 11 (x64 or ARM64)
 - [Rust](https://www.rust-lang.org/) (stable MSVC toolchain)
 - Optional: Visual Studio C++ Build Tools (for native APO DLL) & [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`ISCC.exe`) for packaging the installer
 
@@ -164,10 +170,10 @@ cargo run -p audioflow-gpui
 # Build native Release binary
 cargo build --release -p audioflow-gpui
 
-# Optional: build full release assets & Inno Setup installer (build native APO first)
-./native/audioflow-apo/build-release.ps1
+# Optional: build full release assets & Inno Setup installer (pass -Arch arm64 and /DAPP_ARCH=arm64 on ARM64)
+./native/audioflow-apo/build-release.ps1 -Arch x64
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.7.0" installer\audioflow.iss
+iscc /DAPP_VERSION="0.7.0" /DAPP_ARCH=x64 installer\audioflow.iss
 ```
 
 ### Workspace Layout
@@ -177,8 +183,8 @@ AudioFlow/
 ├── crates/
 │   ├── audioflow-core/         # Hardware drivers, transports, Windows Core Audio, PEQ refit, RTA, Headphone Library & storage
 │   ├── audioflow-gpui/         # Native GPUI UI, theming, global hotkeys, floating HUD, tray & async coordinators
-│   ├── audioflow-apo-protocol/ # v4 snapshot protocol shared by the app and the APO
-│   ├── audioflow-dsp/          # Real-time DSP core (PEQ, soft limiter, BS2B crossfeed, balance & ISO-226 loudness)
+│   ├── audioflow-apo-protocol/ # v5 snapshot & IR protocol shared by the app and the APO
+│   ├── audioflow-dsp/          # Real-time DSP core (PEQ, partitioned FFT convolver, soft limiter, BS2B crossfeed, balance & ISO-226 loudness)
 │   └── audioflow-apo-host/     # On-demand APO endpoint probe and snapshot inspection CLI
 ├── native/               # APO DLL, endpoint manager script and build scripts
 ├── device-db/            # 185 named-model matching rules & capability specs (protocol families cover 300+ devices)

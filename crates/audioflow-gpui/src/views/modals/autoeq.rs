@@ -1,0 +1,896 @@
+use super::*;
+
+pub(super) fn render_autoeq_modal(
+    app: &AudioFlowApp,
+    mode: AutoEqModalMode,
+    max_h: f32,
+    pal: &AppPalette,
+    cx: &mut Context<AudioFlowApp>,
+) -> AnyElement {
+    let lang = app.lang();
+
+    if mode == AutoEqModalMode::Export {
+        let export_txt = app.autoeq_export_text.clone();
+        let copy_txt = export_txt.clone();
+        let save_txt = export_txt.clone();
+        let export_h = (max_h - 210.0).clamp(140.0, 320.0);
+
+        let body = div()
+            .px(px(20.0))
+            .py(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .text_size(px(FONT_CAPTION))
+                    .text_color(pal.text_secondary)
+                    .child(t(lang, "exportAutoEqHint")),
+            )
+            .child(
+                div()
+                    .h(px(export_h))
+                    .px(px(14.0))
+                    .py(px(12.0))
+                    .rounded(px(RADIUS_INNER))
+                    .bg(pal.bg_canvas)
+                    .border_1()
+                    .border_color(pal.border_subtle)
+                    .font_family(FONT_MONO)
+                    .text_size(px(FONT_CAPTION))
+                    .text_color(pal.text_primary)
+                    .child(export_txt)
+                    .overflow_y_smooth_scrollbar()
+                    .id("autoeq-export-scroll")
+                    .scrollbar_compact()
+                    .scrollbar_inset_y(px(6.0))
+                    .scrollbar_right(px(2.0)),
+            )
+            .into_any_element();
+
+        let footer = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                action_btn("aeq-copy-exp", t(lang, "copyText"), false, pal).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_txt.clone()));
+                        this.notify(t(this.lang(), "copied"), false, cx);
+                    },
+                )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        action_btn("aeq-exp-close", t(lang, "close"), false, pal).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.close_modal(cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        action_btn("aeq-save-exp", t(lang, "saveTxtFile"), true, pal).on_click(
+                            cx.listener(move |_this, _, _, cx| {
+                                let dialog = rfd::FileDialog::new()
+                                    .add_filter("AutoEQ Text", &["txt"])
+                                    .set_file_name("AudioFlow-PEQ.txt");
+                                let save_txt = save_txt.clone();
+                                file_dialog::save_file(cx, dialog, move |this, p, cx| {
+                                    match std::fs::write(&p, &save_txt) {
+                                        Ok(()) => {
+                                            this.close_modal(cx);
+                                            this.notify(t(this.lang(), "toastExported"), false, cx);
+                                        }
+                                        Err(e) => this.notify(
+                                            format!("{}: {e}", t(this.lang(), "errWriteFailed")),
+                                            true,
+                                            cx,
+                                        ),
+                                    }
+                                });
+                            }),
+                        ),
+                    ),
+            )
+            .into_any_element();
+
+        return modal_shell(
+            t(lang, "exportAutoEqTitle"),
+            IconName::Upload,
+            false,
+            560.0,
+            max_h,
+            true,
+            app,
+            pal,
+            body,
+            footer,
+            cx,
+        );
+    }
+
+    // Import mode: exact `.af-tablist` with animated blue underline bar
+    let tab_idx = match app.autoeq_tab {
+        AutoEqImportTab::Online => 0.0_f32,
+        AutoEqImportTab::Paste => 1.0,
+        AutoEqImportTab::Fit => 2.0,
+    };
+    let slide_tab = app
+        .anim
+        .sample_spring("autoeq-tab-indicator", tab_idx, SpringPreset::Snappy);
+    let accent = pal.accent;
+    let underline = canvas(
+        |bounds, _, _| bounds,
+        move |bounds, _, window, _| {
+            let w = f32::from(bounds.size.width).max(1.0);
+            let seg = w / 3.0;
+            let bar_w = (seg - 28.0).max(20.0);
+            let bx = f32::from(bounds.origin.x) + slide_tab * seg + (seg - bar_w) * 0.5;
+            let by = f32::from(bounds.origin.y) + f32::from(bounds.size.height) - 2.5;
+            window.paint_quad(
+                fill(
+                    Bounds::new(point(px(bx), px(by)), size(px(bar_w), px(2.5))),
+                    accent,
+                )
+                .corner_radii(px(2.0)),
+            );
+        },
+    )
+    .size_full();
+
+    let tab_btn = |id: &'static str, icon: IconName, label: SharedString, active: bool| {
+        let fg = if active {
+            pal.accent
+        } else {
+            pal.text_secondary
+        };
+        let fg_hover = pal.text_primary;
+        div()
+            .id(id)
+            .cursor_pointer()
+            .flex_1()
+            .min_w(px(0.0))
+            .py(px(11.0))
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(6.0))
+            .text_size(px(FONT_SUB))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(fg)
+            .hover(move |s| if active { s } else { s.text_color(fg_hover) })
+            .child(lucide_icon(icon, 14.0, fg))
+            .child(div().min_w(px(0.0)).truncate().child(label))
+    };
+
+    let tablist = div()
+        .relative()
+        .px(px(18.0))
+        .border_b_1()
+        .border_color(pal.border_subtle)
+        .child(div().absolute().inset_0().px(px(18.0)).child(underline))
+        .child(
+            div()
+                .relative()
+                .flex()
+                .items_stretch()
+                .child(
+                    tab_btn(
+                        "aeq-tab-online",
+                        IconName::Globe,
+                        t(lang, "autoEqTabOnline"),
+                        app.autoeq_tab == AutoEqImportTab::Online,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.autoeq_tab = AutoEqImportTab::Online;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    tab_btn(
+                        "aeq-tab-paste",
+                        IconName::FileText,
+                        t(lang, "autoEqTabPaste"),
+                        app.autoeq_tab == AutoEqImportTab::Paste,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.autoeq_tab = AutoEqImportTab::Paste;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    tab_btn(
+                        "aeq-tab-fit",
+                        IconName::Sparkles,
+                        t(lang, "autoEqTabFit"),
+                        app.autoeq_tab == AutoEqImportTab::Fit,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.autoeq_tab = AutoEqImportTab::Fit;
+                        cx.notify();
+                    })),
+                ),
+        );
+
+    let import_tab_h = (max_h - 190.0).clamp(180.0, 420.0);
+    let (tab_body, footer, split_footer): (AnyElement, AnyElement, bool) = match app.autoeq_tab {
+        AutoEqImportTab::Online => {
+            let mut results_col = div().flex().flex_col();
+            if app.autoeq_results.is_empty() {
+                results_col = results_col.child(
+                    div()
+                        .py(px(36.0))
+                        .px(px(16.0))
+                        .text_center()
+                        .text_size(px(FONT_SUB))
+                        .text_color(pal.text_muted)
+                        .child(if app.autoeq_syncing {
+                            t(lang, "autoEqSyncing")
+                        } else {
+                            t(lang, "autoEqNoMatches")
+                        }),
+                );
+            } else {
+                for (i, item) in app.autoeq_results.iter().enumerate() {
+                    let entry = item.clone();
+                    results_col = results_col.child(
+                        div()
+                            .id(SharedString::from(format!("aeq-res-{i}")))
+                            .px(px(12.0))
+                            .py(px(9.0))
+                            .border_b_1()
+                            .border_color(pal.border_subtle)
+                            .hover({
+                                let h = pal.bg_surface_hover;
+                                move |s| s.bg(h)
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(FONT_BODY))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.text_primary)
+                                            .truncate()
+                                            .child(item.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .text_size(px(FONT_MICRO))
+                                            .text_color(pal.text_muted)
+                                            .child(
+                                                div()
+                                                    .px(px(7.0))
+                                                    .py(px(2.0))
+                                                    .rounded(px(RADIUS_PILL))
+                                                    .bg(pal.bg_surface)
+                                                    .border_1()
+                                                    .border_color(pal.border_subtle)
+                                                    .text_color(pal.text_secondary)
+                                                    .child(item.form_factor.clone()),
+                                            )
+                                            .child(item.source.clone()),
+                                    ),
+                            )
+                            .child({
+                                let is_this_applying = app.autoeq_applying_path.as_deref()
+                                    == Some(item.rel_path.as_str());
+                                let any_applying = app.autoeq_applying_path.is_some();
+                                let btn_label = if is_this_applying {
+                                    t(lang, "autoEqFetching")
+                                } else {
+                                    t(lang, "autoEqApply")
+                                };
+                                action_btn(
+                                    SharedString::from(format!("aeq-apply-{i}")),
+                                    btn_label,
+                                    true,
+                                    pal,
+                                )
+                                .when(any_applying, |el| el.opacity(0.6).cursor_default())
+                                .when(!any_applying, |el| {
+                                    el.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.apply_online_autoeq(entry.clone(), cx);
+                                    }))
+                                })
+                            }),
+                    );
+                }
+            }
+
+            let cache_text: SharedString = match &app.autoeq_sync_info {
+                Some(info) if info.count > 0 => {
+                    format!("{}: {}", t(lang, "autoEqCacheCount"), info.count).into()
+                }
+                _ => t(lang, "autoEqNoCache"),
+            };
+
+            let b = div()
+                .px(px(20.0))
+                .py(px(16.0))
+                .h(px(import_tab_h))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(div().flex_1().child(Input::new(&app.autoeq_search_input)))
+                        .child(
+                            action_btn(
+                                "aeq-sync-btn",
+                                if app.autoeq_syncing {
+                                    t(lang, "autoEqSyncing")
+                                } else {
+                                    t(lang, "autoEqSyncBtn")
+                                },
+                                false,
+                                pal,
+                            )
+                            .when(app.autoeq_syncing, |el| el.opacity(0.6).cursor_default())
+                            .when(!app.autoeq_syncing, |el| {
+                                el.on_click(cx.listener(|this, _, _, cx| {
+                                    this.sync_autoeq_online(true, cx);
+                                }))
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(pal.text_muted)
+                                .child(cache_text),
+                        )
+                        .child(
+                            div()
+                                .id("aeq-smart-refit-online")
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.autoeq_smart_refit = !this.autoeq_smart_refit;
+                                    cx.notify();
+                                }))
+                                .child(check_box(
+                                    "aeq-refit-chk-online",
+                                    app.autoeq_smart_refit,
+                                    pal,
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_CAPTION))
+                                        .text_color(pal.text_secondary)
+                                        .child(t(lang, "autoEqSmartRefitLabel")),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .w_full()
+                        .overflow_hidden()
+                        .rounded(px(RADIUS_INNER))
+                        .bg(pal.bg_canvas)
+                        .border_1()
+                        .border_color(pal.border_subtle)
+                        .child(
+                            results_col
+                                .w_full()
+                                .pr(px(10.0))
+                                .overflow_y_smooth_scrollbar()
+                                .id("aeq-results-scroll")
+                                .scrollbar_compact()
+                                .scrollbar_inset_y(px(6.0))
+                                .scrollbar_right(px(2.0)),
+                        ),
+                )
+                .into_any_element();
+
+            let f = action_btn("aeq-close", t(lang, "close"), false, pal)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.close_modal(cx);
+                }))
+                .into_any_element();
+            (b, f, false)
+        }
+        AutoEqImportTab::Paste => {
+            let b = div()
+                .px(px(20.0))
+                .py(px(16.0))
+                .h(px(import_tab_h))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(pal.text_secondary)
+                                .child(t(lang, "importAutoEqHint")),
+                        )
+                        .child(
+                            div()
+                                .id("aeq-smart-refit-paste")
+                                .cursor_pointer()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.autoeq_smart_refit = !this.autoeq_smart_refit;
+                                    cx.notify();
+                                }))
+                                .child(check_box(
+                                    "aeq-refit-chk-paste",
+                                    app.autoeq_smart_refit,
+                                    pal,
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_CAPTION))
+                                        .text_color(pal.text_secondary)
+                                        .child(t(lang, "autoEqSmartRefitLabel")),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .rounded(px(RADIUS_INNER))
+                        .border_1()
+                        .border_color(pal.border_subtle)
+                        .p(px(8.0))
+                        .bg(pal.bg_canvas)
+                        .child(gpui_kit::base::input::Textarea::new(
+                            &app.autoeq_paste_input,
+                        )),
+                )
+                .into_any_element();
+
+            let f = div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    action_btn("aeq-pick-file", t(lang, "chooseTxtFile"), false, pal).on_click(
+                        cx.listener(|_this, _, _, cx| {
+                            let dialog =
+                                rfd::FileDialog::new().add_filter("AutoEQ / APO", &["txt"]);
+                            file_dialog::pick_file(cx, dialog, |this, p, cx| {
+                                match storage::read_text_file_bounded(
+                                    &p.display().to_string(),
+                                    1024 * 1024,
+                                ) {
+                                    Ok(content) => this.apply_autoeq_text_str(&content, cx),
+                                    Err(e) => this.notify(e, true, cx),
+                                }
+                            });
+                        }),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            action_btn("aeq-paste-cancel", t(lang, "cancel"), false, pal).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.close_modal(cx);
+                                }),
+                            ),
+                        )
+                        .child(
+                            action_btn("aeq-apply-paste", t(lang, "applyImport"), true, pal)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.apply_pasted_autoeq(cx);
+                                })),
+                        ),
+                )
+                .into_any_element();
+            (b, f, true)
+        }
+        AutoEqImportTab::Fit => {
+            let mut fit_col = div()
+                .px(px(20.0))
+                .py(px(16.0))
+                .h(px(import_tab_h))
+                .overflow_y_smooth_scrollbar()
+                .id("autoeq-fit-scroll")
+                .scrollbar_compact()
+                .scrollbar_inset_y(px(8.0))
+                .scrollbar_right(px(2.0))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(FONT_BODY))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.text_primary)
+                                .child(t(lang, "autoFitMeasuredLabel")),
+                        )
+                        .child(
+                            action_btn("fit-pick-csv", t(lang, "autoFitLoadCsv"), false, pal)
+                                .on_click(cx.listener(|_this, _, window, cx| {
+                                    let dialog = rfd::FileDialog::new()
+                                        .add_filter("FR CSV/TXT", &["csv", "txt", "tsv", "frd"]);
+                                    file_dialog::pick_file_in_window(
+                                        window,
+                                        cx,
+                                        dialog,
+                                        |this, p, window, cx| match storage::read_text_file_bounded(
+                                            &p.display().to_string(),
+                                            2 * 1024 * 1024,
+                                        ) {
+                                            Ok(txt) => {
+                                                this.fit_measured_label = p
+                                                    .file_name()
+                                                    .and_then(|n| n.to_str())
+                                                    .unwrap_or("measured.csv")
+                                                    .to_string();
+                                                this.fit_measured_csv = txt.clone();
+                                                this.fit_measured_input.update(cx, |s, cx| {
+                                                    s.set_value(txt, window, cx);
+                                                });
+                                                this.fit_result = None;
+                                                cx.notify();
+                                            }
+                                            Err(e) => this.notify(e, true, cx),
+                                        },
+                                    );
+                                })),
+                        ),
+                )
+                .when(!app.fit_measured_label.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .text_size(px(FONT_MICRO))
+                            .text_color(pal.text_muted)
+                            .child(app.fit_measured_label.clone()),
+                    )
+                })
+                .child(
+                    div()
+                        .h(px(96.0))
+                        .rounded(px(RADIUS_CONTROL))
+                        .bg(pal.bg_canvas)
+                        .border_1()
+                        .border_color(pal.border_subtle)
+                        .p(px(6.0))
+                        .child(gpui_kit::base::input::Textarea::new(
+                            &app.fit_measured_input,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(pal.text_secondary)
+                                .child(t(lang, "autoFitTargetLabel")),
+                        )
+                        .child({
+                            let target_presets: [(&'static str, &'static str, SharedString); 8] = [
+                                ("fit-t-hie", "harman_ie_2019", t(lang, "targetHarmanIe")),
+                                ("fit-t-hoe", "harman_oe_2018", t(lang, "targetHarmanOe")),
+                                ("fit-t-ief", "ief_neutral_2023", t(lang, "targetIefNeutral")),
+                                ("fit-t-jm1", "jm1_5128", SharedString::new_static("JM-1")),
+                                ("fit-t-5128", "bk5128_df", SharedString::new_static("5128 DF")),
+                                ("fit-t-ief25", "ief_pref_2025", SharedString::new_static("IEF 2025")),
+                                ("fit-t-flat", "flat", t(lang, "targetFlat")),
+                                ("fit-t-custom", "custom", t(lang, "autoFitTargetCustom")),
+                            ];
+                            let mut seg = segmented_container(pal);
+                            for (elem_id, preset_id, label) in target_presets {
+                                seg = seg.child(
+                                    segmented_option(
+                                        elem_id,
+                                        label,
+                                        app.fit_target_preset == preset_id,
+                                        pal,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.fit_target_preset = preset_id.into();
+                                            this.fit_result = None;
+                                            cx.notify();
+                                        },
+                                    )),
+                                );
+                            }
+                            seg
+                        }),
+                );
+
+            if app.fit_target_preset == "custom" {
+                fit_col = fit_col
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                action_btn(
+                                    "fit-pick-target",
+                                    t(lang, "autoFitLoadCsv"),
+                                    false,
+                                    pal,
+                                )
+                                .on_click(cx.listener(
+                                    |_this, _, window, cx| {
+                                        let dialog = rfd::FileDialog::new().add_filter(
+                                            "Target CSV/TXT",
+                                            &["csv", "txt", "tsv", "frd"],
+                                        );
+                                        file_dialog::pick_file_in_window(
+                                            window,
+                                            cx,
+                                            dialog,
+                                            |this, p, window, cx| {
+                                                match storage::read_text_file_bounded(
+                                                    &p.display().to_string(),
+                                                    2 * 1024 * 1024,
+                                                ) {
+                                                    Ok(txt) => {
+                                                        this.fit_target_label = p
+                                                            .file_name()
+                                                            .and_then(|n| n.to_str())
+                                                            .unwrap_or("target.csv")
+                                                            .to_string();
+                                                        this.fit_target_csv = txt.clone();
+                                                        this.fit_target_input.update(
+                                                            cx,
+                                                            |s, cx| {
+                                                                s.set_value(txt, window, cx);
+                                                            },
+                                                        );
+                                                        this.fit_result = None;
+                                                        cx.notify();
+                                                    }
+                                                    Err(e) => this.notify(e, true, cx),
+                                                }
+                                            },
+                                        );
+                                    },
+                                )),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .truncate()
+                                    .text_size(px(FONT_CAPTION))
+                                    .text_color(pal.text_secondary)
+                                    .child(if app.fit_target_label.is_empty() {
+                                        t(lang, "autoFitTargetCustom")
+                                    } else {
+                                        SharedString::from(app.fit_target_label.clone())
+                                    }),
+                            )
+                            .when(!app.fit_target_csv.trim().is_empty(), |el| {
+                                el.child(
+                                    action_btn(
+                                        "fit-save-custom-target",
+                                        t(lang, "saveCustomTargetBtn"),
+                                        false,
+                                        pal,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.save_current_custom_target(cx);
+                                        },
+                                    )),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .h(px(76.0))
+                            .rounded(px(RADIUS_CONTROL))
+                            .bg(pal.bg_canvas)
+                            .border_1()
+                            .border_color(pal.border_subtle)
+                            .p(px(6.0))
+                            .child(gpui_kit::base::input::Textarea::new(&app.fit_target_input)),
+                    );
+            }
+
+            let fit_range_values = [6000u32, 8000, 10000, 16000];
+            let mut fit_range = segmented_container(pal);
+            for hz in fit_range_values {
+                fit_range = fit_range.child(
+                    segmented_option(
+                        SharedString::from(format!("fit-max-{hz}")),
+                        format!("{} kHz", hz / 1000),
+                        app.fit_max_hz == hz,
+                        pal,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.fit_max_hz = hz;
+                        this.fit_result = None;
+                        cx.notify();
+                    })),
+                );
+            }
+            fit_col = fit_col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .text_size(px(FONT_CAPTION))
+                            .text_color(pal.text_secondary)
+                            .child(t(lang, "autoFitRangeLabel")),
+                    )
+                    .child(fit_range),
+            );
+
+            if let Some(res) = &app.fit_result {
+                fit_col = fit_col.child(
+                    div()
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .rounded(px(RADIUS_INNER))
+                        .bg(pal.ok_soft)
+                        .border_1()
+                        .border_color(pal.ok.opacity(0.4))
+                        .text_size(px(FONT_CAPTION))
+                        .text_color(pal.text_primary)
+                        .child(format!(
+                            "{}: {:.2} dB → {:.2} dB · {} {:+.1} dB ({} {})",
+                            t(lang, "autoFitRmseSummary"),
+                            res.rmse_before_db,
+                            res.rmse_after_db,
+                            t(lang, "preampShort"),
+                            res.recommended_preamp_db,
+                            res.bands.iter().filter(|b| b.enabled).count(),
+                            t(lang, "autoFitBandsUnit")
+                        )),
+                );
+            }
+
+            let fitted_opt = app.fit_result.clone();
+            let fit_is_primary = fitted_opt.is_none();
+            let f = div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    action_btn(
+                        "fit-run",
+                        if app.fit_running {
+                            t(lang, "autoFitRunning")
+                        } else {
+                            t(lang, "autoFitRunBtn")
+                        },
+                        fit_is_primary,
+                        pal,
+                    )
+                    .when(app.fit_running, |el| el.opacity(0.6).cursor_default())
+                    .when(!app.fit_running, |el| {
+                        el.on_click(cx.listener(|this, _, _, cx| {
+                            this.run_fr_autofit(cx);
+                        }))
+                    }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            action_btn("fit-cancel", t(lang, "cancel"), false, pal).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.close_modal(cx);
+                                }),
+                            ),
+                        )
+                        .when_some(fitted_opt, |el, fitted| {
+                            el.child(
+                                action_btn("fit-apply", t(lang, "autoFitApplyBtn"), true, pal)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let label = match &fitted.overlay.measured_label {
+                                            Some(m) if !m.is_empty() => {
+                                                format!("{m} → {}", fitted.overlay.target_label)
+                                            }
+                                            _ => format!(
+                                                "Auto-Fit → {}",
+                                                fitted.overlay.target_label
+                                            ),
+                                        };
+                                        this.share_curve_label = Some(label);
+                                        this.overlay = Some(fitted.overlay.clone());
+                                        this.target_preset_id = "custom".into();
+                                        this.update_peq_bands(
+                                            fitted.bands.clone(),
+                                            Some(fitted.recommended_preamp_db),
+                                            true,
+                                            cx,
+                                        );
+                                        this.close_modal(cx);
+                                        this.notify(
+                                            t(this.lang(), "toastAutoFitApplied"),
+                                            false,
+                                            cx,
+                                        );
+                                    })),
+                            )
+                        }),
+                )
+                .into_any_element();
+            (fit_col.into_any_element(), f, true)
+        }
+    };
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .child(tablist)
+        .child(tab_body)
+        .into_any_element();
+
+    modal_shell(
+        t(lang, "importAutoEqTitle"),
+        IconName::Download,
+        false,
+        560.0,
+        max_h,
+        split_footer,
+        app,
+        pal,
+        body,
+        footer,
+        cx,
+    )
+}
+

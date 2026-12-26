@@ -4,7 +4,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use audioflow_apo_protocol::{
-    compact_endpoint_guid, shared_state_dir, snapshot_path, SharedBand, SharedDspOptions,
+    compact_endpoint_guid, ir_path, shared_state_dir, snapshot_path, SharedBand, SharedDspOptions,
     SharedEqData, SharedEqSnapshot, MAX_BANDS, PROTOCOL_VERSION,
 };
 
@@ -21,7 +21,7 @@ const EFX_VALUE: &str = "{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},7";
 const ENHANCEMENTS_VALUE: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
 
 fn shared_data(entry: &SoftEqEntry, current_volume: f32) -> SharedEqData {
-    let extras = entry.extras.sanitized();
+    let extras = entry.extras.clone().sanitized();
     let vol = if current_volume.is_finite() {
         f64::from(current_volume.clamp(0.02, 1.0))
     } else {
@@ -40,6 +40,11 @@ fn shared_data(entry: &SoftEqEntry, current_volume: f32) -> SharedEqData {
             loudness_strength: f64::from(extras.loudness_strength),
             loudness_ref_volume: f64::from(extras.loudness_ref_volume),
             current_volume: vol,
+            convolver_enabled: u32::from(extras.convolver_enabled && extras.convolver_ir_hash != 0),
+            convolver_reserved: 0,
+            convolver_mix: f64::from(extras.convolver_mix),
+            convolver_gain_db: f64::from(extras.convolver_gain_db),
+            convolver_ir_hash: extras.convolver_ir_hash,
         },
         ..SharedEqData::default()
     };
@@ -73,9 +78,91 @@ fn snapshot_generation() -> u64 {
     (millis << 12) | (COUNTER.fetch_add(1, Ordering::Relaxed) & 0x0fff)
 }
 
+fn fnv1a_bytes_u64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    if hash == 0 { 1 } else { hash }
+}
+
+/// Validates a WAV impulse response file, copies it into both the shared APO
+/// `irs/` directory (readable by `audiodg.exe`) and a local persistent backup
+/// under `<app_data_dir>/irs/`, returning `(display_name, hash, ir_info)`.
+pub fn install_convolver_ir(
+    endpoint_guid: &str,
+    wav_path: &Path,
+) -> Result<(String, u64, audioflow_dsp::convolver::WavIrInfo), String> {
+    let meta = std::fs::metadata(wav_path)
+        .map_err(|e| format!("Failed to read WAV IR metadata: {e}"))?;
+    if meta.len() as usize > audioflow_dsp::convolver::MAX_IR_BYTES {
+        return Err(format!(
+            "WAV IR file exceeds {} MB limit",
+            audioflow_dsp::convolver::MAX_IR_BYTES / (1024 * 1024)
+        ));
+    }
+    let bytes = std::fs::read(wav_path)
+        .map_err(|e| format!("Failed to read WAV IR file: {e}"))?;
+    let info = audioflow_dsp::convolver::validate_wav_ir(&bytes)?;
+    let hash = fnv1a_bytes_u64(&bytes);
+    let display_name = wav_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("impulse.wav")
+        .to_string();
+
+    let dir = shared_state_dir();
+    ensure_shared_state_dirs(&dir)?;
+    let shared_dest = ir_path(endpoint_guid)
+        .ok_or_else(|| "invalid AudioFlow DSP endpoint GUID".to_string())?;
+    crate::storage::write_bytes_atomic_volatile(&shared_dest, &bytes)?;
+
+    if let Some(compact) = compact_endpoint_guid(endpoint_guid) {
+        let backup_dest = crate::storage::app_data_dir()
+            .join("irs")
+            .join(format!("{compact}.wav"));
+        let _ = crate::storage::write_bytes_atomic(&backup_dest, &bytes);
+    }
+    Ok((display_name, hash, info))
+}
+
+/// Removes the staged shared IR file and local backup for `endpoint_guid`.
+pub fn clear_convolver_ir(endpoint_guid: &str) {
+    if let Some(shared_dest) = ir_path(endpoint_guid) {
+        let _ = std::fs::remove_file(shared_dest);
+    }
+    if let Some(compact) = compact_endpoint_guid(endpoint_guid) {
+        let backup_dest = crate::storage::app_data_dir()
+            .join("irs")
+            .join(format!("{compact}.wav"));
+        let _ = std::fs::remove_file(backup_dest);
+    }
+}
+
+fn ensure_endpoint_ir_restored(endpoint_guid: &str) {
+    let Some(shared_dest) = ir_path(endpoint_guid) else {
+        return;
+    };
+    if shared_dest.is_file() {
+        return;
+    }
+    if let Some(compact) = compact_endpoint_guid(endpoint_guid) {
+        let backup = crate::storage::app_data_dir()
+            .join("irs")
+            .join(format!("{compact}.wav"));
+        if let Ok(bytes) = std::fs::read(backup) {
+            let _ = crate::storage::write_bytes_atomic_volatile(&shared_dest, &bytes);
+        }
+    }
+}
+
 fn publish_snapshot(endpoint_guid: &str, data: SharedEqData) -> Result<(), String> {
     let dir = shared_state_dir();
     ensure_shared_state_dirs(&dir)?;
+    if data.options.convolver_enabled != 0 && data.options.convolver_ir_hash != 0 {
+        ensure_endpoint_ir_restored(endpoint_guid);
+    }
     let path = snapshot_path(endpoint_guid)
         .ok_or_else(|| "invalid AudioFlow DSP endpoint GUID".to_string())?;
     let snapshot = SharedEqSnapshot::new(snapshot_generation(), data);
@@ -88,20 +175,23 @@ fn publish_snapshot(endpoint_guid: &str, data: SharedEqData) -> Result<(), Strin
 /// Soft EQ preview just because the directory owner denies WRITE_DAC).
 fn ensure_shared_state_dirs(root: &Path) -> Result<(), String> {
     let snapshots = root.join("snapshots");
-    let snapshots_existed = snapshots.is_dir();
+    let irs = root.join("irs");
+    let dirs_existed = snapshots.is_dir() && irs.is_dir();
     std::fs::create_dir_all(&snapshots)
         .map_err(|error| format!("Failed to create AudioFlow snapshot directory: {error}"))?;
+    std::fs::create_dir_all(&irs)
+        .map_err(|error| format!("Failed to create AudioFlow IR directory: {error}"))?;
     #[cfg(windows)]
     {
         static HARDEN_ATTEMPTED: AtomicBool = AtomicBool::new(false);
-        if snapshots_existed && HARDEN_ATTEMPTED.load(Ordering::Acquire) {
+        if dirs_existed && HARDEN_ATTEMPTED.load(Ordering::Acquire) {
             return Ok(());
         }
         // Attempt ACL hardening once per process (and again only if the
-        // snapshots directory had to be recreated) so a non-owner failure
+        // shared directories had to be recreated) so a non-owner failure
         // never triggers repeated icacls spawns on every live slider drag.
         HARDEN_ATTEMPTED.store(true, Ordering::Release);
-        for dir in [root.to_path_buf(), snapshots] {
+        for dir in [root.to_path_buf(), snapshots, irs] {
             if dir.is_dir() {
                 if let Err(error) = harden_shared_directory(&dir) {
                     crate::logger::record(
@@ -259,6 +349,27 @@ pub fn publish_store_with_volumes(
                 crate::storage::write_bytes_atomic_volatile(&path, &snapshot.as_bytes())
             {
                 first_error.get_or_insert(error);
+            }
+        }
+    }
+
+    // Prune orphaned shared IR files whose endpoints are no longer active or no longer use a convolver.
+    let active_irs: HashSet<String> = store
+        .values()
+        .filter(|e| e.extras.convolver_ir_hash != 0)
+        .filter_map(|e| compact_endpoint_guid(&e.endpoint_guid))
+        .collect();
+    let irs = shared_state_dir().join("irs");
+    if let Ok(entries) = std::fs::read_dir(&irs) {
+        for path in entries.flatten().map(|entry| entry.path()) {
+            if path.extension().and_then(|v| v.to_str()) != Some("wav") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|v| v.to_str()) else {
+                continue;
+            };
+            if !active_irs.contains(stem) {
+                let _ = std::fs::remove_file(&path);
             }
         }
     }
@@ -472,9 +583,10 @@ pub fn endpoint_status(endpoint_id: &str, engine_installed: bool) -> SoftEqDevic
             .map(|duration| duration.as_secs())
             .unwrap_or(0);
         // EngineReady is sticky; require a fresh heartbeat AND matching protocol
-        // version so an outdated v3 APO DLL (which silently rejects v4 snapshots)
+        // version so an outdated APO DLL (which silently rejects newer snapshots)
         // is surfaced as needing repair instead of appearing active.
-        let heartbeat_fresh = heartbeat.is_some_and(|at| now.saturating_sub(at) <= 5);
+        let heartbeat_fresh = heartbeat
+            .is_some_and(|at| now.saturating_sub(at) <= audioflow_apo_protocol::HEARTBEAT_STALE_SECS);
         let protocol_version =
             registry_dword(runtime_key, &format!("Endpoint.{compact}.ProtocolVersion"));
         let protocol_matches = protocol_version == Some(PROTOCOL_VERSION);
@@ -540,7 +652,10 @@ pub fn read_endpoint_limiter_gr_mdb(endpoint_id: &str) -> u32 {
         let protocol_ok =
             registry_dword(runtime_key, &format!("Endpoint.{compact}.ProtocolVersion"))
                 == Some(PROTOCOL_VERSION);
-        if !protocol_ok || !heartbeat.is_some_and(|at| now.saturating_sub(at) <= 5) {
+        if !protocol_ok
+            || !heartbeat
+                .is_some_and(|at| now.saturating_sub(at) <= audioflow_apo_protocol::HEARTBEAT_STALE_SECS)
+        {
             return 0;
         }
         registry_dword(runtime_key, &format!("Endpoint.{compact}.LimiterGrMdb")).unwrap_or(0)

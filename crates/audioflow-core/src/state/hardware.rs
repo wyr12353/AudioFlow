@@ -98,7 +98,7 @@ impl AppState {
         let extras = dev
             .hardware
             .as_ref()
-            .map(|h| h.soft_dsp_extras)
+            .map(|h| h.soft_dsp_extras.clone())
             .unwrap_or_default();
         let vol = if dev.volume_known && dev.volume.is_finite() {
             dev.volume.clamp(0.02, 1.0)
@@ -239,27 +239,59 @@ impl AppState {
                     } else {
                         Vec::new()
                     },
-                    extras: clean,
+                    extras: clean.clone(),
                 });
             entry.device_name = device_name;
-            entry.extras = clean;
+            entry.extras = clean.clone();
             self.persist_soft_eq_store(&mut store, next_store)?;
             // If an uncommitted live PEQ preview is active, re-publish it with the
             // new extras so adjusting balance/crossfeed/limiter doesn't discard it.
             if self.peq_epochs.has_live_preview(endpoint_id) {
                 let mut previews = lock_unpoison(&self.live_soft_eq_previews);
                 if let Some(preview) = previews.get_mut(&guid) {
-                    preview.extras = clean;
+                    preview.extras = clean.clone();
                     let _ = native_apo::publish_preview_with_volume(preview, cur_vol);
                 }
             }
         }
         self.mutate_device(endpoint_id, |d| {
             if let Some(hw) = d.hardware.as_mut() {
-                hw.soft_dsp_extras = clean;
+                hw.soft_dsp_extras = clean.clone();
             }
         });
         Ok(clean)
+    }
+
+    /// Loads and validates a WAV impulse response file for the endpoint's Soft DSP
+    /// partitioned FFT convolver, staging it for `audiodg.exe` and enabling convolution.
+    pub fn load_convolver_ir(
+        &self,
+        endpoint_id: &str,
+        wav_path: &std::path::Path,
+    ) -> Result<(SoftDspExtras, audioflow_dsp::convolver::WavIrInfo), String> {
+        if !self.is_soft_eq_endpoint(endpoint_id) {
+            return Err("Soft DSP enhancements require AudioFlow DSP on this endpoint".to_string());
+        }
+        let (_, guid, _, _, mut extras) = self.endpoint_name_guid_and_vol(endpoint_id)?;
+        let (display_name, hash, info) = native_apo::install_convolver_ir(&guid, wav_path)?;
+        extras.convolver_ir_name = Some(display_name);
+        extras.convolver_ir_hash = hash;
+        extras.convolver_enabled = true;
+        let saved = self.set_soft_dsp_extras(endpoint_id, extras)?;
+        Ok((saved, info))
+    }
+
+    /// Clears the loaded WAV impulse response and disables the convolver on `endpoint_id`.
+    pub fn clear_convolver_ir(&self, endpoint_id: &str) -> Result<SoftDspExtras, String> {
+        if !self.is_soft_eq_endpoint(endpoint_id) {
+            return Err("Soft DSP enhancements require AudioFlow DSP on this endpoint".to_string());
+        }
+        let (_, guid, _, _, mut extras) = self.endpoint_name_guid_and_vol(endpoint_id)?;
+        native_apo::clear_convolver_ir(&guid);
+        extras.convolver_enabled = false;
+        extras.convolver_ir_name = None;
+        extras.convolver_ir_hash = 0;
+        self.set_soft_dsp_extras(endpoint_id, extras)
     }
 
     pub fn apply_soft_eq_live(
@@ -335,7 +367,7 @@ impl AppState {
                     bands: norm_bands.clone(),
                     dual_channel_peq,
                     bands_right: norm_right.clone(),
-                    extras,
+                    extras: extras.clone(),
                 },
             );
             self.persist_soft_eq_store(&mut store, next_store)?;
@@ -347,7 +379,7 @@ impl AppState {
                 hw.bands = norm_bands;
                 hw.dual_channel_peq = dual_channel_peq;
                 hw.bands_right = norm_right;
-                hw.soft_dsp_extras = extras;
+                hw.soft_dsp_extras = extras.clone();
             }
             if let Some(status) = d.soft_eq_status.as_mut() {
                 status.eq_enabled = enabled;

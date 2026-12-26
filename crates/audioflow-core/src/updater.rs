@@ -202,7 +202,14 @@ fn current_installer_arch_tag() -> &'static str {
 fn pick_installer_asset_for_arch<'a>(
     assets: &'a [GitHubAsset],
     arch: &str,
+    portable: bool,
 ) -> Option<&'a GitHubAsset> {
+    if portable {
+        let zip_suffix = format!("_{arch}-portable.zip");
+        return assets
+            .iter()
+            .find(|a| a.name.to_ascii_lowercase().ends_with(&zip_suffix));
+    }
     let arch_suffix = format!("_{arch}-setup.exe");
     if let Some(exact) = assets
         .iter()
@@ -230,7 +237,11 @@ fn pick_installer_asset_for_arch<'a>(
 }
 
 fn pick_installer_asset(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
-    pick_installer_asset_for_arch(assets, current_installer_arch_tag())
+    pick_installer_asset_for_arch(
+        assets,
+        current_installer_arch_tag(),
+        crate::storage::is_portable_mode(),
+    )
 }
 
 fn pick_checksum_asset(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
@@ -275,7 +286,12 @@ fn parse_web_latest_json(current_version: &str, body: &str) -> Result<UpdateChec
     let tag = parsed.tag_name.trim().to_string();
     let latest_version = tag.trim_start_matches(['v', 'V']).to_string();
     let arch = current_installer_arch_tag();
-    let asset_name = format!("AudioFlow_{latest_version}_{arch}-setup.exe");
+    let suffix = if crate::storage::is_portable_mode() {
+        "portable.zip"
+    } else {
+        "setup.exe"
+    };
+    let asset_name = format!("AudioFlow_{latest_version}_{arch}-{suffix}");
     let asset_url = format!("{GITHUB_REPO_URL}/releases/download/{tag}/{asset_name}");
     let checksum_url = format!("{GITHUB_REPO_URL}/releases/download/{tag}/SHA256SUMS.txt");
     Ok(UpdateCheckResult {
@@ -1346,8 +1362,18 @@ mod tests {
                 size: 100,
             },
             GitHubAsset {
+                name: "AudioFlow_0.7.1_x64-portable.zip".into(),
+                browser_download_url: "https://github.com/wyr12353/AudioFlow/releases/download/v0.7.1/AudioFlow_0.7.1_x64-portable.zip".into(),
+                size: 100,
+            },
+            GitHubAsset {
                 name: "AudioFlow_0.7.1_arm64-setup.exe".into(),
                 browser_download_url: "https://github.com/wyr12353/AudioFlow/releases/download/v0.7.1/AudioFlow_0.7.1_arm64-setup.exe".into(),
+                size: 100,
+            },
+            GitHubAsset {
+                name: "AudioFlow_0.7.1_arm64-portable.zip".into(),
+                browser_download_url: "https://github.com/wyr12353/AudioFlow/releases/download/v0.7.1/AudioFlow_0.7.1_arm64-portable.zip".into(),
                 size: 100,
             },
             GitHubAsset {
@@ -1357,22 +1383,34 @@ mod tests {
             },
         ];
         assert_eq!(
-            pick_installer_asset_for_arch(&dual_assets, "x64").map(|a| a.name.as_str()),
+            pick_installer_asset_for_arch(&dual_assets, "x64", false).map(|a| a.name.as_str()),
             Some("AudioFlow_0.7.1_x64-setup.exe")
         );
         assert_eq!(
-            pick_installer_asset_for_arch(&dual_assets, "arm64").map(|a| a.name.as_str()),
+            pick_installer_asset_for_arch(&dual_assets, "arm64", false).map(|a| a.name.as_str()),
             Some("AudioFlow_0.7.1_arm64-setup.exe")
+        );
+        assert_eq!(
+            pick_installer_asset_for_arch(&dual_assets, "x64", true).map(|a| a.name.as_str()),
+            Some("AudioFlow_0.7.1_x64-portable.zip")
+        );
+        assert_eq!(
+            pick_installer_asset_for_arch(&dual_assets, "arm64", true).map(|a| a.name.as_str()),
+            Some("AudioFlow_0.7.1_arm64-portable.zip")
         );
 
         let x64_only = &dual_assets[..1];
         assert_eq!(
-            pick_installer_asset_for_arch(x64_only, "x64").map(|a| a.name.as_str()),
+            pick_installer_asset_for_arch(x64_only, "x64", false).map(|a| a.name.as_str()),
             Some("AudioFlow_0.7.1_x64-setup.exe")
         );
         assert!(
-            pick_installer_asset_for_arch(x64_only, "arm64").is_none(),
+            pick_installer_asset_for_arch(x64_only, "arm64", false).is_none(),
             "ARM64 updater must not pick an x64-only installer"
+        );
+        assert!(
+            pick_installer_asset_for_arch(x64_only, "x64", true).is_none(),
+            "Portable updater must not pick an installer exe"
         );
     }
 
