@@ -593,3 +593,115 @@ pub fn show_and_focus_window(hwnd_raw: isize) {
 
 #[cfg(not(windows))]
 pub fn show_and_focus_window(_hwnd_raw: isize) {}
+
+/// Captures the live rendered client area of the window into an opaque BGRA
+/// `RenderImage` for true frame-to-frame view transitions (e.g. circular theme
+/// reveal). Uses `PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)` so D3D11 /
+/// DirectComposition content and DWM backdrops are captured faithfully.
+#[cfg(windows)]
+pub fn capture_window_client_snapshot(hwnd_raw: isize) -> Option<std::sync::Arc<gpui_kit::RenderImage>> {
+    use std::ffi::c_void;
+    use std::sync::Arc;
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
+        SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    };
+    use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic, IsWindowVisible};
+
+    if hwnd_raw == 0 {
+        return None;
+    }
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return None;
+        }
+        let mut rect = RECT::default();
+        if GetClientRect(hwnd, &mut rect).is_err() {
+            return None;
+        }
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        if width <= 0 || height <= 0 || width > 16_384 || height > 16_384 {
+            return None;
+        }
+
+        let hdc_win = GetDC(Some(hwnd));
+        if hdc_win.is_invalid() {
+            return None;
+        }
+        let hdc_mem = CreateCompatibleDC(Some(hdc_win));
+        if hdc_mem.is_invalid() {
+            let _ = ReleaseDC(Some(hwnd), hdc_win);
+            return None;
+        }
+
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                // Negative height requests a top-down DIB matching GPUI's texture layout.
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let Ok(hbm) = CreateDIBSection(Some(hdc_mem), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+        else {
+            let _ = DeleteDC(hdc_mem);
+            let _ = ReleaseDC(Some(hwnd), hdc_win);
+            return None;
+        };
+        if bits.is_null() {
+            let _ = DeleteObject(hbm.into());
+            let _ = DeleteDC(hdc_mem);
+            let _ = ReleaseDC(Some(hwnd), hdc_win);
+            return None;
+        }
+
+        let prev_obj = SelectObject(hdc_mem, hbm.into());
+        // PW_CLIENTONLY (1) | PW_RENDERFULLCONTENT (2) = 3
+        let captured = PrintWindow(hwnd, hdc_mem, PRINT_WINDOW_FLAGS(3)).as_bool();
+        let byte_len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|px| px.checked_mul(4));
+        let mut bgra = if captured {
+            byte_len.map(|len| {
+                let slice = std::slice::from_raw_parts(bits as *const u8, len);
+                slice.to_vec()
+            })
+        } else {
+            None
+        };
+
+        SelectObject(hdc_mem, prev_obj);
+        let _ = DeleteObject(hbm.into());
+        let _ = DeleteDC(hdc_mem);
+        let _ = ReleaseDC(Some(hwnd), hdc_win);
+
+        let bgra = bgra.take()?;
+        let mut bgra = bgra;
+        // GDI PrintWindow does not guarantee alpha=255 on 32-bit DIBs; force full opacity
+        // so the captured old window covers the live new theme cleanly outside the reveal circle.
+        for px in bgra.as_chunks_mut::<4>().0 {
+            px[3] = 255;
+        }
+        let buffer = image::RgbaImage::from_raw(width as u32, height as u32, bgra)?;
+        Some(Arc::new(gpui_kit::RenderImage::new(vec![
+            image::Frame::new(buffer),
+        ])))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn capture_window_client_snapshot(
+    _hwnd_raw: isize,
+) -> Option<std::sync::Arc<gpui_kit::RenderImage>> {
+    None
+}

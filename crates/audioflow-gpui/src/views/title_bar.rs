@@ -199,8 +199,7 @@ pub fn render(
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
     let lang = app.lang();
-    let is_dark = pal.dark;
-    let old_canvas_bg = pal.bg_canvas;
+    let is_dark = AudioFlowApp::is_dark_mode(app.effective_theme());
     let is_maximized = window.is_maximized();
     let theme_tip = if is_dark {
         t(lang, "switchToLight")
@@ -332,23 +331,17 @@ pub fn render(
                         cx.stop_propagation();
                     })
                     .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                        let next = if AudioFlowApp::is_dark_mode(&this.settings.theme) {
+                        let next = if AudioFlowApp::is_dark_mode(this.effective_theme()) {
                             "light"
                         } else {
                             "dark"
                         };
-                        let (accent, _, _, _) = crate::theme::accent_tokens(
-                            &this.settings.accent_color,
-                            next == "dark",
+                        this.switch_theme_with_ripple(
+                            next.to_string(),
+                            Some(ev.position()),
+                            window,
+                            cx,
                         );
-                        let pos = ev.position();
-                        this.anim.trigger_theme_ripple(
-                            f32::from(pos.x),
-                            f32::from(pos.y),
-                            old_canvas_bg,
-                            accent,
-                        );
-                        this.update_settings_with(|s| s.theme = next.to_string(), window, cx);
                     })),
                 )
                 .child(

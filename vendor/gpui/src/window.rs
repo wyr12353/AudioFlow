@@ -6115,6 +6115,83 @@ impl Window {
         Ok(())
     }
 
+    /// Paint an image across `bounds` with an anti-aliased inverted circular cutout
+    /// centered at `hole_center` (in window coordinates) with radius `hole_radius`.
+    /// Pixels inside the circle are discarded (revealing what was painted underneath),
+    /// while pixels outside display `data`.
+    pub fn paint_image_with_circle_hole(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        hole_center: Point<Pixels>,
+        hole_radius: Pixels,
+        edge_softness: Pixels,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+    ) -> Result<()> {
+        self.invalidator.debug_assert_paint();
+
+        if bounds.size.width <= Pixels::ZERO || bounds.size.height <= Pixels::ZERO {
+            return Ok(());
+        }
+
+        let params = RenderImageParams {
+            image_id: data.id,
+            frame_index,
+        };
+        let frame_size = data.size(frame_index);
+        let tile_bytes = (frame_size.width.0.max(0) as usize)
+            .saturating_mul(frame_size.height.0.max(0) as usize)
+            .saturating_mul(4);
+
+        let tile = self
+            .sprite_atlas
+            .get_or_insert_with(AtlasKey::from(params), &mut || {
+                Ok(Some((
+                    frame_size,
+                    Cow::Borrowed(
+                        data.as_bytes(frame_index)
+                            .expect("It's the caller's job to pass a valid frame index"),
+                    ),
+                )))
+            })?
+            .expect("Callback above only returns Some");
+
+        let frame_bytes = if frame_size.width.0 > 512 || frame_size.height.0 > 512 {
+            self.sprite_atlas
+                .texture_bytes(tile.texture_id)
+                .max(tile_bytes)
+        } else {
+            tile_bytes
+        };
+
+        self.next_frame.painted_images.push(params);
+        self.image_atlas_cache
+            .record_painted(&data, frame_index, tile.texture_id, frame_bytes);
+
+        let scale = self.scale_factor();
+        let bounds_snapped = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        let hole_params = Corners {
+            top_left: hole_center.x.scale(scale),
+            top_right: hole_center.y.scale(scale),
+            bottom_right: hole_radius.scale(scale),
+            bottom_left: edge_softness.scale(scale),
+        };
+        let opacity = self.element_opacity();
+
+        self.next_frame.scene.insert_primitive(PolychromeSprite {
+            order: 0,
+            pad: 1,
+            grayscale: false.into(),
+            bounds: bounds_snapped,
+            content_mask,
+            corner_radii: hole_params,
+            tile,
+            opacity,
+        });
+        Ok(())
+    }
+
     /// Paint a surface into the scene for the next frame at the current z-index.
     ///
     /// This method should only be called as part of the paint phase of element drawing.

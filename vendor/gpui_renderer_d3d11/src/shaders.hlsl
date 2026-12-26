@@ -1423,7 +1423,7 @@ PolychromeSpriteFragmentInput polychrome_sprite_vertex(uint vertex_id: SV_Vertex
     PolychromeSpriteFragmentInput output;
     output.position = device_position;
     output.tile_position = tile_position;
-    bool simple = !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u;
+    bool simple = !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u && sprite.pad == 0u;
     output.sprite_id = sprite_id | (simple ? SIMPLE_PRIMITIVE_FLAG : 0u);
     output.opacity = sprite.opacity;
     return output;
@@ -1436,6 +1436,19 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     }
 
     PolychromeSprite sprite = poly_sprites[input.sprite_id];
+    if (sprite.pad == 1u) {
+        float2 center = float2(sprite.corner_radii.top_left, sprite.corner_radii.top_right);
+        float radius = sprite.corner_radii.bottom_right;
+        float softness = max(sprite.corner_radii.bottom_left, 1.0);
+        float d = length(input.position.xy - center) - radius;
+        float alpha = smoothstep(-softness * 0.5, softness * 0.5, d);
+        if (alpha <= 0.001) {
+            discard;
+        }
+        color.a *= input.opacity * alpha;
+        return color;
+    }
+
     if (sprite.grayscale != 0u) {
         color.rgb = dot(color.rgb, GRAYSCALE_FACTORS);
     }

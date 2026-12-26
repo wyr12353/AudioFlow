@@ -1,9 +1,10 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use audioflow_core::model::DacFilter;
-use gpui_kit::{Hsla, SpringConfig, SpringState};
+use gpui_kit::{Hsla, RenderImage, SpringConfig, SpringState};
 
 /// Physical spring presets built on official GPUI 0.3.0 `SpringConfig`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,19 +188,32 @@ impl FilterMorph {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone)]
 pub struct ThemeRipple {
     pub origin_x: f32,
     pub origin_y: f32,
     pub old_bg: Hsla,
     pub accent: Hsla,
+    pub old_frame: Option<Arc<RenderImage>>,
+    pub captured_viewport: (f32, f32),
+    pub start_frac: f32,
+    pub target_frac: f32,
     pub started: Instant,
     pub duration: Duration,
 }
 
 impl ThemeRipple {
-    pub fn progress(&self, now: Instant) -> f32 {
-        timed_progress(self.started, self.duration, now)
+    pub fn radius_fraction(&self, now: Instant) -> f32 {
+        let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
+        let dur = self.duration.as_secs_f32().max(0.001);
+        let t = if elapsed >= dur {
+            1.0
+        } else {
+            // Smooth cinematic S-out curve: gentle launch from the toggle button,
+            // fluid sweep across the canvas, graceful deceleration into the far corner.
+            cubic_bezier(0.32, 0.0, 0.16, 1.0, elapsed / dur)
+        };
+        (self.start_frac + (self.target_frac - self.start_frac) * t).clamp(0.0, 1.0)
     }
 
     pub fn is_active(&self, now: Instant) -> bool {
@@ -228,6 +242,7 @@ pub struct AnimState {
     springs: RefCell<HashMap<String, SpringTrack>>,
     filter_morph: RefCell<Option<FilterMorph>>,
     theme_ripple: RefCell<Option<ThemeRipple>>,
+    retired_theme_images: RefCell<Vec<Arc<RenderImage>>>,
     refresh_spins: RefCell<HashMap<String, RefreshSpin>>,
 }
 
@@ -247,6 +262,7 @@ impl AnimState {
             springs: RefCell::new(HashMap::new()),
             filter_morph: RefCell::new(None),
             theme_ripple: RefCell::new(None),
+            retired_theme_images: RefCell::new(Vec::new()),
             refresh_spins: RefCell::new(HashMap::new()),
         }
     }
@@ -489,9 +505,24 @@ impl AnimState {
         }
     }
 
-    pub fn trigger_theme_ripple(&self, origin_x: f32, origin_y: f32, old_bg: Hsla, accent: Hsla) {
+    pub fn trigger_theme_ripple(
+        &self,
+        origin_x: f32,
+        origin_y: f32,
+        old_bg: Hsla,
+        accent: Hsla,
+        old_frame: Option<Arc<RenderImage>>,
+        captured_viewport: (f32, f32),
+    ) {
+        if let Some(prev) = self.theme_ripple.borrow_mut().take() {
+            if let Some(img) = prev.old_frame {
+                self.retired_theme_images.borrow_mut().push(img);
+            }
+        }
         if self.reduce_motion.get() {
-            *self.theme_ripple.borrow_mut() = None;
+            if let Some(img) = old_frame {
+                self.retired_theme_images.borrow_mut().push(img);
+            }
             return;
         }
         *self.theme_ripple.borrow_mut() = Some(ThemeRipple {
@@ -499,21 +530,70 @@ impl AnimState {
             origin_y,
             old_bg,
             accent,
+            old_frame,
+            captured_viewport,
+            start_frac: 0.0,
+            target_frac: 1.0,
             started: Instant::now(),
-            duration: Duration::from_millis(460),
+            duration: Duration::from_millis(400),
         });
+    }
+
+    /// Smoothly retargets an in-flight theme ripple (e.g. reversing from expand to
+    /// retract or resuming expand) without capturing a dirty mid-transition frame.
+    /// Returns `true` if an active ripple was retargeted.
+    pub fn retarget_theme_ripple(&self, target_frac: f32, accent: Hsla) -> bool {
+        let now = Instant::now();
+        let mut slot = self.theme_ripple.borrow_mut();
+        let Some(r) = slot.as_mut() else {
+            return false;
+        };
+        if !r.is_active(now) {
+            if let Some(done) = slot.take() {
+                if let Some(img) = done.old_frame {
+                    self.retired_theme_images.borrow_mut().push(img);
+                }
+            }
+            return false;
+        }
+        let cur = r.radius_fraction(now);
+        let dist = (target_frac - cur).abs();
+        r.start_frac = cur;
+        r.target_frac = target_frac;
+        r.accent = accent;
+        r.started = now;
+        r.duration = Duration::from_millis((400.0 * dist).clamp(150.0, 400.0) as u64);
+        true
     }
 
     pub fn active_theme_ripple(&self) -> Option<(ThemeRipple, f32)> {
         let now = self.frame_now.get();
         let mut slot = self.theme_ripple.borrow_mut();
-        let r = (*slot)?;
-        if r.is_active(now) {
-            Some((r, r.progress(now)))
+        let active = slot.as_ref().is_some_and(|r| r.is_active(now));
+        if active {
+            let r = slot.as_ref()?.clone();
+            let frac = r.radius_fraction(now);
+            Some((r, frac))
         } else {
-            *slot = None;
+            if let Some(done) = slot.take() {
+                if let Some(img) = done.old_frame {
+                    self.retired_theme_images.borrow_mut().push(img);
+                }
+            }
             None
         }
+    }
+
+    pub fn cancel_theme_ripple(&self) {
+        if let Some(prev) = self.theme_ripple.borrow_mut().take() {
+            if let Some(img) = prev.old_frame {
+                self.retired_theme_images.borrow_mut().push(img);
+            }
+        }
+    }
+
+    pub fn take_retired_theme_images(&self) -> Vec<Arc<RenderImage>> {
+        std::mem::take(&mut *self.retired_theme_images.borrow_mut())
     }
 
     pub fn trigger_refresh_spin(&self, key: &str) {
@@ -615,7 +695,12 @@ impl AnimState {
         {
             return true;
         }
-        if self.theme_ripple.borrow().is_some_and(|r| r.is_active(now)) {
+        if self
+            .theme_ripple
+            .borrow()
+            .as_ref()
+            .is_some_and(|r| r.is_active(now))
+        {
             return true;
         }
         if self

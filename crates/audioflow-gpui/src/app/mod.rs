@@ -325,6 +325,7 @@ pub struct AudioFlowApp {
     pub profile_applying: bool,
     pub profile_io_busy: bool,
     pending_profile_apply: Option<(String, Option<String>)>,
+    pending_theme_after_ripple: Option<String>,
     apply_profile_after_peq_save: Option<(String, Option<String>)>,
     profile_after_ram_restore: Option<(String, Option<String>)>,
     pub libusb0_busy: bool,
@@ -838,6 +839,7 @@ impl AudioFlowApp {
             profile_applying: false,
             profile_io_busy: false,
             pending_profile_apply: None,
+            pending_theme_after_ripple: None,
             apply_profile_after_peq_save: None,
             profile_after_ram_restore: None,
             libusb0_busy: false,
@@ -1206,6 +1208,78 @@ impl AudioFlowApp {
             &self.settings.accent_color,
             self.backdrop_active,
         )
+    }
+
+    /// Effective theme taking any mid-retraction theme switch into account so rapid
+    /// clicks always alternate predictably and the title-bar icon reacts immediately.
+    pub fn effective_theme(&self) -> &str {
+        self.pending_theme_after_ripple
+            .as_deref()
+            .unwrap_or(&self.settings.theme)
+    }
+
+    /// Switches theme with a true frame-to-frame GPU circular reveal originating
+    /// from `origin` (defaults to the title-bar theme button area). Captures the
+    /// live window client frame before applying the new theme so the old UI is
+    /// seamlessly revealed into the new UI with zero blank solid-color flash.
+    ///
+    /// Rapid clicks while a reveal is already in flight smoothly reverse/retarget
+    /// the single active circle instead of capturing a mid-transition screenshot,
+    /// preventing frozen nested rings.
+    pub fn switch_theme_with_ripple(
+        &mut self,
+        next_theme: String,
+        origin: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let live_dark = Self::is_dark_mode(&self.settings.theme);
+        let new_dark = Self::is_dark_mode(&next_theme);
+        let (accent, _, _, _) =
+            crate::theme::accent_tokens(&self.settings.accent_color, new_dark);
+
+        // If a reveal circle is already mid-flight, smoothly retract (back to the
+        // captured old frame) or resume expanding (to the live new theme) without
+        // ever calling PrintWindow on a partially revealed frame.
+        if new_dark != live_dark && self.anim.retarget_theme_ripple(0.0, accent) {
+            self.pending_theme_after_ripple = Some(next_theme);
+            cx.notify();
+            return;
+        }
+        if new_dark == live_dark && self.anim.retarget_theme_ripple(1.0, accent) {
+            self.pending_theme_after_ripple = None;
+            if self.settings.theme != next_theme {
+                self.update_settings_with(|s| s.theme = next_theme, window, cx);
+            } else {
+                cx.notify();
+            }
+            return;
+        }
+
+        self.pending_theme_after_ripple = None;
+        if live_dark != new_dark {
+            let old_pal = self.palette();
+            let vp = window.viewport_size();
+            let vp_w = f32::from(vp.width).max(1.0);
+            let vp_h = f32::from(vp.height).max(1.0);
+            let (ox, oy) = origin
+                .map(|p| (f32::from(p.x).clamp(0.0, vp_w), f32::from(p.y).clamp(0.0, vp_h)))
+                .unwrap_or(((vp_w - 172.0).max(0.0), 18.0));
+            let old_frame = if cx.reduce_motion() {
+                None
+            } else {
+                dwm::window_hwnd_raw(window).and_then(dwm::capture_window_client_snapshot)
+            };
+            self.anim.trigger_theme_ripple(
+                ox,
+                oy,
+                old_pal.bg_canvas,
+                accent,
+                old_frame,
+                (vp_w, vp_h),
+            );
+        }
+        self.update_settings_with(|s| s.theme = next_theme, window, cx);
     }
 
     pub fn lang(&self) -> &str {
@@ -1704,6 +1778,30 @@ impl Render for AudioFlowApp {
         let reduce_motion = cx.reduce_motion();
         self.anim.set_reduce_motion(reduce_motion);
 
+        // Poll active theme ripple BEFORE resolving `self.palette()` so that when a
+        // retracting circle finishes closing back to radius 0, the pending theme commits
+        // in the exact same frame with zero 1-frame flash.
+        let mut active_theme_ripple = self.anim.active_theme_ripple();
+        if let Some((ref ripple, _)) = active_theme_ripple {
+            let vp = window.viewport_size();
+            let vp_w = f32::from(vp.width).max(1.0);
+            let vp_h = f32::from(vp.height).max(1.0);
+            if (vp_w - ripple.captured_viewport.0).abs() > 2.0
+                || (vp_h - ripple.captured_viewport.1).abs() > 2.0
+            {
+                self.anim.cancel_theme_ripple();
+                active_theme_ripple = None;
+            }
+        }
+        for retired_img in self.anim.take_retired_theme_images() {
+            let _ = window.drop_image(retired_img);
+        }
+        if active_theme_ripple.is_none() {
+            if let Some(pending) = self.pending_theme_after_ripple.take() {
+                self.update_settings_with(|s| s.theme = pending, window, cx);
+            }
+        }
+
         if self.reveal_window_pending {
             self.reveal_window_pending = false;
             if let Some(hwnd) = dwm::window_hwnd_raw(window) {
@@ -2001,12 +2099,12 @@ impl Render for AudioFlowApp {
             }
         }
 
-        if let Some((ripple, p)) = self.anim.active_theme_ripple() {
-            let fade = (1.0 - p).clamp(0.0, 1.0);
-            let top_inset = if pal.translucent {
-                crate::theme::CONTROL_HEIGHT
-            } else {
+        if let Some((ripple, p)) = active_theme_ripple {
+            let has_snapshot = ripple.old_frame.is_some();
+            let top_inset = if has_snapshot || !pal.translucent {
                 0.0
+            } else {
+                crate::theme::CONTROL_HEIGHT
             };
             let ripple_overlay = canvas(
                 |bounds, _, _| bounds,
@@ -2015,46 +2113,63 @@ impl Render for AudioFlowApp {
                     let h = f32::from(bounds.size.height).max(1.0);
                     let ox = ripple.origin_x - f32::from(bounds.origin.x);
                     let oy = ripple.origin_y - f32::from(bounds.origin.y);
-                    let max_r = ox.max(w - ox).hypot(oy.max(h - oy)) + 8.0;
+                    let max_r = ox.max(w - ox).hypot(oy.max(h - oy)) + 16.0;
                     let r = (p * max_r).max(0.5);
-                    let bw = max_r;
-                    let outer_r = r + bw;
-
-                    // Inverted circular reveal mask: transparent inside radius `r` reveals the
-                    // live new theme while the outer ring covers the un-revealed region in the
-                    // previous theme's background color, expanding smoothly from click origin.
-                    let mask_bounds = Bounds::new(
-                        point(
-                            px(f32::from(bounds.origin.x) + ox - outer_r),
-                            px(f32::from(bounds.origin.y) + oy - outer_r),
-                        ),
-                        size(px(outer_r * 2.0), px(outer_r * 2.0)),
+                    let center = point(
+                        px(f32::from(bounds.origin.x) + ox),
+                        px(f32::from(bounds.origin.y) + oy),
                     );
-                    window.paint_quad(quad(
-                        mask_bounds,
-                        px(outer_r),
-                        transparent_black(),
-                        px(bw),
-                        ripple.old_bg,
-                        BorderStyle::Solid,
-                    ));
 
-                    // Crisp subtle frontier edge ring along the expanding reveal circle
-                    let edge_bounds = Bounds::new(
-                        point(
-                            px(f32::from(bounds.origin.x) + ox - r),
-                            px(f32::from(bounds.origin.y) + oy - r),
-                        ),
-                        size(px(r * 2.0), px(r * 2.0)),
-                    );
-                    window.paint_quad(quad(
-                        edge_bounds,
-                        px(r),
-                        transparent_black(),
-                        px(1.5),
-                        ripple.accent.opacity(fade * 0.35),
-                        BorderStyle::Solid,
-                    ));
+                    if let Some(old_frame) = ripple.old_frame.as_ref() {
+                        // True view-transition circular reveal: renders the captured previous
+                        // frame outside radius `r` and discards pixels inside `r` on the GPU
+                        // with a 2px anti-aliased edge, smoothly unveiling the live new theme.
+                        let _ = window.paint_image_with_circle_hole(
+                            bounds,
+                            center,
+                            px(r),
+                            px(2.0),
+                            old_frame.clone(),
+                            0,
+                        );
+                    } else {
+                        // Graceful fallback if window capture is unavailable: soft translucent
+                        // veil that never blanks out the UI.
+                        let fade = (1.0 - p).clamp(0.0, 1.0);
+                        let bw = max_r;
+                        let outer_r = r + bw;
+                        let mask_bounds = Bounds::new(
+                            point(center.x - px(outer_r), center.y - px(outer_r)),
+                            size(px(outer_r * 2.0), px(outer_r * 2.0)),
+                        );
+                        window.paint_quad(quad(
+                            mask_bounds,
+                            px(outer_r),
+                            transparent_black(),
+                            px(bw),
+                            ripple.old_bg.opacity(fade * 0.45),
+                            BorderStyle::Solid,
+                        ));
+                    }
+
+                    // Subtle luminous frontier ring riding the expanding/retracting boundary.
+                    let ring_in = (p / 0.06).clamp(0.0, 1.0);
+                    let ring_out = (1.0 - p).clamp(0.0, 1.0).powf(1.35);
+                    let ring_alpha = ring_in * ring_out * 0.28;
+                    if ring_alpha > 0.005 {
+                        let edge_bounds = Bounds::new(
+                            point(center.x - px(r), center.y - px(r)),
+                            size(px(r * 2.0), px(r * 2.0)),
+                        );
+                        window.paint_quad(quad(
+                            edge_bounds,
+                            px(r),
+                            transparent_black(),
+                            px(1.5),
+                            ripple.accent.opacity(ring_alpha),
+                            BorderStyle::Solid,
+                        ));
+                    }
                 },
             )
             .size_full();

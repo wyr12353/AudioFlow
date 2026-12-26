@@ -12,7 +12,7 @@ pub(super) fn collect_appearance_groups(
 ) -> Vec<AnyElement> {
     let mut groups = Vec::new();
 
-    let theme_idx = match s.theme.as_str() {
+    let theme_idx = match app.effective_theme() {
         "light" => 1,
         "dark" => 2,
         _ => 0,
@@ -34,7 +34,12 @@ pub(super) fn collect_appearance_groups(
                 2 => "dark",
                 _ => "system",
             };
-            this.update_settings_with(|c| c.theme = val.into(), window, cx);
+            this.switch_theme_with_ripple(
+                val.into(),
+                Some(window.mouse_position()),
+                window,
+                cx,
+            );
         },
         cx,
     );
