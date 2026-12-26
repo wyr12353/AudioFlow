@@ -111,7 +111,7 @@ jobs:
           if-no-files-found: error
 
   build:
-    name: Build Installer (Windows ${{ matrix.arch }})
+    name: Build Installer & Portable ZIP (Windows ${{ matrix.arch }})
     needs: prepare
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -221,11 +221,40 @@ jobs:
             "installer\audioflow.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
-      - name: Upload installer artifact
+      - name: Build Portable ZIP
+        shell: pwsh
+        run: |
+          $version = "${{ needs.prepare.outputs.version }}"
+          $arch = "${{ matrix.arch }}"
+          $stageRoot = Join-Path $env:RUNNER_TEMP "audioflow-portable-$arch"
+          $appDir = Join-Path $stageRoot "AudioFlow"
+          $nativeDir = Join-Path $appDir "native"
+          if (Test-Path -LiteralPath $stageRoot) {
+            Remove-Item -LiteralPath $stageRoot -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $nativeDir -Force | Out-Null
+
+          Copy-Item -LiteralPath "target\dist\audioflow.exe" -Destination (Join-Path $appDir "audioflow.exe") -Force
+          Copy-Item -LiteralPath "target\dist\AudioFlowApo.dll" -Destination (Join-Path $appDir "AudioFlowApo-$version.dll") -Force
+          Copy-Item -LiteralPath "target\dist\audioflow-apo-host.exe" -Destination (Join-Path $appDir "audioflow-apo-host.exe") -Force
+          Copy-Item -LiteralPath "target\dist\native\endpoint-manager.ps1" -Destination (Join-Path $nativeDir "endpoint-manager.ps1") -Force
+          Copy-Item -LiteralPath "LICENSE" -Destination (Join-Path $appDir "LICENSE") -Force
+
+          New-Item -ItemType Directory -Path "installer\out" -Force | Out-Null
+          $zipPath = "installer\out\AudioFlow_${version}_${arch}-portable.zip"
+          if (Test-Path -LiteralPath $zipPath) {
+            Remove-Item -LiteralPath $zipPath -Force
+          }
+          Compress-Archive -Path $appDir -DestinationPath $zipPath -CompressionLevel Optimal
+          Write-Host "Built portable archive: $zipPath"
+
+      - name: Upload release bundle artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: installer-${{ matrix.arch }}
-          path: installer/out/AudioFlow_*_${{ matrix.arch }}-setup.exe
+          name: bundle-${{ matrix.arch }}
+          path: |
+            installer/out/AudioFlow_*_${{ matrix.arch }}-setup.exe
+            installer/out/AudioFlow_*_${{ matrix.arch }}-portable.zip
           if-no-files-found: error
 
   publish:
@@ -247,14 +276,16 @@ jobs:
 
           $expected = @(
             "AudioFlow_${version}_x64-setup.exe",
-            "AudioFlow_${version}_arm64-setup.exe"
+            "AudioFlow_${version}_x64-portable.zip",
+            "AudioFlow_${version}_arm64-setup.exe",
+            "AudioFlow_${version}_arm64-portable.zip"
           ) | Sort-Object
 
           $lines = @()
           foreach ($name in $expected) {
             $found = Get-ChildItem -Path "release-bundle" -Recurse -Filter $name | Select-Object -First 1
             if (-not $found) {
-              throw "Expected release installer not found: $name"
+              throw "Expected release asset not found: $name"
             }
             $dest = Join-Path $outDir $name
             Copy-Item -LiteralPath $found.FullName -Destination $dest -Force
