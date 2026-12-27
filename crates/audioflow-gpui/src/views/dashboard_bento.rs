@@ -178,18 +178,20 @@ pub fn render(
 
     let active_img = app.active_device_image_path();
     if let Some(img_path) = &active_img {
-        left_media = left_media.child(
-            img(img_path.clone())
-                .absolute()
-                .inset_0()
-                .size_full()
-                .max_w_full()
-                .max_h_full()
-                .aspect_ratio(16.0)
-                .when(stacked_hero, |el| el.rounded_t(px(RADIUS_CARD)))
-                .when(!stacked_hero, |el| el.rounded_l(px(RADIUS_CARD)))
-                .object_fit(ObjectFit::Cover),
-        );
+        if let Some(render_img) = crate::backdrop_blur::photo_render_image(img_path, cx) {
+            left_media = left_media.child(
+                img(render_img)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .max_w_full()
+                    .max_h_full()
+                    .aspect_ratio(16.0)
+                    .when(stacked_hero, |el| el.rounded_t(px(RADIUS_CARD)))
+                    .when(!stacked_hero, |el| el.rounded_l(px(RADIUS_CARD)))
+                    .object_fit(ObjectFit::Cover),
+            );
+        }
     } else {
         left_media = left_media
             .child(

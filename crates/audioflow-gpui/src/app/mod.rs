@@ -525,10 +525,7 @@ impl AudioFlowApp {
         let backdrop_active =
             dwm::apply_window_material(window, &settings.theme, startup_material, cx);
 
-        let autoeq_results = {
-            let idx = lock_unpoison(&state.autoeq_index);
-            autoeq_online::search_entries(&idx, "", 40)
-        };
+        let autoeq_results = Vec::new();
 
         let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
             if this.settings.theme == "system" {
@@ -561,7 +558,7 @@ impl AudioFlowApp {
                 cx.notify();
             }
         });
-        let visibility_sub = cx.observe_window_visibility(window, |this, visibility, _, cx| {
+        let visibility_sub = cx.observe_window_visibility(window, |this, visibility, window, cx| {
             let visible = visibility.is_visible();
             this.window_visible = visible;
             this.state.set_live_sync_window_visible(visible);
@@ -569,9 +566,47 @@ impl AudioFlowApp {
                 this.apo_poll_wake.notify();
                 this.audio_meter.set_rta_enabled(this.rta_enabled);
                 this.sync_audio_meter_for_active(cx);
+                if matches!(this.active_modal, ActiveModal::ShareCard)
+                    && this.share_preview_img.is_none()
+                    && !this.share_rendering
+                {
+                    this.refresh_share_card_preview(cx);
+                }
+                cx.notify();
             } else {
                 this.audio_meter.stop();
                 this.clear_meter_views(cx);
+                for img in backdrop_blur::release_background_caches() {
+                    let _ = window.drop_image(img);
+                }
+                for img in this.anim.take_retired_theme_images() {
+                    let _ = window.drop_image(img);
+                }
+                if let Some(img) = this.share_preview_img.take() {
+                    let _ = window.drop_image(img);
+                }
+                if let Some(img) = this.share_prev_preview_img.take() {
+                    let _ = window.drop_image(img);
+                }
+                if !this.autoeq_syncing && !matches!(this.active_modal, ActiveModal::AutoEq(_)) {
+                    let mut idx = lock_unpoison(&this.state.autoeq_index);
+                    idx.clear();
+                    idx.shrink_to_fit();
+                    this.autoeq_results.clear();
+                    this.autoeq_results.shrink_to_fit();
+                }
+                dwm::trim_process_working_set();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(600))
+                        .await;
+                    let _ = this.update(cx, |this, _| {
+                        if !this.window_visible {
+                            dwm::trim_process_working_set();
+                        }
+                    });
+                })
+                .detach();
             }
         });
 

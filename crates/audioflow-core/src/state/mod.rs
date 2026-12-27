@@ -292,7 +292,7 @@ impl AppState {
             latest_update: Mutex::new(None),
             update_channel_revision: AtomicU64::new(0),
             app_updating: AtomicBool::new(false),
-            autoeq_index: Mutex::new(crate::autoeq_online::load_cached_index().entries),
+            autoeq_index: Mutex::new(Vec::new()),
             peq_epochs: PeqEpochTracker::default(),
             live_sync_state: Mutex::new(HashMap::new()),
             live_sync_window_visible: AtomicBool::new(!start_minimized),

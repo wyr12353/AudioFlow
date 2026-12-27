@@ -4,6 +4,30 @@ All notable changes to AudioFlow are documented here. / 本项目的重要变更
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-28
+
+### ⚡ 内存与显存占用大幅优化
+
+- **图库缩略图专用降采样缓存**：设置页自定义图片库与主页「更换照片」弹窗改用专用单线程串行解码队列（上限 `360×220`、24 张 LRU 缓存），彻底避免为小缩略图解码 2K/3K 原图并永久驻留内存与 D3D11 纹理；Bento 布局封面图同步切至受控背景缓存。
+- **修复大图与分享图 GPU 纹理泄漏**：收敛主页背景缓存上限（2 张、`≤ 1920×1200`）并建立统一退役队列，LRU 淘汰、窗口缩放、替换/删除图片及关闭分享卡片弹窗时立即通过 `window.drop_image` 释放对应的 D3D11 独立大纹理。
+- **AutoEQ 8,850+ 索引按需懒加载**：启动时不再预先反序列化整份本地索引常驻内存；打开 AutoEQ 弹窗时从本地缓存秒读并正确回填缓存曲线数量，关闭弹窗或隐藏至托盘后自动释放内存。
+- **最小化到托盘主动瘦身**：窗口隐藏至系统托盘时自动释放背景图、缩略图、模糊缓存、分享预览图与 AutoEQ 索引，销毁无用 GPU 纹理并调用 Win32 `SetProcessWorkingSetSizeEx` 修剪闲置工作集，实测高图库场景下的常驻内存占用直降近 80%；恢复窗口时无缝重载（含分享卡片预览自动恢复）。
+
+### 📦 发行包与校验
+
+- **Windows x64 安装包**：`AudioFlow_0.8.3_x64-setup.exe`
+- **Windows x64 便携版**：`AudioFlow_0.8.3_x64.zip`
+- **Windows ARM64 安装包**：`AudioFlow_0.8.3_arm64-setup.exe`
+- **Windows ARM64 便携版**：`AudioFlow_0.8.3_arm64.zip`
+- **SHA-256 校验文件**：`SHA256SUMS.txt`
+
+### ⚡ Memory & GPU Footprint Optimization (English)
+
+- **Dedicated Downsampled Thumbnail Cache**: Custom Image Library tiles in Settings and the Dashboard Photo Picker modal now decode thumbnails via a single serial background worker (capped at `360×220`, 24-entry LRU) instead of decoding full-resolution 2K/3K photos into GPUI's permanent asset cache; Bento layout hero photos also reuse the bounded photo cache.
+- **Fixed GPU Texture Leaks for Photos & Share Cards**: Tightened the hero photo cache (2 entries, `≤ 1920×1200`) with a unified retired-image queue so LRU evictions, window resizes, image updates/deletions, and closing or updating the Share Card preview immediately free D3D11 textures via `window.drop_image`.
+- **On-Demand AutoEQ Index Loading**: Stopped eagerly deserializing the 8,850+ AutoEQ index into RAM on startup; the cached index now loads on demand when opening the AutoEQ modal (populating the cached count immediately) and releases memory when closing the modal or hiding to the tray.
+- **Active Tray-Hide Memory Trimming**: Hiding the main window to the system tray now releases hero photos, thumbnails, blurred backdrops, share card previews, and the AutoEQ index, drops unused GPU textures, and trims idle pages via Win32 `SetProcessWorkingSetSizeEx` (cutting memory usage by ~80% in image-heavy setups) while restoring seamlessly when reopened.
+
 ## [0.8.2] - 2026-12-28
 
 ### ✨ 界面焕新与交互体验

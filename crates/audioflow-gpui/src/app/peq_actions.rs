@@ -1458,7 +1458,19 @@ impl AudioFlowApp {
             self.autoeq_search_input
                 .update(cx, |s, cx| s.set_value("", window, cx));
             {
-                let idx = lock_unpoison(&self.state.autoeq_index);
+                let mut idx = lock_unpoison(&self.state.autoeq_index);
+                if idx.is_empty() {
+                    let cached = autoeq_online::load_cached_index();
+                    if !cached.entries.is_empty() {
+                        self.autoeq_sync_info = Some(AutoEqSyncResult {
+                            count: cached.entries.len(),
+                            updated: false,
+                            from_cache: true,
+                            updated_at: cached.updated_at,
+                        });
+                        *idx = cached.entries;
+                    }
+                }
                 self.autoeq_results = autoeq_online::search_entries(&idx, "", 40);
             }
             if self.autoeq_results.is_empty() && !self.autoeq_syncing {

@@ -24,6 +24,9 @@ impl Render for AudioFlowApp {
         for retired_img in self.anim.take_retired_theme_images() {
             let _ = window.drop_image(retired_img);
         }
+        for retired_img in backdrop_blur::take_retired_images() {
+            let _ = window.drop_image(retired_img);
+        }
         if active_theme_ripple.is_none() {
             if let Some(pending) = self.pending_theme_after_ripple.take() {
                 self.update_settings_with(|s| s.theme = pending, window, cx);
@@ -54,8 +57,25 @@ impl Render for AudioFlowApp {
         .sample(window, cx);
         self.modal_progress = modal_presence.progress;
         if !modal_presence.should_render() && self.modal_closing {
+            let was_autoeq = matches!(self.active_modal, ActiveModal::AutoEq(_));
+            let was_share = matches!(self.active_modal, ActiveModal::ShareCard);
             self.active_modal = ActiveModal::None;
             self.modal_closing = false;
+            if was_share {
+                if let Some(img) = self.share_preview_img.take() {
+                    let _ = window.drop_image(img);
+                }
+                if let Some(img) = self.share_prev_preview_img.take() {
+                    let _ = window.drop_image(img);
+                }
+            }
+            if was_autoeq && !self.autoeq_syncing {
+                let mut idx = lock_unpoison(&self.state.autoeq_index);
+                idx.clear();
+                idx.shrink_to_fit();
+                self.autoeq_results.clear();
+                self.autoeq_results.shrink_to_fit();
+            }
         }
         // Modal focus scope: auto-focus the primary text input when present,
         // otherwise focus the dialog frame, and restore window focus after close.

@@ -352,8 +352,12 @@ impl AudioFlowApp {
             })
             .unwrap_or_else(|| "Parametric EQ".to_string());
         self.share_card_dark = Self::is_dark_mode(&self.settings.theme);
-        self.share_preview_img = None;
-        self.share_prev_preview_img = None;
+        if let Some(img) = self.share_preview_img.take() {
+            backdrop_blur::retire_image(img);
+        }
+        if let Some(img) = self.share_prev_preview_img.take() {
+            backdrop_blur::retire_image(img);
+        }
         self.share_subtitle_input
             .update(cx, |s, cx| s.set_value(default_sub, window, cx));
         self.open_modal(ActiveModal::ShareCard, cx);
@@ -411,7 +415,11 @@ impl AudioFlowApp {
                         if let Ok(decoded) = Image::from_bytes(ImageFormat::Png, bytes)
                             .to_image_data(cx.svg_renderer())
                         {
-                            this.share_prev_preview_img = this.share_preview_img.replace(decoded);
+                            let prev = this.share_preview_img.replace(decoded);
+                            if let Some(old_prev) = this.share_prev_preview_img.take() {
+                                backdrop_blur::retire_image(old_prev);
+                            }
+                            this.share_prev_preview_img = prev;
                             this.anim.trigger_enter("share-card-fade", 280);
                         }
                     }

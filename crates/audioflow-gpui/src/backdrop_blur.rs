@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 use gpui_kit::{App, Image, ImageFormat, RenderImage};
 use image::ImageDecoder as _;
@@ -29,8 +29,10 @@ pub struct ImmersiveBackdropTextures {
 }
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/128x128@2x.png");
-const PHOTO_PRELOAD_MAX_WIDTH: u32 = 2560;
-const PHOTO_PRELOAD_MAX_HEIGHT: u32 = 1600;
+const PHOTO_PRELOAD_MAX_WIDTH: u32 = 1920;
+const PHOTO_PRELOAD_MAX_HEIGHT: u32 = 1200;
+const THUMB_PRELOAD_MAX_WIDTH: u32 = 360;
+const THUMB_PRELOAD_MAX_HEIGHT: u32 = 220;
 
 enum PreparedPhoto {
     Pending,
@@ -39,8 +41,9 @@ enum PreparedPhoto {
 }
 
 /// Decodes a custom photo on a worker thread straight into GPUI's BGRA `RenderImage`
-/// format (with EXIF orientation applied), avoiding a full-size BMP encode/decode round trip.
-fn decode_photo_render_image(path: &Path) -> Option<Arc<RenderImage>> {
+/// format (with EXIF orientation applied), bounded to `(max_w, max_h)` so full-res 3K/4K
+/// source files never bloat RAM or GPU atlas textures.
+fn decode_bounded_render_image(path: &Path, max_w: u32, max_h: u32) -> Option<Arc<RenderImage>> {
     let bytes = std::fs::read(path).ok()?;
     let reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -51,9 +54,7 @@ fn decode_photo_render_image(path: &Path) -> Option<Arc<RenderImage>> {
     if let Some(orientation) = orientation {
         image.apply_orientation(orientation);
     }
-    let rgba = image
-        .thumbnail(PHOTO_PRELOAD_MAX_WIDTH, PHOTO_PRELOAD_MAX_HEIGHT)
-        .into_rgba8();
+    let rgba = image.thumbnail(max_w, max_h).into_rgba8();
     let (w, h) = rgba.dimensions();
     let mut bgra = rgba.into_raw();
     for pixel in bgra.as_chunks_mut::<4>().0 {
@@ -63,15 +64,39 @@ fn decode_photo_render_image(path: &Path) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
-const PHOTO_PRELOAD_CACHE_CAP: usize = 4;
+const PHOTO_PRELOAD_CACHE_CAP: usize = 2;
+const THUMB_PRELOAD_CACHE_CAP: usize = 24;
 
 struct PhotoPreloadState {
     entries: Vec<(PathBuf, PreparedPhoto)>,
 }
 
 static PHOTO_PRELOAD: OnceLock<Mutex<PhotoPreloadState>> = OnceLock::new();
+static THUMB_PRELOAD: OnceLock<Mutex<PhotoPreloadState>> = OnceLock::new();
+static THUMB_WORKER_TX: OnceLock<mpsc::Sender<PathBuf>> = OnceLock::new();
+static RETIRED_IMAGES: Mutex<Vec<Arc<RenderImage>>> = Mutex::new(Vec::new());
 static PHOTO_PRELOAD_GENERATION: AtomicU64 = AtomicU64::new(0);
 static PHOTO_PRELOAD_WAKE: Mutex<Option<Box<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+
+pub fn retire_image(img: Arc<RenderImage>) {
+    RETIRED_IMAGES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(img);
+}
+
+pub fn take_retired_images() -> Vec<Arc<RenderImage>> {
+    let mut retired = RETIRED_IMAGES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    std::mem::take(&mut *retired)
+}
+
+fn retire_prepared(entry: PreparedPhoto) {
+    if let PreparedPhoto::Ready(img) = entry {
+        retire_image(img);
+    }
+}
 
 pub fn set_photo_preload_wake(callback: impl Fn() + Send + Sync + 'static) {
     *PHOTO_PRELOAD_WAKE
@@ -98,6 +123,69 @@ fn photo_preload_state() -> &'static Mutex<PhotoPreloadState> {
     })
 }
 
+fn thumb_preload_state() -> &'static Mutex<PhotoPreloadState> {
+    THUMB_PRELOAD.get_or_init(|| {
+        Mutex::new(PhotoPreloadState {
+            entries: Vec::with_capacity(THUMB_PRELOAD_CACHE_CAP),
+        })
+    })
+}
+
+fn thumb_worker_sender() -> &'static mpsc::Sender<PathBuf> {
+    THUMB_WORKER_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<PathBuf>();
+        let _ = std::thread::Builder::new()
+            .name("audioflow-thumb-decode".into())
+            .spawn(move || {
+                while let Ok(worker_path) = rx.recv() {
+                    // Skip decoding if the cache was already cleared or evicted (e.g. hidden to tray).
+                    let still_pending = {
+                        let state = thumb_preload_state()
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        state.entries.iter().any(|(p, slot)| {
+                            p.as_path() == worker_path.as_path()
+                                && matches!(slot, PreparedPhoto::Pending)
+                        })
+                    };
+                    if !still_pending {
+                        continue;
+                    }
+                    let prepared = decode_bounded_render_image(
+                        &worker_path,
+                        THUMB_PRELOAD_MAX_WIDTH,
+                        THUMB_PRELOAD_MAX_HEIGHT,
+                    );
+                    let mut updated = false;
+                    {
+                        let mut state = thumb_preload_state()
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if let Some((_, slot)) = state
+                            .entries
+                            .iter_mut()
+                            .find(|(p, _)| p.as_path() == worker_path.as_path())
+                        {
+                            let old = std::mem::replace(
+                                slot,
+                                match prepared {
+                                    Some(render) => PreparedPhoto::Ready(render),
+                                    None => PreparedPhoto::Failed,
+                                },
+                            );
+                            retire_prepared(old);
+                            updated = true;
+                        }
+                    }
+                    if updated {
+                        notify_photo_preload_ready();
+                    }
+                }
+            });
+        tx
+    })
+}
+
 pub fn photo_preload_generation() -> u64 {
     PHOTO_PRELOAD_GENERATION.load(Ordering::Acquire)
 }
@@ -113,7 +201,8 @@ fn request_photo_preload(path: &Path) {
             return;
         }
         if state.entries.len() >= PHOTO_PRELOAD_CACHE_CAP {
-            state.entries.remove(0);
+            let (_, evicted) = state.entries.remove(0);
+            retire_prepared(evicted);
         }
         state.entries.push((path.to_path_buf(), PreparedPhoto::Pending));
     }
@@ -122,22 +211,35 @@ fn request_photo_preload(path: &Path) {
     if std::thread::Builder::new()
         .name("audioflow-photo-decode".into())
         .spawn(move || {
-            let prepared = decode_photo_render_image(&worker_path);
-            let mut state = photo_preload_state()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some((_, slot)) = state
-                .entries
-                .iter_mut()
-                .find(|(p, _)| p.as_path() == worker_path.as_path())
+            let prepared = decode_bounded_render_image(
+                &worker_path,
+                PHOTO_PRELOAD_MAX_WIDTH,
+                PHOTO_PRELOAD_MAX_HEIGHT,
+            );
+            let mut updated = false;
             {
-                *slot = match prepared {
-                    Some(render) => PreparedPhoto::Ready(render),
-                    None => PreparedPhoto::Failed,
-                };
+                let mut state = photo_preload_state()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some((_, slot)) = state
+                    .entries
+                    .iter_mut()
+                    .find(|(p, _)| p.as_path() == worker_path.as_path())
+                {
+                    let old = std::mem::replace(
+                        slot,
+                        match prepared {
+                            Some(render) => PreparedPhoto::Ready(render),
+                            None => PreparedPhoto::Failed,
+                        },
+                    );
+                    retire_prepared(old);
+                    updated = true;
+                }
             }
-            drop(state);
-            notify_photo_preload_ready();
+            if updated {
+                notify_photo_preload_ready();
+            }
         })
         .is_err()
     {
@@ -153,6 +255,23 @@ fn request_photo_preload(path: &Path) {
         }
         PHOTO_PRELOAD_GENERATION.fetch_add(1, Ordering::Release);
     }
+}
+
+fn request_thumb_preload(path: &Path) {
+    {
+        let mut state = thumb_preload_state()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.entries.iter().any(|(p, _)| p.as_path() == path) {
+            return;
+        }
+        if state.entries.len() >= THUMB_PRELOAD_CACHE_CAP {
+            let (_, evicted) = state.entries.remove(0);
+            retire_prepared(evicted);
+        }
+        state.entries.push((path.to_path_buf(), PreparedPhoto::Pending));
+    }
+    let _ = thumb_worker_sender().send(path.to_path_buf());
 }
 
 enum PreparedLookup {
@@ -182,6 +301,28 @@ fn prepared_photo(path: &Path) -> PreparedLookup {
     }
 }
 
+/// Returns a downsampled (`<= 360x220`) thumbnail `RenderImage` for library tiles
+/// (Settings -> Appearance and the Home Photo Picker modal), avoiding full-res 3K/4K
+/// decodes in GPUI's global `asset_cache`.
+pub fn thumbnail_render_image(path: &Path) -> Option<Arc<RenderImage>> {
+    let mut state = thumb_preload_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(pos) = state.entries.iter().position(|(p, _)| p.as_path() == path) else {
+        drop(state);
+        request_thumb_preload(path);
+        return None;
+    };
+    if pos + 1 < state.entries.len() {
+        let entry = state.entries.remove(pos);
+        state.entries.push(entry);
+    }
+    match &state.entries.last().unwrap().1 {
+        PreparedPhoto::Ready(img) => Some(Arc::clone(img)),
+        PreparedPhoto::Pending | PreparedPhoto::Failed => None,
+    }
+}
+
 #[derive(Default)]
 struct BackdropCache {
     atmospheres: HashMap<bool, ImmersiveBackdropTextures>,
@@ -195,16 +336,33 @@ thread_local! {
     static CACHE: RefCell<BackdropCache> = RefCell::new(BackdropCache::default());
 }
 
-fn reset_preload_for_invalidation(match_path: Option<&Path>) {
-    {
-        let mut state = photo_preload_state()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match match_path {
-            Some(path) => state.entries.retain(|(p, _)| p.as_path() != path),
-            None => state.entries.clear(),
+fn clear_preload_map(mutex: &Mutex<PhotoPreloadState>, match_path: Option<&Path>) {
+    let mut state = mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match match_path {
+        Some(path) => {
+            let mut idx = 0;
+            while idx < state.entries.len() {
+                if state.entries[idx].0.as_path() == path {
+                    let (_, removed) = state.entries.remove(idx);
+                    retire_prepared(removed);
+                } else {
+                    idx += 1;
+                }
+            }
+        }
+        None => {
+            for (_, removed) in state.entries.drain(..) {
+                retire_prepared(removed);
+            }
         }
     }
+}
+
+fn reset_preload_for_invalidation(match_path: Option<&Path>) {
+    clear_preload_map(photo_preload_state(), match_path);
+    clear_preload_map(thumb_preload_state(), match_path);
     PHOTO_PRELOAD_GENERATION.fetch_add(1, Ordering::Release);
 }
 
@@ -212,9 +370,14 @@ fn reset_preload_for_invalidation(match_path: Option<&Path>) {
 pub fn invalidate_custom_photo(path: &Path) {
     CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
-        cache
-            .custom_photos
-            .retain(|(cached, _, _), _| cached.as_path() != path);
+        cache.custom_photos.retain(|(cached, _, _), img| {
+            if cached.as_path() == path {
+                retire_image(Arc::clone(img));
+                false
+            } else {
+                true
+            }
+        });
         cache.bottom_colors.clear();
     });
     reset_preload_for_invalidation(Some(path));
@@ -223,10 +386,20 @@ pub fn invalidate_custom_photo(path: &Path) {
 pub fn invalidate_all_custom_photos() {
     CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
-        cache.custom_photos.clear();
+        for (_, img) in cache.custom_photos.drain() {
+            retire_image(img);
+        }
         cache.bottom_colors.clear();
     });
     reset_preload_for_invalidation(None);
+}
+
+/// Releases custom hero photos, thumbnails, and blurred photo caches when the main
+/// window hides to the system tray, returning all retired `RenderImage` handles so
+/// the caller can immediately drop their D3D11 atlas textures via `window.drop_image`.
+pub fn release_background_caches() -> Vec<Arc<RenderImage>> {
+    invalidate_all_custom_photos();
+    take_retired_images()
 }
 
 pub fn opaque_image_bottom_color(img: &RenderImage) -> Option<gpui_kit::Hsla> {
@@ -299,8 +472,13 @@ pub fn immersive_textures(
                 let mut cache = cell.borrow_mut();
                 // Keep only the current window aspect for this photo so resizing
                 // cannot grow the cache without bound.
-                cache.custom_photos.retain(|(cached, _, aspect), _| {
-                    cached.as_path() != photo_path || *aspect == aspect_key
+                cache.custom_photos.retain(|(cached, _, aspect), img| {
+                    if cached.as_path() == photo_path && *aspect != aspect_key {
+                        retire_image(Arc::clone(img));
+                        false
+                    } else {
+                        true
+                    }
                 });
                 cache.custom_photos.get(&key).cloned()
             };
@@ -945,5 +1123,35 @@ mod tests {
                 && (light_bottom[2] as i16 - 251).abs() <= 4,
             "light bottom did not dissolve to the light canvas: {light_bottom:?}"
         );
+    }
+
+    #[test]
+    fn decode_bounded_render_image_downscales_to_thumbnail_bounds() {
+        let dir = std::env::temp_dir().join(format!(
+            "audioflow-thumb-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("wide.png");
+        let img = image::RgbaImage::from_pixel(1200, 800, image::Rgba([20, 120, 220, 255]));
+        img.save(&path).expect("save test png");
+
+        let decoded = decode_bounded_render_image(
+            &path,
+            THUMB_PRELOAD_MAX_WIDTH,
+            THUMB_PRELOAD_MAX_HEIGHT,
+        )
+        .expect("decode thumbnail");
+        let sz = decoded.size(0);
+        assert!(sz.width.0 > 0 && sz.width.0 <= THUMB_PRELOAD_MAX_WIDTH as i32);
+        assert!(sz.height.0 > 0 && sz.height.0 <= THUMB_PRELOAD_MAX_HEIGHT as i32);
+
+        retire_image(decoded);
+        let retired = take_retired_images();
+        assert!(!retired.is_empty());
+        assert!(take_retired_images().is_empty());
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

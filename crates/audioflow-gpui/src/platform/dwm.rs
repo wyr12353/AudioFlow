@@ -571,6 +571,28 @@ pub fn hide_window(hwnd_raw: isize) {
 #[cfg(not(windows))]
 pub fn hide_window(_hwnd_raw: isize) {}
 
+/// Asks Windows to trim unused resident pages from the process working set when
+/// the main window is hidden in the system tray.
+#[cfg(windows)]
+pub fn trim_process_working_set() {
+    use windows::Win32::System::Memory::{
+        SetProcessWorkingSetSizeEx, SETPROCESSWORKINGSETSIZEEX_FLAGS,
+    };
+    use windows::Win32::System::Threading::GetCurrentProcess;
+
+    unsafe {
+        let _ = SetProcessWorkingSetSizeEx(
+            GetCurrentProcess(),
+            usize::MAX,
+            usize::MAX,
+            SETPROCESSWORKINGSETSIZEEX_FLAGS(0),
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn trim_process_working_set() {}
+
 #[cfg(windows)]
 pub fn show_and_focus_window(hwnd_raw: isize) {
     use windows::Win32::Foundation::HWND;

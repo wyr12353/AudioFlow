@@ -500,15 +500,25 @@ pub fn image_library_photo_tile(
 ) -> Stateful<Div> {
     let inner_w = (w - 4.0).max(1.0);
     let inner_h = (h - 4.0).max(1.0);
+    let media: AnyElement = if let Some(thumb) = crate::backdrop_blur::thumbnail_render_image(&img_path)
+    {
+        img(thumb)
+            .w(px(inner_w))
+            .h(px(inner_h))
+            .aspect_ratio(inner_w / inner_h)
+            .rounded(px(RADIUS_CONTROL))
+            .object_fit(ObjectFit::Cover)
+            .into_any_element()
+    } else {
+        div()
+            .w(px(inner_w))
+            .h(px(inner_h))
+            .rounded(px(RADIUS_CONTROL))
+            .bg(pal.bg_canvas)
+            .into_any_element()
+    };
     image_library_tile_frame(id, w, h, is_active, pal)
-        .child(
-            img(img_path)
-                .w(px(inner_w))
-                .h(px(inner_h))
-                .aspect_ratio(inner_w / inner_h)
-                .rounded(px(RADIUS_CONTROL))
-                .object_fit(ObjectFit::Cover),
-        )
+        .child(media)
         .when(is_active, |el| el.child(image_library_active_badge(pal)))
         .child(
             div()
