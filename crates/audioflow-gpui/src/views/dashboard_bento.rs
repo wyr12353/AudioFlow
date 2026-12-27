@@ -17,9 +17,9 @@ use crate::views::dashboard_controls::{
     render_empty_device_state, render_photo_action_buttons,
 };
 use crate::views::dashboard_immersive::{
-    device_meta_line, device_scheme_badge, render_extra_controls_immersive,
-    render_format_popover_floating, render_headphones_popover_floating, render_luna_guide_card,
-    render_profiles_popover_floating, render_soft_dsp_extras_card, render_soft_eq_card,
+    device_scheme_badge, preset_trigger_display, render_extra_controls_immersive,
+    render_format_popover_floating, render_luna_guide_card, render_profiles_popover_floating,
+    render_soft_dsp_extras_card, render_soft_eq_card,
 };
 use crate::views::widgets::{
     animated_toggle_switch, animated_toggle_switch_visual, bento_media_backdrop_canvas, card_box,
@@ -47,7 +47,6 @@ pub fn render(
     let ep_id = dev.endpoint_id.clone();
     let is_hw = dev.is_hardware_dac();
     let is_soft = dev.is_software_eq();
-    let meta = device_meta_line(app, &dev, " · ", "FW v");
     let display_name = app.device_display_name(&dev);
 
     let mut badges = div().flex().flex_wrap().items_center().gap(px(8.0));
@@ -140,16 +139,7 @@ pub fn render(
         .map(|c| c.driver_name.to_ascii_uppercase())
         .unwrap_or_else(|| "AUDIO OUTPUT".into());
 
-    let active_prof_label: SharedString = app
-        .active_profile_id
-        .as_deref()
-        .and_then(|id| app.profiles.iter().find(|p| p.id == id))
-        .map(|p| SharedString::from(p.name.clone()))
-        .unwrap_or_else(|| t(lang, "presetListTitle"));
-    let active_hp_label: SharedString = app
-        .active_headphone_for(&dev)
-        .map(|hp| SharedString::from(hp.name.clone()))
-        .unwrap_or_else(|| t(lang, "hpLibraryBtn"));
+    let (preset_trigger_icon, preset_trigger_label) = preset_trigger_display(app, &dev, lang);
 
     // 1. Top Split Hero Card (exact `.hero-card`: 50/50 split, min-height 236px, radius 18px)
     let mut left_media = div()
@@ -158,14 +148,14 @@ pub fn render(
         .when(stacked_hero, |el| {
             el.w_full()
                 .min_h(px(216.0))
-                .rounded_t(px(RADIUS_CARD - 1.0))
+                .rounded_t(px(RADIUS_CARD))
                 .border_b_1()
         })
         .when(!stacked_hero, |el| {
             el.w(relative(0.5))
                 .flex_none()
                 .min_h(px(248.0))
-                .rounded_l(px(RADIUS_CARD - 1.0))
+                .rounded_l(px(RADIUS_CARD))
                 .border_r_1()
         })
         .border_color(pal.border_subtle)
@@ -190,10 +180,14 @@ pub fn render(
     if let Some(img_path) = &active_img {
         left_media = left_media.child(
             img(img_path.clone())
-                .w_full()
-                .h_full()
-                .when(stacked_hero, |el| el.rounded_t(px(RADIUS_CARD - 1.0)))
-                .when(!stacked_hero, |el| el.rounded_l(px(RADIUS_CARD - 1.0)))
+                .absolute()
+                .inset_0()
+                .size_full()
+                .max_w_full()
+                .max_h_full()
+                .aspect_ratio(16.0)
+                .when(stacked_hero, |el| el.rounded_t(px(RADIUS_CARD)))
+                .when(!stacked_hero, |el| el.rounded_l(px(RADIUS_CARD)))
                 .object_fit(ObjectFit::Cover),
         );
     } else {
@@ -224,6 +218,7 @@ pub fn render(
     // Hover-revealed bottom-right photo upload action matching `.hero-media-actions`
     if let Some(media_actions) = render_photo_action_buttons(
         app,
+        app.hero_media_hovered,
         active_img.is_some(),
         "bento",
         12.0,
@@ -256,76 +251,7 @@ pub fn render(
                 div()
                     .relative()
                     .flex_1()
-                    .min_w(px(124.0))
-                    .child(
-                        div()
-                            .id("bento-headphones-btn")
-                            .cursor_pointer()
-                            .w_full()
-                            .h(px(CONTROL_HEIGHT))
-                            .px(px(12.0))
-                            .rounded(px(RADIUS_CONTROL))
-                            .bg(pal.bg_elevated)
-                            .hover({
-                                let h = pal.bg_elevated_hover;
-                                let b = pal.border_strong;
-                                move |s| s.bg(h).border_color(b)
-                            })
-                            .active({
-                                let a = pal.bg_surface_hover;
-                                move |s| s.bg(a)
-                            })
-                            .border_1()
-                            .border_color(if app.headphones_menu_open {
-                                pal.accent
-                            } else {
-                                pal.border_subtle
-                            })
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .text_size(px(FONT_SUB))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(pal.text_primary)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let opening = !this.headphones_menu_open;
-                                this.close_all_popovers(cx);
-                                this.headphones_menu_open = opening;
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(lucide_icon(
-                                        IconName::Headphones,
-                                        14.0,
-                                        pal.text_secondary,
-                                    ))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .truncate()
-                                            .child(active_hp_label),
-                                    ),
-                            )
-                            .child(lucide_icon(IconName::ChevronDown, 13.0, pal.text_muted)),
-                    )
-                    .when_some(
-                        render_headphones_popover_floating(app, pal, false, CONTROL_HEIGHT, cx),
-                        |el, pop| el.child(pop),
-                    ),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w(px(124.0))
+                    .min_w(px(140.0))
                     .child(
                         div()
                             .id("bento-presets-btn")
@@ -371,7 +297,7 @@ pub fn render(
                                     .items_center()
                                     .gap(px(6.0))
                                     .child(lucide_icon(
-                                        IconName::Bookmark,
+                                        preset_trigger_icon,
                                         14.0,
                                         pal.text_secondary,
                                     ))
@@ -380,7 +306,7 @@ pub fn render(
                                             .flex_1()
                                             .min_w(px(0.0))
                                             .truncate()
-                                            .child(active_prof_label),
+                                            .child(preset_trigger_label),
                                     ),
                             )
                             .child(lucide_icon(IconName::ChevronDown, 13.0, pal.text_muted)),
@@ -522,7 +448,6 @@ pub fn render(
     let right_info = div()
         .when(stacked_hero, |el| el.w_full())
         .when(!stacked_hero, |el| el.w(relative(0.5)).flex_none())
-        .overflow_hidden()
         .px(px(20.0))
         .py(px(18.0))
         .flex()
@@ -532,7 +457,6 @@ pub fn render(
         .child(
             div()
                 .min_w(px(0.0))
-                .overflow_hidden()
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
@@ -549,17 +473,7 @@ pub fn render(
                         })
                         .child(display_name),
                 )
-                .child(badges)
-                .when(!meta.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(FONT_SUB))
-                            .text_color(pal.text_secondary)
-                            .truncate()
-                            .child(meta),
-                    )
-                }),
+                .child(badges),
         )
         .child(bottom_controls);
 

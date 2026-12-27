@@ -42,7 +42,7 @@ pub fn bento_media_backdrop_canvas(pal: &AppPalette, stacked: bool, cx: &App) ->
     canvas(
         |bounds, _, _| bounds,
         move |bounds, _, window, _| {
-            let r = px(RADIUS_CARD - 1.0);
+            let r = px(RADIUS_CARD);
             let radii = if stacked {
                 Corners {
                     top_left: r,

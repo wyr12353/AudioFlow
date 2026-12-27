@@ -108,7 +108,7 @@ Portable dongles, desktop DAC/amps, and DSP IEMs each come with fragmented tools
 - **Non-Activating Floating HUD**: Native Win32 `UpdateLayeredWindow` overlay that never steals focus from borderless fullscreen games or typing, with customizable Top/Bottom position and `1.2s–3.0s` hold duration.
 - **Process / Game Auto-Switching**: Trigger profiles when specific apps launch or come to the foreground, with priority ordering and automatic state restoration on exit.
 - **Plug Automation & Hearing Protection**: Auto-switch default output on DAC connect, auto-apply connect profiles, auto-fallback to speakers on unplug, and a **DAC-only Safe Volume Ceiling** that protects sensitive IEMs without limiting desktop speakers.
-- **Deep Personalization**: 6 accent colors, Windows 11 Mica/Acrylic materials, **custom device aliases** (synced across sidebar, dashboard, tray, HUD & share cards), **per-device hiding**, remembered collapsed sidebar, optional startup splash skip, volume chime toggle, cross-section per-item Settings search, full JSON backup/restore, and **8 built-in UI languages**.
+- **Deep Personalization**: 6 accent colors, Windows 11 Mica/Acrylic materials, **custom device image library** (quick-pick or local upload right from the dashboard), **custom device aliases** (synced across sidebar, dashboard, tray, HUD & share cards), **per-device hiding**, remembered collapsed sidebar, optional startup splash skip, volume chime toggle, cross-section per-item Settings search, full JSON backup/restore, and **8 built-in UI languages**.
 
 ---
 
@@ -173,7 +173,7 @@ cargo build --release -p audioflow-gpui
 # Optional: build full release assets & Inno Setup installer (pass -Arch arm64 and /DAPP_ARCH=arm64 on ARM64)
 ./native/audioflow-apo/build-release.ps1 -Arch x64
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.8.1" /DAPP_ARCH=x64 installer\audioflow.iss
+iscc /DAPP_VERSION="0.8.2" /DAPP_ARCH=x64 installer\audioflow.iss
 ```
 
 ### Workspace Layout

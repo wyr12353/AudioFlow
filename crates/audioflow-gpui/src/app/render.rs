@@ -163,6 +163,63 @@ impl Render for AudioFlowApp {
             }
         };
 
+        let (backdrop_opacity, content_opacity, logo_opacity) = if self.splash_done {
+            (0.0, 1.0, 0.0)
+        } else {
+            self.splash_transition_layers(reduce_motion)
+        };
+        let show_sidebar = self.active_page == ActivePage::Device;
+        let corner_r = crate::theme::RADIUS_WORKSPACE_CORNER;
+        let chrome_bg = pal.bg_chrome;
+        let splash_done = self.splash_done;
+        let splash_corner_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
+        let splash_corner_record = Rc::clone(&splash_corner_bounds);
+        let workspace_corner_fillet = show_sidebar.then(|| {
+            div()
+                .absolute()
+                .top(px(0.0))
+                .left(px(0.0))
+                .w(px(corner_r))
+                .h(px(corner_r))
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            splash_corner_record.set(Some(bounds));
+                            bounds
+                        },
+                        move |bounds, _, window, _| {
+                            // During splash fade-in, `root` runs at partial opacity, so
+                            // a sibling overlay on `frame` paints the concave corner at
+                            // full opacity to prevent a right-angle flash before reveal.
+                            if splash_done {
+                                window.paint_concave_corner_fillet(bounds, px(corner_r), chrome_bg);
+                            }
+                        },
+                    )
+                    .size_full(),
+                )
+        });
+
+        let workspace_inner_border = div()
+            .absolute()
+            .inset_0()
+            .border_t_1()
+            .border_color(pal.border_subtle)
+            .when(show_sidebar, |el| {
+                el.border_l_1().rounded_tl(px(corner_r))
+            });
+
+        let workspace_shell = div()
+            .relative()
+            .size_full()
+            .when(show_sidebar, |el| {
+                el.bg(pal.workspace_bg).rounded_tl(px(corner_r))
+            })
+            .overflow_hidden()
+            .child(div().size_full().child(body))
+            .when_some(workspace_corner_fillet, |el, fillet| el.child(fillet))
+            .child(workspace_inner_border);
+
         let mut root = div()
             .relative()
             .track_focus(&self.root_focus)
@@ -185,7 +242,7 @@ impl Render for AudioFlowApp {
                     .flex_1()
                     .min_h(px(0.0))
                     .overflow_hidden()
-                    .when(self.active_page == ActivePage::Device, |el| {
+                    .when(show_sidebar, |el| {
                         el.child(sidebar::render(self, &pal, window, cx))
                     })
                     .child(
@@ -193,11 +250,9 @@ impl Render for AudioFlowApp {
                             .flex_1()
                             .min_w(px(0.0))
                             .h_full()
-                            .when(self.active_page == ActivePage::Device, |el| {
-                                el.bg(pal.workspace_bg)
-                            })
+                            .when(show_sidebar, |el| el.bg(pal.bg_chrome))
                             .overflow_hidden()
-                            .child(div().size_full().child(body)),
+                            .child(workspace_shell),
                     ),
             );
 
@@ -252,7 +307,6 @@ impl Render for AudioFlowApp {
         if let Some(toast) = &self.toast {
             let tp = toast_presence.progress.clamp(0.0, 1.0);
             if toast_presence.should_render() && tp > 0.005 {
-                let modal_visible = !matches!(self.active_modal, ActiveModal::None);
                 let offset_y = (1.0 - tp) * 14.0;
                 let (glaze, border, fg, icon) = if toast.is_error {
                     let glaze: Hsla = if pal.dark {
@@ -286,11 +340,8 @@ impl Render for AudioFlowApp {
                 .occlude()
                 .absolute()
                 .right(px(22.0))
+                .bottom(px(18.0 - offset_y))
                 .max_w(px(420.0))
-                .when(modal_visible, |el| {
-                    el.top(px(crate::theme::CONTROL_HEIGHT + 12.0 - offset_y))
-                })
-                .when(!modal_visible, |el| el.bottom(px(18.0 - offset_y)))
                 .when(tp < 0.999, |el| el.opacity(tp))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
@@ -430,12 +481,6 @@ impl Render for AudioFlowApp {
             );
         }
 
-        let reduce_motion = cx.reduce_motion();
-        let (backdrop_opacity, content_opacity, logo_opacity) = if self.splash_done {
-            (0.0, 1.0, 0.0)
-        } else {
-            self.splash_transition_layers(reduce_motion)
-        };
         let mut frame = div().relative().size_full();
         if !self.splash_done && backdrop_opacity > 0.001 {
             frame = frame.child(
@@ -447,6 +492,54 @@ impl Render for AudioFlowApp {
             );
         }
         frame = frame.child(root.opacity(content_opacity));
+        if !self.splash_done && show_sidebar && content_opacity > 0.001 {
+            // Paint the concave corner wedge at full opacity matching the exact
+            // splash-stage chrome surface so the top-left corner stays seamlessly
+            // rounded throughout the entire content fade-in.
+            let overlay_a = pal.bg_chrome.a * content_opacity;
+            let splash_fillet_bg: Hsla = if overlay_a > 0.001 {
+                let dst = pal.bg_canvas.to_rgb();
+                let src = pal.bg_chrome.to_rgb();
+                Rgba {
+                    r: dst.r + (src.r - dst.r) * overlay_a,
+                    g: dst.g + (src.g - dst.g) * overlay_a,
+                    b: dst.b + (src.b - dst.b) * overlay_a,
+                    a: 1.0,
+                }
+                .into()
+            } else {
+                pal.bg_canvas
+            };
+            frame = frame.child(
+                div().absolute().inset_0().child(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            let Some(bounds) = splash_corner_bounds.get() else {
+                                return;
+                            };
+                            let x0 = f32::from(bounds.origin.x);
+                            let y0 = f32::from(bounds.origin.y);
+                            let r = corner_r;
+                            let k = 0.552_284_8_f32;
+                            let mut pb = PathBuilder::fill();
+                            pb.move_to(point(px(x0), px(y0)));
+                            pb.line_to(point(px(x0 + r), px(y0)));
+                            pb.cubic_bezier_to(
+                                point(px(x0), px(y0 + r)),
+                                point(px(x0 + r * (1.0 - k)), px(y0)),
+                                point(px(x0), px(y0 + r * (1.0 - k))),
+                            );
+                            pb.close();
+                            if let Ok(path) = pb.build() {
+                                window.paint_path(path, splash_fillet_bg);
+                            }
+                        },
+                    )
+                    .size_full(),
+                ),
+            );
+        }
 
         if !self.splash_done {
             let (icon_opacity, icon_scale) = self.splash_logo_state(reduce_motion);

@@ -97,7 +97,7 @@ pub struct AudioFlowApp {
     modal_gen: u64,
     pub format_menu_open: bool,
     pub profiles_menu_open: bool,
-    pub headphones_menu_open: bool,
+    pub preset_popover_tab: PresetPopoverTab,
     pub target_menu_open: bool,
     pub eq_preset_menu_open: bool,
     pub band_type_menu_idx: Option<usize>,
@@ -107,7 +107,7 @@ pub struct AudioFlowApp {
     pub settings_menu_open: Option<&'static str>,
     pub rendered_popover: Option<PopoverSlot>,
     pub rendered_device_context_menu: Option<DeviceContextMenu>,
-    popover_gen: u64,
+    pub popover_gen: u64,
     pub popover_progress: f32,
     pub sidebar_collapsed: bool,
     pub hero_media_hovered: bool,
@@ -613,7 +613,7 @@ impl AudioFlowApp {
             reveal_window_pending: false,
             format_menu_open: false,
             profiles_menu_open: false,
-            headphones_menu_open: false,
+            preset_popover_tab: PresetPopoverTab::Scenes,
             target_menu_open: false,
             eq_preset_menu_open: false,
             band_type_menu_idx: None,
@@ -1291,7 +1291,6 @@ impl AudioFlowApp {
     pub fn clear_popovers_silent(&mut self) {
         self.format_menu_open = false;
         self.profiles_menu_open = false;
-        self.headphones_menu_open = false;
         self.target_menu_open = false;
         self.eq_preset_menu_open = false;
         self.band_type_menu_idx = None;
@@ -1321,8 +1320,6 @@ impl AudioFlowApp {
             Some(PopoverSlot::Format)
         } else if self.profiles_menu_open {
             Some(PopoverSlot::Profiles)
-        } else if self.headphones_menu_open {
-            Some(PopoverSlot::Headphones)
         } else if self.target_menu_open {
             Some(PopoverSlot::Target)
         } else if self.eq_preset_menu_open {
@@ -1346,7 +1343,6 @@ impl AudioFlowApp {
         if self.any_popover_open() {
             self.format_menu_open = false;
             self.profiles_menu_open = false;
-            self.headphones_menu_open = false;
             self.target_menu_open = false;
             self.eq_preset_menu_open = false;
             self.band_type_menu_idx = None;

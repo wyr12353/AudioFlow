@@ -4,7 +4,10 @@ mod inspector;
 mod profile;
 
 use autoeq::render_autoeq_modal;
-use device_and_share::{render_edit_device_alias, render_headphone_modal, render_share_card_modal};
+use device_and_share::{
+    render_device_photo_picker, render_edit_device_alias, render_headphone_modal,
+    render_share_card_modal,
+};
 use inspector::{render_device_inspector_modal, render_hardware_verify_modal};
 use profile::render_profile_modal;
 
@@ -29,8 +32,9 @@ use crate::theme::{
     RADIUS_PILL, SPACE_3, SPACE_4, SPACE_5,
 };
 use crate::views::widgets::{
-    action_btn, animated_pill_segmented, animated_toggle_switch, check_box, danger_btn,
-    format_audio_format, format_dac_filter_short, format_gain_mode, frosted_surface_box, icon_btn,
+    action_btn, action_btn_frame, animated_pill_segmented, animated_toggle_switch, check_box,
+    danger_btn, format_audio_format, format_dac_filter_short, format_gain_mode,
+    frosted_surface_box, icon_btn, image_library_default_tile, image_library_photo_tile,
     interactive_slider, lucide_icon, pill, segmented_container, segmented_option,
 };
 
@@ -188,6 +192,7 @@ pub(super) fn modal_shell(
             div()
                 .px(px(20.0))
                 .py(px(14.0))
+                .rounded_b(px(RADIUS_CARD - 1.0))
                 .bg(header_bg)
                 .border_t_1()
                 .border_color(pal.border_subtle)
@@ -643,6 +648,9 @@ pub fn render_active_modal(
             pal,
             cx,
         )),
+        ActiveModal::DevicePhotoPicker => {
+            Some(render_device_photo_picker(app, max_h, pal, cx))
+        }
         ActiveModal::HeadphonePreset { editing_id } => Some(render_headphone_modal(
             app,
             editing_id.clone(),

@@ -5581,6 +5581,41 @@ impl Window {
         });
     }
 
+    /// Paints an anti-aliased concave top-left corner fillet across `bounds`
+    /// (`r x r`), replacing pixels outside the quarter-circle of radius `r`
+    /// with `fill` (including transparent `(0,0,0,0)` for Win11 Mica/Acrylic)
+    /// while preserving already-rendered workspace content inside the curve.
+    pub fn paint_concave_corner_fillet(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        radius: Pixels,
+        fill: Hsla,
+    ) {
+        self.invalidator.debug_assert_paint();
+        let opacity = self.element_opacity();
+        if opacity <= 0.0 || radius <= Pixels::ZERO {
+            return;
+        }
+        let scale_factor = self.scale_factor();
+        self.next_frame.scene.insert_primitive(BackdropBlur {
+            order: 0,
+            bounds: self.snap_bounds(bounds),
+            content_mask: self.snapped_content_mask(),
+            corner_radii: Corners {
+                top_left: radius.scale(scale_factor),
+                top_right: ScaledPixels(0.0),
+                bottom_right: ScaledPixels(0.0),
+                bottom_left: ScaledPixels(0.0),
+            },
+            // Negative blur_radius selects direct concave corner replacement
+            // without running the blur mip passes.
+            blur_radius: ScaledPixels(-1.0),
+            tint: fill,
+            saturation: 1.0,
+            opacity,
+        });
+    }
+
     fn insert_quad(&mut self, quad: Quad) {
         let has_background = !quad.background.is_transparent();
         let has_border =

@@ -21,10 +21,52 @@ const EXTERNAL_DRAG_THRESHOLD_PX: f32 = 0.75;
 #[derive(Debug, Default)]
 pub(crate) struct SmoothScrollState {
     active: bool,
+    stepped_this_frame: bool,
     current_y: f32,
     target_y: f32,
     last_applied_y: f32,
     last_tick: Option<Instant>,
+}
+
+/// Shared handle + smooth-wheel state so a parent view can advance and read the
+/// exact frame-synchronized scroll offset before laying out sticky children.
+#[derive(Clone, Default)]
+pub struct SmoothScrollController {
+    handle: ScrollHandle,
+    state: Rc<RefCell<SmoothScrollState>>,
+}
+
+fn clamp_scrolled_y(offset_y: f32, max_offset_y: f32) -> f32 {
+    if !offset_y.is_finite() || !max_offset_y.is_finite() {
+        return 0.0;
+    }
+    let max_y = max_offset_y.max(0.0);
+    (-offset_y).clamp(0.0, max_y)
+}
+
+impl SmoothScrollController {
+    /// Advances any active smooth-wheel animation once for the current frame
+    /// and returns the live positive downward scroll distance clamped to the
+    /// container's valid scroll range `[0, max_offset.y]` (preventing 1-frame
+    /// bounce when a boundary wheel event temporarily overshoots before GPUI's
+    /// `overflow_y_scroll` prepaint clamps it back).
+    pub fn advance_and_read_y(&self, window: &mut Window, cx: &App) -> f32 {
+        let mut state = self.state.borrow_mut();
+        let max_y = f32::from(self.handle.max_offset().y).max(0.0);
+        if cx.reduce_motion() {
+            state.cancel();
+        } else if state.is_active() {
+            let cur = self.handle.offset();
+            if let Some(next_y) = state.step(f32::from(cur.y), max_y, Instant::now()) {
+                self.handle.set_offset(point(cur.x, px(next_y)));
+            }
+            if state.is_active() {
+                window.request_animation_frame();
+            }
+        }
+        state.stepped_this_frame = true;
+        clamp_scrolled_y(f32::from(self.handle.offset().y), max_y)
+    }
 }
 
 impl SmoothScrollState {
@@ -41,9 +83,14 @@ impl SmoothScrollState {
         max_y: f32,
         now: Instant,
     ) -> bool {
-        if !delta_y.is_finite() || delta_y.abs() < 1e-3 || max_y <= 0.5 {
+        if !delta_y.is_finite() || !max_y.is_finite() || delta_y.abs() < 1e-3 || max_y <= 0.5 {
             return false;
         }
+        let handle_y = if handle_y.is_finite() {
+            handle_y.clamp(-max_y, 0.0)
+        } else {
+            0.0
+        };
 
         // If the scroll offset moved externally (e.g. scrollbar thumb drag or
         // keyboard jump), resync before accumulating the new impulse.
@@ -146,6 +193,8 @@ pub struct SmoothScrollable<E: InteractiveElement + Styled + ParentElement + Ele
     scrollbar_right: Pixels,
     scrollbar_compact: bool,
     reset_token: Option<u64>,
+    initial_scroll_y: f32,
+    controller: Option<SmoothScrollController>,
 }
 
 impl<E> SmoothScrollable<E>
@@ -161,7 +210,16 @@ where
             scrollbar_right: px(0.0),
             scrollbar_compact: false,
             reset_token: None,
+            initial_scroll_y: 0.0,
+            controller: None,
         }
+    }
+
+    /// Uses a caller-provided [`SmoothScrollController`] so parent views can
+    /// read the exact same-frame scroll offset for sticky elements.
+    pub fn scroll_controller(mut self, controller: SmoothScrollController) -> Self {
+        self.controller = Some(controller);
+        self
     }
 
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
@@ -169,9 +227,20 @@ where
         self
     }
 
-    /// Resets scroll offset to top whenever `token` changes (e.g. tab switch).
+    /// Resets scroll offset whenever `token` changes (e.g. tab switch or popover reopen).
     pub fn reset_on_change(mut self, token: u64) -> Self {
         self.reset_token = Some(token);
+        self
+    }
+
+    /// Sets the initial vertical scroll offset (positive pixels downward) applied
+    /// on first mount and whenever `reset_on_change` triggers.
+    pub fn initial_scroll_y(mut self, y_px: f32) -> Self {
+        self.initial_scroll_y = if y_px.is_finite() {
+            y_px.max(0.0)
+        } else {
+            0.0
+        };
         self
     }
 
@@ -234,16 +303,29 @@ where
     E: InteractiveElement + Styled + ParentElement + Element + 'static,
 {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scroll_handle = window
-            .use_keyed_state(self.id.clone(), cx, |_, _| ScrollHandle::default())
-            .read(cx)
-            .clone();
-        let smooth_state = window
-            .use_keyed_state((self.id.clone(), "smooth-wheel"), cx, |_, _| {
-                Rc::new(RefCell::new(SmoothScrollState::default()))
-            })
-            .read(cx)
-            .clone();
+        let has_controller = self.controller.is_some();
+        let initial_y = self.initial_scroll_y;
+        let (scroll_handle, smooth_state) = match self.controller {
+            Some(controller) => (controller.handle, controller.state),
+            None => (
+                window
+                    .use_keyed_state(self.id.clone(), cx, |_, _| {
+                        let handle = ScrollHandle::default();
+                        if initial_y > 0.0 {
+                            handle.set_offset(point(px(0.0), px(-initial_y)));
+                        }
+                        handle
+                    })
+                    .read(cx)
+                    .clone(),
+                window
+                    .use_keyed_state((self.id.clone(), "smooth-wheel"), cx, |_, _| {
+                        Rc::new(RefCell::new(SmoothScrollState::default()))
+                    })
+                    .read(cx)
+                    .clone(),
+            ),
+        };
 
         if let Some(token) = self.reset_token {
             let last_token = window
@@ -256,7 +338,7 @@ where
             if *prev != token {
                 *prev = token;
                 smooth_state.borrow_mut().cancel();
-                scroll_handle.set_offset(point(px(0.0), px(0.0)));
+                scroll_handle.set_offset(point(px(0.0), px(-initial_y)));
             }
         }
 
@@ -264,9 +346,10 @@ where
         // prepaint so content and thumb stay in lockstep with zero 1-frame lag.
         {
             let mut state = smooth_state.borrow_mut();
+            let already_stepped = std::mem::replace(&mut state.stepped_this_frame, false);
             if cx.reduce_motion() {
                 state.cancel();
-            } else if state.is_active() {
+            } else if !already_stepped && state.is_active() {
                 let cur = scroll_handle.offset();
                 let max_y = f32::from(scroll_handle.max_offset().y);
                 if let Some(next_y) = state.step(f32::from(cur.y), max_y, Instant::now()) {
@@ -305,8 +388,15 @@ where
         let state_for_wheel = Rc::clone(&smooth_state);
         let content = content.on_scroll(move |event, window, cx| match event.delta {
             ScrollDelta::Lines(lines) => {
-                if cx.reduce_motion() || lines.y.abs() < 1e-4 {
+                if lines.y.abs() < 1e-4 {
                     state_for_wheel.borrow_mut().cancel();
+                    return;
+                }
+                if cx.reduce_motion() {
+                    state_for_wheel.borrow_mut().cancel();
+                    if has_controller {
+                        window.on_next_frame(move |_, cx| cx.notify(current_view));
+                    }
                     return;
                 }
                 let delta_y = f32::from(event.delta.pixel_delta(line_height).y);
@@ -325,6 +415,9 @@ where
             }
             ScrollDelta::Pixels(_) => {
                 state_for_wheel.borrow_mut().cancel();
+                if has_controller {
+                    window.on_next_frame(move |_, cx| cx.notify(current_view));
+                }
             }
         });
 
@@ -513,5 +606,27 @@ mod tests {
             y2 > y1,
             "reversed wheel should immediately pull back toward 0"
         );
+    }
+
+    #[test]
+    fn clamp_scrolled_y_rejects_boundary_overshoot() {
+        assert_eq!(clamp_scrolled_y(0.0, 240.0), 0.0);
+        // Native wheel overshoot past top (+60) or past bottom (-340 > 240 max)
+        assert_eq!(clamp_scrolled_y(60.0, 240.0), 0.0);
+        assert_eq!(clamp_scrolled_y(-240.0, 240.0), 240.0);
+        assert_eq!(clamp_scrolled_y(-340.0, 240.0), 240.0);
+        assert_eq!(clamp_scrolled_y(-100.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn push_wheel_delta_clamps_overshot_handle_and_rejects_nan() {
+        let mut st = SmoothScrollState::default();
+        let t0 = Instant::now();
+        assert!(!st.push_wheel_delta(-60.0, 0.0, f32::NAN, t0));
+        // If native scroll briefly overshot past -max_y (-300 vs max 240),
+        // an immediate upward wheel notch (+60) must still pull back from -240.
+        assert!(st.push_wheel_delta(60.0, -300.0, 240.0, t0));
+        let y1 = st.step(-240.0, 240.0, t0 + Duration::from_millis(16)).unwrap();
+        assert!(y1 > -240.0, "upward notch from overshot bottom should scroll up");
     }
 }

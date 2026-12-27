@@ -4,6 +4,7 @@ use gpui_kit::{hsla, rgb, rgba, transparent_black, Hsla};
 // Unified Corner Radius System (concentric, consistent across every view)
 pub const RADIUS_CARD: f32 = 18.0;
 pub const RADIUS_POPOVER: f32 = 14.0;
+pub const RADIUS_WORKSPACE_CORNER: f32 = 14.0;
 pub const RADIUS_INNER: f32 = 12.0;
 pub const RADIUS_CONTROL: f32 = 10.0;
 pub const RADIUS_MINI: f32 = 8.0;

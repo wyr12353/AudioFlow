@@ -1,6 +1,7 @@
 use super::helpers::*;
 use super::*;
-use crate::theme::{RADIUS_CONTROL, RADIUS_INNER, RADIUS_PILL};
+use crate::theme::RADIUS_PILL;
+use crate::views::widgets::{image_library_default_tile, image_library_photo_tile};
 
 pub(super) fn collect_appearance_groups(
     app: &AudioFlowApp,
@@ -283,9 +284,6 @@ pub(super) fn collect_appearance_groups(
             .and_then(|key| app.effective_image_id_for_device_key(key))
             .map(str::to_string);
         let is_default_active = active_image_id.is_none();
-        let active_ring = pal.accent;
-        let idle_border = pal.border_subtle;
-        let hover_border = pal.border_strong;
 
         let mut gallery = div()
             .pb(px(16.0))
@@ -296,93 +294,22 @@ pub(super) fn collect_appearance_groups(
 
         // Tile 0: Default theme background
         gallery = gallery.child(
-            div()
-                .id("set-theme-img-default")
-                .cursor_pointer()
-                .relative()
-                .w(px(136.0))
-                .h(px(82.0))
-                .rounded(px(RADIUS_INNER))
-                .overflow_hidden()
-                .bg(pal.bg_elevated)
-                .border_2()
-                .border_color(if is_default_active {
-                    active_ring
-                } else {
-                    idle_border
-                })
-                .hover(move |st| {
-                    if is_default_active {
-                        st
-                    } else {
-                        st.border_color(hover_border)
+            image_library_default_tile(
+                "set-theme-img-default",
+                136.0,
+                82.0,
+                is_default_active,
+                t(lang, "themeImageDefault"),
+                pal,
+            )
+            .on_click({
+                let target_key = target_key.clone();
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(key) = target_key.clone() {
+                        this.set_device_library_image(key, None, cx);
                     }
                 })
-                .on_click({
-                    let target_key = target_key.clone();
-                    cx.listener(move |this, _, _, cx| {
-                        if let Some(key) = target_key.clone() {
-                            this.set_device_library_image(key, None, cx);
-                        }
-                    })
-                })
-                .child(
-                    div()
-                        .size_full()
-                        .pb(px(18.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(lucide_icon(
-                            IconName::Sparkles,
-                            20.0,
-                            if is_default_active {
-                                pal.accent
-                            } else {
-                                pal.text_muted
-                            },
-                        )),
-                )
-                .when(is_default_active, |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .top(px(6.0))
-                            .left(px(6.0))
-                            .w(px(20.0))
-                            .h(px(20.0))
-                            .rounded(px(RADIUS_PILL))
-                            .bg(pal.accent)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(lucide_icon(IconName::Check, 11.5, pal.accent_contrast)),
-                    )
-                })
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .rounded_b(px(RADIUS_CONTROL))
-                        .bg(if pal.dark {
-                            Hsla::from(rgba(0x0b0e14a6))
-                        } else {
-                            Hsla::from(rgba(0x0f172a12))
-                        })
-                        .text_size(px(FONT_MICRO))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if pal.dark {
-                            rgb(0xf2f4f8).into()
-                        } else {
-                            pal.text_primary
-                        })
-                        .truncate()
-                        .child(t(lang, "themeImageDefault")),
-                ),
+            }),
         );
 
         // Saved custom theme image tiles (read pre-resolved path cache — zero disk I/O in render)
@@ -397,107 +324,54 @@ pub(super) fn collect_appearance_groups(
             let del_hover_bg = pal.danger;
 
             gallery = gallery.child(
-                div()
-                    .id(SharedString::from(format!("set-theme-img-{idx}")))
-                    .cursor_pointer()
-                    .relative()
-                    .w(px(136.0))
-                    .h(px(82.0))
-                    .rounded(px(RADIUS_INNER))
-                    .overflow_hidden()
-                    .bg(pal.bg_elevated)
-                    .border_2()
-                    .border_color(if is_active { active_ring } else { idle_border })
-                    .hover(move |st| {
-                        if is_active {
-                            st
-                        } else {
-                            st.border_color(hover_border)
+                image_library_photo_tile(
+                    SharedString::from(format!("set-theme-img-{idx}")),
+                    136.0,
+                    82.0,
+                    img_path,
+                    item.name.clone(),
+                    is_active,
+                    pal,
+                )
+                .on_click({
+                    let target_key = target_key.clone();
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(key) = target_key.clone() {
+                            this.set_device_library_image(key, Some(sel_id.clone()), cx);
                         }
                     })
-                    .on_click({
-                        let target_key = target_key.clone();
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(key) = target_key.clone() {
-                                this.set_device_library_image(
-                                    key,
-                                    Some(sel_id.clone()),
-                                    cx,
-                                );
-                            }
+                })
+                .child(
+                    div()
+                        .id(SharedString::from(format!("set-theme-img-del-{idx}")))
+                        .cursor_pointer()
+                        .absolute()
+                        .top(px(5.0))
+                        .right(px(5.0))
+                        .w(px(22.0))
+                        .h(px(22.0))
+                        .rounded(px(RADIUS_PILL))
+                        .bg(rgba(0x0b0e14a8))
+                        .hover(move |st| st.bg(del_hover_bg))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .tooltip(crate::views::widgets::text_tooltip(t(lang, "delete")))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
                         })
-                    })
-                    .child(
-                        img(img_path)
-                            .w_full()
-                            .h_full()
-                            .rounded(px(RADIUS_CONTROL))
-                            .overflow_hidden()
-                            .object_fit(ObjectFit::Cover),
-                    )
-                    .when(is_active, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .top(px(6.0))
-                                .left(px(6.0))
-                                .w(px(20.0))
-                                .h(px(20.0))
-                                .rounded(px(RADIUS_PILL))
-                                .bg(pal.accent)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(lucide_icon(IconName::Check, 11.5, pal.accent_contrast)),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("set-theme-img-del-{idx}")))
-                            .cursor_pointer()
-                            .absolute()
-                            .top(px(5.0))
-                            .right(px(5.0))
-                            .w(px(22.0))
-                            .h(px(22.0))
-                            .rounded(px(RADIUS_PILL))
-                            .bg(rgba(0x0b0e14a8))
-                            .hover(move |st| st.bg(del_hover_bg))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .tooltip(crate::views::widgets::text_tooltip(t(lang, "delete")))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.open_modal(
-                                    ActiveModal::ConfirmDeleteThemeImage {
-                                        id: del_id.clone(),
-                                        name: del_name.clone(),
-                                    },
-                                    cx,
-                                );
-                            }))
-                            .child(lucide_icon(IconName::X, 11.5, rgb(0xffffff).into())),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .bottom_0()
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .rounded_b(px(RADIUS_CONTROL))
-                            .bg(rgba(0x0b0e14b0))
-                            .text_size(px(FONT_MICRO))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(0xffffff))
-                            .truncate()
-                            .child(item.name.clone()),
-                    ),
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_modal(
+                                ActiveModal::ConfirmDeleteThemeImage {
+                                    id: del_id.clone(),
+                                    name: del_name.clone(),
+                                },
+                                cx,
+                            );
+                        }))
+                        .child(lucide_icon(IconName::X, 11.5, rgb(0xffffff).into())),
+                ),
             );
         }
 

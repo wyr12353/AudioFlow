@@ -15,10 +15,10 @@ const BENTO_H: u32 = 72;
 /// Replicated edge apron added around generated/captured textures so GPU bilinear
 /// filtering can never bleed pixels from adjacent tiles in GPUI's shared sprite atlas.
 pub const TEXTURE_PAD: u32 = 2;
-pub const IMMERSIVE_PHOTO_FOCAL_Y: f32 = 0.0;
+pub const IMMERSIVE_PHOTO_FOCAL_Y: f32 = 0.35;
 pub const IMMERSIVE_PHOTO_LAYER_HEIGHT: f32 = 524.0;
 pub const IMMERSIVE_BACKDROP_HEIGHT: f32 = 780.0;
-pub const IMMERSIVE_PHOTO_FADE_START: f32 = 0.39;
+pub const IMMERSIVE_PHOTO_FADE_START: f32 = 0.465;
 pub const IMMERSIVE_PHOTO_FADE_END: f32 = 0.672;
 
 #[derive(Clone)]
@@ -473,21 +473,11 @@ fn downsample_bgra_cover_to_rgba(
 }
 
 fn compose_photo_display_gradients(rgba: &[u8], w: u32, h: u32, dark: bool) -> Vec<u8> {
-    let (shade, top_shade, canvas) = if dark {
-        (
-            [10.0_f32, 13.0, 19.0],
-            [10.0_f32, 13.0, 19.0],
-            [18.0_f32, 20.0, 23.0],
-        )
+    let canvas = if dark {
+        [18.0_f32, 20.0, 23.0]
     } else {
-        (
-            [244.0_f32, 246.0, 250.0],
-            [244.0_f32, 246.0, 250.0],
-            [245.0_f32, 247.0, 251.0],
-        )
+        [245.0_f32, 247.0, 251.0]
     };
-    let strong_alpha = if dark { 0.68 } else { 0.72 };
-    let top_alpha = if dark { 0.36 } else { 0.30 };
     let layer_ratio = IMMERSIVE_PHOTO_LAYER_HEIGHT / IMMERSIVE_BACKDROP_HEIGHT;
     let photo_h = ((h as f32 * layer_ratio).round() as u32).clamp(1, h);
     let fade_start = IMMERSIVE_PHOTO_FADE_START / layer_ratio;
@@ -506,16 +496,11 @@ fn compose_photo_display_gradients(rgba: &[u8], w: u32, h: u32, dark: bool) -> V
             continue;
         }
         let ny = (y as f32 + 0.5) / photo_h as f32;
-        let top_a = top_alpha * (1.0 - (ny / 0.34).clamp(0.0, 1.0));
         let bottom_a = ((ny - fade_start) / (fade_end - fade_start).max(0.001)).clamp(0.0, 1.0);
         for x in 0..w {
-            let nx = (x as f32 + 0.5) / w as f32;
-            let side_a = strong_alpha * (1.0 - (nx / 0.74).clamp(0.0, 1.0));
             let idx = ((y * w + x) * 4) as usize;
             let mut rgb = [rgba[idx] as f32, rgba[idx + 1] as f32, rgba[idx + 2] as f32];
             for channel in 0..3 {
-                rgb[channel] += (shade[channel] - rgb[channel]) * side_a;
-                rgb[channel] += (top_shade[channel] - rgb[channel]) * top_a;
                 rgb[channel] += (canvas[channel] - rgb[channel]) * bottom_a;
                 out[idx + channel] = rgb[channel].round().clamp(0.0, 255.0) as u8;
             }
@@ -937,16 +922,28 @@ mod tests {
     fn blurred_photo_input_includes_visible_display_gradients() {
         let w = 16u32;
         let h = 80u32;
+        // Both dark and light modes keep the hero photo free of top/side fog
+        // while cleanly dissolving the bottom edge into the workspace canvas.
         let white = vec![255u8; (w * h * 4) as usize];
-        let composed = compose_photo_display_gradients(&white, w, h, true);
-        let top_left = &composed[0..3];
-        let bottom = &composed[((h - 1) * w + w / 2) as usize * 4..][0..3];
-        assert!(top_left[0] < 120, "side/top shade was not applied");
+        let dark = compose_photo_display_gradients(&white, w, h, true);
+        assert_eq!(&dark[0..3], &[255, 255, 255], "dark mode should not fog the photo");
+        let dark_bottom = &dark[((h - 1) * w + w / 2) as usize * 4..][0..3];
         assert!(
-            (bottom[0] as i16 - 18).abs() <= 4
-                && (bottom[1] as i16 - 20).abs() <= 4
-                && (bottom[2] as i16 - 23).abs() <= 4,
-            "bottom did not dissolve to the dark canvas: {bottom:?}"
+            (dark_bottom[0] as i16 - 18).abs() <= 4
+                && (dark_bottom[1] as i16 - 20).abs() <= 4
+                && (dark_bottom[2] as i16 - 23).abs() <= 4,
+            "bottom did not dissolve to the dark canvas: {dark_bottom:?}"
+        );
+
+        let black = vec![0u8; (w * h * 4) as usize];
+        let light = compose_photo_display_gradients(&black, w, h, false);
+        assert_eq!(&light[0..3], &[0, 0, 0], "light mode should not veil the photo");
+        let light_bottom = &light[((h - 1) * w + w / 2) as usize * 4..][0..3];
+        assert!(
+            (light_bottom[0] as i16 - 245).abs() <= 4
+                && (light_bottom[1] as i16 - 247).abs() <= 4
+                && (light_bottom[2] as i16 - 251).abs() <= 4,
+            "light bottom did not dissolve to the light canvas: {light_bottom:?}"
         );
     }
 }

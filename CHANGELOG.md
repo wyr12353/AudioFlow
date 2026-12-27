@@ -4,6 +4,68 @@ All notable changes to AudioFlow are documented here. / 本项目的重要变更
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-28
+
+### ✨ 界面焕新与交互体验
+
+- **主页自定义图片选择弹窗**：点击主页「更换照片」现弹出统一图库选择窗口，可直接从已上传的自定义图片库中切换、恢复默认背景或从本地设备上传新照片（带并发操作保护）。
+- **场景预设与耳机调音库融合浮层**：主页顶部合并为统一预设浮层，内置带弹性滑块动画的「场景预设 / 耳机调音库」双标签切换，并与全局控件圆角及动效样式对齐。
+- **沉浸式主页布局与视觉层次精调**：
+  - 优化自定义图片封面裁剪与卡片区默认下移高度，大小窗口下均可完整展示背景主体；
+  - 标题区与预设按钮随滚动贴合至卡片区上方即平稳停靠，消除滚到底部时的来回抖动；
+  - 移除深/浅色模式下的过重磨砂护底与雾状遮罩，为主页卡片、设置大卡片及所有弹窗/浮层/右键菜单/Toast 统一无描边柔和阴影层次；
+  - 侧边栏选中态去除描边，底部操作区改用撑满宽度的分隔线。
+- **原生 D3D11 左上角内圆角与连续内描边**：
+  - 在 `gpui_renderer_d3d11` 新增单通道 1/4 圆 SDF 遮罩（`paint_concave_corner_fillet`），标题栏与侧边栏拐角在任意滚动位置及 Mica / Mica Alt / Acrylic / 纯色材质下均保持平滑内圆角与 1px 连续内描边；
+  - 修复冷启动开屏淡入时左上角内圆角短暂闪烁直角的问题。
+- **侧边栏设备右键菜单重构**：将 VID / PID、固件版本与厂商信息从主页标题区移至侧边栏设备右键菜单，收窄菜单宽度、放大设备名层级并移除冗余的「刷新设备列表」条目。
+- **采样率弹窗自动定位**：打开采样率 / 位深切换浮层时自动滚动定位到当前选中格式，无需从顶部翻找。
+
+### 🐛 修复与文案完善
+
+- **圆角与弹窗细节修复**：
+  - 修复自定义图片缩略图（图片库与选择弹窗）在竖图/方图比例下底角直角溢出的问题；
+  - 修复弹窗底栏底角直角溢出的问题；
+  - 修复删除图片后 Toast 提示在打开确认弹窗时从右下角跳至右上角的问题。
+- **8 语种文案与文档一致性审查**：
+  - 清理已废弃的 `deviceMenuRefresh` 键（8 语种保持 652 键完全对齐）；
+  - 统一 8 语种下「默认背景 / 自定义图片」术语，修正简/繁中文 `libusb0ReadyHint` 中「自动启用」的误导性表述，并在 AudioFlow DSP 简介中补齐分区卷积器（FFT Convolver）说明；
+  - 统一德语敬语（`Sie`）、法语撇号（`’`）与英文引号（`"`）规范，并同步更新 8 语种 README。
+
+### 📦 发行包与校验
+
+- **Windows x64 安装包**：`AudioFlow_0.8.2_x64-setup.exe`
+- **Windows x64 便携版**：`AudioFlow_0.8.2_x64.zip`
+- **Windows ARM64 安装包**：`AudioFlow_0.8.2_arm64-setup.exe`
+- **Windows ARM64 便携版**：`AudioFlow_0.8.2_arm64.zip`
+- **SHA-256 校验文件**：`SHA256SUMS.txt`
+
+### ✨ UI & Interaction Improvements (English)
+
+- **Dashboard Photo Picker Modal**: Clicking "Change Photo" now opens a unified picker modal to select from the saved Custom Image Library, reset to default, or upload a new local photo (with concurrency protection).
+- **Unified Scene Profiles & Headphone Library Popover**: Merged dashboard preset controls into a single tabbed popover with a spring-animated segmented pill switcher matching the app's design system.
+- **Immersive Dashboard Framing & Visual Elevation**:
+  - Improved responsive custom hero photo framing and lowered the default card deck position so photos stay clearly visible across small and maximized windows;
+  - Header title and preset buttons track scroll and dock smoothly above the card deck without overscroll bounce;
+  - Removed heavy frosted/fog overlays and unified borderless soft elevation shadows across Dashboard cards, Settings cards, modals, popovers, context menus, and toasts;
+  - Removed active-device border in the sidebar and stretched the bottom action divider to full width.
+- **Native D3D11 Top-Left Concave Corner & Continuous Inner Border**:
+  - Added a single-pass quarter-circle SDF fillet (`paint_concave_corner_fillet`) in `gpui_renderer_d3d11` with a continuous 1px inner border across Mica, Mica Alt, Acrylic, and Solid backdrops at every scroll offset;
+  - Eliminated the brief square-corner flash during the startup splash fade-in transition.
+- **Compact Sidebar Device Context Menu**: Moved device VID/PID, firmware, and manufacturer metadata from the dashboard header into the sidebar right-click context menu with a narrower layout, larger device title, and removal of the redundant "Refresh device list" item.
+- **Auto-Scrolled Format Popover**: Opening the Sample Rate / Bit Depth popover now automatically scrolls directly to the currently active format.
+
+### 🐛 Fixes & Localization Polish (English)
+
+- **Corner Clipping & Toast Stability**:
+  - Fixed bottom-corner square overflow on custom image library and picker thumbnails for taller/square photos;
+  - Fixed modal footer bottom-corner square overflow;
+  - Fixed bottom-right toast notifications jumping to the top-right when a modal dialog opens.
+- **8-Language Copy & Localization Audit**:
+  - Removed the orphaned `deviceMenuRefresh` key across all 8 locale files (652 synchronized keys);
+  - Unified custom image / default background terminology across all 8 locales, clarified `libusb0ReadyHint` in Chinese (`zh-CN` / `zh-TW`), and added FFT Convolver to AudioFlow DSP descriptions;
+  - Standardized German formal register (`Sie`), French typographic apostrophes (`’`), and English quotation marks (`"`), and updated all 8 localized READMEs.
+
 ## [0.8.1] - 2026-12-27
 
 ### 🐛 修复与优化

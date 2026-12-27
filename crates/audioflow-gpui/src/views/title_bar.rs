@@ -302,8 +302,6 @@ pub fn render(
         .flex()
         .items_center()
         .bg(pal.bg_chrome)
-        .border_b_1()
-        .border_color(pal.border_subtle)
         // Left flexible region: native Win32 HTCAPTION drag + double-click maximize/restore
         .child(
             div()

@@ -904,44 +904,49 @@ impl AudioFlowApp {
         self.notify(message, false, cx);
     }
 
-    pub fn upload_custom_device_image(&mut self, cx: &mut Context<Self>) {
-        let Some(dev) = self.active_device().cloned() else {
-            return;
-        };
-        self.upload_custom_device_image_for(device_images::stable_device_image_key(&dev), cx);
-    }
-
     pub fn upload_custom_device_image_for(&mut self, key: String, cx: &mut Context<Self>) {
+        if self.data_operation_busy {
+            return;
+        }
         let dialog = rfd::FileDialog::new()
             .add_filter("Image", &["png", "jpg", "jpeg", "webp"])
             .set_title(t(self.lang(), "devicePhotoUpload"));
-        file_dialog::pick_file(cx, dialog, move |_this, src, cx| {
+        file_dialog::pick_file(cx, dialog, move |this, src, cx| {
+            this.data_operation_busy = true;
+            cx.notify();
             cx.spawn(async move |this, cx| {
                 let res = cx
                     .background_executor()
                     .spawn(async move { device_images::add_theme_image(&src) })
                     .await;
-                let _ = this.update(cx, |this, cx| match res {
-                    Ok(saved) => {
-                        let saved_id = saved.id.clone();
-                        if let Some(path) = device_images::resolve_theme_image_path(&saved) {
-                            this.theme_image_paths.insert(saved_id.clone(), path);
+                let _ = this.update(cx, |this, cx| {
+                    this.data_operation_busy = false;
+                    match res {
+                        Ok(saved) => {
+                            let saved_id = saved.id.clone();
+                            if let Some(path) = device_images::resolve_theme_image_path(&saved) {
+                                this.theme_image_paths.insert(saved_id.clone(), path);
+                            }
+                            if !this.theme_images.iter().any(|item| item.id == saved_id) {
+                                this.theme_images.push(saved);
+                            }
+                            let assigned = this.assign_library_image_to_device(
+                                key.clone(),
+                                Some(saved_id),
+                                true,
+                                cx,
+                            );
+                            if assigned {
+                                if matches!(this.active_modal, ActiveModal::DevicePhotoPicker) {
+                                    this.close_modal(cx);
+                                }
+                                let message = t(this.lang(), "toastDevicePhotoUpdated");
+                                this.notify(message, false, cx);
+                            }
                         }
-                        if !this.theme_images.iter().any(|item| item.id == saved_id) {
-                            this.theme_images.push(saved);
-                        }
-                        let assigned = this.assign_library_image_to_device(
-                            key.clone(),
-                            Some(saved_id),
-                            true,
-                            cx,
-                        );
-                        if assigned {
-                            let message = t(this.lang(), "toastDevicePhotoUpdated");
-                            this.notify(message, false, cx);
-                        }
+                        Err(e) => this.notify(e, true, cx),
                     }
-                    Err(e) => this.notify(e, true, cx),
+                    cx.notify();
                 });
             })
             .detach();

@@ -360,13 +360,7 @@ pub fn render(
     } else {
         pal.bg_surface
     };
-    let expanded_pill_border = if pal.translucent {
-        pal.glass_border
-    } else {
-        pal.border_subtle
-    };
     let active_pill_bg = lerp_hsla(pal.bg_active_rail, expanded_pill_bg, label_opacity);
-    let active_pill_border = lerp_hsla(transparent_black(), expanded_pill_border, label_opacity);
     let list_with_indicator = div()
         .relative()
         .w_full()
@@ -384,9 +378,7 @@ pub fn render(
                     .top(px(pill_y))
                     .h(px(row_h))
                     .rounded(px(RADIUS_INNER))
-                    .bg(active_pill_bg)
-                    .border_1()
-                    .border_color(active_pill_border),
+                    .bg(active_pill_bg),
             )
         })
         .child(list_col);
@@ -396,19 +388,16 @@ pub fn render(
         .h_full()
         .flex_shrink_0()
         .bg(pal.bg_chrome)
-        .border_r_1()
-        .border_color(pal.border_subtle)
         .pt(px(12.0))
         .pb(px(12.0))
-        .pl(px(8.0))
-        .pr(px(2.0))
         .flex()
         .flex_col()
         .overflow_hidden()
         .child(
             div()
                 .mb(px(8.0))
-                .pr(px(5.0))
+                .pl(px(8.0))
+                .pr(px(7.0))
                 .flex()
                 .items_center()
                 .flex_shrink_0()
@@ -454,19 +443,22 @@ pub fn render(
                 .flex_1()
                 .min_h(px(0.0))
                 .w_full()
-                .pr(px(if collapsed { 6.0 } else { 8.0 }))
+                .pl(px(8.0))
+                .pr(px(if collapsed { 8.0 } else { 10.0 }))
                 .child(list_with_indicator)
                 .overflow_y_smooth_scrollbar()
                 .id("sidebar-device-scroll")
                 .scrollbar_compact()
                 .scrollbar_inset_y(px(4.0))
-                .scrollbar_right(px(0.0)),
+                .scrollbar_right(px(2.0)),
         )
         .child(
             div()
+                .w_full()
                 .mt(px(10.0))
-                .mr(px(5.0))
                 .pt(px(10.0))
+                .pl(px(8.0))
+                .pr(px(7.0))
                 .border_t_1()
                 .border_color(pal.border_subtle)
                 .flex()

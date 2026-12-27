@@ -36,8 +36,8 @@ use crate::backdrop_blur;
 use crate::i18n::{is_chinese_lang, t};
 use crate::theme::{
     contrast_on_color, AppPalette, CONTROL_HEIGHT, FONT_CAPTION, FONT_MICRO, FONT_MONO, FONT_NANO,
-    FONT_SUB, LINE_CAPTION, RADIUS_CARD, RADIUS_CHECK, RADIUS_CONTROL, RADIUS_MINI, RADIUS_PILL,
-    RADIUS_POPOVER, SPACE_4, SPACE_5,
+    FONT_SUB, LINE_CAPTION, RADIUS_CARD, RADIUS_CHECK, RADIUS_CONTROL, RADIUS_INNER, RADIUS_MINI,
+    RADIUS_PILL, RADIUS_POPOVER, SPACE_4, SPACE_5,
 };
 
 /// Returns the explicit right-hand-side status for a routed output device.
@@ -349,20 +349,241 @@ pub fn format_profile_summary(p: &SceneProfile, lang: &str) -> String {
     parts.join(" · ")
 }
 
-/// Standard 18px Soft Carbon / Layered Frosted Card.
-pub fn card_box(pal: &AppPalette) -> Div {
-    card_box_plain(pal)
+/// Two-layer elevation shadow for primary dashboard cards.
+fn subtle_card_shadows(pal: &AppPalette) -> Vec<BoxShadow> {
+    if pal.dark {
+        vec![
+            BoxShadow::new(px(0.0), px(8.0), rgba(0x00000066).into())
+                .blur_radius(px(24.0))
+                .spread_radius(px(-3.0)),
+            BoxShadow::new(px(0.0), px(2.0), rgba(0x00000042).into()).blur_radius(px(6.0)),
+        ]
+    } else {
+        vec![
+            BoxShadow::new(px(0.0), px(8.0), rgba(0x0f172a29).into())
+                .blur_radius(px(24.0))
+                .spread_radius(px(-3.0)),
+            BoxShadow::new(px(0.0), px(2.0), rgba(0x0f172a1a).into()).blur_radius(px(6.0)),
+        ]
+    }
 }
 
-/// Card surface without hover or click-driven border feedback.
-pub fn card_box_plain(pal: &AppPalette) -> Div {
+/// Standard 18px borderless elevated dashboard card.
+pub fn card_box(pal: &AppPalette) -> Div {
     div()
         .bg(pal.bg_surface)
-        .border_1()
-        .border_color(pal.border_subtle)
         .rounded(px(RADIUS_CARD))
         .px(px(SPACE_5))
         .py(px(SPACE_4))
+        .shadow(subtle_card_shadows(pal))
+}
+
+/// Elevated settings card surface matching primary dashboard cards.
+pub fn card_box_plain(pal: &AppPalette) -> Div {
+    card_box(pal)
+}
+
+fn image_library_tile_frame(
+    id: impl Into<ElementId>,
+    w: f32,
+    h: f32,
+    is_active: bool,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    let active_ring = pal.accent;
+    let idle_border = pal.border_subtle;
+    let hover_border = pal.border_strong;
+    div()
+        .id(id)
+        .cursor_pointer()
+        .relative()
+        .w(px(w))
+        .h(px(h))
+        .rounded(px(RADIUS_INNER))
+        .overflow_hidden()
+        .bg(pal.bg_elevated)
+        .border_2()
+        .border_color(if is_active { active_ring } else { idle_border })
+        .hover(move |st| {
+            if is_active {
+                st
+            } else {
+                st.border_color(hover_border)
+            }
+        })
+}
+
+fn image_library_active_badge(pal: &AppPalette) -> Div {
+    div()
+        .absolute()
+        .top(px(6.0))
+        .left(px(6.0))
+        .w(px(20.0))
+        .h(px(20.0))
+        .rounded(px(RADIUS_PILL))
+        .bg(pal.accent)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(lucide_icon(IconName::Check, 11.5, pal.accent_contrast))
+}
+
+/// Shared "Default artwork / backdrop" tile used by Settings -> Appearance and the
+/// Home Photo Picker modal so both surfaces stay visually identical.
+pub fn image_library_default_tile(
+    id: impl Into<ElementId>,
+    w: f32,
+    h: f32,
+    is_active: bool,
+    label: SharedString,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    image_library_tile_frame(id, w, h, is_active, pal)
+        .child(
+            div()
+                .size_full()
+                .pb(px(18.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(lucide_icon(
+                    IconName::Sparkles,
+                    20.0,
+                    if is_active {
+                        pal.accent
+                    } else {
+                        pal.text_muted
+                    },
+                )),
+        )
+        .when(is_active, |el| el.child(image_library_active_badge(pal)))
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .px(px(8.0))
+                .py(px(4.0))
+                .rounded_b(px(RADIUS_CONTROL))
+                .bg(if pal.dark {
+                    Hsla::from(rgba(0x0b0e14a6))
+                } else {
+                    Hsla::from(rgba(0x0f172a12))
+                })
+                .text_size(px(FONT_MICRO))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if pal.dark {
+                    rgb(0xf2f4f8).into()
+                } else {
+                    pal.text_primary
+                })
+                .truncate()
+                .child(label),
+        )
+}
+
+/// Shared uploaded photo thumbnail tile used by Settings -> Appearance and the
+/// Home Photo Picker modal. Locks `img` to the exact inner box (`w - 4, h - 4`)
+/// and sets explicit `aspect_ratio(inner_w / inner_h)` so GPUI's `Img` element
+/// does not inject the photo's intrinsic aspect ratio (which Taffy's
+/// `compute_leaf_layout` uses to expand `height = max(h, w / ratio)` past the
+/// bottom rounded corners).
+pub fn image_library_photo_tile(
+    id: impl Into<ElementId>,
+    w: f32,
+    h: f32,
+    img_path: std::path::PathBuf,
+    caption: impl Into<SharedString>,
+    is_active: bool,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    let inner_w = (w - 4.0).max(1.0);
+    let inner_h = (h - 4.0).max(1.0);
+    image_library_tile_frame(id, w, h, is_active, pal)
+        .child(
+            img(img_path)
+                .w(px(inner_w))
+                .h(px(inner_h))
+                .aspect_ratio(inner_w / inner_h)
+                .rounded(px(RADIUS_CONTROL))
+                .object_fit(ObjectFit::Cover),
+        )
+        .when(is_active, |el| el.child(image_library_active_badge(pal)))
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .px(px(8.0))
+                .py(px(4.0))
+                .rounded_b(px(RADIUS_CONTROL))
+                .bg(rgba(0x0b0e14b0))
+                .text_size(px(FONT_MICRO))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(0xffffff))
+                .truncate()
+                .child(caption.into()),
+        )
+}
+
+fn paint_blurred_backdrop_slice(
+    window: &mut Window,
+    target_bounds: Bounds<Pixels>,
+    bg_bounds: Bounds<Pixels>,
+    radii: Corners<Pixels>,
+    blurred: &Arc<RenderImage>,
+) {
+    if bg_bounds.size.width <= Pixels::ZERO || bg_bounds.size.height <= Pixels::ZERO {
+        return;
+    }
+    // Always clip strictly to `bg_bounds` (never out into `padded_image_bounds`'s
+    // `TEXTURE_PAD` apron): when a lower card straddles `bg_bounds.bottom()`,
+    // letting `paint_image` extend to the raw atlas tile edge causes GPU bilinear
+    // sampling to bleed into empty transparent-black atlas texels, producing a
+    // soft dark horizontal band across the card.
+    let clip_bounds = target_bounds.intersect(&bg_bounds);
+    let min_span = radii.top_left.max(radii.bottom_left);
+    if clip_bounds.size.width <= min_span || clip_bounds.size.height <= min_span {
+        return;
+    }
+    let tol = px(0.5);
+    let touches_top = clip_bounds.origin.y <= target_bounds.origin.y + tol;
+    let touches_bottom = clip_bounds.bottom() >= target_bounds.bottom() - tol;
+    let touches_left = clip_bounds.origin.x <= target_bounds.origin.x + tol;
+    let touches_right = clip_bounds.right() >= target_bounds.right() - tol;
+    let clip_radii = Corners {
+        top_left: if touches_top && touches_left {
+            radii.top_left
+        } else {
+            px(0.0)
+        },
+        top_right: if touches_top && touches_right {
+            radii.top_right
+        } else {
+            px(0.0)
+        },
+        bottom_right: if touches_bottom && touches_right {
+            radii.bottom_right
+        } else {
+            px(0.0)
+        },
+        bottom_left: if touches_bottom && touches_left {
+            radii.bottom_left
+        } else {
+            px(0.0)
+        },
+    };
+    let img_bounds = backdrop_blur::padded_image_bounds(bg_bounds, blurred);
+    let _ = window.paint_image(
+        clip_bounds,
+        img_bounds,
+        clip_radii,
+        blurred.clone(),
+        0,
+        false,
+    );
 }
 
 /// Clean silky frosted glass card with optional GPU-clipped Gaussian backdrop blur
@@ -380,23 +601,13 @@ pub fn immersive_glass_box_blurred(
         let bg_layer = canvas(
             |bounds, _, _| bounds,
             move |card_bounds, _, window, _| {
-                let inner_r = px(RADIUS_CARD - 1.0);
+                let inner_r = px(RADIUS_CARD);
                 let radii = Corners::all(inner_r);
                 let bg_bounds = backdrop_bounds.get();
                 if let Some(fallback) = texture_bottom {
                     window.paint_quad(fill(card_bounds, fallback).corner_radii(radii));
                 }
-                if bg_bounds.size.width > Pixels::ZERO && bg_bounds.size.height > Pixels::ZERO {
-                    let img_bounds = backdrop_blur::padded_image_bounds(bg_bounds, &blurred);
-                    let _ = window.paint_image(
-                        card_bounds,
-                        img_bounds,
-                        radii,
-                        blurred.clone(),
-                        0,
-                        false,
-                    );
-                }
+                paint_blurred_backdrop_slice(window, card_bounds, bg_bounds, radii, &blurred);
                 window.paint_quad(fill(card_bounds, glaze).corner_radii(inner_r));
             },
         )
@@ -404,16 +615,21 @@ pub fn immersive_glass_box_blurred(
 
         div()
             .relative()
-            .border_1()
-            .border_color(pal.glass_border)
             .rounded(px(RADIUS_CARD))
-            .child(div().absolute().inset_0().child(bg_layer))
+            .shadow(subtle_card_shadows(pal))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(RADIUS_CARD))
+                    .overflow_hidden()
+                    .child(bg_layer),
+            )
     } else {
         div()
             .bg(glaze)
-            .border_1()
-            .border_color(pal.glass_border)
             .rounded(px(RADIUS_CARD))
+            .shadow(subtle_card_shadows(pal))
     }
 }
 
@@ -439,7 +655,7 @@ pub fn frosted_surface_box(pal: &AppPalette, radius_px: f32, glaze: Hsla, border
     div()
         .relative()
         .rounded(px(radius_px))
-        .shadow_lg()
+        .shadow(subtle_card_shadows(pal))
         .child(div().absolute().inset_0().child(bg_layer))
         .child(
             div()
@@ -506,6 +722,7 @@ fn gpu_blur_underlay(
     let backdrop = backdrop?;
     if let Some(blurred) = backdrop.blurred {
         let bounds_slot = backdrop.bounds;
+        let texture_bottom = backdrop_blur::opaque_image_bottom_color(&blurred);
         return Some(
             div()
                 .absolute()
@@ -521,20 +738,12 @@ fn gpu_blur_underlay(
                             let radii = Corners::all(px(radius))
                                 .clamp_radii_for_quad_size(bounds.size);
                             let bg_bounds = bounds_slot.get();
-                            if bg_bounds.size.width > Pixels::ZERO
-                                && bg_bounds.size.height > Pixels::ZERO
-                            {
-                                let img_bounds =
-                                    backdrop_blur::padded_image_bounds(bg_bounds, &blurred);
-                                let _ = window.paint_image(
-                                    bounds,
-                                    img_bounds,
-                                    radii,
-                                    blurred.clone(),
-                                    0,
-                                    false,
-                                );
+                            if let Some(fallback) = texture_bottom {
+                                window.paint_quad(fill(bounds, fallback).corner_radii(radii));
                             }
+                            paint_blurred_backdrop_slice(
+                                window, bounds, bg_bounds, radii, &blurred,
+                            );
                             window.paint_quad(fill(bounds, glaze).corner_radii(radii));
                         },
                     )
@@ -595,8 +804,6 @@ fn frosted_pill_frame(
     pal: &AppPalette,
     backdrop: Option<BlurBackdrop>,
 ) -> Div {
-    // All blurred capsules share the same neutral glass surface as glass
-    // buttons; semantic color stays on the icon/text and border only.
     let underlay = gpu_blur_underlay(pal, backdrop, RADIUS_PILL, pal.glass_btn_bg);
     let has_underlay = underlay.is_some();
     let mut frame = div()

@@ -158,6 +158,7 @@ pub enum ActiveModal {
         device_key: String,
         original_name: String,
     },
+    DevicePhotoPicker,
     HeadphonePreset {
         editing_id: Option<String>,
     },
@@ -183,11 +184,17 @@ pub enum HotkeyRecordTarget {
     ProfileDraft,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PresetPopoverTab {
+    #[default]
+    Scenes,
+    Headphones,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PopoverSlot {
     Format,
     Profiles,
-    Headphones,
     Target,
     EqPreset,
     BandType(usize),

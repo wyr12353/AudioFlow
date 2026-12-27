@@ -861,7 +861,12 @@ impl D3D11Renderer {
             return Ok(());
         }
 
-        let padding = (blur.blur_radius.0.max(0.0) * 2.0).ceil();
+        let is_corner_fillet = blur.blur_radius.0 < 0.0;
+        let padding = if is_corner_fillet {
+            0.0
+        } else {
+            (blur.blur_radius.0.max(0.0) * 2.0).ceil()
+        };
         let source_left = (composite_left as f32 - padding)
             .floor()
             .clamp(0.0, target_width as f32) as u32;
@@ -899,134 +904,137 @@ impl D3D11Renderer {
             );
         }
 
-        let blur_pipeline = &self.pipelines.backdrop_blur;
-        let params_buffer = blur_pipeline
-            .params_buffer
-            .as_ref()
-            .context("blur params buffer missing")?;
         let mip0_texture_width = target_width.div_ceil(2).max(1);
         let mip0_texture_height = target_height.div_ceil(2).max(1);
-        let mip1_texture_width = mip0_texture_width.div_ceil(2).max(1);
-        let mip1_texture_height = mip0_texture_height.div_ceil(2).max(1);
-        let mip2_texture_width = mip1_texture_width.div_ceil(2).max(1);
-        let mip2_texture_height = mip1_texture_height.div_ceil(2).max(1);
-        let mip0_width = region_width.div_ceil(2).max(1);
-        let mip0_height = region_height.div_ceil(2).max(1);
-        let mip1_width = mip0_width.div_ceil(2).max(1);
-        let mip1_height = mip0_height.div_ceil(2).max(1);
-        let mip2_width = mip1_width.div_ceil(2).max(1);
-        let mip2_height = mip1_height.div_ceil(2).max(1);
-
-        let viewport = |width: u32, height: u32| D3D11_VIEWPORT {
-            TopLeftX: 0.0,
-            TopLeftY: 0.0,
-            Width: width as f32,
-            Height: height as f32,
-            MinDepth: 0.0,
-            MaxDepth: 1.0,
-        };
-        let passes = [
-            (
-                &resources.blur.source_view,
-                &resources.blur.mip0_target,
-                [
-                    region_width as f32 / render_width,
-                    region_height as f32 / render_height,
-                ],
-                [1.0 / render_width, 1.0 / render_height],
-                1.0,
-                viewport(mip0_width, mip0_height),
-            ),
-            (
-                &resources.blur.mip0_view,
-                &resources.blur.mip1_target,
-                [
-                    mip0_width as f32 / mip0_texture_width as f32,
-                    mip0_height as f32 / mip0_texture_height as f32,
-                ],
-                [
-                    1.0 / mip0_texture_width as f32,
-                    1.0 / mip0_texture_height as f32,
-                ],
-                1.0,
-                viewport(mip1_width, mip1_height),
-            ),
-            (
-                &resources.blur.mip1_view,
-                &resources.blur.mip2_target,
-                [
-                    mip1_width as f32 / mip1_texture_width as f32,
-                    mip1_height as f32 / mip1_texture_height as f32,
-                ],
-                [
-                    1.0 / mip1_texture_width as f32,
-                    1.0 / mip1_texture_height as f32,
-                ],
-                1.0,
-                viewport(mip2_width, mip2_height),
-            ),
-            (
-                &resources.blur.mip2_view,
-                &resources.blur.mip1_target,
-                [
-                    mip2_width as f32 / mip2_texture_width as f32,
-                    mip2_height as f32 / mip2_texture_height as f32,
-                ],
-                [
-                    1.0 / mip2_texture_width as f32,
-                    1.0 / mip2_texture_height as f32,
-                ],
-                -1.0,
-                viewport(mip1_width, mip1_height),
-            ),
-            (
-                &resources.blur.mip1_view,
-                &resources.blur.mip0_target,
-                [
-                    mip1_width as f32 / mip1_texture_width as f32,
-                    mip1_height as f32 / mip1_texture_height as f32,
-                ],
-                [
-                    1.0 / mip1_texture_width as f32,
-                    1.0 / mip1_texture_height as f32,
-                ],
-                -1.0,
-                viewport(mip0_width, mip0_height),
-            ),
-        ];
         let samplers = [self.globals.sampler.clone()];
-        let pass_params = [Some(params_buffer.clone())];
-        let filter_scale = (blur.blur_radius.0 / 16.0).clamp(0.0, 2.0);
-        for (source_view, target, uv_scale, texel_step, step, blur_viewport) in passes {
-            update_buffer(
-                context,
-                params_buffer,
-                &[BackdropPassParams {
-                    uv_scale,
-                    texel_step,
-                    direction: [filter_scale, 0.0],
-                    step,
-                    ..Default::default()
-                }],
-            )?;
-            let target = [Some(target.clone())];
-            let source = [Some(source_view.clone())];
-            unsafe {
-                context.OMSetRenderTargets(Some(&target), None);
-                context.RSSetViewports(Some(slice::from_ref(&blur_viewport)));
-                context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-                context.VSSetShader(&blur_pipeline.vertex, None);
-                context.PSSetShader(&blur_pipeline.fragment, None);
-                context.VSSetConstantBuffers(2, Some(&pass_params));
-                context.PSSetConstantBuffers(2, Some(&pass_params));
-                // Slot 4 avoids clobbering path_curves on t2.
-                context.PSSetShaderResources(4, Some(&source));
-                context.PSSetSamplers(2, Some(&samplers));
-                context.OMSetBlendState(&blur_pipeline.blend_state, None, 0xFFFFFFFF);
-                context.OMSetDepthStencilState(&blur_pipeline.depth_stencil_state, 0);
-                context.Draw(4, 0);
-                let unbound = [None];
-                context.PSSetShaderResources(4, Some(&unbound));
+
+        if !is_corner_fillet {
+            let blur_pipeline = &self.pipelines.backdrop_blur;
+            let params_buffer = blur_pipeline
+                .params_buffer
+                .as_ref()
+                .context("blur params buffer missing")?;
+            let mip1_texture_width = mip0_texture_width.div_ceil(2).max(1);
+            let mip1_texture_height = mip0_texture_height.div_ceil(2).max(1);
+            let mip2_texture_width = mip1_texture_width.div_ceil(2).max(1);
+            let mip2_texture_height = mip1_texture_height.div_ceil(2).max(1);
+            let mip0_width = region_width.div_ceil(2).max(1);
+            let mip0_height = region_height.div_ceil(2).max(1);
+            let mip1_width = mip0_width.div_ceil(2).max(1);
+            let mip1_height = mip0_height.div_ceil(2).max(1);
+            let mip2_width = mip1_width.div_ceil(2).max(1);
+            let mip2_height = mip1_height.div_ceil(2).max(1);
+
+            let viewport = |width: u32, height: u32| D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: width as f32,
+                Height: height as f32,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            };
+            let passes = [
+                (
+                    &resources.blur.source_view,
+                    &resources.blur.mip0_target,
+                    [
+                        region_width as f32 / render_width,
+                        region_height as f32 / render_height,
+                    ],
+                    [1.0 / render_width, 1.0 / render_height],
+                    1.0,
+                    viewport(mip0_width, mip0_height),
+                ),
+                (
+                    &resources.blur.mip0_view,
+                    &resources.blur.mip1_target,
+                    [
+                        mip0_width as f32 / mip0_texture_width as f32,
+                        mip0_height as f32 / mip0_texture_height as f32,
+                    ],
+                    [
+                        1.0 / mip0_texture_width as f32,
+                        1.0 / mip0_texture_height as f32,
+                    ],
+                    1.0,
+                    viewport(mip1_width, mip1_height),
+                ),
+                (
+                    &resources.blur.mip1_view,
+                    &resources.blur.mip2_target,
+                    [
+                        mip1_width as f32 / mip1_texture_width as f32,
+                        mip1_height as f32 / mip1_texture_height as f32,
+                    ],
+                    [
+                        1.0 / mip1_texture_width as f32,
+                        1.0 / mip1_texture_height as f32,
+                    ],
+                    1.0,
+                    viewport(mip2_width, mip2_height),
+                ),
+                (
+                    &resources.blur.mip2_view,
+                    &resources.blur.mip1_target,
+                    [
+                        mip2_width as f32 / mip2_texture_width as f32,
+                        mip2_height as f32 / mip2_texture_height as f32,
+                    ],
+                    [
+                        1.0 / mip2_texture_width as f32,
+                        1.0 / mip2_texture_height as f32,
+                    ],
+                    -1.0,
+                    viewport(mip1_width, mip1_height),
+                ),
+                (
+                    &resources.blur.mip1_view,
+                    &resources.blur.mip0_target,
+                    [
+                        mip1_width as f32 / mip1_texture_width as f32,
+                        mip1_height as f32 / mip1_texture_height as f32,
+                    ],
+                    [
+                        1.0 / mip1_texture_width as f32,
+                        1.0 / mip1_texture_height as f32,
+                    ],
+                    -1.0,
+                    viewport(mip0_width, mip0_height),
+                ),
+            ];
+            let pass_params = [Some(params_buffer.clone())];
+            let filter_scale = (blur.blur_radius.0 / 16.0).clamp(0.0, 2.0);
+            for (source_view, target, uv_scale, texel_step, step, blur_viewport) in passes {
+                update_buffer(
+                    context,
+                    params_buffer,
+                    &[BackdropPassParams {
+                        uv_scale,
+                        texel_step,
+                        direction: [filter_scale, 0.0],
+                        step,
+                        ..Default::default()
+                    }],
+                )?;
+                let target = [Some(target.clone())];
+                let source = [Some(source_view.clone())];
+                unsafe {
+                    context.OMSetRenderTargets(Some(&target), None);
+                    context.RSSetViewports(Some(slice::from_ref(&blur_viewport)));
+                    context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                    context.VSSetShader(&blur_pipeline.vertex, None);
+                    context.PSSetShader(&blur_pipeline.fragment, None);
+                    context.VSSetConstantBuffers(2, Some(&pass_params));
+                    context.PSSetConstantBuffers(2, Some(&pass_params));
+                    // Slot 4 avoids clobbering path_curves on t2.
+                    context.PSSetShaderResources(4, Some(&source));
+                    context.PSSetSamplers(2, Some(&samplers));
+                    context.OMSetBlendState(&blur_pipeline.blend_state, None, 0xFFFFFFFF);
+                    context.OMSetDepthStencilState(&blur_pipeline.depth_stencil_state, 0);
+                    context.Draw(4, 0);
+                    let unbound = [None];
+                    context.PSSetShaderResources(4, Some(&unbound));
+                }
             }
         }
 
@@ -1087,6 +1095,7 @@ impl D3D11Renderer {
                 uv_size: blur_uv_size,
                 source_uv_min,
                 source_uv_size,
+                step: if is_corner_fillet { -1.0 } else { 0.0 },
                 opacity: blur.opacity,
                 saturation: blur.saturation,
                 ..Default::default()

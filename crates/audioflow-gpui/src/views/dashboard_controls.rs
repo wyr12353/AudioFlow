@@ -6,7 +6,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::app::{ActivePage, AudioFlowApp};
+use crate::app::{ActiveModal, ActivePage, AudioFlowApp};
 use crate::i18n::t;
 use crate::theme::{AppPalette, FONT_BODY, FONT_CAPTION, FONT_MICRO, FONT_MONO};
 use crate::views::widgets::{
@@ -50,6 +50,7 @@ pub(crate) fn render_empty_device_state(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_photo_action_buttons(
     app: &AudioFlowApp,
+    visible: bool,
     has_custom_img: bool,
     pfx: &'static str,
     right_px: f32,
@@ -61,11 +62,9 @@ pub(crate) fn render_photo_action_buttons(
     pal: &AppPalette,
     cx: &mut Context<AudioFlowApp>,
 ) -> Option<Div> {
-    let reveal = app.anim.sample(
-        "hero-photo-actions",
-        if app.hero_media_hovered { 1.0 } else { 0.0 },
-        200,
-    );
+    let reveal = app
+        .anim
+        .sample("hero-photo-actions", if visible { 1.0 } else { 0.0 }, 200);
     if reveal <= 0.01 {
         return None;
     }
@@ -93,7 +92,8 @@ pub(crate) fn render_photo_action_buttons(
             .font_weight(FontWeight::MEDIUM)
             .text_color(pal.text_primary)
             .on_click(cx.listener(|this, _, _, cx| {
-                this.upload_custom_device_image(cx);
+                this.close_all_popovers(cx);
+                this.open_modal(ActiveModal::DevicePhotoPicker, cx);
             }))
             .child(lucide_icon(IconName::Image, icon_sz, pal.text_primary))
             .child(t(lang, "devicePhotoUpload")),

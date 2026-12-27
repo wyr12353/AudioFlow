@@ -958,7 +958,7 @@ impl AudioFlowApp {
             .find(|h| h.id == headphone_id)
             .map(|h| h.name.clone())
             .unwrap_or_default();
-        self.headphones_menu_open = false;
+        self.profiles_menu_open = false;
         self.peq_ram.invalidate(&ep_id, Some(&self.state));
         self.hw_queue.invalidate(&ep_id);
         self.volume_queue.invalidate(&ep_id);

@@ -639,3 +639,207 @@ pub(super) fn render_headphone_modal(
     )
 }
 
+pub(super) fn render_device_photo_picker(
+    app: &AudioFlowApp,
+    max_h: f32,
+    pal: &AppPalette,
+    cx: &mut Context<AudioFlowApp>,
+) -> AnyElement {
+    let lang = app.lang();
+    let active_dev = app.active_device().cloned();
+    let target_key = active_dev
+        .as_ref()
+        .map(audioflow_core::device_images::stable_device_image_key);
+    let device_label = active_dev
+        .as_ref()
+        .map(|dev| app.device_display_name(dev));
+    let active_image_id = target_key
+        .as_ref()
+        .and_then(|key| app.effective_image_id_for_device_key(key))
+        .map(str::to_string);
+    let is_default_active = active_image_id.is_none();
+    let upload_busy = app.data_operation_busy;
+
+    let body_content: AnyElement = if let Some(target_key_val) = target_key.clone() {
+        let mut gallery = div().flex().flex_wrap().items_center().gap(px(12.0));
+
+        gallery = gallery.child(
+            image_library_default_tile(
+                "photo-picker-default",
+                156.0,
+                94.0,
+                is_default_active,
+                t(lang, "themeImageDefault"),
+                pal,
+            )
+            .on_click({
+                let key = target_key_val.clone();
+                cx.listener(move |this, _, _, cx| {
+                    this.set_device_library_image(key.clone(), None, cx);
+                })
+            }),
+        );
+
+        for (idx, item) in app.theme_images.iter().enumerate() {
+            let Some(img_path) = app.theme_image_paths.get(&item.id).cloned() else {
+                continue;
+            };
+            let is_active = active_image_id.as_deref() == Some(item.id.as_str());
+            let sel_id = item.id.clone();
+
+            gallery = gallery.child(
+                image_library_photo_tile(
+                    SharedString::from(format!("photo-picker-img-{idx}")),
+                    156.0,
+                    94.0,
+                    img_path,
+                    item.name.clone(),
+                    is_active,
+                    pal,
+                )
+                .on_click({
+                    let key = target_key_val.clone();
+                    cx.listener(move |this, _, _, cx| {
+                        this.set_device_library_image(key.clone(), Some(sel_id.clone()), cx);
+                    })
+                }),
+            );
+        }
+
+        if app.theme_images.is_empty() {
+            let upload_key = target_key_val;
+            let tile_hover_bg = pal.bg_elevated_hover;
+            let active_ring = pal.accent;
+            gallery = gallery.child(
+                div()
+                    .id("photo-picker-empty-upload")
+                    .w(px(156.0))
+                    .h(px(94.0))
+                    .rounded(px(RADIUS_INNER))
+                    .bg(pal.bg_elevated)
+                    .border_1()
+                    .border_dashed()
+                    .border_color(pal.border_strong)
+                    .when(upload_busy, |el| el.opacity(0.55).cursor_default())
+                    .when(!upload_busy, |el| {
+                        el.cursor_pointer()
+                            .hover(move |st| st.bg(tile_hover_bg).border_color(active_ring))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.upload_custom_device_image_for(upload_key.clone(), cx);
+                            }))
+                    })
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.0))
+                    .child(lucide_icon(IconName::Upload, 18.0, pal.accent))
+                    .child(
+                        div()
+                            .text_size(px(FONT_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_secondary)
+                            .child(t(lang, "devicePhotoUploadLocal")),
+                    ),
+            );
+        }
+
+        gallery.into_any_element()
+    } else {
+        div()
+            .py(px(24.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(FONT_SUB))
+            .text_color(pal.text_muted)
+            .child(t(lang, "noDevices"))
+            .into_any_element()
+    };
+
+    let body_col = div()
+        .px(px(20.0))
+        .py(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .when_some(device_label, |el, name| {
+                    el.child(
+                        div()
+                            .text_size(px(FONT_SUB))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_primary)
+                            .truncate()
+                            .child(name),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .line_height(px(18.0))
+                        .text_color(pal.text_secondary)
+                        .child(t(lang, "devicePhotoPickerDesc")),
+                ),
+        )
+        .child(body_content);
+
+    let body_scroll = div()
+        .max_h(px((max_h - 140.0).clamp(180.0, 440.0)))
+        .overflow_y_smooth_scrollbar()
+        .id("device-photo-picker-scroll")
+        .scrollbar_compact()
+        .scrollbar_inset_y(px(4.0))
+        .scrollbar_right(px(2.0))
+        .child(body_col)
+        .into_any_element();
+
+    let upload_key = target_key;
+    let can_upload = upload_key.is_some() && !upload_busy;
+    let footer = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .child(
+            action_btn_frame("photo-picker-upload-local", true, pal)
+                .when(!can_upload, |el| el.opacity(0.55).cursor_default())
+                .when(can_upload, |el| {
+                    el.on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(key) = upload_key.clone() {
+                            this.upload_custom_device_image_for(key, cx);
+                        }
+                    }))
+                })
+                .child(lucide_icon(IconName::Upload, 14.0, pal.accent_contrast))
+                .child(t(lang, "devicePhotoUploadLocal")),
+        )
+        .child(
+            action_btn("photo-picker-close", t(lang, "close"), false, pal).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.close_modal(cx);
+                },
+            )),
+        )
+        .into_any_element();
+
+    modal_shell(
+        t(lang, "devicePhotoUpload"),
+        IconName::Image,
+        false,
+        560.0,
+        max_h,
+        true,
+        app,
+        pal,
+        body_scroll,
+        footer,
+        cx,
+    )
+}
+

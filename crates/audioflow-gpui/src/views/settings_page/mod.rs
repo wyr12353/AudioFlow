@@ -20,7 +20,7 @@ use crate::backdrop_blur;
 use crate::i18n::{is_chinese_lang, t, LANGUAGE_OPTIONS};
 use crate::platform::file_dialog;
 use crate::theme::{
-    AppPalette, CONTROL_HEIGHT, FONT_BODY, FONT_CAPTION, FONT_MICRO, FONT_MONO, FONT_PAGE, FONT_SUB,
+    AppPalette, CONTROL_HEIGHT, FONT_BODY, FONT_CAPTION, FONT_MONO, FONT_PAGE, FONT_SUB,
     LINE_BODY, LINE_CAPTION, LINE_PAGE, RADIUS_CONTROL, RADIUS_PILL, SPACE_3, SPACE_4, SPACE_5,
     SPACE_6, SPACE_8,
 };

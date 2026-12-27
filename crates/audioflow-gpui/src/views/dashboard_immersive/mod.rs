@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
 
-use crate::smooth_scroll::SmoothScrollableElement;
+use crate::smooth_scroll::{SmoothScrollController, SmoothScrollableElement};
 use audioflow_core::model::{DacFilter, ExtraControlKind, HardwareControlsPatch, UnifiedDevice};
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder;
@@ -27,7 +27,7 @@ use crate::views::widgets::{
     action_btn, anchored_popover_shell, animated_pill_segmented, animated_toggle_switch,
     animated_toggle_switch_visual, card_box, danger_btn, device_vector_artwork_canvas,
     format_audio_format, format_dac_filter_desc, format_gain_mode, format_profile_summary,
-    frosted_pill, frosted_pill_with_icon, glass_btn, glass_pill_btn, icon_btn,
+    frosted_pill, frosted_pill_with_icon, glass_btn, glass_pill_btn,
     immersive_backdrop_canvas, immersive_glass_box_blurred, interactive_slider,
     interactive_slider_full, interactive_slider_with_ticks, lucide_icon, pill,
     soft_eq_status_badge, text_tooltip,
@@ -38,8 +38,8 @@ pub use cards::{
     render_soft_eq_card,
 };
 pub use popovers::{
-    render_format_popover_floating, render_headphones_popover_floating,
-    render_profiles_popover_floating, GlassBackdrop,
+    preset_trigger_display, render_format_popover_floating, render_profiles_popover_floating,
+    GlassBackdrop,
 };
 
 pub fn device_scheme_badge(dev: &UnifiedDevice) -> Option<String> {
@@ -72,11 +72,12 @@ pub fn device_meta_line(
     } else if let Some(v) = dev.vid {
         parts.push(format!("VID:{v:04X}"));
     }
-    if let Some(fw) = app
-        .draft_hw
-        .as_ref()
-        .and_then(|h| h.firmware_version.as_ref())
-    {
+    let hw_state = if app.selected_endpoint_id.as_deref() == Some(dev.endpoint_id.as_str()) {
+        app.draft_hw.as_ref().or(dev.hardware.as_ref())
+    } else {
+        dev.hardware.as_ref()
+    };
+    if let Some(fw) = hw_state.and_then(|h| h.firmware_version.as_ref()) {
         if !fw.is_empty() {
             parts.push(format!("{fw_prefix}{fw}"));
         }
@@ -118,8 +119,9 @@ struct ImmersiveLayout {
 }
 
 fn immersive_layout_for_viewport(viewport_height: f32) -> ImmersiveLayout {
-    // Keep hero generous on tall screens while leaving ample card visibility on compact 540-680px windows.
-    let hero_height = (viewport_height * 0.50).clamp(270.0, 520.0);
+    // Give the hero artwork and custom photos expansive showcase height before
+    // the card stack begins, while keeping the top utility bar visible.
+    let hero_height = (viewport_height * 0.68).clamp(350.0, 740.0);
     let photo_layer_height = hero_height + 168.0;
     let ratio =
         backdrop_blur::IMMERSIVE_PHOTO_LAYER_HEIGHT / backdrop_blur::IMMERSIVE_BACKDROP_HEIGHT;
@@ -127,8 +129,19 @@ fn immersive_layout_for_viewport(viewport_height: f32) -> ImmersiveLayout {
         hero_height,
         photo_layer_height,
         backdrop_height: photo_layer_height / ratio,
-        body_overlap: (hero_height * 0.06).clamp(16.0, 32.0),
+        body_overlap: (hero_height * 0.035).clamp(10.0, 22.0),
     }
+}
+
+/// Computes the sticky header's Y offset inside the hero container:
+/// tracks `scrolled_px` down through the hero, then stops cleanly above
+/// the card stack without ever floating over card content.
+fn sticky_header_offset_y(scrolled_px: f32, card_top: f32, header_h: f32) -> f32 {
+    if !scrolled_px.is_finite() || scrolled_px <= 0.0 {
+        return 0.0;
+    }
+    let max_y = (card_top - header_h - 14.0).max(0.0);
+    scrolled_px.clamp(0.0, max_y)
 }
 
 fn immersive_photo_canvas(path: &Path, cx: &App) -> AnyElement {
@@ -246,26 +259,6 @@ impl Render for HeroBackdropView {
         let sharp_backdrop = backdrop_tex.as_ref().map(|t| t.sharp.clone());
 
         let hero_visual = if let Some(img_path) = &active_img {
-            let shade: Hsla = if pal.dark {
-                rgba(0x0a0d13ad).into()
-            } else {
-                rgba(0xf4f6fab8).into()
-            };
-            let top_shade: Hsla = if pal.dark {
-                rgba(0x0a0d135c).into()
-            } else {
-                rgba(0xf4f6fa4d).into()
-            };
-            let side_gradient = linear_gradient(
-                115.0,
-                linear_color_stop(shade, 0.0),
-                linear_color_stop(shade.opacity(0.0), 0.74),
-            );
-            let top_gradient = linear_gradient(
-                180.0,
-                linear_color_stop(top_shade, 0.0),
-                linear_color_stop(top_shade.opacity(0.0), 0.34),
-            );
             div()
                 .relative()
                 .size_full()
@@ -273,8 +266,6 @@ impl Render for HeroBackdropView {
                 .items_center()
                 .justify_center()
                 .child(immersive_photo_canvas(img_path, cx))
-                .child(div().absolute().inset_0().bg(side_gradient))
-                .child(div().absolute().inset_0().bg(top_gradient))
                 .into_any_element()
         } else {
             let art_w = (workspace_w * 0.50).clamp(220.0, 440.0);
@@ -300,6 +291,11 @@ impl Render for HeroBackdropView {
 
         let photo_fade_overlay = active_img.as_ref().map(|_| {
             let canvas_bg = pal.workspace_bg;
+            // Start the bottom dissolve right at the top of the card stack so
+            // the visible hero photo above the cards is never washed out.
+            let card_top = layout.hero_height - layout.body_overlap;
+            let fade_start = (card_top / layout.backdrop_height)
+                .clamp(0.40, backdrop_blur::IMMERSIVE_PHOTO_FADE_END - 0.08);
             div()
                 .absolute()
                 .top(px(0.0))
@@ -308,10 +304,7 @@ impl Render for HeroBackdropView {
                 .h(px(layout.backdrop_height))
                 .bg(linear_gradient(
                     180.0,
-                    linear_color_stop(
-                        canvas_bg.opacity(0.0),
-                        backdrop_blur::IMMERSIVE_PHOTO_FADE_START,
-                    ),
+                    linear_color_stop(canvas_bg.opacity(0.0), fade_start),
                     linear_color_stop(canvas_bg, backdrop_blur::IMMERSIVE_PHOTO_FADE_END),
                 ))
         });
@@ -361,7 +354,6 @@ pub fn render(
     let ep_id = dev.endpoint_id.clone();
     let is_hw = dev.is_hardware_dac();
     let is_soft = dev.is_software_eq();
-    let meta = device_meta_line(app, &dev, " · ", "FW v");
     let display_name = app.device_display_name(&dev);
 
     // 1. Full-bleed Atmospheric Hero (opaque internal atmosphere inside solid workspace)
@@ -478,23 +470,44 @@ pub fn render(
         ));
     }
 
-    let active_prof_label: SharedString = app
-        .active_profile_id
-        .as_deref()
-        .and_then(|id| app.profiles.iter().find(|p| p.id == id))
-        .map(|p| SharedString::from(p.name.clone()))
-        .unwrap_or_else(|| t(lang, "presetListTitle"));
-    let active_hp_label: SharedString = app
-        .active_headphone_for(&dev)
-        .map(|hp| SharedString::from(hp.name.clone()))
-        .unwrap_or_else(|| t(lang, "hpLibraryBtn"));
+    let (preset_trigger_icon, preset_trigger_label) = preset_trigger_display(app, &dev, lang);
 
     // Only run per-card clipped image blur when a custom photo sits behind the cards;
     // the default smooth Hero gradient already looks identical with single-quad glass_surface
     // and avoids 3 redundant full-width texture passes per scroll frame.
 
+    let scroll_ctrl = window
+        .use_keyed_state("immersive-scroll-ctrl", cx, |_, _| {
+            SmoothScrollController::default()
+        })
+        .read(cx)
+        .clone();
+    let scrolled_y = scroll_ctrl.advance_and_read_y(window, cx);
+    let left_h_cell = window
+        .use_keyed_state("immersive-header-left-h", cx, |_, _| {
+            Rc::new(Cell::new(96.0_f32))
+        })
+        .read(cx)
+        .clone();
+    let right_size_cell = window
+        .use_keyed_state("immersive-header-right-sz", cx, |_, _| {
+            Rc::new(Cell::new((280.0_f32, 60.0_f32)))
+        })
+        .read(cx)
+        .clone();
+    let (right_w, right_h) = right_size_cell.get();
+    let card_top = layout.hero_height - layout.body_overlap;
+    let left_sticky_y = sticky_header_offset_y(scrolled_y, card_top, left_h_cell.get());
+    let right_sticky_y = sticky_header_offset_y(scrolled_y, card_top, right_h);
+    let max_left_w = (workspace_w.min(1440.0) - side_padding * 2.0 - right_w - 16.0)
+        .clamp(120.0, 760.0);
+    let presets_btn_max_w = (workspace_w * 0.34).clamp(112.0, 260.0);
+
+    // Smoothly fade out bottom-right photo hover actions once scrolled so the
+    // right preset buttons can glide all the way down cleanly above the cards.
     let photo_actions = render_photo_action_buttons(
         app,
+        app.hero_media_hovered && scrolled_y <= 8.0,
         active_img.is_some(),
         "imm",
         side_padding,
@@ -507,169 +520,133 @@ pub fn render(
         cx,
     );
 
-    let hero =
-        div()
-            .id("imm-hero-hover-zone")
-            .relative()
-            .w_full()
-            .h(px(layout.hero_height))
-            .flex_shrink_0()
-            .flex()
-            .justify_center()
-            .on_hover(cx.listener(|this, &hovered, _, cx| {
-                if this.hero_media_hovered != hovered {
-                    this.hero_media_hovered = hovered;
-                    cx.notify();
-                }
-            }))
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .max_w(px(1440.0))
-                    .h_full()
-                    .px(px(side_padding))
-                    .pt(px(24.0))
-                    .pb(px(62.0))
-                    .flex()
-                    .flex_col()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_start()
-                            .justify_between()
-                            .gap(px(16.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(9.0))
-                                    .min_w(px(220.0))
-                                    .max_w(px(760.0))
-                                    .overflow_hidden()
-                                    .child(
-                                        div()
-                                            .id("imm-device-title")
-                                            .text_size(px(FONT_HERO))
-                                            .line_height(px(LINE_HERO))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(pal.text_primary)
-                                            .truncate()
-                                            .when(display_name.chars().count() > 22, |el| {
-                                                el.tooltip(text_tooltip(display_name.clone()))
-                                            })
-                                            .child(display_name),
-                                    )
-                                    .child(badges)
-                                    .when(!meta.is_empty(), |el| {
-                                        el.child(
-                                            div()
-                                                .font_family(FONT_MONO)
-                                                .text_size(px(FONT_SUB))
-                                                .text_color(pal.text_secondary)
-                                                .truncate()
-                                                .child(meta),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .max_w_full()
-                                    .child(
-                                        div()
-                                            .relative()
-                                            .child(
-                                                glass_btn(
-                                                    "imm-headphones-btn",
-                                                    Some(IconName::Headphones),
-                                                    active_hp_label,
-                                                    true,
-                                                    pal,
-                                                    pill_backdrop.clone(),
-                                                )
-                                                .max_w(px(200.0))
-                                                .when(app.headphones_menu_open, |el| {
-                                                    el.border_1().border_color(pal.accent)
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    let opening = !this.headphones_menu_open;
-                                                    this.close_all_popovers(cx);
-                                                    this.headphones_menu_open = opening;
-                                                    cx.notify();
-                                                })),
-                                            )
-                                            .when_some(
-                                                render_headphones_popover_floating(
-                                                    app,
-                                                    pal,
-                                                    true,
-                                                    CONTROL_HEIGHT,
-                                                    cx,
-                                                ),
-                                                |el, pop| el.child(pop),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .relative()
-                                            .child(
-                                                glass_btn(
-                                                    "imm-presets-btn",
-                                                    Some(IconName::Bookmark),
-                                                    active_prof_label,
-                                                    true,
-                                                    pal,
-                                                    pill_backdrop.clone(),
-                                                )
-                                                .max_w(px(220.0))
-                                                .when(app.profiles_menu_open, |el| {
-                                                    el.border_1().border_color(pal.accent)
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    let opening = !this.profiles_menu_open;
-                                                    this.close_all_popovers(cx);
-                                                    this.profiles_menu_open = opening;
-                                                    cx.notify();
-                                                })),
-                                            )
-                                            .when_some(
-                                                render_profiles_popover_floating(
-                                                    app,
-                                                    pal,
-                                                    true,
-                                                    CONTROL_HEIGHT,
-                                                    cx,
-                                                ),
-                                                |el, pop| el.child(pop),
-                                            ),
-                                    )
-                                    .child(
-                                        glass_btn(
-                                            "imm-save-preset-btn",
-                                            Some(IconName::BookmarkPlus),
-                                            t(lang, "newProfile"),
-                                            false,
-                                            pal,
-                                            pill_backdrop.clone(),
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                this.close_all_popovers(cx);
-                                                this.open_profile_modal(None, window, cx);
-                                            }),
-                                        ),
-                                    ),
-                            ),
+    let left_h_measure = Rc::clone(&left_h_cell);
+    let sticky_title_block = div()
+        .absolute()
+        .top(px(left_sticky_y))
+        .left(px(side_padding))
+        .w(px(max_left_w))
+        .pt(px(24.0))
+        .flex()
+        .flex_col()
+        .gap(px(9.0))
+        .child(
+            div().absolute().inset_0().child(
+                canvas(
+                    move |bounds, _, _| {
+                        let h = f32::from(bounds.size.height);
+                        if h > 1.0 {
+                            left_h_measure.set(h);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .size_full(),
+            ),
+        )
+        .child(
+            div()
+                .id("imm-device-title")
+                .text_size(px(FONT_HERO))
+                .line_height(px(LINE_HERO))
+                .font_weight(FontWeight::BOLD)
+                .text_color(pal.text_primary)
+                .truncate()
+                .when(display_name.chars().count() > 22, |el| {
+                    el.tooltip(text_tooltip(display_name.clone()))
+                })
+                .child(display_name),
+        )
+        .child(badges);
+
+    let right_sz_measure = Rc::clone(&right_size_cell);
+    let sticky_preset_actions = div()
+        .absolute()
+        .top(px(right_sticky_y))
+        .right(px(side_padding))
+        .pt(px(24.0))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div().absolute().inset_0().child(
+                canvas(
+                    move |bounds, _, _| {
+                        let w = f32::from(bounds.size.width);
+                        let h = f32::from(bounds.size.height);
+                        if w > 1.0 && h > 1.0 {
+                            right_sz_measure.set((w, h));
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .size_full(),
+            ),
+        )
+        .child(
+            div()
+                .relative()
+                .child(
+                    glass_btn(
+                        "imm-presets-btn",
+                        Some(preset_trigger_icon),
+                        preset_trigger_label,
+                        true,
+                        pal,
+                        pill_backdrop.clone(),
                     )
-                    .when_some(photo_actions, |el, act| el.child(act)),
-            );
+                    .max_w(px(presets_btn_max_w))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let opening = !this.profiles_menu_open;
+                        this.close_all_popovers(cx);
+                        this.profiles_menu_open = opening;
+                        cx.notify();
+                    })),
+                )
+                .when_some(
+                    render_profiles_popover_floating(app, pal, true, CONTROL_HEIGHT, cx),
+                    |el, pop| el.child(pop),
+                ),
+        )
+        .child(
+            glass_btn(
+                "imm-save-preset-btn",
+                Some(IconName::BookmarkPlus),
+                t(lang, "newProfile"),
+                false,
+                pal,
+                pill_backdrop.clone(),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.close_all_popovers(cx);
+                this.open_profile_modal(None, window, cx);
+            })),
+        );
+
+    let hero = div()
+        .id("imm-hero-hover-zone")
+        .relative()
+        .w_full()
+        .h(px(layout.hero_height))
+        .flex_shrink_0()
+        .flex()
+        .justify_center()
+        .on_hover(cx.listener(|this, &hovered, _, cx| {
+            if this.hero_media_hovered != hovered {
+                this.hero_media_hovered = hovered;
+                cx.notify();
+            }
+        }))
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .max_w(px(1440.0))
+                .h_full()
+                .child(sticky_title_block)
+                .child(sticky_preset_actions)
+                .when_some(photo_actions, |el, act| el.child(act)),
+        );
 
     // 2. Main Body Column (exact `.immersive-body`: max-w 1440px, px 24px, mt -46px, gap 14px)
     let mut body_col = div()
@@ -1432,6 +1409,7 @@ pub fn render(
         )
         .overflow_y_smooth_scrollbar()
         .id("immersive-scroll")
+        .scroll_controller(scroll_ctrl)
         .scrollbar_inset_y(px(8.0))
         .scrollbar_right(px(2.0))
         .into_any_element()
@@ -1439,7 +1417,9 @@ pub fn render(
 
 #[cfg(test)]
 mod tests {
-    use super::{cover_photo_geometry, immersive_layout_for_viewport};
+    use super::{
+        cover_photo_geometry, immersive_layout_for_viewport, sticky_header_offset_y,
+    };
 
     #[test]
     fn custom_photo_cover_geometry_preserves_aspect_and_vertical_focus() {
@@ -1471,16 +1451,30 @@ mod tests {
         let regular = immersive_layout_for_viewport(720.0);
         let tall = immersive_layout_for_viewport(1080.0);
 
-        assert_eq!(compact.hero_height, 270.0);
-        assert!((regular.hero_height - 360.0).abs() < 0.01);
-        assert_eq!(tall.hero_height, 520.0);
+        assert!((compact.hero_height - 367.2).abs() < 0.1);
+        assert!((regular.hero_height - 489.6).abs() < 0.1);
+        assert!((tall.hero_height - 734.4).abs() < 0.1);
         assert!(compact.hero_height < regular.hero_height);
         assert!(regular.hero_height < tall.hero_height);
 
         let regular_body_top = regular.hero_height - regular.body_overlap;
-        assert!(regular_body_top > 330.0);
+        assert!(regular_body_top > 465.0);
         assert!((regular.photo_layer_height - regular.hero_height - 168.0).abs() < 0.01);
         assert!(regular.backdrop_height > regular.photo_layer_height);
-        assert!((regular.body_overlap - 21.6).abs() < 0.01);
+        assert!((regular.body_overlap - 17.136).abs() < 0.05);
+    }
+
+    #[test]
+    fn sticky_header_tracks_scroll_and_stops_above_cards() {
+        assert_eq!(sticky_header_offset_y(0.0, 400.0, 118.0), 0.0);
+        assert_eq!(sticky_header_offset_y(-10.0, 400.0, 118.0), 0.0);
+        assert_eq!(sticky_header_offset_y(120.0, 400.0, 118.0), 120.0);
+        // Title block stops 14 px above the card top (`400 - 118 - 14 = 268`).
+        assert_eq!(sticky_header_offset_y(268.0, 400.0, 118.0), 268.0);
+        assert_eq!(sticky_header_offset_y(500.0, 400.0, 118.0), 268.0);
+        // Shorter preset buttons continue further down to align their bottom
+        // edge 14 px above the card top (`400 - 60 - 14 = 326`).
+        assert_eq!(sticky_header_offset_y(300.0, 400.0, 60.0), 300.0);
+        assert_eq!(sticky_header_offset_y(500.0, 400.0, 60.0), 326.0);
     }
 }

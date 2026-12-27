@@ -4,7 +4,11 @@ use gpui_kit::*;
 
 use crate::app::{AudioFlowApp, PopoverSlot};
 use crate::i18n::t;
-use crate::theme::{AppPalette, CONTROL_HEIGHT, FONT_MICRO, FONT_SUB, LINE_CAPTION, RADIUS_MINI};
+use crate::theme::{
+    AppPalette, CONTROL_HEIGHT, FONT_BODY, FONT_MICRO, FONT_MONO, FONT_SUB, LINE_BODY,
+    LINE_CAPTION, RADIUS_MINI,
+};
+use crate::views::dashboard_immersive::device_meta_line;
 use crate::views::widgets::{frosted_popover_box, lucide_icon};
 
 pub fn render(
@@ -23,6 +27,7 @@ pub fn render(
         .clone();
     let lang = app.lang();
     let display_name = app.device_display_name(&device);
+    let meta = device_meta_line(app, &device, " · ", "FW v");
     let animation = app.popover_progress.clamp(0.0, 1.0);
     let endpoint_select = device.endpoint_id.clone();
     let endpoint_default = device.endpoint_id.clone();
@@ -31,7 +36,6 @@ pub fn render(
     let hide_key = device.device_key.clone();
     let is_selected = app.selected_endpoint_id.as_deref() == Some(device.endpoint_id.as_str());
     let is_default = device.is_default;
-    let is_busy = app.busy;
     let hover_bg = pal.subtle_hover_bg();
     let active_bg = pal.subtle_active_bg();
 
@@ -90,13 +94,29 @@ pub fn render(
             div()
                 .px(px(10.0))
                 .pt(px(6.0))
-                .pb(px(8.0))
-                .text_size(px(FONT_MICRO))
-                .line_height(px(LINE_CAPTION))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(pal.text_muted)
-                .truncate()
-                .child(display_name),
+                .pb(px(7.0))
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .child(
+                    div()
+                        .text_size(px(FONT_BODY))
+                        .line_height(px(LINE_BODY))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_primary)
+                        .truncate()
+                        .child(display_name),
+                )
+                .when(!meta.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(FONT_MICRO))
+                            .line_height(px(LINE_CAPTION))
+                            .text_color(pal.text_muted)
+                            .child(meta),
+                    )
+                }),
         )
         .child(
             div()
@@ -172,30 +192,6 @@ pub fn render(
                 this.close_all_popovers(cx);
                 this.toggle_device_hidden(hide_key.clone(), window, cx);
             })),
-        )
-        .child(
-            div()
-                .h(px(1.0))
-                .mx(px(6.0))
-                .my(px(3.0))
-                .bg(pal.border_subtle),
-        )
-        .child(
-            menu_item(
-                "device-menu-refresh",
-                t(lang, "deviceMenuRefresh"),
-                false,
-                is_busy,
-                false,
-                pal,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.any_popover_open() || this.busy {
-                    return;
-                }
-                this.close_all_popovers(cx);
-                this.refresh_devices(cx);
-            })),
         );
 
     let slide_y = (1.0 - animation) * -6.0;
@@ -208,7 +204,7 @@ pub fn render(
                 .child(
                     frosted_popover_box(pal)
                         .id("device-context-menu-layer")
-                        .w(px(224.0))
+                        .w(px(184.0))
                         .occlude()
                         .when(animation < 0.999, |el| el.opacity(animation))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {

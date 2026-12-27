@@ -1508,6 +1508,28 @@ BackdropVertexOutput backdrop_composite_vertex(uint vertex_id: SV_VertexID) {
 }
 
 float4 backdrop_composite_fragment(BackdropVertexOutput input): SV_Target {
+    float2 mask_min = mask_origin;
+    float2 mask_max = mask_origin + mask_size;
+    float2 mask_edge = min(input.position.xy - mask_min, mask_max - input.position.xy);
+    float mask_alpha = saturate(min(mask_edge.x, mask_edge.y) + 0.5);
+
+    if (blur_step < 0.0) {
+        float r = corner_radii.x;
+        float2 arc_center = bounds_origin + float2(r, r);
+        float2 v = input.position.xy - arc_center;
+        float dist_outside = length(min(v, float2(0.0, 0.0))) - r;
+        float outside = saturate(dist_outside + 0.5) * mask_alpha * backdrop_opacity;
+        if (outside <= 0.0) {
+            discard;
+        }
+        float4 fill_color = float4(tint.rgb * tint.a, tint.a);
+        if (outside >= 0.999) {
+            return fill_color;
+        }
+        float4 original = t_backdrop_original.SampleLevel(s_backdrop_linear, input.source_uv, 0.0);
+        return lerp(original, fill_color, outside);
+    }
+
     Bounds bounds;
     bounds.origin = bounds_origin;
     bounds.size = bounds_size;
@@ -1520,10 +1542,6 @@ float4 backdrop_composite_fragment(BackdropVertexOutput input): SV_Target {
 
     float distance = quad_sdf(input.position.xy, bounds, corners);
     float edge_alpha = saturate(0.5 - distance);
-    float2 mask_min = mask_origin;
-    float2 mask_max = mask_origin + mask_size;
-    float2 mask_edge = min(input.position.xy - mask_min, mask_max - input.position.xy);
-    float mask_alpha = saturate(min(mask_edge.x, mask_edge.y) + 0.5);
     float coverage = edge_alpha * mask_alpha * backdrop_opacity;
     if (coverage <= 0.0) {
         discard;
