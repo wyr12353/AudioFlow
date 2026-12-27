@@ -1419,20 +1419,24 @@ impl AudioFlowApp {
                 .as_deref()
                 .is_some_and(|name| name.to_ascii_lowercase().ends_with(".zip"));
         if is_portable_zip {
-            let target = if !upd.release_url.is_empty() {
-                upd.release_url
-            } else if let Some(url) = upd.asset_url {
-                url
-            } else {
+            let target = upd
+                .asset_url
+                .filter(|u| !u.trim().is_empty())
+                .or_else(|| (!upd.release_url.is_empty()).then_some(upd.release_url));
+            let Some(target) = target else {
                 self.notify(t(self.lang(), "aboutUpdateFailed"), true, cx);
                 return;
             };
-            cx.open_url(&target);
+            if let Err(error) = updater::open_allowed_url(&target) {
+                self.notify(error, true, cx);
+            }
             return;
         }
         let Some(url) = upd.asset_url else {
             if !upd.release_url.is_empty() {
-                cx.open_url(&upd.release_url);
+                if let Err(error) = updater::open_allowed_url(&upd.release_url) {
+                    self.notify(error, true, cx);
+                }
             } else {
                 self.notify(t(self.lang(), "aboutUpdateFailed"), true, cx);
             }

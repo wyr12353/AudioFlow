@@ -84,7 +84,7 @@
 
 ## 📦 다운로드 및 소스 빌드
 
-[Releases](https://github.com/wyr12353/AudioFlow/releases/latest)에서 **Windows x64** / **Windows ARM64**용 설치 파일(`AudioFlow_x.x.x_{x64|arm64}-setup.exe`) 또는 포터블 ZIP(`AudioFlow_x.x.x_{x64|arm64}-portable.zip`, `portable.flag` 포함으로 실행 폴더 내 `data/`에 설정 저장)을 다운로드하거나 Rust로 직접 빌드하세요:
+[Releases](https://github.com/wyr12353/AudioFlow/releases/latest)에서 **Windows x64** / **Windows ARM64**용 설치 파일(`AudioFlow_x.x.x_{x64|arm64}-setup.exe`) 또는 포터블 ZIP(`AudioFlow_x.x.x_{x64|arm64}.zip`, `portable.flag` 포함으로 실행 폴더 내 `data/`에 설정 저장)을 다운로드하거나 Rust로 직접 빌드하세요:
 
 ```powershell
 cargo clippy --workspace --all-targets -- -D warnings
@@ -92,7 +92,7 @@ cargo test --workspace
 cargo build --release -p audioflow-gpui
 ./native/audioflow-apo/build-release.ps1 -Arch x64
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.8.0" /DAPP_ARCH=x64 installer\audioflow.iss
+iscc /DAPP_VERSION="0.8.1" /DAPP_ARCH=x64 installer\audioflow.iss
 ```
 
 ---

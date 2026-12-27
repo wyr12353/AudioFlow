@@ -71,7 +71,7 @@ impl Render for PeqMeterBarView {
                 && app
                     .draft_hw
                     .as_ref()
-                    .is_some_and(|h| h.peq_enabled && h.soft_dsp_extras.limiter_enabled);
+                    .is_some_and(|h| h.soft_dsp_extras.limiter_enabled);
             (app.palette(), app.active_page, show)
         };
         let limiter_gr_mdb = if show_limiter_gr {

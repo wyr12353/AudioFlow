@@ -255,8 +255,12 @@ impl AppState {
             }
         }
         self.mutate_device(endpoint_id, |d| {
+            let peq_on = d.hardware.as_ref().is_some_and(|h| h.peq_enabled);
             if let Some(hw) = d.hardware.as_mut() {
                 hw.soft_dsp_extras = clean.clone();
+            }
+            if let Some(status) = d.soft_eq_status.as_mut() {
+                status.eq_enabled = peq_on || clean.has_any_active();
             }
         });
         Ok(clean)
@@ -382,7 +386,7 @@ impl AppState {
                 hw.soft_dsp_extras = extras.clone();
             }
             if let Some(status) = d.soft_eq_status.as_mut() {
-                status.eq_enabled = enabled;
+                status.eq_enabled = enabled || extras.has_any_active();
             }
         });
         Ok(())
@@ -392,6 +396,7 @@ impl AppState {
         self.peq_epochs.invalidate_endpoint(endpoint_id);
         self.peq_epochs.take_live_preview(endpoint_id);
         let (device_name, guid, _, _, extras) = self.endpoint_name_guid_and_vol(endpoint_id)?;
+        let extras_active = extras.has_any_active();
         lock_unpoison(&self.live_soft_eq_previews).remove(&guid);
         let (cur_gain, cur_bands, cur_dual, cur_right) = lock_unpoison(&self.devices)
             .iter()
@@ -434,7 +439,7 @@ impl AppState {
                 hw.peq_enabled = enabled;
             }
             if let Some(status) = d.soft_eq_status.as_mut() {
-                status.eq_enabled = enabled;
+                status.eq_enabled = enabled || extras_active;
             }
         });
         Ok(())

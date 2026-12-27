@@ -84,7 +84,7 @@
 
 ## 📦 Descarga y compilación desde el código fuente
 
-Descarga el instalador para **Windows x64** / **Windows ARM64** (`AudioFlow_x.x.x_{x64|arm64}-setup.exe`) o el archivo ZIP portable (`AudioFlow_x.x.x_{x64|arm64}-portable.zip`, con `portable.flag` incluido para guardar la configuración en `data/` junto al ejecutable) desde [Releases](https://github.com/wyr12353/AudioFlow/releases/latest), o compila con Rust:
+Descarga el instalador para **Windows x64** / **Windows ARM64** (`AudioFlow_x.x.x_{x64|arm64}-setup.exe`) o el archivo ZIP portable (`AudioFlow_x.x.x_{x64|arm64}.zip`, con `portable.flag` incluido para guardar la configuración en `data/` junto al ejecutable) desde [Releases](https://github.com/wyr12353/AudioFlow/releases/latest), o compila con Rust:
 
 ```powershell
 cargo clippy --workspace --all-targets -- -D warnings
@@ -92,7 +92,7 @@ cargo test --workspace
 cargo build --release -p audioflow-gpui
 ./native/audioflow-apo/build-release.ps1 -Arch x64
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.8.0" /DAPP_ARCH=x64 installer\audioflow.iss
+iscc /DAPP_VERSION="0.8.1" /DAPP_ARCH=x64 installer\audioflow.iss
 ```
 
 ---

@@ -1129,7 +1129,8 @@ mod win_reg {
     use windows::core::PCWSTR;
     use windows::Win32::System::Registry::{
         RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-        HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SAM_FLAGS, REG_SZ,
+        HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SAM_FLAGS, REG_SZ,
+        REG_VALUE_TYPE,
     };
 
     const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -1218,11 +1219,48 @@ mod win_reg {
     }
 
     pub fn is_autostart_enabled() -> bool {
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
         let Ok(key) = RegKey::open_hkcu(RUN_SUBKEY, KEY_READ) else {
             return false;
         };
         let name = utf16_z("AudioFlow");
-        unsafe { RegQueryValueExW(key.0, PCWSTR(name.as_ptr()), None, None, None, None).is_ok() }
+        let mut reg_type = REG_VALUE_TYPE::default();
+        let mut size = 0u32;
+        let query_len = unsafe {
+            RegQueryValueExW(
+                key.0,
+                PCWSTR(name.as_ptr()),
+                None,
+                Some(&mut reg_type),
+                None,
+                Some(&mut size),
+            )
+        };
+        if query_len.is_err()
+            || size < 2
+            || (reg_type != REG_SZ && reg_type != REG_EXPAND_SZ)
+        {
+            return false;
+        }
+        let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+        let query_val = unsafe {
+            RegQueryValueExW(
+                key.0,
+                PCWSTR(name.as_ptr()),
+                None,
+                Some(&mut reg_type),
+                Some(buf.as_mut_ptr() as *mut u8),
+                Some(&mut size),
+            )
+        };
+        if query_val.is_err() || (reg_type != REG_SZ && reg_type != REG_EXPAND_SZ) {
+            return false;
+        }
+        let u16_len = (size as usize / 2).min(buf.len());
+        let raw = String::from_utf16_lossy(&buf[..u16_len]);
+        super::autostart_value_matches_exe(raw.trim_end_matches('\0'), &exe)
     }
 
     pub fn set_autostart_enabled(enable: bool) -> Result<(), String> {
@@ -1242,6 +1280,41 @@ mod win_reg {
             }
         }
     }
+}
+
+fn normalize_windows_exe_path(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    let stripped = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
+    stripped
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+fn extract_autostart_command_exe(reg_value: &str) -> &str {
+    let trimmed = reg_value.trim();
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split('"').next().unwrap_or("")
+    } else {
+        trimmed.split_whitespace().next().unwrap_or("")
+    }
+}
+
+/// Returns `true` only when a Windows `Run` registry command line targets `current_exe`.
+pub(crate) fn autostart_value_matches_exe(reg_value: &str, current_exe: &Path) -> bool {
+    let reg_exe = extract_autostart_command_exe(reg_value);
+    if reg_exe.is_empty() {
+        return false;
+    }
+    let cur_str = current_exe.to_string_lossy();
+    if normalize_windows_exe_path(reg_exe) == normalize_windows_exe_path(&cur_str) {
+        return true;
+    }
+    if let (Ok(a), Ok(b)) = (fs::canonicalize(reg_exe), fs::canonicalize(current_exe)) {
+        return normalize_windows_exe_path(&a.to_string_lossy())
+            == normalize_windows_exe_path(&b.to_string_lossy());
+    }
+    false
 }
 
 #[cfg(windows)]
@@ -1798,5 +1871,29 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
         );
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn autostart_value_matches_only_current_executable() {
+        let installed = Path::new(r"C:\Users\Alice\AppData\Local\AudioFlow\audioflow.exe");
+        let portable = Path::new(r"D:\Tools\AudioFlow Portable\audioflow.exe");
+
+        assert!(autostart_value_matches_exe(
+            r#""C:\Users\Alice\AppData\Local\AudioFlow\audioflow.exe" --minimized"#,
+            installed
+        ));
+        assert!(autostart_value_matches_exe(
+            r#"c:/users/alice/appdata/local/audioflow/audioflow.exe --minimized"#,
+            installed
+        ));
+        assert!(!autostart_value_matches_exe(
+            r#""C:\Users\Alice\AppData\Local\AudioFlow\audioflow.exe" --minimized"#,
+            portable
+        ));
+        assert!(autostart_value_matches_exe(
+            r#""D:\Tools\AudioFlow Portable\audioflow.exe" --minimized"#,
+            portable
+        ));
+        assert!(!autostart_value_matches_exe("", installed));
     }
 }

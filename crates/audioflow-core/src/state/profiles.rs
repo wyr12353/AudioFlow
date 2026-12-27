@@ -21,6 +21,24 @@ fn bands_match(a: &[PeqBand], b: &[PeqBand]) -> bool {
         })
 }
 
+fn profile_peq_skipped_for_device(
+    hw: &HardwareSnapshot,
+    is_soft_eq: bool,
+    hw_peq_bands: u8,
+) -> bool {
+    if is_soft_eq || hw_peq_bands > 0 {
+        return false;
+    }
+    hw.peq_enabled
+        || hw.global_gain_db.abs() >= 0.05
+        || hw.bands.iter().any(|b| b.enabled && b.gain.abs() >= 0.01)
+        || (hw.dual_channel_peq
+            && hw
+                .bands_right
+                .iter()
+                .any(|b| b.enabled && b.gain.abs() >= 0.01))
+}
+
 fn peq_state_matches(
     cur: &HardwareState,
     enabled: bool,
@@ -551,17 +569,11 @@ impl AppState {
                     );
                 }
                 skipped_parts.push("hardware".to_string());
-            } else if let Some(ref resolved) = resolved_driver {
-                let profile_has_peq = hw.peq_enabled
-                    || hw.global_gain_db.abs() >= 0.05
-                    || hw.bands.iter().any(|b| b.enabled && b.gain.abs() >= 0.01)
-                    || (hw.dual_channel_peq
-                        && hw
-                            .bands_right
-                            .iter()
-                            .any(|b| b.enabled && b.gain.abs() >= 0.01));
-                if profile_has_peq && resolved.caps.peq_bands == 0 {
-                    skipped_parts.push("peq".to_string());
+            } else if !is_soft_eq {
+                if let Some(ref resolved) = resolved_driver {
+                    if profile_peq_skipped_for_device(hw, is_soft_eq, resolved.caps.peq_bands) {
+                        skipped_parts.push("peq".to_string());
+                    }
                 }
             }
         }
@@ -871,5 +883,28 @@ mod tests {
             true,
             &[sample_band(500.0, 1.0, 1.0)],
         ));
+    }
+
+    #[test]
+    fn hybrid_zero_peq_dac_does_not_mark_peq_as_skipped() {
+        let snap = HardwareSnapshot {
+            peq_enabled: true,
+            global_gain_db: -2.0,
+            bands: vec![sample_band(1000.0, 3.0, 1.4)],
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
+            gain_mode: None,
+            dac_filter: None,
+            dac_work_mode: None,
+            dac_balance: None,
+            mic_gain_db: None,
+            led_enabled: None,
+            dre_enabled: None,
+            depop_enabled: None,
+            extra_values: Default::default(),
+        };
+        assert!(profile_peq_skipped_for_device(&snap, false, 0));
+        assert!(!profile_peq_skipped_for_device(&snap, true, 0));
+        assert!(!profile_peq_skipped_for_device(&snap, false, 10));
     }
 }

@@ -149,7 +149,7 @@
 
 1. 前往 [GitHub Releases](https://github.com/wyr12353/AudioFlow/releases/latest) 按系统架构（**Windows x64** / **Windows ARM64**）下载对应发行包（均附 `SHA256SUMS.txt` 校验）：
    - **安装版**：`AudioFlow_x.x.x_x64-setup.exe` / `AudioFlow_x.x.x_arm64-setup.exe`，安装到当前用户 `%LOCALAPPDATA%\AudioFlow`，支持应用内 SHA-256 校验自动更新；安装、更新与日常运行都不需要管理员权限，只有启用/停用软 EQ 或安装内置兼容性驱动时才会请求一次 UAC。
-   - **绿色便携 ZIP 版**：`AudioFlow_x.x.x_x64-portable.zip` / `AudioFlow_x.x.x_arm64-portable.zip`，解压即用；内置 `portable.flag` 标记，配置、预设、耳机库与缓存自动保存在程序同目录 `data/` 下（删除 `portable.flag` 即恢复使用 `%APPDATA%\AudioFlow`）。
+   - **绿色便携 ZIP 版**：`AudioFlow_x.x.x_x64.zip` / `AudioFlow_x.x.x_arm64.zip`，解压即用；内置 `portable.flag` 标记，配置、预设、耳机库与缓存自动保存在程序同目录 `data/` 下（删除 `portable.flag` 即恢复使用 `%APPDATA%\AudioFlow`）。
 2. 插入 USB 解码耳放 / 小尾巴或连接蓝牙耳机，启动 AudioFlow 即可自动识别设备并读取当前硬件状态。
 3. 若使用天使吉米 LUNA AT / LUNA / SPACE 或山灵 A 代设备，点击控制台卡片内的「**一键安装内置驱动**」即可直接解锁硬件控制（x64 与 ARM64 均内置对应架构的微软 WHQL 签名 `libusb-win32` 驱动）。
 4. 若设备无内置硬件 EQ（纯解码、0-PEQ 硬件小尾巴、板载声卡、普通蓝牙耳机），可在设备卡片内为当前输出安装 **AudioFlow DSP**，启用 10–32 段双声道 PEQ、分区 FFT 卷积器（`.wav` IR）、防削波软限幅与 BS2B / 动态等响度等音频增强（系统需预先安装对应架构的 Microsoft Visual C++ 2015–2022 Redistributable）。
@@ -177,7 +177,7 @@ cargo build --release -p audioflow-gpui
 # 可选：构建完整发布产物与 Inno Setup 安装包（先编译原生 APO 与宿主工具；ARM64 下传入 -Arch arm64 与 /DAPP_ARCH=arm64）
 ./native/audioflow-apo/build-release.ps1 -Arch x64
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.8.0" /DAPP_ARCH=x64 installer\audioflow.iss
+iscc /DAPP_VERSION="0.8.1" /DAPP_ARCH=x64 installer\audioflow.iss
 ```
 
 ### 工作区结构

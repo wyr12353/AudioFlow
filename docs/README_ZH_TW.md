@@ -84,7 +84,7 @@
 
 ## 📦 安裝與從原始碼建置
 
-前往 [Releases](https://github.com/wyr12353/AudioFlow/releases/latest) 依架構（**Windows x64** / **Windows ARM64**）下載安裝檔（`AudioFlow_x.x.x_{x64|arm64}-setup.exe`）或綠色便攜版（`AudioFlow_x.x.x_{x64|arm64}-portable.zip`，內附 `portable.flag`，資料自動存放於程式同目錄 `data/`），或使用 Rust 建置：
+前往 [Releases](https://github.com/wyr12353/AudioFlow/releases/latest) 依架構（**Windows x64** / **Windows ARM64**）下載安裝檔（`AudioFlow_x.x.x_{x64|arm64}-setup.exe`）或綠色便攜版（`AudioFlow_x.x.x_{x64|arm64}.zip`，內附 `portable.flag`，資料自動存放於程式同目錄 `data/`），或使用 Rust 建置：
 
 ```powershell
 cargo clippy --workspace --all-targets -- -D warnings
@@ -92,7 +92,7 @@ cargo test --workspace
 cargo build --release -p audioflow-gpui
 ./native/audioflow-apo/build-release.ps1 -Arch x64
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.8.0" /DAPP_ARCH=x64 installer\audioflow.iss
+iscc /DAPP_VERSION="0.8.1" /DAPP_ARCH=x64 installer\audioflow.iss
 ```
 
 ---

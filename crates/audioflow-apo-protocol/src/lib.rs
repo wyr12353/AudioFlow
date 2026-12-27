@@ -121,6 +121,23 @@ pub struct SharedEqData {
     pub options: SharedDspOptions,
 }
 
+impl SharedEqData {
+    /// Returns `true` when either the parametric EQ or any Soft DSP enhancement
+    /// module is active (mirroring `AudioFlowApo::CreateProcessor` in C++).
+    pub fn is_processing_active(&self) -> bool {
+        let eq_active = self.enabled != 0;
+        let convolver_active =
+            self.options.convolver_enabled != 0 && self.options.convolver_ir_hash != 0;
+        let extras_active = self.options.limiter_enabled != 0
+            || self.options.crossfeed_mode != 0
+            || self.options.channel_mode != 0
+            || self.options.loudness_enabled != 0
+            || convolver_active
+            || (self.options.balance_db.is_finite() && self.options.balance_db.abs() > 0.01);
+        eq_active || extras_active
+    }
+}
+
 impl Default for SharedEqData {
     fn default() -> Self {
         Self {
@@ -223,5 +240,28 @@ mod tests {
         let mut bytes = SharedEqSnapshot::new(1, sample_data(3.0)).as_bytes();
         bytes[4..8].copy_from_slice(&(PROTOCOL_VERSION + 1).to_le_bytes());
         assert!(SharedEqSnapshot::from_bytes(&bytes).is_none());
+    }
+
+    #[test]
+    fn processing_active_tracks_eq_and_dsp_extras() {
+        let mut data = SharedEqData::default();
+        assert!(!data.is_processing_active());
+
+        data.options.limiter_enabled = 1;
+        assert!(data.is_processing_active());
+        data.options.limiter_enabled = 0;
+
+        data.options.convolver_enabled = 1;
+        assert!(!data.is_processing_active(), "convolver requires an IR hash");
+        data.options.convolver_ir_hash = 0x1234;
+        assert!(data.is_processing_active());
+        data.options.convolver_enabled = 0;
+
+        data.options.balance_db = -1.5;
+        assert!(data.is_processing_active());
+        data.options.balance_db = 0.0;
+
+        data.enabled = 1;
+        assert!(data.is_processing_active());
     }
 }

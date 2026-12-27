@@ -205,10 +205,16 @@ fn pick_installer_asset_for_arch<'a>(
     portable: bool,
 ) -> Option<&'a GitHubAsset> {
     if portable {
-        let zip_suffix = format!("_{arch}-portable.zip");
+        let zip_suffix = format!("_{arch}.zip");
+        let legacy_zip_suffix = format!("_{arch}-portable.zip");
         return assets
             .iter()
-            .find(|a| a.name.to_ascii_lowercase().ends_with(&zip_suffix));
+            .find(|a| a.name.to_ascii_lowercase().ends_with(&zip_suffix))
+            .or_else(|| {
+                assets
+                    .iter()
+                    .find(|a| a.name.to_ascii_lowercase().ends_with(&legacy_zip_suffix))
+            });
     }
     let arch_suffix = format!("_{arch}-setup.exe");
     if let Some(exact) = assets
@@ -286,12 +292,11 @@ fn parse_web_latest_json(current_version: &str, body: &str) -> Result<UpdateChec
     let tag = parsed.tag_name.trim().to_string();
     let latest_version = tag.trim_start_matches(['v', 'V']).to_string();
     let arch = current_installer_arch_tag();
-    let suffix = if crate::storage::is_portable_mode() {
-        "portable.zip"
+    let asset_name = if crate::storage::is_portable_mode() {
+        format!("AudioFlow_{latest_version}_{arch}.zip")
     } else {
-        "setup.exe"
+        format!("AudioFlow_{latest_version}_{arch}-setup.exe")
     };
-    let asset_name = format!("AudioFlow_{latest_version}_{arch}-{suffix}");
     let asset_url = format!("{GITHUB_REPO_URL}/releases/download/{tag}/{asset_name}");
     let checksum_url = format!("{GITHUB_REPO_URL}/releases/download/{tag}/SHA256SUMS.txt");
     Ok(UpdateCheckResult {
@@ -1362,23 +1367,23 @@ mod tests {
                 size: 100,
             },
             GitHubAsset {
-                name: "AudioFlow_0.7.1_x64-portable.zip".into(),
-                browser_download_url: "https://github.com/wyr12353/AudioFlow/releases/download/v0.7.1/AudioFlow_0.7.1_x64-portable.zip".into(),
+                name: "AudioFlow_0.8.1_x64.zip".into(),
+                browser_download_url: "https://github.com/wyr12353/AudioFlow/releases/download/v0.8.1/AudioFlow_0.8.1_x64.zip".into(),
                 size: 100,
             },
             GitHubAsset {
-                name: "AudioFlow_0.7.1_arm64-setup.exe".into(),
-                browser_download_url: "https://github.com/wyr12353/AudioFlow/releases/download/v0.7.1/AudioFlow_0.7.1_arm64-setup.exe".into(),
+                name: "AudioFlow_0.8.1_arm64-setup.exe".into(),
+                browser_download_url: "https://github.com/wyr12353/AudioFlow/releases/download/v0.8.1/AudioFlow_0.8.1_arm64-setup.exe".into(),
                 size: 100,
             },
             GitHubAsset {
-                name: "AudioFlow_0.7.1_arm64-portable.zip".into(),
-                browser_download_url: "https://github.com/wyr12353/AudioFlow/releases/download/v0.7.1/AudioFlow_0.7.1_arm64-portable.zip".into(),
+                name: "AudioFlow_0.8.1_arm64.zip".into(),
+                browser_download_url: "https://github.com/wyr12353/AudioFlow/releases/download/v0.8.1/AudioFlow_0.8.1_arm64.zip".into(),
                 size: 100,
             },
             GitHubAsset {
                 name: "SHA256SUMS.txt".into(),
-                browser_download_url: "https://github.com/wyr12353/AudioFlow/releases/download/v0.7.1/SHA256SUMS.txt".into(),
+                browser_download_url: "https://github.com/wyr12353/AudioFlow/releases/download/v0.8.1/SHA256SUMS.txt".into(),
                 size: 10,
             },
         ];
@@ -1388,15 +1393,36 @@ mod tests {
         );
         assert_eq!(
             pick_installer_asset_for_arch(&dual_assets, "arm64", false).map(|a| a.name.as_str()),
-            Some("AudioFlow_0.7.1_arm64-setup.exe")
+            Some("AudioFlow_0.8.1_arm64-setup.exe")
         );
         assert_eq!(
             pick_installer_asset_for_arch(&dual_assets, "x64", true).map(|a| a.name.as_str()),
-            Some("AudioFlow_0.7.1_x64-portable.zip")
+            Some("AudioFlow_0.8.1_x64.zip")
         );
         assert_eq!(
             pick_installer_asset_for_arch(&dual_assets, "arm64", true).map(|a| a.name.as_str()),
-            Some("AudioFlow_0.7.1_arm64-portable.zip")
+            Some("AudioFlow_0.8.1_arm64.zip")
+        );
+
+        let legacy_portable = vec![
+            GitHubAsset {
+                name: "AudioFlow_0.8.0_x64-portable.zip".into(),
+                browser_download_url: "https://github.com/wyr12353/AudioFlow/releases/download/v0.8.0/AudioFlow_0.8.0_x64-portable.zip".into(),
+                size: 100,
+            },
+            GitHubAsset {
+                name: "AudioFlow_0.8.0_arm64-portable.zip".into(),
+                browser_download_url: "https://github.com/wyr12353/AudioFlow/releases/download/v0.8.0/AudioFlow_0.8.0_arm64-portable.zip".into(),
+                size: 100,
+            },
+        ];
+        assert_eq!(
+            pick_installer_asset_for_arch(&legacy_portable, "x64", true).map(|a| a.name.as_str()),
+            Some("AudioFlow_0.8.0_x64-portable.zip")
+        );
+        assert_eq!(
+            pick_installer_asset_for_arch(&legacy_portable, "arm64", true).map(|a| a.name.as_str()),
+            Some("AudioFlow_0.8.0_arm64-portable.zip")
         );
 
         let x64_only = &dual_assets[..1];

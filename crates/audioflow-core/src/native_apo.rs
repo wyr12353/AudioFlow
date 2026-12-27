@@ -606,7 +606,7 @@ pub fn endpoint_status(endpoint_id: &str, engine_installed: bool) -> SoftEqDevic
     let eq_enabled = snapshot_path(&guid)
         .and_then(|path| std::fs::read(path).ok())
         .and_then(|bytes| SharedEqSnapshot::from_bytes(&bytes))
-        .map(|snapshot| snapshot.data.enabled != 0)
+        .map(|snapshot| snapshot.data.is_processing_active())
         .unwrap_or(false);
 
     #[cfg(windows)]

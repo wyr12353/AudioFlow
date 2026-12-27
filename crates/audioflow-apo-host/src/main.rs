@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use audioflow_apo_protocol::{
     compact_endpoint_guid, snapshot_path, SharedEqSnapshot, APO_RUNTIME_REG_PATH,
-    HEARTBEAT_STALE_SECS,
+    HEARTBEAT_STALE_SECS, PROTOCOL_VERSION,
 };
 
 const STARTUP_VALUE_NAME: &str = "AudioFlowApoHost";
@@ -107,20 +107,22 @@ fn dump_mapping(endpoint_guid: &str) -> Result<(), String> {
 fn probe_endpoint(endpoint_id: &str) -> Result<(), String> {
     // Keep the silent probe stream active while polling for APO readiness so a
     // cold-started audiodg cannot tear down the graph before initialization,
-    // and return immediately as soon as heartbeat + engine_ready both come up.
-    let mut last = (false, false);
+    // and require heartbeat + engine_ready + matching protocol version so a
+    // stale older APO DLL still loaded in audiodg cannot pass verification.
+    let mut last = (false, false, false);
     let ready = probe_audio_graph_until(endpoint_id, Duration::from_millis(6200), || {
         let heartbeat = endpoint_heartbeat_fresh(endpoint_id);
         let engine_ready = endpoint_engine_ready(endpoint_id);
-        last = (heartbeat, engine_ready);
-        heartbeat && engine_ready
+        let protocol_ok = endpoint_protocol_matches(endpoint_id);
+        last = (heartbeat, engine_ready, protocol_ok);
+        heartbeat && engine_ready && protocol_ok
     })?;
     if ready {
         return Ok(());
     }
     Err(format!(
-        "AudioFlow DSP was bound but the APO did not initialize (heartbeat={}, engine_ready={})",
-        last.0, last.1
+        "AudioFlow DSP was bound but the APO did not initialize (heartbeat={}, engine_ready={}, protocol_ok={})",
+        last.0, last.1, last.2
     ))
 }
 
@@ -272,6 +274,27 @@ fn endpoint_engine_ready(endpoint_id: &str) -> bool {
     }
 }
 
+fn protocol_version_matches(version: Option<u32>) -> bool {
+    version == Some(PROTOCOL_VERSION)
+}
+
+fn endpoint_protocol_matches(endpoint_id: &str) -> bool {
+    #[cfg(windows)]
+    {
+        let Some(compact) = compact_endpoint_guid(endpoint_id) else {
+            return false;
+        };
+        protocol_version_matches(runtime_dword(&format!(
+            "Endpoint.{compact}.ProtocolVersion"
+        )))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = endpoint_id;
+        false
+    }
+}
+
 #[cfg(windows)]
 fn runtime_reg_value<T: Default>(
     value_name: &str,
@@ -387,5 +410,8 @@ mod tests {
             Some("ee4b05386e624eebbb22b1da3caf8f37")
         );
         assert!(compact_endpoint_guid("not-an-endpoint").is_none());
+        assert!(protocol_version_matches(Some(PROTOCOL_VERSION)));
+        assert!(!protocol_version_matches(Some(PROTOCOL_VERSION - 1)));
+        assert!(!protocol_version_matches(None));
     }
 }

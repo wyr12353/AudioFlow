@@ -1485,7 +1485,7 @@ impl AudioFlowApp {
                             let limiter_on = this
                                 .draft_hw
                                 .as_ref()
-                                .is_some_and(|h| h.peq_enabled && h.soft_dsp_extras.limiter_enabled);
+                                .is_some_and(|h| h.soft_dsp_extras.limiter_enabled);
                             if d.uses_soft_eq_peq() && limiter_on {
                                 Some(d.endpoint_id.clone())
                             } else {

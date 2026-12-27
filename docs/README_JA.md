@@ -84,7 +84,7 @@
 
 ## 📦 ダウンロード & ソースからビルド
 
-[Releases](https://github.com/wyr12353/AudioFlow/releases/latest) から **Windows x64** / **Windows ARM64** 向けのインストーラー（`AudioFlow_x.x.x_{x64|arm64}-setup.exe`）またはポータブル ZIP（`AudioFlow_x.x.x_{x64|arm64}-portable.zip`、`portable.flag` 同梱により設定を同ディレクトリの `data/` に保存）を入手するか、Rust でビルドできます：
+[Releases](https://github.com/wyr12353/AudioFlow/releases/latest) から **Windows x64** / **Windows ARM64** 向けのインストーラー（`AudioFlow_x.x.x_{x64|arm64}-setup.exe`）またはポータブル ZIP（`AudioFlow_x.x.x_{x64|arm64}.zip`、`portable.flag` 同梱により設定を同ディレクトリの `data/` に保存）を入手するか、Rust でビルドできます：
 
 ```powershell
 cargo clippy --workspace --all-targets -- -D warnings
@@ -92,7 +92,7 @@ cargo test --workspace
 cargo build --release -p audioflow-gpui
 ./native/audioflow-apo/build-release.ps1 -Arch x64
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.8.0" /DAPP_ARCH=x64 installer\audioflow.iss
+iscc /DAPP_VERSION="0.8.1" /DAPP_ARCH=x64 installer\audioflow.iss
 ```
 
 ---

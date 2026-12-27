@@ -145,7 +145,7 @@ Portable dongles, desktop DAC/amps, and DSP IEMs each come with fragmented tools
 
 1. Download the build for your architecture (**Windows x64** or **Windows ARM64**, all verified in `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/wyr12353/AudioFlow/releases/latest):
    - **Installer**: `AudioFlow_x.x.x_x64-setup.exe` / `AudioFlow_x.x.x_arm64-setup.exe` — installs per-user to `%LOCALAPPDATA%\AudioFlow` with SHA-256 verified in-app auto-updates. Installation, updates and normal use require no administrator rights; UAC is requested only when enabling soft EQ or installing the built-in compatibility driver.
-   - **Portable ZIP**: `AudioFlow_x.x.x_x64-portable.zip` / `AudioFlow_x.x.x_arm64-portable.zip` — extract and run. Ships with a `portable.flag` marker so all settings, presets, headphone library, and caches stay inside `<exe_dir>/data/` (delete `portable.flag` to use `%APPDATA%\AudioFlow` instead).
+   - **Portable ZIP**: `AudioFlow_x.x.x_x64.zip` / `AudioFlow_x.x.x_arm64.zip` — extract and run. Ships with a `portable.flag` marker so all settings, presets, headphone library, and caches stay inside `<exe_dir>/data/` (delete `portable.flag` to use `%APPDATA%\AudioFlow` instead).
 2. Plug in your USB DAC / dongle or connect your Bluetooth headphones — AudioFlow automatically detects the device and reads its current hardware state.
 3. For Tanchjim LUNA AT / LUNA / SPACE or Shanling A-Gen devices, click **Install Built-in Driver** on the device card to unlock hardware control in one click (native WHQL-signed `libusb-win32` binaries are bundled for both x64 and ARM64).
 4. For devices without built-in hardware EQ (pure DACs, 0-PEQ dongles, onboard audio, Bluetooth headphones), install **AudioFlow DSP** from the device card to unlock 10–32-band dual-channel PEQ, partitioned FFT Convolver (`.wav` IR), soft limiter, BS2B crossfeed, L/R balance, and dynamic loudness (requires Microsoft Visual C++ 2015–2022 Redistributable matching your CPU architecture).
@@ -173,7 +173,7 @@ cargo build --release -p audioflow-gpui
 # Optional: build full release assets & Inno Setup installer (pass -Arch arm64 and /DAPP_ARCH=arm64 on ARM64)
 ./native/audioflow-apo/build-release.ps1 -Arch x64
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.8.0" /DAPP_ARCH=x64 installer\audioflow.iss
+iscc /DAPP_VERSION="0.8.1" /DAPP_ARCH=x64 installer\audioflow.iss
 ```
 
 ### Workspace Layout

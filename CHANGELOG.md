@@ -4,6 +4,36 @@ All notable changes to AudioFlow are documented here. / 本项目的重要变更
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-27
+
+### 🐛 修复与优化
+
+- **0-PEQ 硬件 DAC 混合模式场景预设**：修复 0-PEQ 硬件 DAC 挂载 AudioFlow DSP 混合模式时，套用场景预设仍误报“PEQ 已跳过”的问题。
+- **APO 协议版本探活一致性**：`audioflow-apo-host --probe-endpoint` 现同步校验 `ProtocolVersion == PROTOCOL_VERSION`，防止跨协议升级时旧版 APO DLL 误判为已激活。
+- **独立 Soft DSP 增强状态与静默唤醒**：仅开启 Soft DSP 音频增强（限幅器 / 平衡 / 声道模式 / BS2B / 等响度 / Convolver）而关闭 PEQ 主开关时，状态徽章、自动静默激活以及限幅器 GR 指示灯现与底层 APO 引擎行为完全对齐。
+- **开机自启路径精确核验**：`HKCU\...\Run\AudioFlow` 开机自启检测现比对实际可执行文件路径，避免便携版移动目录或与安装版并存时误报自启状态。
+- **便携版更新体验与命名精简**：
+  - 便携版压缩包文件名精简为 `AudioFlow_0.8.1_x64.zip` / `AudioFlow_0.8.1_arm64.zip`（更新器优先匹配新后缀并向后兼容旧 `*-portable.zip`）；
+  - 便携模式下点击「立即更新」改为经白名单校验后直达对应架构 ZIP 下载链接（缺省回退至 Release 页面）。
+
+### 📦 发行包与校验
+
+- **Windows x64 安装包**：`AudioFlow_0.8.1_x64-setup.exe`
+- **Windows x64 便携版**：`AudioFlow_0.8.1_x64.zip`
+- **Windows ARM64 安装包**：`AudioFlow_0.8.1_arm64-setup.exe`
+- **Windows ARM64 便携版**：`AudioFlow_0.8.1_arm64.zip`
+- **SHA-256 校验文件**：`SHA256SUMS.txt`
+
+### 🐛 Fixes & Improvements (English)
+
+- **Hybrid 0-PEQ Hardware DAC Profiles**: Fixed scene profiles falsely reporting PEQ as skipped on 0-PEQ hardware DACs running in AudioFlow DSP hybrid mode.
+- **APO Probe Protocol Check**: `audioflow-apo-host --probe-endpoint` now verifies `ProtocolVersion == PROTOCOL_VERSION` alongside heartbeat and readiness so stale APO DLLs cannot pass post-upgrade verification.
+- **Standalone Soft DSP Enhancements**: Status badges, silent APO activation, and soft limiter GR readout now stay active when any Soft DSP enhancement (Limiter, Balance, Channel Mode, BS2B, Loudness, Convolver) is enabled with PEQ switched off.
+- **Exact Autostart Path Verification**: Startup registration checks now compare the `Run\AudioFlow` target against the current executable path, preventing false positives when moving portable builds or running alongside an installed copy.
+- **Cleaner Portable ZIP Naming & Update Flow**:
+  - Shortened portable archives to `AudioFlow_0.8.1_x64.zip` and `AudioFlow_0.8.1_arm64.zip` (with updater fallback for legacy `*-portable.zip`);
+  - Portable update action now opens the matched ZIP download link through the trusted URL allowlist (falling back to the release page).
+
 ## [0.8.0] - 2026-12-27
 
 ### 💻 Windows ARM64 原生支持与双架构便携 ZIP
