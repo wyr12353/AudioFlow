@@ -8,11 +8,10 @@ updates:
       time: "09:00"
       timezone: "Asia/Tokyo"
     open-pull-requests-limit: 5
-    groups:
-      windows-crates:
-        patterns:
-          - "windows"
-          - "windows-*"
+    # Vendored gpui / gpui_renderer_d3d11 pin windows 0.62.
+    ignore:
+      - dependency-name: "windows"
+      - dependency-name: "windows-*"
 
   - package-ecosystem: "github-actions"
     directory: "/"
