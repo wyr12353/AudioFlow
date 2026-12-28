@@ -168,6 +168,11 @@ pub trait DacDriver: Send + Sync {
             "Extra control '{key}' is not supported by this device"
         ))
     }
+    /// Optional post-read capability refresh using metadata cached by `read_state`
+    /// (must not perform extra device I/O). Called by the device refresh flow after
+    /// probing/reading so dynamic capabilities such as SMSL user slots stay accurate.
+    fn refresh_capabilities(&self, _path: &str, _caps: &mut DriverCapabilities) {}
+
     fn restore_factory_settings(&self, _path: &str) -> Result<(), String> {
         Err("Factory reset is not supported by this device".to_string())
     }
@@ -242,7 +247,7 @@ impl DriverRegistry {
                 Arc::new(ble_peq::FiioBleDriver::new()),
                 Arc::new(ble_peq::AirohaBleDriver::new()),
                 Arc::new(ble_peq::WalkPlayBleDriver::new()),
-                // Passive libusb0 filter drivers (EP0 Vendor Control Transfer — zero bundled .sys)
+                // libusb0 EP0 filter drivers (Vendor Control Transfer via bundled WHQL-signed libusb-win32)
                 Arc::new(tanchjim_luna::TanchjimLunaDriver::new()),
                 Arc::new(shanling_agen::ShanlingAGenDriver::new()),
             ],
@@ -335,13 +340,7 @@ pub fn compute_rbj_biquad_f64_mode(
         audioflow_dsp::compute_rbj_q_coeffs(freq, gain_db, q, kind, sample_rate)
     }
     .unwrap_or(audioflow_dsp::BiquadCoeffs::IDENTITY);
-    [
-        coeffs.b0,
-        coeffs.b1,
-        coeffs.b2,
-        -coeffs.a1,
-        -coeffs.a2,
-    ]
+    [coeffs.b0, coeffs.b1, coeffs.b2, -coeffs.a1, -coeffs.a2]
 }
 
 /// Shared RBJ Audio EQ Cookbook biquad calculator quantized into 2.30 signed fixed-point `[b0, b1, b2, -a1, -a2]`.
@@ -541,7 +540,7 @@ pub mod win_hid {
         CreateFileW, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED,
         FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
-    use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
+    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
     use windows::Win32::System::IO::{CancelIo, GetOverlappedResult, OVERLAPPED};
 
     pub(crate) fn format_guid(g: &GUID) -> String {
@@ -963,7 +962,6 @@ pub mod win_hid {
 
     pub struct HidChannel {
         handle: HANDLE,
-        io_event: HANDLE,
         pub input_len: usize,
         pub output_len: usize,
         pub feature_len: usize,
@@ -989,16 +987,6 @@ pub mod win_hid {
                 return Err("Invalid HID handle".to_string());
             }
 
-            let io_event = match unsafe { CreateEventW(None, true, false, PCWSTR::null()) } {
-                Ok(e) => e,
-                Err(e) => {
-                    unsafe {
-                        let _ = CloseHandle(handle);
-                    }
-                    return Err(format!("CreateEventW failed: {e}"));
-                }
-            };
-
             let (mut input_len, mut output_len, mut feature_len) = (64usize, 64usize, 64usize);
             unsafe {
                 let mut ppd = PHIDP_PREPARSED_DATA::default();
@@ -1021,7 +1009,6 @@ pub mod win_hid {
 
             Ok(Self {
                 handle,
-                io_event,
                 input_len,
                 output_len,
                 feature_len,
@@ -1032,6 +1019,7 @@ pub mod win_hid {
         /// before the caller's stack `OVERLAPPED` and data buffer go out of scope.
         unsafe fn finish_overlapped(
             &self,
+            event: HANDLE,
             io_res: windows::core::Result<()>,
             ov: &mut OVERLAPPED,
             transferred: &mut u32,
@@ -1044,7 +1032,7 @@ pub mod win_hid {
                 let err = GetLastError();
                 if err != ERROR_IO_PENDING {
                     Err(OverlappedErr::Other(format!("HID {op} error: {err:?}")))
-                } else if WaitForSingleObject(self.io_event, timeout_ms) != WAIT_OBJECT_0 {
+                } else if WaitForSingleObject(event, timeout_ms) != WAIT_OBJECT_0 {
                     let _ = CancelIo(self.handle);
                     // Wait until the kernel finishes cancelling so `ov` and buffer are no longer referenced
                     let _ = GetOverlappedResult(self.handle, ov, transferred, true);
@@ -1052,21 +1040,29 @@ pub mod win_hid {
                 } else {
                     GetOverlappedResult(self.handle, ov, transferred, false)
                         .map(|()| *transferred as usize)
-                        .map_err(|e| OverlappedErr::Other(format!("HID {op} overlapped error: {e}")))
+                        .map_err(|e| {
+                            OverlappedErr::Other(format!("HID {op} overlapped error: {e}"))
+                        })
                 }
             }
         }
 
         pub fn write_report(&self, report: &[u8], timeout_ms: u32) -> Result<(), String> {
             unsafe {
-                let _ = ResetEvent(self.io_event);
+                // Dedicated per-operation event: a shared event would let a concurrent
+                // read/write on the same handle cross-wake and fail with ERROR_IO_INCOMPLETE.
+                let event = CreateEventW(None, true, false, PCWSTR::null())
+                    .map_err(|e| format!("CreateEventW failed: {e}"))?;
                 let mut ov = OVERLAPPED {
-                    hEvent: self.io_event,
+                    hEvent: event,
                     ..Default::default()
                 };
                 let mut written = 0u32;
                 let res = WriteFile(self.handle, Some(report), Some(&mut written), Some(&mut ov));
-                match self.finish_overlapped(res, &mut ov, &mut written, timeout_ms, "write") {
+                let result =
+                    self.finish_overlapped(event, res, &mut ov, &mut written, timeout_ms, "write");
+                let _ = CloseHandle(event);
+                match result {
                     Ok(_) => Ok(()),
                     Err(OverlappedErr::TimedOut) => Err("HID write timed out".to_string()),
                     Err(OverlappedErr::Other(msg)) => Err(msg),
@@ -1104,14 +1100,22 @@ pub mod win_hid {
             timeout_ms: u32,
         ) -> Result<usize, OverlappedErr> {
             unsafe {
-                let _ = ResetEvent(self.io_event);
+                let event = match CreateEventW(None, true, false, PCWSTR::null()) {
+                    Ok(e) => e,
+                    Err(e) => {
+                        return Err(OverlappedErr::Other(format!("CreateEventW failed: {e}")))
+                    }
+                };
                 let mut ov = OVERLAPPED {
-                    hEvent: self.io_event,
+                    hEvent: event,
                     ..Default::default()
                 };
                 let mut read_len = 0u32;
                 let res = ReadFile(self.handle, Some(buf), Some(&mut read_len), Some(&mut ov));
-                self.finish_overlapped(res, &mut ov, &mut read_len, timeout_ms, "read")
+                let result =
+                    self.finish_overlapped(event, res, &mut ov, &mut read_len, timeout_ms, "read");
+                let _ = CloseHandle(event);
+                result
             }
         }
 
@@ -1202,7 +1206,10 @@ pub mod win_hid {
         }
 
         pub fn get_feature_report(&self, report_id: u8) -> Result<Vec<u8>, String> {
-            let len = self.feature_len.max(64);
+            // Use the HID descriptor's exact FeatureReportByteLength (which already
+            // includes the report ID byte). Forcing `.max(64)` breaks devices whose
+            // feature report length is not 64 bytes (HidD_GetFeature rejects it).
+            let len = self.feature_len.max(1);
             let mut buf = vec![0u8; len];
             buf[0] = report_id;
             let ok = unsafe {
@@ -1221,7 +1228,6 @@ pub mod win_hid {
     impl Drop for HidChannel {
         fn drop(&mut self) {
             unsafe {
-                let _ = CloseHandle(self.io_event);
                 let _ = CloseHandle(self.handle);
             }
         }
@@ -1364,7 +1370,10 @@ mod registry_tests {
                         assert!(c.iter().all(|v| v.is_finite()), "{ftype:?} {gain} {q} {fs}");
                         // Stable denominator: |a2| < 1, 1 + a1 + a2 > 0, 1 - a1 + a2 > 0.
                         let (a1, a2) = (-c[3], -c[4]);
-                        assert!(a2.abs() < 1.0, "unstable {ftype:?} {gain} {q} {fs}: a2={a2}");
+                        assert!(
+                            a2.abs() < 1.0,
+                            "unstable {ftype:?} {gain} {q} {fs}: a2={a2}"
+                        );
                         assert!(1.0 + a1 + a2 > 1e-9);
                         assert!(1.0 - a1 + a2 > 1e-9);
                     }
@@ -1884,5 +1893,72 @@ mod registry_tests {
         assert_eq!(drv.id(), "walkplay");
         assert_eq!(caps.peq_bands, 10);
         assert_eq!(caps.scheme_label.as_deref(), Some("WalkPlay Scheme 16"));
+    }
+
+    #[test]
+    fn write_only_drivers_require_confirmed_save_not_live_preview() {
+        let reg = DriverRegistry::new();
+
+        let mut earfun = mock_hid(0, 0, "EarFun Tune Pro", &[], &[], 0);
+        earfun.transport = TransportKind::BluetoothSpp;
+        earfun.bt_service_uuid = Some(serial_io::STANDARD_SPP_UUID.into());
+        let mut edifier = mock_hid(0, 0, "EDIFIER W830NB", &[], &[], 0);
+        edifier.transport = TransportKind::BluetoothSpp;
+        edifier.bt_service_uuid = Some(serial_io::STANDARD_SPP_UUID.into());
+
+        let mut wp_ble = mock_hid(0, 0, "Audio_BLE", &[], &[], 0);
+        wp_ble.path = "ble://BluetoothLE#Audio_BLE".into();
+        wp_ble.transport = TransportKind::BluetoothBle;
+
+        // Every one of these must expose a Save button (`!instant_commit`) and skip
+        // live drag preview so `ConfirmWriteOnlyCommit` guards hardware writes.
+        for hid in [
+            earfun,
+            edifier,
+            mock_hid(0x2752, 0x0011, "miniDSP 2x4HD", &[0], &[0], 64),
+            mock_hid(0x2752, 0x0044, "miniDSP Flex", &[0], &[0], 64),
+        ] {
+            let (drv, caps) = reg.match_device(&hid).expect("driver should match");
+            assert!(caps.write_only, "{} must stay write_only", drv.id());
+            assert!(
+                !caps.supports_ram_preview && !caps.can_live_preview_peq(),
+                "{} write-only PEQ must not advertise RAM preview",
+                drv.id()
+            );
+            assert!(
+                !caps.instant_commit,
+                "{} write-only PEQ must show Save button for confirmation",
+                drv.id()
+            );
+        }
+
+        // WalkPlay BLE also writes on confirmed Save (`!instant_commit`).
+        let (_, wp_caps) = reg.match_device(&wp_ble).expect("WalkPlay BLE matches");
+        assert!(wp_caps.write_only);
+        assert!(!wp_caps.can_live_preview_peq());
+        assert!(!wp_caps.instant_commit);
+
+        // Moondrop Conexant (write-only RAM baseline, has Save button): keep verified flags.
+        let (_, cx_caps) = reg
+            .match_device(&mock_hid(0x3302, 0x1235, "FreeDSP", &[1], &[1], 64))
+            .expect("Conexant matches");
+        assert!(cx_caps.write_only && !cx_caps.can_live_preview_peq() && !cx_caps.instant_commit);
+
+        // Readable RAM-capable SPP drivers keep instant RAM preview behavior.
+        let mut rita = mock_hid(0, 0, "Tanchjim Rita", &[], &[], 0);
+        rita.transport = TransportKind::BluetoothSpp;
+        rita.bt_service_uuid = Some(serial_io::STANDARD_SPP_UUID.into());
+        let (_, rita_caps) = reg.match_device(&rita).expect("RITA matches");
+        assert!(rita_caps.can_live_preview_peq() && rita_caps.instant_commit);
+
+        // Pure capability truth table for `can_live_preview_peq`.
+        let mut caps = DriverCapabilities::default();
+        for supports in [false, true] {
+            for write_only in [false, true] {
+                caps.supports_ram_preview = supports;
+                caps.write_only = write_only;
+                assert_eq!(caps.can_live_preview_peq(), supports && !write_only);
+            }
+        }
     }
 }

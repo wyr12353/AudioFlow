@@ -4,6 +4,60 @@ All notable changes to AudioFlow are documented here. / 本项目的重要变更
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-29
+
+### 🎧 新增硬件驱动与机型（设备库 185→195 型号、31→32 品牌）
+
+- **双木三林 SMSL（新品牌）**：新增 `smsl` USB HID 驱动，支持 **SU-3** / **D150**（`20B1:0016–0018` 或品牌门控的 `152A:889B`），最高 32 段浮点 PEQ（`8 / 16 / 24 / 32` 动态档位 `0xB3`/`0xB4`，8 段档位下编辑器仍开放完整 32 段网格，启用高段保存时自动切档并经 ACK 校验），按 `0x91` 动态生成用户槽位，`0x92` Flash 保存（8s 超时与状态校验）与 `0x9D` 开关 ACK 校验，禁用段使用 `type=0` 并保留频段增益/频点/Q 与带宽。
+- **弗西 Fosi Audio 扩展**：新增 **ZH1 / ZH3 / C1 / C3** 支持并强化 **DS3**（固件 ≥ 1.4.15 自定义槽动态 32 段、`0xA6` 固件与 `0x91` 模式数读取、RBJ Q / 架式补偿）；C1 / C3 采用 10 段 FPS PEQ（`0xB9` / `0xC6` 直写即时生效，切模式 `0xB7` 经 `0xB8` 回读确认、模块开关 `0xB5` 经 `0xB6` 验证）。
+- **拓品 Topping 扩展**：新增 **D900**（10 段 PEQ、10 个 Profile 槽位、`Q ≤ 15`、输出模式/电平/相位/静音）与 **DX1 II** 硬件控制（8 档 DAC 滤波 `0x7300`、输出/输入/Line Out 路由、亮度、自动待机、硬件静音等）。
+- **艾巴索 iBasso 扩展**：新增 Family B **DC07 Ultra**（DAC x4/x6 模式、三态 DRE、HPF、S/PDIF、±10 平衡，排除 UAC1）与 Family A **D18（Crotalus）**（10 段 PEQ、独立 DAC 增益 + 三档耳放增益、±10 平衡、录音开关）。
+- **飞傲 FiiO DM15 / DM15 R2R**：支持 HID（`2972:0153/0154/0163/0164`，10 段 PEQ，`160–169` / 禁用 240）与串口（`1A86:55D3` 名称门控）双通道。
+
+### 🛡️ 协议层与设备安全修复
+
+- **只写设备二次确认链路恢复**：修复 `write_only` 机型（EarFun、Edifier、miniDSP、WalkPlay BLE）因能力标志矛盾而隐藏保存按钮、拖动即直写硬件的问题；现在实时预览统一检查 `!write_only`，编辑保留在草稿，确认后通过 `ConfirmWriteOnlyCommit` 一次性写入。
+- **Fosi 协议可靠性**：禁用段编码改为 `FT_BYPASS` 并在回读时保持 `enabled=false` 与原频段参数；所有 Feature Report 查询按命令字/槽位/段号匹配轮询（自动跳过残留 ACK），`0x9D` 严格校验状态与回显使能，ZH3 `0x92` 保存校验状态字节；写段循环不再用合成默认段覆盖未传入的高位段。
+- **Topping Profile 读取防错位**：握手等待 `0x1206` 时暂存所有 `0x1106` 上传帧，按真实 profile 序号（而非到达顺序）组装曲线；未收齐目标活动槽曲线时拒绝报告，绝不拿其它 Profile 顶替导致下次保存覆盖。
+- **其它驱动保真修复**：WalkPlay 回读不再把固件中的 LP/HP 静默改报为 PK（并修正文档 Scheme 滤波器表）；iBasso Family C 滤波映射按官方 `standard` 顺序修正（SlowPC/SlowLL 不再写反）；Moondrop Plain4b（Echo-BP）前级滑块范围修正为 `-80..0 dB`，Moondrop 名称匹配与 `device-db` 归一化口径统一；`HidChannel` 每次 I/O 使用独立事件避免并发读写交叉唤醒，Feature Report 读取遵循描述符实际长度。
+- **全量代码审查二次加固**：Topping 上传组装器对帧号回退（上一块末帧与下一块首帧连续丢失）重开序号块，防止拼接跨块杂交曲线并避免后续 Profile 序号前移；Fosi 通过 `refresh_capabilities` 将 `0x91` 动态自定义槽范围与当前段数（DS3 32 段）同步到界面能力，避免列出不可切槽位或配置重拟合把 32 段截断为 8 段；SMSL 轮询遇真实 HID I/O 错误（如拔线）立即返回而非忙转空转至超时；分段滤波类型/频率/Q 约束统一收口到 `normalize_band_limits` 并覆盖 Profile 重拟合路径（仅约束显式配置分段能力的设备，保持其它机型固件回读 LP/HP 保真），RME 固定槽位段类型禁用按频率重排。
+
+### ✨ RME 分段能力建模、文案与本地化
+
+- **驱动自定义控件、工作模式、下拉选项与槽位标签全面接入 8 语言**：移除 `ExtraControlSpec`（`label_zh`/`label_en`）、`WorkModeLabels`（`ab_zh`/`ab_en`/`h_zh`/`h_en`）与诊断页 `DriverBrandInfo`（`brands_zh`/`brands_en`）的中英双字段，下拉选项文案与 PEQ 槽位标签（`Custom {n}` / `User {n}` / `Profile {n}`）统一通过 `label_key` 由界面在 8 种语言 JSON 中解析（8 份语言文件各新增 101 条词条，总计 **753** 键对齐；保留纯协议代号如 `F1`/`4V` 直显），设备列表刷新提示亦迁入 JSON 模板并移除硬编码 `match lang`。新增基于全目录变体真实 `probe()` 的 i18n key 覆盖测试，确保驱动产出的所有界面键在 8 种语言中完整存在。
+- **RME ADI-2 分段滤波器与范围**：按上游协议声明 Band 1（`PK/LSQ/HP/LP`）、Band 5（`PK/HSQ/LP`）、Band 2–4（固定 `PK`）、Bass/Treble 固定搁架，分段限制 Q 范围（Band 1–5 `0.5–9.9`、Bass/Treble `0.5–1.5`）与频率范围（Bass `20–150 Hz`、Treble `3–10 kHz`），UI 下拉菜单与数值/滚轮/图表编辑统一按段限制。
+- **文案与主题动效一致性**：软 DSP 段数说明统一为代码实际的 **1–32 段可调（默认 10 段）**；AutoEQ 数量口径统一为 `8,850+`；修正英文 README 菜单名、安装器语言文件数量表述与 FiiO 保存码/槽位表；深/浅色主题切换采用前向圆形展开并在不透明遮罩后同步 DWM 深色调属性，消除标题栏与 Mica/Acrylic 闪烁；重导出开发者设备表 `docs/AudioFlow_支持设备列表.xlsx`。
+
+### 📦 发行包与校验
+
+- **Windows x64 安装包**：`AudioFlow_0.8.4_x64-setup.exe`
+- **Windows x64 便携版**：`AudioFlow_0.8.4_x64.zip`
+- **Windows ARM64 安装包**：`AudioFlow_0.8.4_arm64-setup.exe`
+- **Windows ARM64 便携版**：`AudioFlow_0.8.4_arm64.zip`
+- **SHA-256 校验文件**：`SHA256SUMS.txt`
+
+### 🎧 New Hardware Drivers & Models (English)
+
+- **SMSL (New Brand)**: Added the `smsl` USB HID driver for **SU-3** / **D150**, with up to 32-band PEQ (`8 / 16 / 24 / 32` dynamic tiers via `0xB3`/`0xB4`; the editor exposes a full 32-band grid even on 8-band tiers and verifies `0xB3` tier-switch ACKs on save), dynamic `0x91` user slots, verified `0x92` flash saves (8 s timeout + status byte) and `0x9D` toggle ACKs, and `type=0` band bypass preserving gain/frequency/Q.
+- **Fosi Audio Expansion**: Added **ZH1 / ZH3 / C1 / C3** and strengthened **DS3** (firmware-gated 32-band custom slots, `0xA6`/`0x91` readback, RBJ/shelf compensation). C1/C3 use 10-band FPS PEQ (`0xB9`/`0xC6` instant writes; mode switches confirmed via `0xB8` readback and module switches via `0xB6` verification).
+- **Topping Expansion**: Added **D900** (10-band PEQ, 10 profiles, `Q ≤ 15`, output mode/level/polarity/mute) and **DX1 II** hardware controls (8-mode DAC filter, output/input/line-out routing, brightness, standby, mute).
+- **iBasso Expansion**: Added Family B **DC07 Ultra** (DAC x4/x6 mode, 3-state DRE, HPF, S/PDIF, ±10 balance; UAC1 excluded) and Family A **D18 (Crotalus)** (10-band PEQ, DAC gain + 3-level amp gain, ±10 balance, mic switch).
+- **FiiO DM15 / DM15 R2R**: Added HID (`2972:0153/0154/0163/0164`) and serial (`1A86:55D3` with brand gating) support. The built-in catalog grows to **195 named models across 32 brands**.
+
+### 🛡️ Protocol & Device Safety Fixes (English)
+
+- **Write-Only Save Confirmation Restored**: Fixed contradictory capability flags on write-only devices (EarFun, Edifier, miniDSP, WalkPlay BLE) that hid the Save button and wrote to hardware on every slider drag. Live preview now always checks `!write_only`; edits stay in the draft until confirmed through the `ConfirmWriteOnlyCommit` modal.
+- **Fosi Reliability**: Disabled bands now encode `FT_BYPASS` and decode with `enabled=false` preserving parameters; Feature Report queries poll until matching command/slot/index (skipping stale ACKs); `0x9D` strictly validates status and echoed state; ZH3 `0x92` validates its status byte; partial curves never overwrite higher bands with synthesized defaults.
+- **Topping Profile Alignment**: Stash `0x1106` upload frames received during handshake and assemble profiles by true ordinal instead of arrival order; refuse to report a mismatched slot if the live profile's curve was not captured rather than substituting Profile 0.
+- **Cross-Driver Fidelity & Transport**: WalkPlay readback preserves firmware LP/HP filter types (Scheme filter docs corrected); iBasso Family C filters follow the official `standard` order; Moondrop Echo-BP preamp range is `-80..0 dB` and Moondrop name matching is normalized like `device-db`; `HidChannel` uses a dedicated event per overlapped I/O and exact descriptor Feature report lengths.
+- **Second-pass Code Review Hardening**: Topping upload assembler re-opens a block on non-increasing frame indices (missing tail + missing next start) to prevent hybrid cross-profile curves and ordinal shifts; Fosi now implements `refresh_capabilities` to expose dynamic `0x91` custom slots and the active 32-band count so UI slots never contradict slot switching and profile refits never truncate 32 bands to 8; SMSL polling propagates real HID I/O errors immediately instead of busy-spinning until timeout; per-band filter/freq/Q constraints are unified in `normalize_band_limits` and applied to profile refits only for drivers with explicit per-band overrides (preserving firmware readback fidelity elsewhere), with frequency sorting disabled on fixed-slot RME bands.
+
+### ✨ RME Per-Band Modeling, Localization & Theme Transitions (English)
+
+- **Driver Extra Controls, Work Modes, Options & Slots Localized Across All 8 Languages**: Replaced bilingual hardcoded fields on `ExtraControlSpec`, `WorkModeLabels`, and diagnostics `DriverBrandInfo` with locale keys (`label_key` / `brands_key`); select-option labels and PEQ slot labels (`Custom {n}` / `User {n}` / `Profile {n}`) now resolve through the active UI locale instead of falling back to Simplified Chinese or English. Added 101 translated keys to each of the 8 locale files (**753** keys total; pure codes like `F1`/`4V` remain literal), moved the device-refresh toast template into JSON, and added a catalog-wide real-`probe()` regression test verifying every emitted label key exists in all 8 locales.
+- **RME Per-Band Capabilities**: Enforced per-band filter menus, Q ranges (`0.5–9.9` on Bands 1–5, `0.5–1.5` on Bass/Treble), and frequency limits (`20–150 Hz` Bass, `3–10 kHz` Treble) across dropdowns, inline edit, wheel, and graph editing.
+- **Copy Consistency & Theme Ripple**: Soft DSP band range unified to **1–32 adjustable bands (10 default)**; AutoEQ labels unified to `8,850+`; fixed English README menu/installer strings and FiiO save-command/slot tables; theme toggles now run a forward-only circular reveal and defer the DWM dark-mode attribute flip behind the opaque snapshot cover; regenerated `docs/AudioFlow_支持设备列表.xlsx`.
+
 ## [0.8.3] - 2026-12-28
 
 ### ⚡ 内存与显存占用大幅优化

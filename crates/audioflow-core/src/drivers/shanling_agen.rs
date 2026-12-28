@@ -170,9 +170,15 @@ pub fn build_c7a5_frame(b2: u8, b3: u8, b4: u8, b5: u8) -> [u8; 7] {
 pub fn build_agen_gain_frame(model: AGenModel, mode: GainMode) -> Vec<u8> {
     let high = mode == GainMode::High;
     match model {
-        AGenModel::Ua1 => build_c7a5_frame(0x02, 0x20, if high { 0x03 } else { 0x02 }, 0x00).to_vec(),
-        AGenModel::Ua1Pro => build_c7a5_frame(0x02, 0x20, if high { 0x01 } else { 0x02 }, 0x00).to_vec(),
-        AGenModel::Ua2 => build_c7a5_frame(0x02, 0x14, if high { 0x62 } else { 0x31 }, 0x00).to_vec(),
+        AGenModel::Ua1 => {
+            build_c7a5_frame(0x02, 0x20, if high { 0x03 } else { 0x02 }, 0x00).to_vec()
+        }
+        AGenModel::Ua1Pro => {
+            build_c7a5_frame(0x02, 0x20, if high { 0x01 } else { 0x02 }, 0x00).to_vec()
+        }
+        AGenModel::Ua2 => {
+            build_c7a5_frame(0x02, 0x14, if high { 0x62 } else { 0x31 }, 0x00).to_vec()
+        }
         AGenModel::Ua4 | AGenModel::OnixXi1 => {
             vec![0xC7, 0xA3, 0x03, if high { 1 } else { 0 }, 0, 0, 0]
         }
@@ -233,7 +239,11 @@ pub fn parse_ua2_state(rx: &[u8]) -> Option<(GainMode, DacFilter, i8)> {
     if rx.len() < 7 {
         return None;
     }
-    let gain = if rx[3] == 0x62 { GainMode::High } else { GainMode::Low };
+    let gain = if rx[3] == 0x62 {
+        GainMode::High
+    } else {
+        GainMode::Low
+    };
     let filter_pos = match rx[4] {
         0x20 => 1,
         0x40 => 2,
@@ -252,7 +262,11 @@ pub fn parse_ua3new_state(rx: &[u8]) -> Option<(GainMode, DacFilter, i8)> {
         return None;
     }
     let filter = decode_standard_5filter(rx[2]);
-    let gain = if rx[3] != 0 { GainMode::High } else { GainMode::Low };
+    let gain = if rx[3] != 0 {
+        GainMode::High
+    } else {
+        GainMode::Low
+    };
     let bal = (rx[5] as i16 - rx[4] as i16).clamp(-12, 12) as i8;
     Some((gain, filter, bal))
 }
@@ -263,7 +277,11 @@ pub fn parse_ua4_state(rx: &[u8]) -> Option<(GainMode, DacFilter, i8)> {
     if rx.len() < 5 {
         return None;
     }
-    let gain = if rx[2] != 0 { GainMode::High } else { GainMode::Low };
+    let gain = if rx[2] != 0 {
+        GainMode::High
+    } else {
+        GainMode::Low
+    };
     let filter = decode_standard_5filter(rx[3]);
     let bal = (rx[4] as i8).clamp(-12, 12);
     Some((gain, filter, bal))
@@ -345,7 +363,8 @@ impl DacDriver for ShanlingAGenDriver {
             has_dre_switch: false,
             has_depop_switch: false,
             peq_slots: Vec::new(),
-            extra_controls: if matches!(model, AGenModel::Ua1 | AGenModel::Ua1Pro | AGenModel::Ua2) {
+            extra_controls: if matches!(model, AGenModel::Ua1 | AGenModel::Ua1Pro | AGenModel::Ua2)
+            {
                 Vec::new()
             } else {
                 vec![ExtraControlSpec::hw_volume(0, 100, 1, 1.0, "")]
@@ -353,6 +372,7 @@ impl DacDriver for ShanlingAGenDriver {
             is_software_eq: false,
             write_only: model.is_write_only(),
             instant_commit: true,
+            ..Default::default()
         })
     }
 
@@ -472,7 +492,9 @@ impl DacDriver for ShanlingAGenDriver {
         }
         let model = self.model_for(path);
         if matches!(model, AGenModel::Ua1 | AGenModel::Ua1Pro | AGenModel::Ua2) {
-            return Err("Hardware volume is not supported on this legacy Shanling model".to_string());
+            return Err(
+                "Hardware volume is not supported on this legacy Shanling model".to_string(),
+            );
         }
         let v = value.clamp(0, 100) as u8;
         let frame: &[u8] = if matches!(model, AGenModel::Ua4 | AGenModel::OnixXi1) {
@@ -497,12 +519,24 @@ mod tests {
         assert_eq!(ua2_lo, vec![0xC7, 0xA5, 0x02, 0x14, 0x31, 0x00, 0xB3]);
 
         // UA1 vs UA1 Pro gain bytes differ (03/02 vs 01/02)
-        assert_eq!(build_agen_gain_frame(AGenModel::Ua1, GainMode::High)[4], 0x03);
-        assert_eq!(build_agen_gain_frame(AGenModel::Ua1Pro, GainMode::High)[4], 0x01);
+        assert_eq!(
+            build_agen_gain_frame(AGenModel::Ua1, GainMode::High)[4],
+            0x03
+        );
+        assert_eq!(
+            build_agen_gain_frame(AGenModel::Ua1Pro, GainMode::High)[4],
+            0x01
+        );
 
         // UA1 / UA2 filter shifts left by 5 bits; UA1 Pro maps index 1 -> 5
-        assert_eq!(build_agen_filter_frame(AGenModel::Ua2, DacFilter::FastPC)[4], 0x40);
-        assert_eq!(build_agen_filter_frame(AGenModel::Ua1Pro, DacFilter::SlowLL)[4], 0x05);
+        assert_eq!(
+            build_agen_filter_frame(AGenModel::Ua2, DacFilter::FastPC)[4],
+            0x40
+        );
+        assert_eq!(
+            build_agen_filter_frame(AGenModel::Ua1Pro, DacFilter::SlowLL)[4],
+            0x05
+        );
 
         // UA2 readback parser
         let (g, f, b) = parse_ua2_state(&[0, 0, 0, 0x62, 0x40, 0, (-4i8) as u8]).unwrap();
@@ -540,11 +574,29 @@ mod tests {
 
     #[test]
     fn agen_model_matching_respects_shared_vid_pid() {
-        assert_eq!(AGenModel::match_device(0x20B1, 0x301F, Some("Shanling UA1s")), Some(AGenModel::Ua1s));
-        assert_eq!(AGenModel::match_device(0x20B1, 0x301F, Some("Shanling EH50")), None);
-        assert_eq!(AGenModel::match_device(0x20B1, 0x301F, Some("Shanling EH3")), None);
-        assert_eq!(AGenModel::match_device(0x2FC6, 0xF0C0, Some("EarFun UA100")), Some(AGenModel::EarFunUa100));
-        assert_eq!(AGenModel::match_device(0x2FC6, 0xF0F0, Some("TANCHJIM-LUNA AT")), None);
-        assert_eq!(AGenModel::match_device(0x26B6, 0x60C0, Some("ONIX Alpha XI1")), Some(AGenModel::OnixXi1));
+        assert_eq!(
+            AGenModel::match_device(0x20B1, 0x301F, Some("Shanling UA1s")),
+            Some(AGenModel::Ua1s)
+        );
+        assert_eq!(
+            AGenModel::match_device(0x20B1, 0x301F, Some("Shanling EH50")),
+            None
+        );
+        assert_eq!(
+            AGenModel::match_device(0x20B1, 0x301F, Some("Shanling EH3")),
+            None
+        );
+        assert_eq!(
+            AGenModel::match_device(0x2FC6, 0xF0C0, Some("EarFun UA100")),
+            Some(AGenModel::EarFunUa100)
+        );
+        assert_eq!(
+            AGenModel::match_device(0x2FC6, 0xF0F0, Some("TANCHJIM-LUNA AT")),
+            None
+        );
+        assert_eq!(
+            AGenModel::match_device(0x26B6, 0x60C0, Some("ONIX Alpha XI1")),
+            Some(AGenModel::OnixXi1)
+        );
     }
 }

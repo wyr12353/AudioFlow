@@ -100,7 +100,11 @@ impl DacDriver for QudelixDriver {
             return None;
         }
         let prod_lc = hid.product.as_deref().unwrap_or("").to_ascii_lowercase();
-        let mfg_lc = hid.manufacturer.as_deref().unwrap_or("").to_ascii_lowercase();
+        let mfg_lc = hid
+            .manufacturer
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase();
         if !prod_lc.contains("qudelix") && !mfg_lc.contains("qudelix") {
             return None;
         }
@@ -171,6 +175,7 @@ impl DacDriver for QudelixDriver {
             is_software_eq: false,
             write_only: false,
             instant_commit: false,
+            ..Default::default()
         })
     }
 
@@ -257,7 +262,12 @@ impl DacDriver for QudelixDriver {
 
         let pregain_scaled = (global_gain_db.clamp(-12.0, 12.0) * GAIN_SCALE).round() as i16;
         let [pg_hi, pg_lo] = pregain_scaled.to_be_bytes();
-        Self::send_cmd(&ch, cfg, CMD_SET_EQ_PREGAIN, &[GROUP_USR, CH_MASK_BOTH, 0, pg_hi, pg_lo])?;
+        Self::send_cmd(
+            &ch,
+            cfg,
+            CMD_SET_EQ_PREGAIN,
+            &[GROUP_USR, CH_MASK_BOTH, 0, pg_hi, pg_lo],
+        )?;
 
         for band in bands.iter().take(cfg.bands as usize) {
             let payload = encode_qudelix_band_param(band);
@@ -281,7 +291,12 @@ impl DacDriver for QudelixDriver {
     fn commit_peq_flash(&self, path: &str, slot: u8, enabled: bool) -> Result<(), String> {
         let cfg = self.cfg_for(path)?;
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-        Self::send_cmd(&ch, cfg, CMD_SET_EQ_ENABLE, &[GROUP_USR, if enabled { 1 } else { 0 }])?;
+        Self::send_cmd(
+            &ch,
+            cfg,
+            CMD_SET_EQ_ENABLE,
+            &[GROUP_USR, if enabled { 1 } else { 0 }],
+        )?;
         Self::send_cmd(&ch, cfg, CMD_SAVE_EQ_PRESET, &[slot])
     }
 
@@ -294,7 +309,12 @@ impl DacDriver for QudelixDriver {
     fn set_peq_enabled(&self, path: &str, slot: u8, enabled: bool) -> Result<(), String> {
         let cfg = self.cfg_for(path)?;
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-        Self::send_cmd(&ch, cfg, CMD_SET_EQ_ENABLE, &[GROUP_USR, if enabled { 1 } else { 0 }])?;
+        Self::send_cmd(
+            &ch,
+            cfg,
+            CMD_SET_EQ_ENABLE,
+            &[GROUP_USR, if enabled { 1 } else { 0 }],
+        )?;
         if enabled {
             let _ = Self::send_cmd(&ch, cfg, CMD_LOAD_EQ_PRESET, &[slot]);
         }
@@ -366,7 +386,18 @@ pub fn encode_qudelix_band_param(band: &PeqBand) -> [u8; 10] {
     let [f_hi, f_lo] = freq.to_be_bytes();
     let [g_hi, g_lo] = gain.to_be_bytes();
     let [q_hi, q_lo] = q.to_be_bytes();
-    [GROUP_USR, CH_MASK_BOTH, band.index, filter, f_hi, f_lo, g_hi, g_lo, q_hi, q_lo]
+    [
+        GROUP_USR,
+        CH_MASK_BOTH,
+        band.index,
+        filter,
+        f_hi,
+        f_lo,
+        g_hi,
+        g_lo,
+        q_hi,
+        q_lo,
+    ]
 }
 
 /// Reassembles segmented `RspEqPreset (0x0128)` packets into the V3 preset bitstream
@@ -545,11 +576,14 @@ mod tests {
         assert_eq!(i16::from_be_bytes([p[8], p[9]]), 768); // 0.75 * 1024
 
         // Dynamic report length respected (e.g. 65 bytes including Report ID)
-        let rep = build_qudelix_tx_report(REPORT_ID_TX_PRIMARY, 65, CMD_SET_EQ_BAND_PARAM, &p).unwrap();
+        let rep =
+            build_qudelix_tx_report(REPORT_ID_TX_PRIMARY, 65, CMD_SET_EQ_BAND_PARAM, &p).unwrap();
         assert_eq!(rep.len(), 65);
         assert_eq!(rep[0..5], [8, 13, 0x80, 0x07, 0x0F]);
         // Must refuse undersized report length
-        assert!(build_qudelix_tx_report(REPORT_ID_TX_PRIMARY, 8, CMD_SET_EQ_BAND_PARAM, &p).is_err());
+        assert!(
+            build_qudelix_tx_report(REPORT_ID_TX_PRIMARY, 8, CMD_SET_EQ_BAND_PARAM, &p).is_err()
+        );
 
         // Encode V3 preset bitstream and verify decode roundtrip
         let mut bits = [0u8; 88];
@@ -612,7 +646,12 @@ mod tests {
             input_report_ids: vec![9],
             output_report_ids: vec![8],
         };
-        assert_eq!(drv.probe(&make("Qudelix-5K USB DAC", 65)).unwrap().peq_bands, 10);
+        assert_eq!(
+            drv.probe(&make("Qudelix-5K USB DAC", 65))
+                .unwrap()
+                .peq_bands,
+            10
+        );
         assert_eq!(drv.probe(&make("Qudelix-T71", 65)).unwrap().peq_bands, 20);
         // Zero output_report_len must NOT match (safety guard)
         assert!(drv.probe(&make("Qudelix-5K USB DAC", 0)).is_none());

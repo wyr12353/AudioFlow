@@ -14,7 +14,8 @@ use serde_json::{json, Map, Value};
 use crate::drivers::serial_io::SerialChannel;
 use crate::drivers::{DacDriver, HidDeviceInfo, TransportKind};
 use crate::model::{
-    default_band_freq, DriverCapabilities, ExtraControlSpec, FilterType, HardwareState, PeqBand,
+    default_band_freq, opt_i18n, opt_lit, DriverCapabilities, ExtraControlOption, ExtraControlSpec,
+    FilterType, HardwareState, PeqBand,
 };
 use crate::state::lock_unpoison;
 
@@ -85,9 +86,7 @@ fn flatten_jds_current_values(value: &Value) -> Value {
                     .collect(),
             )
         }
-        Value::Array(items) => {
-            Value::Array(items.iter().map(flatten_jds_current_values).collect())
-        }
+        Value::Array(items) => Value::Array(items.iter().map(flatten_jds_current_values).collect()),
         _ => value.clone(),
     }
 }
@@ -335,8 +334,7 @@ pub fn parse_jds_describe_state(raw: &str, slot: u8) -> Result<JdsDescribeState,
         dsp.get("Headphone")
     }
     .ok_or_else(|| "JDS Labs Describe missing DSP section".to_string())?;
-    let has_legacy_names =
-        section.get("Lowshelf").is_some() || section.get("Highshelf").is_some();
+    let has_legacy_names = section.get("Lowshelf").is_some() || section.get("Highshelf").is_some();
     let layout = if has_legacy_names {
         JdsFilterLayout::TenBandLegacy
     } else {
@@ -537,9 +535,7 @@ impl DacDriver for JdsLabsElementDriver {
             global_gain_range_db: Some((JDS_PREAMP_MIN, JDS_PREAMP_MAX)),
             extra_controls: vec![ExtraControlSpec::select_reloading(
                 "jds_output_slot",
-                "EQ 输出通道",
-                "EQ Output Channel",
-                &[(0, "Headphone"), (1, "RCA")],
+                &[opt_i18n(0, "optHeadphone", "Headphone"), opt_lit(1, "RCA")],
             )],
             instant_commit: true,
             ..Default::default()
@@ -692,7 +688,9 @@ impl DacDriver for JdsLabsElementDriver {
                     let trimmed = raw_str.trim_matches(|c: char| c == '\0' || c.is_whitespace());
                     if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
                         if v.get("Status").and_then(Value::as_bool) == Some(false) {
-                            return Err("JDS Labs Element IV rejected Output Mode update".to_string());
+                            return Err(
+                                "JDS Labs Element IV rejected Output Mode update".to_string()
+                            );
                         }
                     }
                 }
@@ -814,10 +812,7 @@ pub fn parse_fiio_serial_band_response(band_idx: u8, resp: &[u8]) -> Option<PeqB
     })
 }
 
-fn extract_fiio_serial_frame_consumed(
-    buf: &[u8],
-    expected_cmd: u8,
-) -> Option<(usize, Vec<u8>)> {
+fn extract_fiio_serial_frame_consumed(buf: &[u8], expected_cmd: u8) -> Option<(usize, Vec<u8>)> {
     let mut i = 0usize;
     while i + 8 <= buf.len() {
         let valid_hdr = (buf[i] == FIIO_GET_H1 && buf[i + 1] == FIIO_GET_H2)
@@ -912,15 +907,20 @@ impl DacDriver for FiioSerialDriver {
             has_dre_switch: false,
             has_depop_switch: false,
             peq_slots: (160u8..=169)
-                .map(|slot| crate::model::ExtraControlOption {
-                    value: i32::from(slot),
-                    label: format!("USER {}", slot - 159),
+                .map(|slot| {
+                    ExtraControlOption::i18n_num(
+                        i32::from(slot),
+                        "peqSlotUser",
+                        u32::from(slot - 159),
+                        "User",
+                    )
                 })
                 .collect(),
             extra_controls: Vec::new(),
             is_software_eq: false,
             write_only: false,
             instant_commit: false,
+            ..Default::default()
         })
     }
 
@@ -1254,10 +1254,7 @@ mod tests {
         let tx = build_jds_output_mode_cmd(1);
         assert_eq!(*tx.last().unwrap(), 0);
         let parsed: Value = serde_json::from_slice(&tx[..tx.len() - 1]).unwrap();
-        assert_eq!(
-            parsed["Configuration"]["General"]["Output Mode"],
-            "RCA"
-        );
+        assert_eq!(parsed["Configuration"]["General"]["Output Mode"], "RCA");
         assert!(parsed["Configuration"].get("DSP").is_none());
         assert_eq!(
             parsed["Action"], "Update",
@@ -1328,13 +1325,7 @@ mod tests {
                 q: 1.0,
             });
         }
-        let tx = build_jds_update_cmd(
-            0,
-            &bands,
-            0.0,
-            JdsFilterLayout::TenBandLegacy,
-            None,
-        );
+        let tx = build_jds_update_cmd(0, &bands, 0.0, JdsFilterLayout::TenBandLegacy, None);
         let parsed: Value = serde_json::from_slice(&tx[..tx.len() - 1]).unwrap();
         let headphone = &parsed["Configuration"]["DSP"]["Headphone"];
 

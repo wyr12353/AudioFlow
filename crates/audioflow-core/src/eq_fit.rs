@@ -790,6 +790,9 @@ pub fn refit_peq_bands_for_device(
         } else if out.is_empty() {
             out = crate::soft_eq::default_soft_eq_bands();
         }
+        for (i, b) in out.iter_mut().enumerate() {
+            caps.normalize_band_limits(i, b);
+        }
         let preamp = crate::biquad::clamp_global_gain_db(
             finite_or(source_preamp_db, 0.0),
             Some(caps),
@@ -824,8 +827,11 @@ pub fn refit_peq_bands_for_device(
         sample_rate: sr,
         shelf_slope,
     };
-    let (bands, rec_preamp, _rmse_before, rmse_after) =
+    let (mut bands, rec_preamp, _rmse_before, rmse_after) =
         fit_peq_from_desired_grid(&source_curve.total_db, &req, true);
+    for (i, b) in bands.iter_mut().enumerate() {
+        caps.normalize_band_limits(i, b);
+    }
     let preamp = crate::biquad::clamp_global_gain_db(rec_preamp, Some(caps));
     RefitResult {
         bands,
@@ -838,6 +844,64 @@ pub fn refit_peq_bands_for_device(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refit_native_fast_path_enforces_explicit_per_band_overrides() {
+        let caps = crate::model::DriverCapabilities {
+            peq_bands: 7,
+            filter_types: vec![
+                FilterType::PK,
+                FilterType::LSQ,
+                FilterType::HSQ,
+                FilterType::LP,
+                FilterType::HP,
+            ],
+            band_filter_types: Some(vec![
+                vec![FilterType::PK, FilterType::LSQ, FilterType::HP, FilterType::LP],
+                vec![FilterType::PK],
+                vec![FilterType::PK],
+                vec![FilterType::PK],
+                vec![FilterType::PK, FilterType::HSQ, FilterType::LP],
+                vec![FilterType::LSQ],
+                vec![FilterType::HSQ],
+            ]),
+            band_q_max: Some(vec![9.9, 9.9, 9.9, 9.9, 9.9, 1.5, 1.5]),
+            band_q_min: Some(vec![0.5; 7]),
+            band_freq_ranges: Some(vec![
+                (20.0, 20_000.0),
+                (20.0, 20_000.0),
+                (20.0, 20_000.0),
+                (20.0, 20_000.0),
+                (20.0, 20_000.0),
+                (20.0, 150.0),
+                (3_000.0, 10_000.0),
+            ]),
+            ..Default::default()
+        };
+        // Types are all in global filter_types and count <= 7, so fits_natively fast path triggers.
+        let mut source = vec![crate::model::default_peq_band(0, 100.0); 7];
+        for (i, b) in source.iter_mut().enumerate() {
+            b.index = i as u8;
+            b.enabled = true;
+            b.gain = 2.0;
+            b.q = 2.0;
+            b.freq = 1_000.0;
+        }
+        source[1].filter_type = FilterType::HSQ; // global supports it, band 2 slot must stay PK
+        source[5].freq = 6_500.0; // Bass slot must clamp to <=150 Hz and Q <= 1.5
+        source[5].q = 9.9;
+        source[6].freq = 500.0; // Treble slot must clamp to >=3000 Hz
+        source[6].filter_type = FilterType::LSQ; // Treble slot must become HSQ
+
+        let res = refit_peq_bands_for_device(&source, 0.0, &caps, 48_000.0);
+        assert!(!res.refitted, "test expects native fast path");
+        assert_eq!(res.bands.len(), 7);
+        assert_eq!(res.bands[1].filter_type, FilterType::PK);
+        assert_eq!(res.bands[5].filter_type, FilterType::LSQ);
+        assert!(res.bands[5].freq <= 150.0 && res.bands[5].q <= 1.5);
+        assert_eq!(res.bands[6].filter_type, FilterType::HSQ);
+        assert!(res.bands[6].freq >= 3_000.0 && res.bands[6].q <= 1.5);
+    }
 
     #[test]
     fn parses_rew_and_squig_csv_formats() {

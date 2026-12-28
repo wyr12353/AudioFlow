@@ -428,9 +428,13 @@ impl DacDriver for FiioDriver {
                 .user_slots
                 .iter()
                 .enumerate()
-                .map(|(i, &slot)| ExtraControlOption {
-                    value: i32::from(slot),
-                    label: format!("USER {}", i + 1),
+                .map(|(i, &slot)| {
+                    ExtraControlOption::i18n_num(
+                        i32::from(slot),
+                        "peqSlotUser",
+                        (i + 1) as u32,
+                        "User",
+                    )
                 })
                 .collect(),
             extra_controls: vec![ExtraControlSpec::hw_volume(
@@ -1155,12 +1159,17 @@ mod tests {
         );
 
         // Retro Nano disabled_slot=11 (confirmed by both official Web & upstream devicePEQ)
-        let retro = match_fiio_spec(Some("SNOWSKY RETRO NANO"), &mock_fiio_hid("SNOWSKY RETRO NANO", &[7])).unwrap();
+        let retro = match_fiio_spec(
+            Some("SNOWSKY RETRO NANO"),
+            &mock_fiio_hid("SNOWSKY RETRO NANO", &[7]),
+        )
+        .unwrap();
         assert_eq!(retro.disabled_slot, 11);
         assert_eq!(retro.user_slots, SLOTS_160_162);
 
         // BTR17 uses 0x21 save_cmd; BTR19 / BTR25 / MAGE conservatively use official default 0x19
-        let btr17 = match_fiio_spec(Some("FIIO BTR17"), &mock_fiio_hid("FIIO BTR17", &[7])).unwrap();
+        let btr17 =
+            match_fiio_spec(Some("FIIO BTR17"), &mock_fiio_hid("FIIO BTR17", &[7])).unwrap();
         assert_eq!(btr17.save_cmd, CMD_SAVE_V2);
         for name in ["FIIO BTR19", "FIIO BTR25", "SNOWSKY MAGE"] {
             let s = match_fiio_spec(Some(name), &mock_fiio_hid(name, &[7])).unwrap();
@@ -1168,7 +1177,8 @@ mod tests {
         }
 
         // SNOWSKY MAGE must fall back unsupported HSQ to PK (0) on write
-        let mage_spec = match_fiio_spec(Some("SNOWSKY MAGE"), &mock_fiio_hid("SNOWSKY MAGE", &[7])).unwrap();
+        let mage_spec =
+            match_fiio_spec(Some("SNOWSKY MAGE"), &mock_fiio_hid("SNOWSKY MAGE", &[7])).unwrap();
         let hsq_band = PeqBand {
             index: 0,
             enabled: true,

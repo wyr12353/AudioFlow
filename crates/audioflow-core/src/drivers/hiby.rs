@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use crate::drivers::{DacDriver, HidDeviceInfo};
 use crate::model::{
-    default_band_freq, default_peq_band, DacWorkMode, DriverCapabilities, ExtraControlSpec,
-    FilterType, HardwareState, PeqBand, WorkModeLabels,
+    default_band_freq, default_peq_band, opt_i18n, DacWorkMode, DriverCapabilities,
+    ExtraControlSpec, FilterType, HardwareState, PeqBand, WorkModeLabels,
 };
 use crate::state::lock_unpoison;
 
@@ -144,10 +144,8 @@ impl DacDriver for HibyDriver {
             dac_filters: Vec::new(),
             has_dac_work_mode: true,
             dac_work_mode_labels: Some(WorkModeLabels::new(
-                "正常供电",
-                "Normal",
-                "省电模式",
-                "Power Save",
+                "workModePowerNormal",
+                "workModePowerSave",
             )),
             has_dac_balance: false,
             balance_max: None,
@@ -157,23 +155,28 @@ impl DacDriver for HibyDriver {
             has_depop_switch: false,
             peq_slots: Vec::new(),
             extra_controls: vec![
-                ExtraControlSpec::toggle("hiby_mqa", "MQA 解码", "MQA Render"),
+                ExtraControlSpec::toggle("hiby_mqa"),
                 ExtraControlSpec::select(
                     "hiby_spectrum",
-                    "频谱显示模式",
-                    "Display Mode",
-                    &[(0, "Off"), (1, "VU Meter"), (2, "Spectrum")],
+                    &[
+                        opt_i18n(0, "optOff", "Off"),
+                        opt_i18n(1, "optVuMeter", "VU Meter"),
+                        opt_i18n(2, "optSpectrum", "Spectrum"),
+                    ],
                 ),
                 ExtraControlSpec::select(
                     "hiby_fan",
-                    "散热风扇",
-                    "Fan Mode",
-                    &[(0, "Off"), (1, "On"), (2, "Auto")],
+                    &[
+                        opt_i18n(0, "optOff", "Off"),
+                        opt_i18n(1, "optOn", "On"),
+                        opt_i18n(2, "optAuto", "Auto"),
+                    ],
                 ),
             ],
             is_software_eq: false,
             write_only: false,
             instant_commit: true,
+            ..Default::default()
         })
     }
 
@@ -698,8 +701,8 @@ mod tests {
 
         // Extra status fields: MQA, sound spectrum, V2 fan mode + contextual work mode labels
         let wm_lbl = caps.dac_work_mode_labels.expect("HiBy power mode labels");
-        assert_eq!(wm_lbl.ab_en, "Normal");
-        assert_eq!(wm_lbl.h_en, "Power Save");
+        assert_eq!(wm_lbl.ab_key, "workModePowerNormal");
+        assert_eq!(wm_lbl.h_key, "workModePowerSave");
         let mut ex_rx = [0u8; REPORT_LEN];
         ex_rx[8] = 1; // mqaEnabled
         ex_rx[9] = 2; // SPECTRUM

@@ -47,52 +47,59 @@ pub(super) fn render_band_table(
             )
             .child(div().w(px(96.0)).flex_shrink_0().child(t(lang, "type")))
             .child(
-                div().flex_1().min_w(px(num_box_w)).flex().justify_end().child(
-                    div()
-                        .id("peq-sort-header")
-                        .cursor_pointer()
-                        .w(px(num_box_w))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(4.0))
-                        .hover(|s| s.text_color(pal.text_primary))
-                        .tooltip(text_tooltip(t(lang, "sortBandsBtn")))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.peq_sort_by_freq(cx);
-                        }))
-                        .child(t(lang, "freq"))
-                        .child(lucide_icon(IconName::ArrowUpDown, 11.0, pal.text_muted)),
-                ),
+                div()
+                    .flex_1()
+                    .min_w(px(num_box_w))
+                    .flex()
+                    .justify_end()
+                    .child(
+                        div()
+                            .id("peq-sort-header")
+                            .when(caps.band_filter_types.is_none(), |el| {
+                                el.cursor_pointer()
+                                    .hover(|s| s.text_color(pal.text_primary))
+                                    .tooltip(text_tooltip(t(lang, "sortBandsBtn")))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.peq_sort_by_freq(cx);
+                                    }))
+                            })
+                            .w(px(num_box_w))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(4.0))
+                            .child(t(lang, "freq"))
+                            .when(caps.band_filter_types.is_none(), |el| {
+                                el.child(lucide_icon(IconName::ArrowUpDown, 11.0, pal.text_muted))
+                            }),
+                    ),
             )
             .child(
-                div().flex_1().min_w(px(num_box_w)).flex().justify_end().child(
-                    div()
-                        .w(px(num_box_w))
-                        .text_center()
-                        .child(t(lang, "gain")),
-                ),
+                div()
+                    .flex_1()
+                    .min_w(px(num_box_w))
+                    .flex()
+                    .justify_end()
+                    .child(div().w(px(num_box_w)).text_center().child(t(lang, "gain"))),
             )
             .child(
-                div().flex_1().min_w(px(num_box_w)).flex().justify_end().child(
-                    div()
-                        .w(px(num_box_w))
-                        .text_center()
-                        .child(t(lang, "qFactor")),
-                ),
+                div()
+                    .flex_1()
+                    .min_w(px(num_box_w))
+                    .flex()
+                    .justify_end()
+                    .child(
+                        div()
+                            .w(px(num_box_w))
+                            .text_center()
+                            .child(t(lang, "qFactor")),
+                    ),
             )
             .child(div().w(px(action_col_w)).flex_shrink_0()),
     );
 
-    let supported_fts = if caps.filter_types.is_empty() {
-        vec![FilterType::PK]
-    } else {
-        caps.filter_types.clone()
-    };
     let gain_min = caps.peq_gain_min;
     let gain_max = caps.peq_gain_max;
-    let q_max = caps.q_max();
-    let shelf_slope = caps.uses_shelf_slope();
 
     for (idx, b) in active_bands.iter().enumerate() {
         let is_sel = idx == app.selected_band_idx;
@@ -100,11 +107,8 @@ pub(super) fn render_band_table(
         let cur_ft = b.filter_type;
         let cur_en = b.enabled;
         let is_pass = matches!(cur_ft, FilterType::LP | FilterType::HP);
-        let band_q_max = if shelf_slope && matches!(cur_ft, FilterType::LSQ | FilterType::HSQ) {
-            q_max.min(1.0)
-        } else {
-            q_max
-        };
+        let (band_q_min, band_q_max) = caps.q_range_for_band_filter(idx, cur_ft);
+        let (band_freq_min, band_freq_max) = caps.freq_range_for_band(idx);
         let type_open = app.band_type_menu_idx == Some(idx);
 
         let mini_step = |id: String, txt: &'static str, enabled: bool| {
@@ -175,9 +179,8 @@ pub(super) fn render_band_table(
                             .items_center()
                             .justify_between()
                             .child(
-                                mini_step(minus_id, "−", editable).when(editable, |el| {
-                                    el.on_click(cx.listener(on_minus))
-                                }),
+                                mini_step(minus_id, "−", editable)
+                                    .when(editable, |el| el.on_click(cx.listener(on_minus))),
                             )
                             .child(
                                 div()
@@ -199,9 +202,8 @@ pub(super) fn render_band_table(
                                     .child(display_val),
                             )
                             .child(
-                                mini_step(plus_id, "+", editable).when(editable, |el| {
-                                    el.on_click(cx.listener(on_plus))
-                                }),
+                                mini_step(plus_id, "+", editable)
+                                    .when(editable, |el| el.on_click(cx.listener(on_plus))),
                             )
                             .into_any_element()
                     })
@@ -258,51 +260,63 @@ pub(super) fn render_band_table(
                 )
                 // Band numbered circle (28x28px `.band-index-pill`)
                 .child(
-                    div().w(px(50.0)).flex_shrink_0().flex().justify_center().child(
-                        div()
-                            .w(px(28.0))
-                            .h(px(28.0))
-                            .rounded(px(RADIUS_PILL))
-                            .bg(if is_sel { pal.accent } else { pal.bg_elevated })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .font_family(FONT_MONO)
-                            .text_size(px(FONT_CAPTION))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if is_sel {
-                                pal.accent_contrast
-                            } else {
-                                pal.text_secondary
-                            })
-                            .child(format!("{}", idx + 1)),
-                    ),
+                    div()
+                        .w(px(50.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .w(px(28.0))
+                                .h(px(28.0))
+                                .rounded(px(RADIUS_PILL))
+                                .bg(if is_sel { pal.accent } else { pal.bg_elevated })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .font_family(FONT_MONO)
+                                .text_size(px(FONT_CAPTION))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if is_sel {
+                                    pal.accent_contrast
+                                } else {
+                                    pal.text_secondary
+                                })
+                                .child(format!("{}", idx + 1)),
+                        ),
                 )
                 // Blue checkbox (20x20px `.af-checkbox`)
                 .child(
-                    div().w(px(48.0)).flex_shrink_0().flex().justify_center().child(
-                        check_box(SharedString::from(format!("b-en-{idx}")), cur_en, pal)
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.editing_band_cell.is_some() {
-                                    this.commit_band_cell_edit(false, window, cx);
-                                }
-                                if let Some(mut next) = this.active_peq_bands_cloned() {
-                                    if let Some(band) = next.get_mut(idx) {
-                                        band.enabled = !band.enabled;
-                                        this.update_peq_bands(next, None, true, cx);
+                    div()
+                        .w(px(48.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            check_box(SharedString::from(format!("b-en-{idx}")), cur_en, pal)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if this.editing_band_cell.is_some() {
+                                        this.commit_band_cell_edit(false, window, cx);
                                     }
-                                }
-                            })),
-                    ),
+                                    if let Some(mut next) = this.active_peq_bands_cloned() {
+                                        if let Some(band) = next.get_mut(idx) {
+                                            band.enabled = !band.enabled;
+                                            this.update_peq_bands(next, None, true, cx);
+                                        }
+                                    }
+                                })),
+                        ),
                 )
                 // Filter Type pill dropdown (90x36px `.af-select-compact`) with floating popover
                 .child({
                     let ft_popover = if app.rendered_popover == Some(PopoverSlot::BandType(idx)) {
                         let p_anim = app.popover_progress.clamp(0.0, 1.0);
                         let mut flist = div().flex().flex_col().gap(px(2.0));
+                        let supported_fts = caps.selectable_filter_types_for_band(idx);
                         for &ft in &supported_fts {
                             let active = cur_ft == ft;
+                            let (q_min_for_ft, q_max_for_ft) = caps.q_range_for_band_filter(idx, ft);
                             let hover_bg = if active {
                                 pal.accent_soft
                             } else {
@@ -339,14 +353,7 @@ pub(super) fn render_band_table(
                                         if let Some(mut next) = this.active_peq_bands_cloned() {
                                             if let Some(band) = next.get_mut(idx) {
                                                 band.filter_type = ft;
-                                                let q_max_for_ft = if shelf_slope
-                                                    && matches!(ft, FilterType::LSQ | FilterType::HSQ)
-                                                {
-                                                    q_max.min(1.0)
-                                                } else {
-                                                    q_max
-                                                };
-                                                band.q = band.q.clamp(0.1, q_max_for_ft);
+                                                band.q = band.q.clamp(q_min_for_ft, q_max_for_ft);
                                                 this.update_peq_bands(next, None, true, cx);
                                             }
                                         }
@@ -439,7 +446,9 @@ pub(super) fn render_band_table(
                         }
                         if let Some(mut next) = this.active_peq_bands_cloned() {
                             if let Some(band) = next.get_mut(idx) {
-                                band.freq = (band.freq / 1.06).round().clamp(20.0, 20_000.0);
+                                band.freq = (band.freq / 1.06)
+                                    .round()
+                                    .clamp(band_freq_min, band_freq_max);
                                 this.update_peq_bands(next, None, true, cx);
                             }
                         }
@@ -450,7 +459,9 @@ pub(super) fn render_band_table(
                         }
                         if let Some(mut next) = this.active_peq_bands_cloned() {
                             if let Some(band) = next.get_mut(idx) {
-                                band.freq = (band.freq * 1.06).round().clamp(20.0, 20_000.0);
+                                band.freq = (band.freq * 1.06)
+                                    .round()
+                                    .clamp(band_freq_min, band_freq_max);
                                 this.update_peq_bands(next, None, true, cx);
                             }
                         }
@@ -532,7 +543,7 @@ pub(super) fn render_band_table(
                         if let Some(mut next) = this.active_peq_bands_cloned() {
                             if let Some(band) = next.get_mut(idx) {
                                 band.q = (((band.q - 0.1) * 100.0).round() / 100.0)
-                                    .clamp(0.1, band_q_max);
+                                    .clamp(band_q_min, band_q_max);
                                 this.update_peq_bands(next, None, true, cx);
                             }
                         }
@@ -544,7 +555,7 @@ pub(super) fn render_band_table(
                         if let Some(mut next) = this.active_peq_bands_cloned() {
                             if let Some(band) = next.get_mut(idx) {
                                 band.q = (((band.q + 0.1) * 100.0).round() / 100.0)
-                                    .clamp(0.1, band_q_max);
+                                    .clamp(band_q_min, band_q_max);
                                 this.update_peq_bands(next, None, true, cx);
                             }
                         }

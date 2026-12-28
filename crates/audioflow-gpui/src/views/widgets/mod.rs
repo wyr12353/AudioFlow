@@ -24,8 +24,9 @@ thread_local! {
 
 use audioflow_core::biquad::{compute_combined_curve_at, freq_to_norm_x, sample_freqs};
 use audioflow_core::model::{
-    AudioFormat, DacFilter, DacWorkMode, DeviceArtworkKind, FilterType, GainMode, HardwareState,
-    PeqBand, SceneProfile, SoftEqDeviceStatus, SoftEqInstallProgress, UnifiedDevice,
+    extra_control_label_key, AudioFormat, DacFilter, DacWorkMode, DeviceArtworkKind,
+    ExtraControlOption, ExtraControlSpec, FilterType, GainMode, HardwareState, PeqBand,
+    SceneProfile, SoftEqDeviceStatus, SoftEqInstallProgress, UnifiedDevice,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder;
@@ -33,7 +34,7 @@ use gpui_kit::*;
 
 use crate::anim::{lerp_f32, lerp_hsla, AnimState, SpringPreset};
 use crate::backdrop_blur;
-use crate::i18n::{is_chinese_lang, t};
+use crate::i18n::{t, t_fmt};
 use crate::theme::{
     contrast_on_color, AppPalette, CONTROL_HEIGHT, FONT_CAPTION, FONT_MICRO, FONT_MONO, FONT_NANO,
     FONT_SUB, LINE_CAPTION, RADIUS_CARD, RADIUS_CHECK, RADIUS_CONTROL, RADIUS_INNER, RADIUS_MINI,
@@ -259,28 +260,46 @@ pub fn format_work_mode(mode: DacWorkMode, dev: &UnifiedDevice, lang: &str) -> S
         .as_ref()
         .and_then(|c| c.dac_work_mode_labels.as_ref())
     {
-        let zh = is_chinese_lang(lang);
-        return match mode {
-            DacWorkMode::ClassAB => {
-                if zh {
-                    labels.ab_zh.clone()
-                } else {
-                    labels.ab_en.clone()
-                }
-            }
-            DacWorkMode::ClassH => {
-                if zh {
-                    labels.h_zh.clone()
-                } else {
-                    labels.h_en.clone()
-                }
-            }
+        let key = match mode {
+            DacWorkMode::ClassAB => &labels.ab_key,
+            DacWorkMode::ClassH => &labels.h_key,
         };
+        if !key.is_empty() {
+            return t(lang, key).to_string();
+        }
     }
     match mode {
         DacWorkMode::ClassAB => "Class AB".into(),
         DacWorkMode::ClassH => "Class H".into(),
     }
+}
+
+/// Resolve an extra control's display label in the active UI locale.
+pub fn format_extra_control_label(spec: &ExtraControlSpec, lang: &str) -> SharedString {
+    let key = if spec.label_key.is_empty() {
+        extra_control_label_key(&spec.key)
+    } else {
+        spec.label_key.clone()
+    };
+    t(lang, &key)
+}
+
+/// Resolve an option / PEQ slot label in the active UI locale (supporting `{n}` templates).
+pub fn format_control_option_label(o: &ExtraControlOption, lang: &str) -> SharedString {
+    if let Some(key) = o.label_key.as_deref().filter(|k| !k.is_empty()) {
+        let resolved = match o.label_num {
+            Some(n) => {
+                let num = n.to_string();
+                t_fmt(lang, key, &[("{n}", num.as_str())])
+            }
+            None => t(lang, key).to_string(),
+        };
+        // `t` returns the raw key on a locale miss: prefer the literal fallback then.
+        if resolved != key {
+            return SharedString::from(resolved);
+        }
+    }
+    SharedString::from(o.label.clone())
 }
 
 pub fn is_peq_dirty(committed: Option<&HardwareState>, draft: Option<&HardwareState>) -> bool {
@@ -500,23 +519,23 @@ pub fn image_library_photo_tile(
 ) -> Stateful<Div> {
     let inner_w = (w - 4.0).max(1.0);
     let inner_h = (h - 4.0).max(1.0);
-    let media: AnyElement = if let Some(thumb) = crate::backdrop_blur::thumbnail_render_image(&img_path)
-    {
-        img(thumb)
-            .w(px(inner_w))
-            .h(px(inner_h))
-            .aspect_ratio(inner_w / inner_h)
-            .rounded(px(RADIUS_CONTROL))
-            .object_fit(ObjectFit::Cover)
-            .into_any_element()
-    } else {
-        div()
-            .w(px(inner_w))
-            .h(px(inner_h))
-            .rounded(px(RADIUS_CONTROL))
-            .bg(pal.bg_canvas)
-            .into_any_element()
-    };
+    let media: AnyElement =
+        if let Some(thumb) = crate::backdrop_blur::thumbnail_render_image(&img_path) {
+            img(thumb)
+                .w(px(inner_w))
+                .h(px(inner_h))
+                .aspect_ratio(inner_w / inner_h)
+                .rounded(px(RADIUS_CONTROL))
+                .object_fit(ObjectFit::Cover)
+                .into_any_element()
+        } else {
+            div()
+                .w(px(inner_w))
+                .h(px(inner_h))
+                .rounded(px(RADIUS_CONTROL))
+                .bg(pal.bg_canvas)
+                .into_any_element()
+        };
     image_library_tile_frame(id, w, h, is_active, pal)
         .child(media)
         .when(is_active, |el| el.child(image_library_active_badge(pal)))
@@ -745,8 +764,8 @@ fn gpu_blur_underlay(
                         move |bounds, _, window, _| {
                             // Pill radii are a 999px sentinel; paint_quad does not
                             // clamp them, so clamp once for both the sprite and quad.
-                            let radii = Corners::all(px(radius))
-                                .clamp_radii_for_quad_size(bounds.size);
+                            let radii =
+                                Corners::all(px(radius)).clamp_radii_for_quad_size(bounds.size);
                             let bg_bounds = bounds_slot.get();
                             if let Some(fallback) = texture_bottom {
                                 window.paint_quad(fill(bounds, fallback).corner_radii(radii));
@@ -808,12 +827,7 @@ fn pill_frame(bg: Hsla, fg: Hsla) -> Div {
         .gap(px(5.0))
 }
 
-fn frosted_pill_frame(
-    bg: Hsla,
-    fg: Hsla,
-    pal: &AppPalette,
-    backdrop: Option<BlurBackdrop>,
-) -> Div {
+fn frosted_pill_frame(bg: Hsla, fg: Hsla, pal: &AppPalette, backdrop: Option<BlurBackdrop>) -> Div {
     let underlay = gpu_blur_underlay(pal, backdrop, RADIUS_PILL, pal.glass_btn_bg);
     let has_underlay = underlay.is_some();
     let mut frame = div()
@@ -1161,4 +1175,3 @@ pub fn danger_btn(
         .gap(px(6.0))
         .child(label.into())
 }
-

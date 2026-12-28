@@ -144,20 +144,14 @@ pub(crate) fn calc_coeffs(
 }
 
 #[inline]
-pub(crate) fn mag_db_from_trig(
-    c: BiquadCoeffs,
-    cos1: f64,
-    sin1: f64,
-    cos2: f64,
-    sin2: f64,
-) -> f64 {
+pub(crate) fn mag_db_from_trig(c: BiquadCoeffs, cos1: f64, sin1: f64, cos2: f64, sin2: f64) -> f64 {
     let num_re = c.b0 + c.b1 * cos1 + c.b2 * cos2;
     let num_im = -(c.b1 * sin1 + c.b2 * sin2);
     let den_re = 1.0 + c.a1 * cos1 + c.a2 * cos2;
     let den_im = -(c.a1 * sin1 + c.a2 * sin2);
 
-    let mag_sq = (num_re * num_re + num_im * num_im)
-        / (den_re * den_re + den_im * den_im).max(1e-18);
+    let mag_sq =
+        (num_re * num_re + num_im * num_im) / (den_re * den_re + den_im * den_im).max(1e-18);
     10.0 * mag_sq.max(1e-12).log10()
 }
 
@@ -208,8 +202,11 @@ fn maximize_log_bracket(
             fc = combined_gain_at(active, c.exp(), sample_rate);
         }
     }
-    fc.max(fd)
-        .max(combined_gain_at(active, ((low + high) * 0.5).exp(), sample_rate))
+    fc.max(fd).max(combined_gain_at(
+        active,
+        ((low + high) * 0.5).exp(),
+        sample_rate,
+    ))
 }
 
 fn active_coeffs(bands: &[PeqBand], sr: f64, shelf_slope: bool) -> Vec<BiquadCoeffs> {
@@ -278,9 +275,7 @@ pub fn compute_combined_curve_at(
     if max_positive_db > 0.0 && !active.is_empty() {
         let mut best = max_positive_db;
         for i in 1..SAMPLE_POINT_COUNT - 1 {
-            if total_db[i] > 0.0
-                && total_db[i] >= total_db[i - 1]
-                && total_db[i] >= total_db[i + 1]
+            if total_db[i] > 0.0 && total_db[i] >= total_db[i - 1] && total_db[i] >= total_db[i + 1]
             {
                 let center = l.freqs[i];
                 best = best.max(maximize_log_bracket(
@@ -417,8 +412,8 @@ pub fn compute_perceptual_loudness_db_at(
     let total_db = eval_combined_grid(&active, &l);
     let mut energy = 0.0;
     for i in 0..SAMPLE_POINT_COUNT {
-        energy += l.loudness_weights[i]
-            * 10.0_f64.powf((total_db[i] + global_gain_db as f64) / 10.0);
+        energy +=
+            l.loudness_weights[i] * 10.0_f64.powf((total_db[i] + global_gain_db as f64) / 10.0);
     }
     10.0 * (energy / l.loudness_weight_sum).max(1e-12).log10()
 }
@@ -485,7 +480,14 @@ pub fn compute_deviation_curve(
 mod tests {
     use super::*;
 
-    fn test_band(index: u8, freq: f32, gain: f32, q: f32, filter_type: FilterType, enabled: bool) -> PeqBand {
+    fn test_band(
+        index: u8,
+        freq: f32,
+        gain: f32,
+        q: f32,
+        filter_type: FilterType,
+        enabled: bool,
+    ) -> PeqBand {
         PeqBand {
             index,
             freq,
@@ -531,6 +533,7 @@ mod tests {
             is_software_eq: false,
             write_only: false,
             instant_commit: false,
+            ..Default::default()
         };
         assert_eq!(global_gain_range(Some(&caps)), (-30.0, 3.0));
         assert_eq!(clamp_global_gain_db(-40.0, Some(&caps)), -30.0);
@@ -594,7 +597,8 @@ mod tests {
             for gain in [-12.0_f32, -6.0, 6.0, 12.0] {
                 for q in [0.1_f32, 0.707, 1.0, 8.0, 64.0] {
                     let band = test_band(0, 1000.0, gain, q, filter_type, true);
-                    let slope_curve = compute_single_band_curve_at(&band, DEFAULT_SAMPLE_RATE, true);
+                    let slope_curve =
+                        compute_single_band_curve_at(&band, DEFAULT_SAMPLE_RATE, true);
                     assert!(slope_curve.iter().all(|v| v.is_finite()));
                     let peak = slope_curve.iter().copied().fold(0.0_f64, f64::max);
                     assert!(

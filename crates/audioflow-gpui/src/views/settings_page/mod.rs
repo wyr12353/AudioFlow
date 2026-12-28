@@ -17,12 +17,12 @@ use gpui_kit::*;
 use crate::anim::{AnimState, SpringPreset};
 use crate::app::{ActiveModal, ActivePage, AudioFlowApp, PopoverSlot, SettingsSection};
 use crate::backdrop_blur;
-use crate::i18n::{is_chinese_lang, t, LANGUAGE_OPTIONS};
+use crate::i18n::{t, LANGUAGE_OPTIONS};
 use crate::platform::file_dialog;
 use crate::theme::{
-    AppPalette, CONTROL_HEIGHT, FONT_BODY, FONT_CAPTION, FONT_MONO, FONT_PAGE, FONT_SUB,
-    LINE_BODY, LINE_CAPTION, LINE_PAGE, RADIUS_CONTROL, RADIUS_PILL, SPACE_3, SPACE_4, SPACE_5,
-    SPACE_6, SPACE_8,
+    AppPalette, CONTROL_HEIGHT, FONT_BODY, FONT_CAPTION, FONT_MONO, FONT_PAGE, FONT_SUB, LINE_BODY,
+    LINE_CAPTION, LINE_PAGE, RADIUS_CONTROL, RADIUS_PILL, SPACE_3, SPACE_4, SPACE_5, SPACE_6,
+    SPACE_8,
 };
 use crate::views::widgets::{
     action_btn, action_btn_frame, anchored_popover_shell, animated_toggle_switch,

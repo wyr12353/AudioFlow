@@ -186,7 +186,9 @@ pub fn parse_gaia_ack(buf: &[u8], expected_cmd: u16) -> Option<GaiaAck> {
 
 /// Encodes gain in dB (`-12.0..=12.0`) to GAIA 1/60 dB signed big-endian `i16`.
 pub fn encode_gaia_gain_db(gain_db: f32) -> [u8; 2] {
-    let raw = (gain_db.clamp(-12.0, 12.0) * 60.0).round().clamp(-720.0, 720.0) as i16;
+    let raw = (gain_db.clamp(-12.0, 12.0) * 60.0)
+        .round()
+        .clamp(-720.0, 720.0) as i16;
     raw.to_be_bytes()
 }
 
@@ -371,7 +373,7 @@ impl DacDriver for ShanlingGaiaDriver {
             ],
             has_dac_work_mode: model.has_dual_dac(),
             dac_work_mode_labels: if model.has_dual_dac() {
-                Some(WorkModeLabels::new("单 DAC", "Single DAC", "双 DAC", "Dual DAC"))
+                Some(WorkModeLabels::new("workModeSingleDac", "workModeDualDac"))
             } else {
                 None
             },
@@ -386,6 +388,7 @@ impl DacDriver for ShanlingGaiaDriver {
             is_software_eq: false,
             write_only: false,
             instant_commit: true,
+            ..Default::default()
         })
     }
 
@@ -414,9 +417,12 @@ impl DacDriver for ShanlingGaiaDriver {
         let mut bands = cached_bands;
         for (idx, band) in bands.iter_mut().enumerate() {
             let param_id = (((idx as u8) + 1) << 4) | PARAM_TYPE_GAIN;
-            if let Ok(ack) =
-                Self::exchange(&ch, CMD_GET_EQ_PARAM, &[USER_EQ_BANK, param_id], Duration::from_millis(250))
-            {
+            if let Ok(ack) = Self::exchange(
+                &ch,
+                CMD_GET_EQ_PARAM,
+                &[USER_EQ_BANK, param_id],
+                Duration::from_millis(250),
+            ) {
                 if ack.status == GAIA_STATUS_SUCCESS && ack.data.len() >= 4 {
                     // ACK payload: [status, bank, param_id, gain_hi, gain_lo] -> data[2..4]
                     band.gain = decode_gaia_gain_db(ack.data[2], ack.data[3]);
@@ -522,13 +528,24 @@ impl DacDriver for ShanlingGaiaDriver {
         let ch = SerialChannel::open_path(path, GAIA_BAUD)?;
 
         // Select custom User EQ bank (preset 1)
-        Self::exchange_ok(&ch, CMD_SET_EQ_CONTROL, &[USER_EQ_BANK], Duration::from_millis(250))?;
+        Self::exchange_ok(
+            &ch,
+            CMD_SET_EQ_CONTROL,
+            &[USER_EQ_BANK],
+            Duration::from_millis(250),
+        )?;
 
         let mut stored = flat_bands(freqs);
         for (idx, dst) in stored.iter_mut().enumerate() {
             let eff_gain = bands
                 .get(idx)
-                .map(|b| if b.enabled { b.gain.clamp(-12.0, 12.0) } else { 0.0 })
+                .map(|b| {
+                    if b.enabled {
+                        b.gain.clamp(-12.0, 12.0)
+                    } else {
+                        0.0
+                    }
+                })
                 .unwrap_or(0.0);
             dst.gain = eff_gain;
             let [hi, lo] = encode_gaia_gain_db(eff_gain);
@@ -590,7 +607,11 @@ impl DacDriver for ShanlingGaiaDriver {
     fn set_dac_filter(&self, path: &str, filter: DacFilter) -> Result<(), String> {
         let model = self.model_for(path);
         let base = encode_standard_5filter(filter);
-        let val = if model.filter_one_based() { base + 1 } else { base };
+        let val = if model.filter_one_based() {
+            base + 1
+        } else {
+            base
+        };
         let ch = SerialChannel::open_path(path, GAIA_BAUD)?;
         Self::exchange_ok(&ch, CMD_SET_FILTER, &[val], Duration::from_millis(300))?;
         Ok(())
@@ -666,12 +687,30 @@ mod tests {
 
     #[test]
     fn gaia_model_matching() {
-        assert_eq!(GaiaModel::from_bt_name("Shanling UP4(22)"), Some(GaiaModel::Up4));
-        assert_eq!(GaiaModel::from_bt_name("Shanling UP5"), Some(GaiaModel::Up5));
-        assert_eq!(GaiaModel::from_bt_name("Shanling UP6"), Some(GaiaModel::Up6));
-        assert_eq!(GaiaModel::from_bt_name("Shanling MW200"), Some(GaiaModel::Mw200));
-        assert_eq!(GaiaModel::from_bt_name("Shanling BA1"), Some(GaiaModel::Ba1));
-        assert_eq!(GaiaModel::from_bt_name("ONIX BT10"), Some(GaiaModel::OnixBt10));
+        assert_eq!(
+            GaiaModel::from_bt_name("Shanling UP4(22)"),
+            Some(GaiaModel::Up4)
+        );
+        assert_eq!(
+            GaiaModel::from_bt_name("Shanling UP5"),
+            Some(GaiaModel::Up5)
+        );
+        assert_eq!(
+            GaiaModel::from_bt_name("Shanling UP6"),
+            Some(GaiaModel::Up6)
+        );
+        assert_eq!(
+            GaiaModel::from_bt_name("Shanling MW200"),
+            Some(GaiaModel::Mw200)
+        );
+        assert_eq!(
+            GaiaModel::from_bt_name("Shanling BA1"),
+            Some(GaiaModel::Ba1)
+        );
+        assert_eq!(
+            GaiaModel::from_bt_name("ONIX BT10"),
+            Some(GaiaModel::OnixBt10)
+        );
         assert_eq!(GaiaModel::from_bt_name("Sony WH-1000XM5"), None);
     }
 }

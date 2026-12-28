@@ -1,12 +1,12 @@
 mod render;
 mod types;
-pub use types::*;
 #[allow(unused_imports)]
 use render::{
     splash_logo_animation, splash_transition_layers_at, SPLASH_BACKDROP_FADE_MS,
     SPLASH_CONTENT_FADE_MS, SPLASH_LOGO_ANIMATION_MS, SPLASH_LOGO_FADE_MS, SPLASH_MAX_WAIT_MS,
     SPLASH_TRANSITION_MS,
 };
+pub use types::*;
 mod events;
 mod hw_actions;
 mod peq_actions;
@@ -53,7 +53,7 @@ use gpui_kit::*;
 
 use crate::anim::{css_ease, ease_out, AnimState};
 use crate::backdrop_blur;
-use crate::i18n::{t, t_fmt, t_refresh_success};
+use crate::i18n::{t, t_fmt};
 use crate::platform::{dwm, file_dialog};
 use crate::schedulers::{
     apply_settings_atomic, persist_latest_settings, rollback_staged_settings,
@@ -439,8 +439,8 @@ impl AudioFlowApp {
         });
         let device_alias_input = cx
             .new(|cx| InputState::new(window, cx).placeholder(t(&lang, "deviceAliasPlaceholder")));
-        let hp_name_input = cx
-            .new(|cx| InputState::new(window, cx).placeholder(t(&lang, "hpNamePlaceholder")));
+        let hp_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t(&lang, "hpNamePlaceholder")));
         let hp_name_sub = cx.subscribe(
             &hp_name_input,
             |this: &mut Self, _, event: &InputEvent, cx| {
@@ -558,57 +558,59 @@ impl AudioFlowApp {
                 cx.notify();
             }
         });
-        let visibility_sub = cx.observe_window_visibility(window, |this, visibility, window, cx| {
-            let visible = visibility.is_visible();
-            this.window_visible = visible;
-            this.state.set_live_sync_window_visible(visible);
-            if visible {
-                this.apo_poll_wake.notify();
-                this.audio_meter.set_rta_enabled(this.rta_enabled);
-                this.sync_audio_meter_for_active(cx);
-                if matches!(this.active_modal, ActiveModal::ShareCard)
-                    && this.share_preview_img.is_none()
-                    && !this.share_rendering
-                {
-                    this.refresh_share_card_preview(cx);
+        let visibility_sub =
+            cx.observe_window_visibility(window, |this, visibility, window, cx| {
+                let visible = visibility.is_visible();
+                this.window_visible = visible;
+                this.state.set_live_sync_window_visible(visible);
+                if visible {
+                    this.apo_poll_wake.notify();
+                    this.audio_meter.set_rta_enabled(this.rta_enabled);
+                    this.sync_audio_meter_for_active(cx);
+                    if matches!(this.active_modal, ActiveModal::ShareCard)
+                        && this.share_preview_img.is_none()
+                        && !this.share_rendering
+                    {
+                        this.refresh_share_card_preview(cx);
+                    }
+                    cx.notify();
+                } else {
+                    this.audio_meter.stop();
+                    this.clear_meter_views(cx);
+                    for img in backdrop_blur::release_background_caches() {
+                        let _ = window.drop_image(img);
+                    }
+                    for img in this.anim.take_retired_theme_images() {
+                        let _ = window.drop_image(img);
+                    }
+                    if let Some(img) = this.share_preview_img.take() {
+                        let _ = window.drop_image(img);
+                    }
+                    if let Some(img) = this.share_prev_preview_img.take() {
+                        let _ = window.drop_image(img);
+                    }
+                    if !this.autoeq_syncing && !matches!(this.active_modal, ActiveModal::AutoEq(_))
+                    {
+                        let mut idx = lock_unpoison(&this.state.autoeq_index);
+                        idx.clear();
+                        idx.shrink_to_fit();
+                        this.autoeq_results.clear();
+                        this.autoeq_results.shrink_to_fit();
+                    }
+                    dwm::trim_process_working_set();
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(600))
+                            .await;
+                        let _ = this.update(cx, |this, _| {
+                            if !this.window_visible {
+                                dwm::trim_process_working_set();
+                            }
+                        });
+                    })
+                    .detach();
                 }
-                cx.notify();
-            } else {
-                this.audio_meter.stop();
-                this.clear_meter_views(cx);
-                for img in backdrop_blur::release_background_caches() {
-                    let _ = window.drop_image(img);
-                }
-                for img in this.anim.take_retired_theme_images() {
-                    let _ = window.drop_image(img);
-                }
-                if let Some(img) = this.share_preview_img.take() {
-                    let _ = window.drop_image(img);
-                }
-                if let Some(img) = this.share_prev_preview_img.take() {
-                    let _ = window.drop_image(img);
-                }
-                if !this.autoeq_syncing && !matches!(this.active_modal, ActiveModal::AutoEq(_)) {
-                    let mut idx = lock_unpoison(&this.state.autoeq_index);
-                    idx.clear();
-                    idx.shrink_to_fit();
-                    this.autoeq_results.clear();
-                    this.autoeq_results.shrink_to_fit();
-                }
-                dwm::trim_process_working_set();
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(600))
-                        .await;
-                    let _ = this.update(cx, |this, _| {
-                        if !this.window_visible {
-                            dwm::trim_process_working_set();
-                        }
-                    });
-                })
-                .detach();
-            }
-        });
+            });
 
         let self_entity = cx.entity();
         let self_weak = self_entity.downgrade();
@@ -1068,8 +1070,7 @@ impl AudioFlowApp {
     ) {
         let live_dark = Self::is_dark_mode(&self.settings.theme);
         let new_dark = Self::is_dark_mode(&next_theme);
-        let (accent, _, _, _) =
-            crate::theme::accent_tokens(&self.settings.accent_color, new_dark);
+        let (accent, _, _, _) = crate::theme::accent_tokens(&self.settings.accent_color, new_dark);
 
         // If a reveal circle is already mid-flight, smoothly retract (back to the
         // captured old frame) or resume expanding (to the live new theme) without
@@ -1096,7 +1097,12 @@ impl AudioFlowApp {
             let vp_w = f32::from(vp.width).max(1.0);
             let vp_h = f32::from(vp.height).max(1.0);
             let (ox, oy) = origin
-                .map(|p| (f32::from(p.x).clamp(0.0, vp_w), f32::from(p.y).clamp(0.0, vp_h)))
+                .map(|p| {
+                    (
+                        f32::from(p.x).clamp(0.0, vp_w),
+                        f32::from(p.y).clamp(0.0, vp_h),
+                    )
+                })
                 .unwrap_or(((vp_w - 172.0).max(0.0), 18.0));
             let old_frame = if cx.reduce_motion() {
                 None

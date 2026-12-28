@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use crate::drivers::{compute_rbj_biquad_f64, DacDriver, HidDeviceInfo};
 use crate::model::{
-    default_band_freq, default_peq_band, DriverCapabilities, ExtraControlSpec, FilterType,
-    HardwareState, PeqBand,
+    default_band_freq, default_peq_band, opt_i18n, opt_lit, DriverCapabilities, ExtraControlOption,
+    ExtraControlSpec, FilterType, HardwareState, PeqBand,
 };
 use crate::state::lock_unpoison;
 
@@ -115,7 +115,9 @@ impl MiniDspDriver {
                 }
             }
         }
-        Err(format!("miniDSP HID timeout waiting for cmd {expect_cmd:?}"))
+        Err(format!(
+            "miniDSP HID timeout waiting for cmd {expect_cmd:?}"
+        ))
     }
 }
 
@@ -169,34 +171,35 @@ impl DacDriver for MiniDspDriver {
         );
 
         let is_flex = prod_up.contains("FLEX");
-        let source_opts: &[(i32, &str)] = if is_flex {
-            &[
-                (0, "Analog"),
-                (1, "TOSLINK"),
-                (2, "S/PDIF"),
-                (3, "USB"),
-                (4, "Bluetooth"),
-            ]
-        } else {
-            &[(0, "Analog"), (1, "TOSLINK"), (2, "USB")]
-        };
+        let flex_sources = [
+            opt_i18n(0, "optAnalog", "Analog"),
+            opt_lit(1, "TOSLINK"),
+            opt_lit(2, "S/PDIF"),
+            opt_lit(3, "USB"),
+            opt_i18n(4, "optBluetooth", "Bluetooth"),
+        ];
+        let std_sources = [
+            opt_i18n(0, "optAnalog", "Analog"),
+            opt_lit(1, "TOSLINK"),
+            opt_lit(2, "USB"),
+        ];
+        let source_opts: &[ExtraControlOption] = if is_flex { &flex_sources } else { &std_sources };
         let mut extra_controls = vec![
             ExtraControlSpec::hw_volume(-255, 0, 1, 0.5, " dB"),
             ExtraControlSpec::select_reloading(
                 "minidsp_preset",
-                "机身预设槽位",
-                "Preset Slot",
-                &[(0, "Preset 1"), (1, "Preset 2"), (2, "Preset 3"), (3, "Preset 4")],
+                &[
+                    ExtraControlOption::i18n_num(0, "optPreset", 1, "Preset"),
+                    ExtraControlOption::i18n_num(1, "optPreset", 2, "Preset"),
+                    ExtraControlOption::i18n_num(2, "optPreset", 3, "Preset"),
+                    ExtraControlOption::i18n_num(3, "optPreset", 4, "Preset"),
+                ],
             ),
-            ExtraControlSpec::select("minidsp_source", "输入源", "Input Source", source_opts),
-            ExtraControlSpec::toggle("minidsp_mute", "硬件总静音", "Master Mute"),
+            ExtraControlSpec::select("minidsp_source", source_opts),
+            ExtraControlSpec::toggle("minidsp_mute"),
         ];
         if is_flex || prod_up.contains("DDRC") || prod_up.contains("DIRAC") {
-            extra_controls.push(ExtraControlSpec::toggle(
-                "minidsp_dirac",
-                "Dirac Live 校正",
-                "Dirac Live",
-            ));
+            extra_controls.push(ExtraControlSpec::toggle("minidsp_dirac"));
         }
 
         Some(DriverCapabilities {
@@ -216,7 +219,9 @@ impl DacDriver for MiniDspDriver {
                 FilterType::LP,
                 FilterType::HP,
             ],
-            supports_ram_preview: true,
+            // Writes persist straight into the active preset: never preview on drag;
+            // apply once through the confirmed write-only Save flow.
+            supports_ram_preview: false,
             has_peq_toggle: true,
             has_global_gain: true,
             global_gain_range_db: None,
@@ -237,7 +242,8 @@ impl DacDriver for MiniDspDriver {
             is_software_eq: false,
             // miniDSP stores raw biquad floats in DSP RAM without freq/Q metadata
             write_only: true,
-            instant_commit: true,
+            instant_commit: false,
+            ..Default::default()
         })
     }
 
@@ -248,7 +254,12 @@ impl DacDriver for MiniDspDriver {
         let (fw_str, hw_id) = Self::exchange(&ch, &[CMD_READ_HW_ID], Some(CMD_READ_HW_ID), 450)
             .ok()
             .filter(|r| r.len() >= 4)
-            .map(|r| (Some(format!("FW {}.{} (HW {})", r[1], r[2], r[3])), Some(r[3])))
+            .map(|r| {
+                (
+                    Some(format!("FW {}.{} (HW {})", r[1], r[2], r[3])),
+                    Some(r[3]),
+                )
+            })
             .unwrap_or((None, None));
 
         let dsp_ver = Self::exchange(
@@ -543,7 +554,13 @@ pub fn compute_minidsp_biquad(
     sample_rate: f64,
 ) -> [f32; 5] {
     let c = compute_rbj_biquad_f64(freq, gain_db, q, ftype, sample_rate);
-    [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32, c[4] as f32]
+    [
+        c[0] as f32,
+        c[1] as f32,
+        c[2] as f32,
+        c[3] as f32,
+        c[4] as f32,
+    ]
 }
 
 #[cfg(test)]
@@ -580,7 +597,10 @@ mod tests {
         assert_eq!(pkt[0], CMD_WRITE_BIQUAD);
         assert_eq!(u16::from_be_bytes([pkt[1], pkt[2]]), 0x8000 | 8280);
         assert_eq!(&pkt[3..5], &[0x00, 0x00]);
-        assert_eq!(f32::from_le_bytes([pkt[5], pkt[6], pkt[7], pkt[8]]), unity[0]);
+        assert_eq!(
+            f32::from_le_bytes([pkt[5], pkt[6], pkt[7], pkt[8]]),
+            unity[0]
+        );
 
         assert_eq!(build_biquad_bypass(8280, true), [0x19, 0xA0, 0x58]);
         assert_eq!(build_biquad_bypass(8280, false), [0x19, 0x20, 0x58]);
@@ -613,7 +633,9 @@ mod tests {
         let caps = drv.probe(&hid).expect("miniDSP Flex should match");
         assert_eq!(caps.peq_bands, 10);
         assert!(caps.write_only);
-        assert!(caps.instant_commit);
+        assert!(!caps.instant_commit);
+        assert!(!caps.supports_ram_preview);
+        assert!(!caps.can_live_preview_peq());
         assert!(caps.has_global_gain);
     }
 

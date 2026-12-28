@@ -24,8 +24,8 @@ use crate::views::dashboard_immersive::{
 use crate::views::widgets::{
     animated_toggle_switch, animated_toggle_switch_visual, bento_media_backdrop_canvas, card_box,
     dac_filter_impulse_canvas_morph, device_vector_artwork_canvas, format_audio_format,
-    format_dac_filter_desc, interactive_slider_full, lucide_icon, pill, pill_with_icon,
-    soft_eq_status_badge, text_tooltip, volume_arc_canvas,
+    format_control_option_label, format_dac_filter_desc, interactive_slider_full, lucide_icon,
+    pill, pill_with_icon, soft_eq_status_badge, text_tooltip, volume_arc_canvas,
 };
 
 pub fn render(
@@ -71,12 +71,7 @@ pub fn render(
                     pal.soft_eq,
                 )
             });
-        badges = badges.child(pill_with_icon(
-            IconName::SlidersVertical,
-            label,
-            bg,
-            fg,
-        ));
+        badges = badges.child(pill_with_icon(IconName::SlidersVertical, label, bg, fg));
     } else {
         badges = badges.child(pill(
             t(lang, "systemAudio"),
@@ -921,7 +916,7 @@ pub fn render(
                 caps.peq_slots
                     .iter()
                     .find(|s| s.value == hw.peq_slot as i32)
-                    .map(|s| s.label.clone())
+                    .map(|s| format_control_option_label(s, lang).to_string())
             } else {
                 None
             };

@@ -196,8 +196,8 @@
           "driver_id": "fosi",
           "peq_bands": 8,
           "match_rules": [
-            { "vids": ["0x152A"], "pids": ["0x8751", "0x889B", "0x88DB"], "product_any": ["ds3"] },
-            { "vids": ["0x152A"], "pids": ["0x8751", "0x889B", "0x88DB"], "product_any": ["fosi"], "product_none": ["zh3", "zh1", "c1", "c3", "q8", "da30", "k9", "md3"] }
+            { "vids": ["0x152A"], "pids": ["0x8751", "0x889B", "0x88DB"], "product_any": ["ds3"], "report_ids": ["0x01"] },
+            { "vids": ["0x152A"], "pids": ["0x8751", "0x889B", "0x88DB"], "product_any": ["fosi"], "product_none": ["zh3", "zh1", "c1", "c3", "q8", "da30", "k9", "md3"], "report_ids": ["0x01"] }
           ],
           "sources": ["crates/audioflow-core/src/drivers/fosi.rs#match_fosi_model"],
           "verification": "protocol_only"
@@ -219,8 +219,8 @@
           "driver_id": "fosi",
           "peq_bands": 8,
           "match_rules": [
-            { "vids": ["0x152A"], "pids": ["0x889B"], "product_any": ["zh3"] },
-            { "vids": ["0x152A"], "product_any": ["zh3"] }
+            { "vids": ["0x152A"], "pids": ["0x889B"], "product_any": ["zh3"], "report_ids": ["0x01"] },
+            { "vids": ["0x152A"], "pids": ["0x8751", "0x889B", "0x88DB", "0x8988", "0x8989", "0x26C1", "0x27C1", "0x889C", "0x20C1", "0x21C1", "0x8D77", "0x27C3", "0x8977"], "product_any": ["zh3"], "report_ids": ["0x01"] }
           ],
           "sources": ["crates/audioflow-core/src/drivers/fosi.rs#match_fosi_model"],
           "verification": "protocol_only"
@@ -242,9 +242,9 @@
           "driver_id": "fosi",
           "peq_bands": 8,
           "match_rules": [
-            { "vids": ["0x152A"], "pids": ["0x8988", "0x8989"], "product_any": ["zh1"] },
-            { "vids": ["0x152A"], "pids": ["0x8988", "0x8989"] },
-            { "vids": ["0x152A"], "product_any": ["zh1"] }
+            { "vids": ["0x152A"], "pids": ["0x8988", "0x8989"], "product_any": ["zh1"], "report_ids": ["0x01"] },
+            { "vids": ["0x152A"], "pids": ["0x8988", "0x8989"], "report_ids": ["0x01"] },
+            { "vids": ["0x152A"], "pids": ["0x8751", "0x889B", "0x88DB", "0x8988", "0x8989", "0x26C1", "0x27C1", "0x889C", "0x20C1", "0x21C1", "0x8D77", "0x27C3", "0x8977"], "product_any": ["zh1"], "report_ids": ["0x01"] }
           ],
           "sources": ["crates/audioflow-core/src/drivers/fosi.rs#match_fosi_model"],
           "verification": "protocol_only"
@@ -266,8 +266,8 @@
           "driver_id": "fosi",
           "peq_bands": 10,
           "match_rules": [
-            { "vids": ["0x152A", "0x152B"], "pids": ["0x26C1", "0x27C1"], "product_any": ["c1", "stepsense"] },
-            { "vids": ["0x152A", "0x152B"], "pids": ["0x26C1", "0x27C1"] }
+            { "vids": ["0x152A", "0x152B"], "pids": ["0x26C1", "0x27C1"], "product_any": ["c1", "stepsense"], "report_ids": ["0x01"] },
+            { "vids": ["0x152A", "0x152B"], "pids": ["0x26C1", "0x27C1"], "report_ids": ["0x01"] }
           ],
           "sources": ["crates/audioflow-core/src/drivers/fosi.rs#match_fosi_model"],
           "verification": "protocol_only"
@@ -289,10 +289,10 @@
           "driver_id": "fosi",
           "peq_bands": 10,
           "match_rules": [
-            { "vids": ["0x152A", "0x152B"], "pids": ["0x889C", "0x20C1", "0x21C1"], "product_any": ["c3"] },
-            { "vids": ["0x152A"], "pids": ["0x8D77", "0x8977"] },
-            { "vids": ["0x152B"], "pids": ["0x26C3", "0x27C3"] },
-            { "vids": ["0x152A", "0x152B"], "pids": ["0x889C", "0x20C1", "0x21C1"] }
+            { "vids": ["0x152A", "0x152B"], "pids": ["0x889C", "0x20C1", "0x21C1"], "product_any": ["c3"], "report_ids": ["0x01"] },
+            { "vids": ["0x152A"], "pids": ["0x8D77", "0x8977"], "report_ids": ["0x01"] },
+            { "vids": ["0x152B"], "pids": ["0x26C3", "0x27C3"], "report_ids": ["0x01"] },
+            { "vids": ["0x152A", "0x152B"], "pids": ["0x889C", "0x20C1", "0x21C1"], "report_ids": ["0x01"] }
           ],
           "sources": ["crates/audioflow-core/src/drivers/fosi.rs#match_fosi_model"],
           "verification": "protocol_only"
@@ -314,8 +314,8 @@
           "driver_id": "smsl",
           "peq_bands": 32,
           "match_rules": [
-            { "vids": ["0x20B1"], "pids": ["0x0016", "0x0017", "0x0018"], "product_any": ["su 3", "su3"] },
-            { "vids": ["0x152A"], "pids": ["0x889B"], "product_any": ["su 3", "su3"] }
+            { "vids": ["0x20B1"], "pids": ["0x0016", "0x0017", "0x0018"], "product_any": ["su 3", "su3"], "report_ids": ["0x01"] },
+            { "vids": ["0x152A"], "pids": ["0x889B"], "product_any": ["su 3", "su3"], "report_ids": ["0x01"] }
           ],
           "sources": ["crates/audioflow-core/src/drivers/smsl.rs#match_smsl_label"],
           "verification": "protocol_only"
@@ -337,8 +337,8 @@
           "driver_id": "smsl",
           "peq_bands": 32,
           "match_rules": [
-            { "vids": ["0x20B1"], "pids": ["0x0016", "0x0017", "0x0018"], "product_any": ["d150"] },
-            { "vids": ["0x152A"], "pids": ["0x889B"], "product_any": ["d150"] }
+            { "vids": ["0x20B1"], "pids": ["0x0016", "0x0017", "0x0018"], "product_any": ["d150"], "report_ids": ["0x01"] },
+            { "vids": ["0x152A"], "pids": ["0x889B"], "product_any": ["d150"], "report_ids": ["0x01"] }
           ],
           "sources": ["crates/audioflow-core/src/drivers/smsl.rs#match_smsl_label"],
           "verification": "protocol_only"

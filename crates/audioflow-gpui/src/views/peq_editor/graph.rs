@@ -191,7 +191,12 @@ pub(super) fn render_peq_canvas(
                     if let Some(measured) = &ov.measured_db {
                         let mv: Vec<f64> = measured.iter().map(|&v| v as f64).collect();
                         let measured_alpha = if pal_copy.dark { 0.60 } else { 0.75 };
-                        paint_curve(window, &mv, pal_copy.text_muted.opacity(measured_alpha), 1.5);
+                        paint_curve(
+                            window,
+                            &mv,
+                            pal_copy.text_muted.opacity(measured_alpha),
+                            1.5,
+                        );
                     }
                     let tv: Vec<f64> = ov.target_db.iter().map(|&v| v as f64).collect();
                     paint_curve(window, &tv, pal_copy.warn, 1.8);
@@ -518,7 +523,8 @@ pub(super) fn render_peq_canvas(
                     let Some(band) = next.get_mut(target_idx) else {
                         return true;
                     };
-                    let q_max = caps_for_q.q_max_for_filter(band.filter_type);
+                    let (q_min, q_max) =
+                        caps_for_q.q_range_for_band_filter(target_idx, band.filter_type);
                     let prev_q = band.q;
                     let next_q = if fine {
                         let step = if dy > 0.0 { 0.05 } else { -0.05 };
@@ -533,7 +539,7 @@ pub(super) fn render_peq_canvas(
                         };
                         (nudged * 100.0).round() / 100.0
                     };
-                    band.q = next_q.clamp(0.1, q_max);
+                    band.q = next_q.clamp(q_min, q_max);
                     if (band.q - prev_q).abs() > 1e-4 {
                         let now = std::time::Instant::now();
                         let cur_ch = this.peq_channel_edit;
@@ -588,7 +594,11 @@ pub(super) fn render_peq_canvas(
             if let Some((idx, _)) = best {
                 cx.stop_propagation();
                 let _ = entity_rdown.update(cx, |this, cx| {
-                    if this.peq_saving || this.switching_slot || this.peq_toggling_enabled || this.is_peq_locked() {
+                    if this.peq_saving
+                        || this.switching_slot
+                        || this.peq_toggling_enabled
+                        || this.is_peq_locked()
+                    {
                         return;
                     }
                     this.close_all_popovers(cx);
@@ -670,21 +680,20 @@ pub(super) fn render_peq_canvas(
                         cx.notify();
                     });
                 }
-            } else if ev.click_count >= 2
-                && mx >= x0
-                && mx <= x0 + w
-                && my >= y0
-                && my <= y0 + h
-            {
+            } else if ev.click_count >= 2 && mx >= x0 && mx <= x0 + w && my >= y0 && my <= y0 + h {
                 // Double-clicking empty plot space adds a band (Soft EQ) or activates
                 // the nearest flat/disabled hardware band right at the clicked point.
                 let nx = ((mx - x0) / w).clamp(0.0, 1.0) as f64;
                 let ny = ((my - y0) / h).clamp(0.0, 1.0);
                 let target_freq = (norm_x_to_freq(nx) as f32).round().clamp(20.0, 20_000.0);
-                let target_gain =
-                    (((db_range - ny * 2.0 * db_range) * 10.0).round() / 10.0).clamp(gain_min, gain_max);
+                let target_gain = (((db_range - ny * 2.0 * db_range) * 10.0).round() / 10.0)
+                    .clamp(gain_min, gain_max);
                 let _ = entity_down.update(cx, |this, cx| {
-                    if this.peq_saving || this.switching_slot || this.peq_toggling_enabled || this.is_peq_locked() {
+                    if this.peq_saving
+                        || this.switching_slot
+                        || this.peq_toggling_enabled
+                        || this.is_peq_locked()
+                    {
                         return;
                     }
                     let Some(mut next) = this.active_peq_bands_cloned() else {

@@ -211,9 +211,9 @@
           "driver_id": "airoha_hid",
           "peq_bands": 10,
           "match_rules": [
-            { "vids": ["0x3329"], "pids": ["0x4B18", "0x4B19"] },
-            { "vids": ["0x3329"] },
-            { "product_any": ["maxwell"] }
+            { "vids": ["0x3329"], "pids": ["0x4B18", "0x4B19"], "report_ids": ["0x06", "0x07"] },
+            { "vids": ["0x3329"], "report_ids": ["0x06", "0x07"] },
+            { "product_any": ["maxwell"], "report_ids": ["0x06", "0x07"] }
           ],
           "sources": [
             "crates/audioflow-core/src/drivers/airoha.rs#AirohaHidDriver::probe",

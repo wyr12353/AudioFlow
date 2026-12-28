@@ -15,8 +15,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::drivers::{compute_biquad_q30, encode_biquad_q30_le, DacDriver, HidDeviceInfo};
 use crate::model::{
-    default_peq_band, DacFilter, DacWorkMode, DriverCapabilities, ExtraControlSpec, FilterType,
-    GainMode, HardwareControlsPatch, HardwareState, PeqBand, DEFAULT_BAND_FREQS,
+    default_peq_band, opt_i18n, DacFilter, DacWorkMode, DriverCapabilities, ExtraControlOption,
+    ExtraControlSpec, FilterType, GainMode, HardwareControlsPatch, HardwareState, PeqBand,
+    DEFAULT_BAND_FREQS,
 };
 use crate::state::lock_unpoison;
 use crate::storage;
@@ -155,10 +156,10 @@ pub(crate) fn is_ibasso_d18_hid(vid: u16, pid: u16, product: Option<&str>) -> bo
         return true;
     }
     let prod_upper = product.unwrap_or("").trim().to_ascii_uppercase();
-    prod_upper == "D18"
-        || prod_upper.starts_with("D18 ")
-        || prod_upper.contains("IBASSO D18")
-        || prod_upper.contains("CROTALUS")
+    // Match device-db's normalized token rule (`product_any: ["d18", "crotalus"]`):
+    // contains-substring for the alphanumeric token `d18`, so "D18", "D18 HiFi",
+    // "iBasso D18", "D18 7.1", and "D18Pro" all route consistently.
+    prod_upper.contains("D18") || prod_upper.contains("CROTALUS")
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -404,28 +405,34 @@ impl WalkPlayDriver {
         let primary_ms = if retry_primary { 350 } else { 250 };
 
         if caps.has_dac_filter {
-            patch.dac_filter = query_ctrl(ch, &[READ, CMD_DAC_FILTER, END], CMD_DAC_FILTER, primary_ms)
-                .ok()
-                .and_then(|rx| decode_dac_filter(rx[4]));
+            patch.dac_filter =
+                query_ctrl(ch, &[READ, CMD_DAC_FILTER, END], CMD_DAC_FILTER, primary_ms)
+                    .ok()
+                    .and_then(|rx| decode_dac_filter(rx[4]));
         }
         if caps.has_gain_mode {
-            patch.gain_mode = query_ctrl(ch, &[READ, CMD_GAIN_MODE, END], CMD_GAIN_MODE, primary_ms)
-                .ok()
-                .map(|rx| {
-                    if rx[4] == 1 {
-                        GainMode::High
-                    } else {
-                        GainMode::Low
-                    }
-                });
+            patch.gain_mode =
+                query_ctrl(ch, &[READ, CMD_GAIN_MODE, END], CMD_GAIN_MODE, primary_ms)
+                    .ok()
+                    .map(|rx| {
+                        if rx[4] == 1 {
+                            GainMode::High
+                        } else {
+                            GainMode::Low
+                        }
+                    });
         }
         // Generic WalkPlay 0x1D: 0 = Class H, 1 = Class AB (verified on peq.szwalkplay.com & TP35 Pro).
         // TANCHJIM SPACE II/PRO/PRO AT (Space2Command): 0 = Class AB, 1 = Class H.
         if caps.has_dac_work_mode {
-            patch.dac_work_mode =
-                query_ctrl(ch, &[READ, CMD_DAC_WORK_MODE, END], CMD_DAC_WORK_MODE, primary_ms)
-                    .ok()
-                    .map(|rx| decode_dac_work_mode(rx[4], meta.is_space));
+            patch.dac_work_mode = query_ctrl(
+                ch,
+                &[READ, CMD_DAC_WORK_MODE, END],
+                CMD_DAC_WORK_MODE,
+                primary_ms,
+            )
+            .ok()
+            .map(|rx| decode_dac_work_mode(rx[4], meta.is_space));
         }
         if caps.has_dac_balance {
             let ch0 = query_ctrl(
@@ -496,13 +503,9 @@ impl WalkPlayDriver {
         }
         if patch.mic_gain_db.is_some() {
             let ms = if retry_primary { 220 } else { 250 };
-            if let Ok(rx) = Self::query_with_retry(
-                ch,
-                path,
-                &[READ, CMD_MIC_DENOISE, END],
-                CMD_MIC_DENOISE,
-                ms,
-            ) {
+            if let Ok(rx) =
+                Self::query_with_retry(ch, path, &[READ, CMD_MIC_DENOISE, END], CMD_MIC_DENOISE, ms)
+            {
                 patch
                     .extra_values
                     .insert("walkplay_denoise".to_string(), i32::from(rx[4] != 0));
@@ -738,7 +741,8 @@ impl DacDriver for WalkPlayDriver {
             classify_scheme(hid.vid, hid.pid, hid.product.as_deref());
 
         let is_ibasso_a = scheme == Some(IBASSO_SCHEME);
-        let is_ibasso_d18 = is_ibasso_a && is_ibasso_d18_hid(hid.vid, hid.pid, hid.product.as_deref());
+        let is_ibasso_d18 =
+            is_ibasso_a && is_ibasso_d18_hid(hid.vid, hid.pid, hid.product.as_deref());
         let path_key = hid.path.to_ascii_lowercase();
         let stable_key = match hid.serial.as_deref() {
             Some(s) if !s.trim().is_empty() => {
@@ -765,7 +769,8 @@ impl DacDriver for WalkPlayDriver {
 
         {
             let mut guard = lock_unpoison(&self.devices);
-            let is_new_d18 = is_ibasso_d18 && !guard.get(&path_key).is_some_and(|m| m.is_ibasso_d18);
+            let is_new_d18 =
+                is_ibasso_d18 && !guard.get(&path_key).is_some_and(|m| m.is_ibasso_d18);
             let meta = guard.entry(path_key).or_default();
             meta.scheme = scheme;
             meta.is_ibasso = is_ibasso_a;
@@ -831,9 +836,13 @@ impl DacDriver for WalkPlayDriver {
             has_dre_switch: is_space || (is_ibasso_a && !is_ibasso_d18),
             peq_slots: if is_ibasso_a {
                 (0..3)
-                    .map(|i| crate::model::ExtraControlOption {
-                        value: 7 + i,
-                        label: format!("Custom {}", i + 1),
+                    .map(|i| {
+                        ExtraControlOption::i18n_num(
+                            7 + i,
+                            "peqSlotCustom",
+                            (i + 1) as u32,
+                            "Custom",
+                        )
                     })
                     .collect()
             } else {
@@ -844,17 +853,15 @@ impl DacDriver for WalkPlayDriver {
                     ExtraControlSpec::hw_volume(0, 100, 1, 1.0, ""),
                     ExtraControlSpec::select(
                         "ibasso_dac_gain",
-                        "DAC 增益",
-                        "DAC Gain",
-                        &[(0, "Low"), (1, "High")],
+                        &[opt_i18n(0, "optLow", "Low"), opt_i18n(1, "optHigh", "High")],
                     ),
-                    ExtraControlSpec::toggle("ibasso_mic", "录音输入", "Mic Input"),
+                    ExtraControlSpec::toggle("ibasso_mic"),
                 ]
             } else if is_ibasso_a {
                 vec![
                     ExtraControlSpec::hw_volume(0, 100, 1, 1.0, ""),
-                    ExtraControlSpec::toggle("ibasso_spdif", "SPDIF 同轴输出", "S/PDIF Output"),
-                    ExtraControlSpec::toggle("ibasso_mic", "录音输入", "Mic Input"),
+                    ExtraControlSpec::toggle("ibasso_spdif"),
+                    ExtraControlSpec::toggle("ibasso_mic"),
                 ]
             } else if is_space {
                 vec![
@@ -866,18 +873,10 @@ impl DacDriver for WalkPlayDriver {
             } else {
                 let mut controls = vec![
                     ExtraControlSpec::hw_volume(0, device_volume_max(is_space), 1, 1.0, ""),
-                    ExtraControlSpec::toggle(
-                        "walkplay_denoise",
-                        "麦克风降噪 (ENC)",
-                        "Mic Denoise (ENC)",
-                    ),
+                    ExtraControlSpec::toggle("walkplay_denoise"),
                 ];
                 if is_tp35_pro {
-                    controls.push(ExtraControlSpec::action(
-                        "restore_factory",
-                        "恢复出厂设置",
-                        "Factory Reset",
-                    ));
+                    controls.push(ExtraControlSpec::action("restore_factory"));
                 }
                 controls
             },
@@ -1082,19 +1081,13 @@ impl DacDriver for WalkPlayDriver {
                 }
             }
         }
-        for band in &mut bands {
-            band.filter_type = constrain_model_filter_type(
-                meta.is_space_pro,
-                meta.scheme,
-                meta.is_tp35_pro,
-                band.filter_type,
-            );
-        }
+        // Readback reports the firmware's actual filter type verbatim. Write-side
+        // capability limits only apply in `apply_peq_ram`; coercing LP/HP to PK here
+        // would misreport the curve and overwrite hardware on the next Save.
 
         if !bands_read_complete {
             return Err(
-                "WalkPlay PEQ readback was incomplete; refusing to report a flat curve"
-                    .to_string(),
+                "WalkPlay PEQ readback was incomplete; refusing to report a flat curve".to_string(),
             );
         }
 
@@ -1102,9 +1095,7 @@ impl DacDriver for WalkPlayDriver {
             peq_slot_read.is_some() && global_gain_read.is_some() && bands_read_complete;
 
         let mut readback = {
-            let skey = meta
-                .stash_key
-                .unwrap_or_else(|| path.to_ascii_lowercase());
+            let skey = meta.stash_key.unwrap_or_else(|| path.to_ascii_lowercase());
             let existing = lock_unpoison(&self.bypass_stash).get(&skey).cloned();
             let was_muted = existing.as_ref().map(|e| e.muted).unwrap_or(false);
             let cached = existing.map(|e| (e.global_gain_db, e.bands));
@@ -1113,14 +1104,8 @@ impl DacDriver for WalkPlayDriver {
             } else {
                 EqReadbackMode::WalkPlay
             };
-            let mut r = reconcile_eq_readback(
-                mode,
-                was_muted,
-                cached,
-                peq_enabled,
-                global_gain_db,
-                bands,
-            );
+            let mut r =
+                reconcile_eq_readback(mode, was_muted, cached, peq_enabled, global_gain_db, bands);
             if hw_read_complete {
                 let mut map = lock_unpoison(&self.bypass_stash);
                 let mut changed_disk = false;
@@ -1574,4 +1559,3 @@ impl DacDriver for WalkPlayDriver {
         }
     }
 }
-

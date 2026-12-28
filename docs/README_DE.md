@@ -77,7 +77,7 @@
 
 - **Interaktive PEQ-Konsole & Kopfhörer-Bibliothek**: Logarithmischer Kurveneditor mit Drag, Mausrad-Q (Shift fein), Doppelklick-Bandanlage, Rechtsklick-Kontextmenü, `Strg+C/V` AutoEQ-Zwischenablage, Smart-Band-Refit, eigenständiger Kopfhörer-Bibliothek (`headphones.json` + Tray-Untermenü + kopfhörerspezifisches Lautstärkelimit), Dual-Channel L/R, WASAPI Live-RTA, A/B-Lautheitsabgleich, Testtönen, 8.850+ AutoEQ-Bibliothek, FR-Auto-Fit & PNG-Share-Cards.
 - **Multi-Brand-Steuerung & integrierter WHQL-`libusb-win32`-Treiber**: Nativ über USB HID, USB-MIDI (RME ADI-2), USB Serial, Bluetooth SPP, WinRT BLE & EP0. Ein-Klick-Installation/-Deinstallation des Filtertreibers für Tanchjim (LUNA AT / LUNA / SPACE) und Shanling / ONIX / EarFun A-Gen — ohne Administratorrechte im Normalbetrieb.
-- **AudioFlow DSP System-EQ & Audioverbesserungen (APO v5)**: 10–32-Band-Dual-PEQ, partitionierter FFT-Convolver (`.wav`-Impulsantworten mit Dry/Wet-Mix & Gain), Soft-Limiter (`-0,1 dBFS` + Live-GR), L/R-Balance, Stereo/Mono/Swap, BS2B-Crossfeed, dynamische ISO-226-Loudness sowie **Hybrid-Fusion für 0-PEQ-Hardware-DACs** (noch unsigniert; einmalige Admin-Bestätigung und umkehrbarer Kompatibilitätsschalter).
+- **AudioFlow DSP System-EQ & Audioverbesserungen (APO v5)**: 1–32-Band-Dual-PEQ, partitionierter FFT-Convolver (`.wav`-Impulsantworten mit Dry/Wet-Mix & Gain), Soft-Limiter (`-0,1 dBFS` + Live-GR), L/R-Balance, Stereo/Mono/Swap, BS2B-Crossfeed, dynamische ISO-226-Loudness sowie **Hybrid-Fusion für 0-PEQ-Hardware-DACs** (noch unsigniert; einmalige Admin-Bestätigung und umkehrbarer Kompatibilitätsschalter).
 - **Globale Hotkeys, HUD, Community-Tools & 8 Sprachen**: 7 globale Hotkeys (Ausgang wechseln, PEQ, Gain, Mute, Lautstärke +/- mit Schrittweite, Hauptfenster ein-/ausblenden) + Profil-Hotkeys, natives Win32-Layered-HUD, App-Auto-Profilwechsel, **Geräte-Inspektor**, **Live-Hardware-Verifizierer**, `custom_device_db.json`-Hot-Reload, JSON-Backup & SHA-256-verifizierte Updates.
 
 ---
@@ -92,7 +92,7 @@ cargo test --workspace
 cargo build --release -p audioflow-gpui
 ./native/audioflow-apo/build-release.ps1 -Arch x64
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.8.3" /DAPP_ARCH=x64 installer\audioflow.iss
+iscc /DAPP_VERSION="0.8.4" /DAPP_ARCH=x64 installer\audioflow.iss
 ```
 
 ---

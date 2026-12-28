@@ -11,8 +11,8 @@ use std::sync::Mutex;
 
 use crate::drivers::{DacDriver, HidDeviceInfo, TransportKind};
 use crate::model::{
-    default_band_freq, DacFilter, DriverCapabilities, ExtraControlSpec, FilterType, GainMode,
-    HardwareState, PeqBand,
+    default_band_freq, opt_i18n, opt_lit, DacFilter, DriverCapabilities, ExtraControlOption,
+    ExtraControlSpec, FilterType, GainMode, HardwareState, PeqBand,
 };
 use crate::state::lock_unpoison;
 
@@ -71,6 +71,49 @@ const EQ_BAND_MAP: [(usize, Option<u8>, u8, u8, u8); 5] = [
 ];
 
 const EQ_FREQ_INDICES: [u8; 7] = [5, 8, 11, 14, 18, 22, 25];
+
+/// Per-band filter menus from upstream RME `t_params.py`:
+/// - `BAND_TYPES_1 = ("Peak", "Shelf", "High Pass", "High Cut")` on band 1
+///   (`High Cut` is a low-pass filter).
+/// - Bands 2–4 are fixed Peak structures with no writable type index.
+/// - `BAND_TYPES_5 = ("Peak", "Shelf", "High Cut")` on band 5.
+/// - Bands 6–7 are fixed Bass (`LSQ`) and Treble (`HSQ`) shelves with Q `0.5..=1.5`.
+fn rme_band_filter_types() -> Vec<Vec<FilterType>> {
+    vec![
+        vec![
+            FilterType::PK,
+            FilterType::LSQ,
+            FilterType::HP,
+            FilterType::LP,
+        ],
+        vec![FilterType::PK],
+        vec![FilterType::PK],
+        vec![FilterType::PK],
+        vec![FilterType::PK, FilterType::HSQ, FilterType::LP],
+        vec![FilterType::LSQ],
+        vec![FilterType::HSQ],
+    ]
+}
+
+fn rme_band_q_max() -> Vec<f32> {
+    vec![9.9, 9.9, 9.9, 9.9, 9.9, 1.5, 1.5]
+}
+
+fn rme_band_q_min() -> Vec<f32> {
+    vec![0.5; 7]
+}
+
+fn rme_band_freq_ranges() -> Vec<(f32, f32)> {
+    vec![
+        (20.0, 20_000.0),
+        (20.0, 20_000.0),
+        (20.0, 20_000.0),
+        (20.0, 20_000.0),
+        (20.0, 20_000.0),
+        (20.0, 150.0),
+        (3_000.0, 10_000.0),
+    ]
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutputAddrs {
@@ -192,7 +235,9 @@ pub fn decode_device_param(b: &[u8]) -> Result<(u8, u16), String> {
 
 pub fn encode_device_param(index: u8, raw: u16) -> Result<[u8; 3], String> {
     if index > 63 || raw > 2047 {
-        return Err(format!("RME device param out of range (idx={index}, raw={raw})"));
+        return Err(format!(
+            "RME device param out of range (idx={index}, raw={raw})"
+        ));
     }
     Ok([
         (ADDR_DEVICE << 3) | ((index >> 3) & 0x07),
@@ -421,7 +466,11 @@ pub fn decode_eq_bands_from_map(map: &HashMap<(u8, u8), i32>, eq_addr: u8) -> (b
             .copied()
             .unwrap_or(6500)
             .clamp(3000, 10000) as f32,
-        gain: map.get(&(eq_addr, EQ_IDX_TREBLE_GAIN)).copied().unwrap_or(0) as f32 * 0.5,
+        gain: map
+            .get(&(eq_addr, EQ_IDX_TREBLE_GAIN))
+            .copied()
+            .unwrap_or(0) as f32
+            * 0.5,
         q: (map.get(&(eq_addr, EQ_IDX_TREBLE_Q)).copied().unwrap_or(7) as f32 * 0.1)
             .clamp(0.5, 1.5),
     });
@@ -460,7 +509,11 @@ pub fn encode_eq_channel_containers(
             gain_idx,
             (eff_gain.clamp(-12.0, 12.0) * 2.0).round() as i32,
         )?);
-        out.push(encode_freq(eq_addr, freq_idx, band.freq.clamp(20.0, 20000.0))?);
+        out.push(encode_freq(
+            eq_addr,
+            freq_idx,
+            band.freq.clamp(20.0, 20000.0),
+        )?);
         out.push(encode_param(
             eq_addr,
             q_idx,
@@ -474,8 +527,16 @@ pub fn encode_eq_channel_containers(
         let bt_on = bass.enabled || treble.enabled;
         out.push(encode_param(eq_addr, EQ_IDX_BT_ENABLE, i32::from(bt_on))?);
         let bg = (if bass.enabled { bass.gain } else { 0.0 }).clamp(-12.0, 12.0);
-        out.push(encode_param(eq_addr, EQ_IDX_BASS_GAIN, (bg * 2.0).round() as i32)?);
-        out.push(encode_freq(eq_addr, EQ_IDX_BASS_FREQ, bass.freq.clamp(20.0, 150.0))?);
+        out.push(encode_param(
+            eq_addr,
+            EQ_IDX_BASS_GAIN,
+            (bg * 2.0).round() as i32,
+        )?);
+        out.push(encode_freq(
+            eq_addr,
+            EQ_IDX_BASS_FREQ,
+            bass.freq.clamp(20.0, 150.0),
+        )?);
         out.push(encode_param(
             eq_addr,
             EQ_IDX_BASS_Q,
@@ -483,8 +544,16 @@ pub fn encode_eq_channel_containers(
         )?);
 
         let tg = (if treble.enabled { treble.gain } else { 0.0 }).clamp(-12.0, 12.0);
-        out.push(encode_param(eq_addr, EQ_IDX_TREBLE_GAIN, (tg * 2.0).round() as i32)?);
-        out.push(encode_freq(eq_addr, EQ_IDX_TREBLE_FREQ, treble.freq.clamp(3000.0, 10000.0))?);
+        out.push(encode_param(
+            eq_addr,
+            EQ_IDX_TREBLE_GAIN,
+            (tg * 2.0).round() as i32,
+        )?);
+        out.push(encode_freq(
+            eq_addr,
+            EQ_IDX_TREBLE_FREQ,
+            treble.freq.clamp(3000.0, 10000.0),
+        )?);
         out.push(encode_param(
             eq_addr,
             EQ_IDX_TREBLE_Q,
@@ -503,8 +572,16 @@ pub fn build_dual_eq_sysex(
     right_bands: &[PeqBand],
 ) -> Result<Vec<u8>, String> {
     let mut containers = vec![encode_param(addrs.ch, CH_IDX_DUAL_EQ, 1)?];
-    containers.extend(encode_eq_channel_containers(addrs.eq_l, left_bands, Some(true))?);
-    containers.extend(encode_eq_channel_containers(addrs.eq_r, right_bands, Some(true))?);
+    containers.extend(encode_eq_channel_containers(
+        addrs.eq_l,
+        left_bands,
+        Some(true),
+    )?);
+    containers.extend(encode_eq_channel_containers(
+        addrs.eq_r,
+        right_bands,
+        Some(true),
+    )?);
     Ok(build_params_message(device_id, &containers))
 }
 
@@ -579,7 +656,11 @@ mod win_midi {
         for i in 0..count {
             let mut caps = MIDIINCAPSW::default();
             let res = unsafe {
-                midiInGetDevCapsW(i as usize, &mut caps, std::mem::size_of::<MIDIINCAPSW>() as u32)
+                midiInGetDevCapsW(
+                    i as usize,
+                    &mut caps,
+                    std::mem::size_of::<MIDIINCAPSW>() as u32,
+                )
             };
             if res == 0 {
                 let name_buf = caps.szPname;
@@ -948,90 +1029,64 @@ impl DacDriver for RmeDriver {
             _ => "ADI-2 DAC · USB-MIDI SysEx",
         };
         let is_pro = dev_id == DEV_ID_PRO || dev_id == DEV_ID_PRO24;
-        let output_opts: &[(i32, &str)] = if is_pro {
-            &[(0, "Phones 1/2"), (1, "Line Out"), (2, "Phones 3/4")]
-        } else {
-            &[(0, "Phones"), (1, "Line Out")]
-        };
+        let pro_outputs = [
+            opt_i18n(0, "optPhones12", "Phones 1/2"),
+            opt_i18n(1, "optLineOut", "Line Out"),
+            opt_i18n(2, "optPhones34", "Phones 3/4"),
+        ];
+        let dac_outputs = [
+            opt_i18n(0, "optHeadphone", "Headphone"),
+            opt_i18n(1, "optLineOut", "Line Out"),
+        ];
+        let output_opts: &[ExtraControlOption] = if is_pro { &pro_outputs } else { &dac_outputs };
         let extra_controls = vec![
-            ExtraControlSpec::select_reloading(
-                "rme_output",
-                "输出通道",
-                "Output Channel",
-                output_opts,
-            ),
+            ExtraControlSpec::select_reloading("rme_output", output_opts),
             ExtraControlSpec::select(
                 "rme_da_filter",
-                "DA 数字滤波 (6 档)",
-                "DA Filter (6 Modes)",
                 &[
-                    (0, "SD Sharp"),
-                    (1, "SD Slow"),
-                    (2, "Sharp"),
-                    (3, "Slow"),
-                    (4, "NOS"),
-                    (5, "SD LD"),
+                    opt_lit(0, "SD Sharp"),
+                    opt_lit(1, "SD Slow"),
+                    opt_lit(2, "Sharp"),
+                    opt_lit(3, "Slow"),
+                    opt_lit(4, "NOS"),
+                    opt_lit(5, "SD LD"),
                 ],
             ),
             ExtraControlSpec::select(
                 "rme_crossfeed",
-                "Crossfeed 交叉馈送",
-                "Crossfeed",
                 &[
-                    (0, "Off"),
-                    (1, "1"),
-                    (2, "2"),
-                    (3, "3"),
-                    (4, "4"),
-                    (5, "5"),
+                    opt_i18n(0, "optOff", "Off"),
+                    opt_lit(1, "1"),
+                    opt_lit(2, "2"),
+                    opt_lit(3, "3"),
+                    opt_lit(4, "4"),
+                    opt_lit(5, "5"),
                 ],
             ),
-            ExtraControlSpec::toggle("rme_loudness", "动态等响度 (Loudness)", "Loudness"),
-            ExtraControlSpec::slider(
-                "rme_loudness_bass",
-                "等响度低频补偿",
-                "Loudness Bass",
-                2,
-                20,
-                1,
-                0.5,
-                "dB",
-            ),
-            ExtraControlSpec::slider(
-                "rme_loudness_treble",
-                "等响度高频补偿",
-                "Loudness Treble",
-                2,
-                20,
-                1,
-                0.5,
-                "dB",
-            ),
-            ExtraControlSpec::slider(
-                "rme_loudness_ref",
-                "等响度低音量基准",
-                "Loudness Low Vol Ref",
-                -180,
-                -40,
-                1,
-                0.5,
-                "dB",
-            ),
-            ExtraControlSpec::toggle("rme_auto_ref", "自动参考电平", "Auto Ref Level"),
+            ExtraControlSpec::toggle("rme_loudness"),
+            ExtraControlSpec::slider("rme_loudness_bass", 2, 20, 1, 0.5, "dB"),
+            ExtraControlSpec::slider("rme_loudness_treble", 2, 20, 1, 0.5, "dB"),
+            ExtraControlSpec::slider("rme_loudness_ref", -180, -40, 1, 0.5, "dB"),
+            ExtraControlSpec::toggle("rme_auto_ref"),
             ExtraControlSpec::select(
                 "rme_mono",
-                "单声道监听 (Mono)",
-                "Mono",
-                &[(0, "Off"), (1, "On"), (2, "To Left")],
+                &[
+                    opt_i18n(0, "optOff", "Off"),
+                    opt_i18n(1, "optOn", "On"),
+                    opt_i18n(2, "optToLeft", "To Left"),
+                ],
             ),
             ExtraControlSpec::select(
                 "rme_polarity",
-                "相位反转 (Polarity)",
-                "Polarity",
-                &[(0, "Off"), (1, "Both"), (2, "Left"), (3, "Right")],
+                &[
+                    opt_i18n(0, "optOff", "Off"),
+                    opt_i18n(1, "optBoth", "Both"),
+                    opt_i18n(2, "optLeftChannel", "Left Channel"),
+                    opt_i18n(3, "optRightChannel", "Right Channel"),
+                ],
             ),
-            ExtraControlSpec::toggle("rme_dim", "Dim 瞬时衰减 (-20 dB)", "Dim (-20 dB)"),
-            ExtraControlSpec::toggle("rme_auto_dark", "AutoDark 自动息屏", "AutoDark Mode"),
+            ExtraControlSpec::toggle("rme_dim"),
+            ExtraControlSpec::toggle("rme_auto_dark"),
         ];
 
         Some(DriverCapabilities {
@@ -1049,6 +1104,10 @@ impl DacDriver for RmeDriver {
                 FilterType::LP,
                 FilterType::HP,
             ],
+            band_filter_types: Some(rme_band_filter_types()),
+            band_q_max: Some(rme_band_q_max()),
+            band_q_min: Some(rme_band_q_min()),
+            band_freq_ranges: Some(rme_band_freq_ranges()),
             supports_ram_preview: true,
             has_peq_toggle: true,
             has_gain_mode: true,
@@ -1082,7 +1141,11 @@ impl DacDriver for RmeDriver {
             Vec::new()
         };
 
-        let da_filter_raw = map.get(&(addrs.ch, CH_IDX_DA_FILTER)).copied().unwrap_or(0).clamp(0, 5);
+        let da_filter_raw = map
+            .get(&(addrs.ch, CH_IDX_DA_FILTER))
+            .copied()
+            .unwrap_or(0)
+            .clamp(0, 5);
         let dac_filter = Some(rme_filter_to_dac(da_filter_raw));
         let gain_mode = map.get(&(addrs.ch, CH_IDX_REF_LEVEL)).copied().map(|v| {
             if v > 0 {
@@ -1101,7 +1164,10 @@ impl DacDriver for RmeDriver {
         extra_values.insert("rme_da_filter".to_string(), da_filter_raw);
         extra_values.insert(
             "rme_crossfeed".to_string(),
-            map.get(&(addrs.ch, CH_IDX_CROSSFEED)).copied().unwrap_or(0).clamp(0, 5),
+            map.get(&(addrs.ch, CH_IDX_CROSSFEED))
+                .copied()
+                .unwrap_or(0)
+                .clamp(0, 5),
         );
         extra_values.insert(
             "rme_loudness".to_string(),
@@ -1109,15 +1175,24 @@ impl DacDriver for RmeDriver {
         );
         extra_values.insert(
             "rme_loudness_bass".to_string(),
-            map.get(&(addrs.ch, CH_IDX_LOUDNESS_BASS)).copied().unwrap_or(14).clamp(2, 20),
+            map.get(&(addrs.ch, CH_IDX_LOUDNESS_BASS))
+                .copied()
+                .unwrap_or(14)
+                .clamp(2, 20),
         );
         extra_values.insert(
             "rme_loudness_treble".to_string(),
-            map.get(&(addrs.ch, CH_IDX_LOUDNESS_TREBLE)).copied().unwrap_or(14).clamp(2, 20),
+            map.get(&(addrs.ch, CH_IDX_LOUDNESS_TREBLE))
+                .copied()
+                .unwrap_or(14)
+                .clamp(2, 20),
         );
         extra_values.insert(
             "rme_loudness_ref".to_string(),
-            map.get(&(addrs.ch, CH_IDX_LOUDNESS_REF)).copied().unwrap_or(-60).clamp(-180, -40),
+            map.get(&(addrs.ch, CH_IDX_LOUDNESS_REF))
+                .copied()
+                .unwrap_or(-60)
+                .clamp(-180, -40),
         );
         extra_values.insert(
             "rme_auto_ref".to_string(),
@@ -1125,11 +1200,17 @@ impl DacDriver for RmeDriver {
         );
         extra_values.insert(
             "rme_mono".to_string(),
-            map.get(&(addrs.ch, CH_IDX_MONO)).copied().unwrap_or(0).clamp(0, 2),
+            map.get(&(addrs.ch, CH_IDX_MONO))
+                .copied()
+                .unwrap_or(0)
+                .clamp(0, 2),
         );
         extra_values.insert(
             "rme_polarity".to_string(),
-            map.get(&(addrs.ch, CH_IDX_POLARITY)).copied().unwrap_or(0).clamp(0, 3),
+            map.get(&(addrs.ch, CH_IDX_POLARITY))
+                .copied()
+                .unwrap_or(0)
+                .clamp(0, 3),
         );
         extra_values.insert(
             "rme_dim".to_string(),
@@ -1137,7 +1218,12 @@ impl DacDriver for RmeDriver {
         );
         extra_values.insert(
             "rme_auto_dark".to_string(),
-            i32::from(map.get(&(ADDR_DEVICE, DEV_IDX_AUTO_DARK)).copied().unwrap_or(0) != 0),
+            i32::from(
+                map.get(&(ADDR_DEVICE, DEV_IDX_AUTO_DARK))
+                    .copied()
+                    .unwrap_or(0)
+                    != 0,
+            ),
         );
 
         Ok(HardwareState {
@@ -1231,7 +1317,11 @@ impl DacDriver for RmeDriver {
         let addrs = output_addrs_for_slot(self.meta_for(path).slot);
         let msg = build_params_message(
             dev_id,
-            &[encode_param(addrs.ch, CH_IDX_DA_FILTER, dac_filter_to_rme(filter))?],
+            &[encode_param(
+                addrs.ch,
+                CH_IDX_DA_FILTER,
+                dac_filter_to_rme(filter),
+            )?],
         );
         win_midi::send_sysex(Self::port_name(path), &msg)
     }
@@ -1273,7 +1363,9 @@ impl DacDriver for RmeDriver {
             "rme_da_filter" => encode_param(addrs.ch, CH_IDX_DA_FILTER, value.clamp(0, 5))?,
             "rme_crossfeed" => encode_param(addrs.ch, CH_IDX_CROSSFEED, value.clamp(0, 5))?,
             "rme_loudness" => encode_param(addrs.ch, CH_IDX_LOUDNESS, i32::from(value != 0))?,
-            "rme_loudness_bass" => encode_param(addrs.ch, CH_IDX_LOUDNESS_BASS, value.clamp(2, 20))?,
+            "rme_loudness_bass" => {
+                encode_param(addrs.ch, CH_IDX_LOUDNESS_BASS, value.clamp(2, 20))?
+            }
             "rme_loudness_treble" => {
                 encode_param(addrs.ch, CH_IDX_LOUDNESS_TREBLE, value.clamp(2, 20))?
             }
@@ -1333,15 +1425,65 @@ mod tests {
     #[test]
     fn sysex_encode_split_parse_and_7band_roundtrip() {
         let bands = vec![
-            PeqBand { index: 0, enabled: true, filter_type: FilterType::LSQ, freq: 60.0, gain: 3.5, q: 0.7 },
-            PeqBand { index: 1, enabled: true, filter_type: FilterType::PK, freq: 250.0, gain: -2.0, q: 1.4 },
-            PeqBand { index: 2, enabled: true, filter_type: FilterType::PK, freq: 1000.0, gain: 0.0, q: 1.0 },
-            PeqBand { index: 3, enabled: true, filter_type: FilterType::PK, freq: 3200.0, gain: -4.5, q: 2.5 },
-            PeqBand { index: 4, enabled: true, filter_type: FilterType::HSQ, freq: 10000.0, gain: 2.0, q: 0.8 },
-            PeqBand { index: 5, enabled: true, filter_type: FilterType::LSQ, freq: 85.0, gain: 1.5, q: 0.9 },
-            PeqBand { index: 6, enabled: true, filter_type: FilterType::HSQ, freq: 6500.0, gain: -1.0, q: 0.7 },
+            PeqBand {
+                index: 0,
+                enabled: true,
+                filter_type: FilterType::LSQ,
+                freq: 60.0,
+                gain: 3.5,
+                q: 0.7,
+            },
+            PeqBand {
+                index: 1,
+                enabled: true,
+                filter_type: FilterType::PK,
+                freq: 250.0,
+                gain: -2.0,
+                q: 1.4,
+            },
+            PeqBand {
+                index: 2,
+                enabled: true,
+                filter_type: FilterType::PK,
+                freq: 1000.0,
+                gain: 0.0,
+                q: 1.0,
+            },
+            PeqBand {
+                index: 3,
+                enabled: true,
+                filter_type: FilterType::PK,
+                freq: 3200.0,
+                gain: -4.5,
+                q: 2.5,
+            },
+            PeqBand {
+                index: 4,
+                enabled: true,
+                filter_type: FilterType::HSQ,
+                freq: 10000.0,
+                gain: 2.0,
+                q: 0.8,
+            },
+            PeqBand {
+                index: 5,
+                enabled: true,
+                filter_type: FilterType::LSQ,
+                freq: 85.0,
+                gain: 1.5,
+                q: 0.9,
+            },
+            PeqBand {
+                index: 6,
+                enabled: true,
+                filter_type: FilterType::HSQ,
+                freq: 6500.0,
+                gain: -1.0,
+                q: 0.7,
+            },
         ];
-        let containers = encode_eq_channel_containers(ADDR_PHONES_EQ_L, &bands, Some(true)).unwrap();
+        let containers =
+            encode_eq_channel_containers(ADDR_PHONES_EQ_L, &bands, Some(true)).unwrap();
         let msg = build_params_message(DEV_ID_DAC, &containers);
         assert_eq!(&msg[0..6], &[0xF0, 0x00, 0x20, 0x0D, 0x71, 0x02]);
         assert_eq!(*msg.last().unwrap(), 0xF7);
@@ -1398,5 +1540,116 @@ mod tests {
         assert_eq!(decode_device_param(&c).unwrap(), (DEV_IDX_AUTO_DARK, 1));
         let c0 = encode_device_param(DEV_IDX_AUTO_DARK, 0).unwrap();
         assert_eq!(decode_device_param(&c0).unwrap(), (DEV_IDX_AUTO_DARK, 0));
+    }
+
+    #[test]
+    fn per_band_filter_menus_and_q_limits_match_hardware_band_types() {
+        let menus = rme_band_filter_types();
+        assert_eq!(menus.len(), 7);
+        assert_eq!(
+            menus[0],
+            vec![
+                FilterType::PK,
+                FilterType::LSQ,
+                FilterType::HP,
+                FilterType::LP
+            ]
+        );
+        assert_eq!(menus[1], vec![FilterType::PK]);
+        assert_eq!(menus[2], vec![FilterType::PK]);
+        assert_eq!(menus[3], vec![FilterType::PK]);
+        assert_eq!(
+            menus[4],
+            vec![FilterType::PK, FilterType::HSQ, FilterType::LP]
+        );
+        assert_eq!(menus[5], vec![FilterType::LSQ]);
+        assert_eq!(menus[6], vec![FilterType::HSQ]);
+
+        // Every advertised type must survive its SysEx code roundtrip.
+        for ft in &menus[0] {
+            assert_eq!(decode_band1_type(encode_band1_type(*ft)), *ft);
+        }
+        for ft in &menus[4] {
+            assert_eq!(decode_band5_type(encode_band5_type(*ft)), *ft);
+        }
+        // Upstream excludes HSQ on band 1 and LSQ/HP on band 5.
+        assert_eq!(encode_band1_type(FilterType::HSQ), 0);
+        assert_eq!(encode_band5_type(FilterType::LSQ), 0);
+        assert_eq!(encode_band5_type(FilterType::HP), 0);
+
+        let caps = DriverCapabilities {
+            driver_id: "rme".into(),
+            peq_bands: 7,
+            peq_q_max: Some(9.9),
+            filter_types: vec![
+                FilterType::PK,
+                FilterType::LSQ,
+                FilterType::HSQ,
+                FilterType::LP,
+                FilterType::HP,
+            ],
+            band_filter_types: Some(rme_band_filter_types()),
+            band_q_max: Some(rme_band_q_max()),
+            band_q_min: Some(rme_band_q_min()),
+            band_freq_ranges: Some(rme_band_freq_ranges()),
+            ..Default::default()
+        };
+        assert_eq!(
+            caps.filter_types_for_band(0),
+            &[
+                FilterType::PK,
+                FilterType::LSQ,
+                FilterType::HP,
+                FilterType::LP
+            ]
+        );
+        assert_eq!(caps.filter_types_for_band(2), &[FilterType::PK]);
+        assert_eq!(
+            caps.filter_types_for_band(4),
+            &[FilterType::PK, FilterType::HSQ, FilterType::LP]
+        );
+        assert_eq!(caps.filter_types_for_band(5), &[FilterType::LSQ]);
+        assert_eq!(caps.filter_types_for_band(6), &[FilterType::HSQ]);
+        assert_eq!(
+            caps.normalize_filter_type_for_band(1, FilterType::HSQ),
+            FilterType::PK
+        );
+        assert_eq!(
+            caps.normalize_filter_type_for_band(5, FilterType::PK),
+            FilterType::LSQ
+        );
+        assert_eq!(
+            caps.normalize_filter_type_for_band(6, FilterType::PK),
+            FilterType::HSQ
+        );
+        assert_eq!(
+            caps.normalize_filter_type_for_band(0, FilterType::HP),
+            FilterType::HP
+        );
+
+        assert_eq!(caps.q_max_for_band_filter(0, FilterType::PK), 9.9);
+        assert_eq!(caps.q_max_for_band_filter(4, FilterType::LP), 9.9);
+        assert_eq!(caps.q_max_for_band_filter(5, FilterType::LSQ), 1.5);
+        assert_eq!(caps.q_max_for_band_filter(6, FilterType::HSQ), 1.5);
+        assert_eq!(caps.q_min_for_band_filter(0, FilterType::PK), 0.5);
+        assert_eq!(caps.q_min_for_band_filter(5, FilterType::LSQ), 0.5);
+        assert_eq!(caps.freq_range_for_band(0), (20.0, 20_000.0));
+        assert_eq!(caps.freq_range_for_band(4), (20.0, 20_000.0));
+        assert_eq!(caps.freq_range_for_band(5), (20.0, 150.0));
+        assert_eq!(caps.freq_range_for_band(6), (3_000.0, 10_000.0));
+
+        // Drivers without per-band metadata keep the global behavior.
+        let plain = DriverCapabilities {
+            filter_types: vec![FilterType::PK, FilterType::LSQ],
+            peq_q_max: Some(10.0),
+            ..Default::default()
+        };
+        assert_eq!(
+            plain.filter_types_for_band(3),
+            &[FilterType::PK, FilterType::LSQ]
+        );
+        assert_eq!(plain.q_max_for_band_filter(6, FilterType::PK), 10.0);
+        assert_eq!(plain.q_min_for_band_filter(6, FilterType::PK), 0.1);
+        assert_eq!(plain.freq_range_for_band(6), (20.0, 20_000.0));
     }
 }

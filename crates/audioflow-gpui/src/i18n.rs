@@ -14,10 +14,6 @@ pub const LANGUAGE_OPTIONS: &[(&str, &str)] = &[
     ("es-ES", "Español"),
 ];
 
-pub fn is_chinese_lang(lang: &str) -> bool {
-    matches!(lang, "zh-CN" | "zh-TW")
-}
-
 struct LocaleTables {
     by_lang: HashMap<&'static str, HashMap<String, &'static str>>,
 }
@@ -78,19 +74,6 @@ pub fn t_fmt(lang: &str, key: &str, replacements: &[(&str, &str)]) -> String {
     s
 }
 
-pub fn t_refresh_success(lang: &str, count: usize) -> String {
-    match lang {
-        "zh-CN" => format!("已刷新设备列表（检测到 {count} 台设备）"),
-        "zh-TW" => format!("已重新整理裝置清單（偵測到 {count} 台裝置）"),
-        "ja-JP" => format!("デバイス一覧を更新しました（{count} 台検出）"),
-        "ko-KR" => format!("장치 목록을 새로 고쳤습니다 ({count}대 감지)"),
-        "de-DE" => format!("Geräteliste aktualisiert ({count} Geräte)"),
-        "fr-FR" => format!("Liste des appareils actualisée ({count} appareils)"),
-        "es-ES" => format!("Lista de dispositivos actualizada ({count} dispositivos)"),
-        _ => format!("Device list refreshed ({count} devices)"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,6 +102,116 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn driver_control_option_slot_and_work_mode_keys_exist_in_all_locales() {
+        use crate::views::widgets::{format_control_option_label, format_extra_control_label};
+        use audioflow_core::device_db::{self, ModelStatus};
+        use audioflow_core::diagnostics::supported_driver_brands;
+        use audioflow_core::drivers::DriverRegistry;
+        use audioflow_core::model::{
+            extra_control_label_key, DriverCapabilities, ExtraControlKind,
+        };
+
+        let tbl = tables();
+        let assert_key_everywhere = |key: &str, ctx: &str| {
+            assert!(!key.is_empty(), "empty label_key for {ctx}");
+            for &(code, _) in LANGUAGE_OPTIONS {
+                assert!(
+                    tbl.by_lang.get(code).is_some_and(|d| d.contains_key(key)),
+                    "locale {code} missing key '{key}' (from {ctx})"
+                );
+            }
+        };
+        let check_options = |opts: &[audioflow_core::model::ExtraControlOption], ctx: &str| {
+            for o in opts {
+                if let Some(k) = &o.label_key {
+                    assert_key_everywhere(k, ctx);
+                    for &(code, _) in LANGUAGE_OPTIONS {
+                        let rendered = format_control_option_label(o, code);
+                        assert!(
+                            !rendered.is_empty() && !rendered.contains("{n}"),
+                            "{ctx} option render failed for {code}: {rendered}"
+                        );
+                    }
+                }
+            }
+        };
+        let check_caps =
+            |caps: &DriverCapabilities,
+             label_keys: &mut std::collections::BTreeSet<String>,
+             wm_keys: &mut std::collections::BTreeSet<String>| {
+                for spec in &caps.extra_controls {
+                    assert_eq!(
+                        spec.label_key,
+                        extra_control_label_key(&spec.key),
+                        "unexpected label_key for control {}",
+                        spec.key
+                    );
+                    label_keys.insert(spec.label_key.clone());
+                    let lbl = format_extra_control_label(spec, "fr-FR");
+                    assert!(
+                        !lbl.is_empty() && lbl.as_ref() != spec.key,
+                        "unresolved label for {}",
+                        spec.key
+                    );
+                    assert_key_everywhere(&spec.label_key, &spec.key);
+                    if let ExtraControlKind::Select { options } = &spec.kind {
+                        check_options(options, &spec.key);
+                    }
+                }
+                check_options(&caps.peq_slots, "peq_slots");
+                if let Some(wm) = &caps.dac_work_mode_labels {
+                    assert_key_everywhere(&wm.ab_key, "dac_work_mode.ab");
+                    assert_key_everywhere(&wm.h_key, "dac_work_mode.h");
+                    wm_keys.insert(wm.ab_key.clone());
+                    wm_keys.insert(wm.h_key.clone());
+                }
+            };
+
+        for b in supported_driver_brands() {
+            assert_key_everywhere(&b.brands_key, &format!("brands:{}", b.id));
+        }
+        for &(code, _) in LANGUAGE_OPTIONS {
+            let s = t_fmt(code, "toastDevicesRefreshed", &[("{count}", "7")]);
+            assert!(
+                s.contains('7') && !s.contains("{count}"),
+                "{code} toast: {s}"
+            );
+        }
+
+        let registry = DriverRegistry::new();
+        let db = device_db::global();
+        let mut seen_labels = std::collections::BTreeSet::new();
+        let mut seen_wm = std::collections::BTreeSet::new();
+        for m in db.models() {
+            if m.status != ModelStatus::Runtime {
+                continue;
+            }
+            for v in &m.variants {
+                let hid = device_db::synthesize_hid_for_variant(m, v);
+                if let Some((_drv, caps)) = registry.match_device(&hid) {
+                    check_caps(&caps, &mut seen_labels, &mut seen_wm);
+                }
+            }
+        }
+
+        // Non-exhaustive invariants (every collected key was already checked against all
+        // 8 locale tables in `check_caps`); new controls do not need list maintenance.
+        assert!(
+            seen_labels.len() >= 40,
+            "expected broad extra-control coverage from catalog probes, got {}",
+            seen_labels.len()
+        );
+        for must_see in ["extraHwVolume", "extraHardwareMute", "extraDigitalAdcGain"] {
+            assert!(seen_labels.contains(must_see), "missing expected {must_see}");
+        }
+        assert!(
+            seen_wm.len() >= 10,
+            "expected work-mode locale keys from catalog probes, got {}",
+            seen_wm.len()
+        );
     }
 
     #[test]

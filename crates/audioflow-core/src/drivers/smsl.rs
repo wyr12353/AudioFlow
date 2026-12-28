@@ -48,6 +48,7 @@ const FT_HIGH_SHELF: u8 = 10;
 
 const SMSL_DEFAULT_USER_SLOT_MIN: u8 = 6;
 const SMSL_DEFAULT_USER_SLOT_MAX: u8 = 9;
+const SMSL_MAX_BANDS: usize = 32;
 const SMSL_GAIN_MIN: f32 = -24.0;
 const SMSL_GAIN_MAX: f32 = 12.0;
 const SMSL_Q_MIN: f32 = 0.1;
@@ -144,7 +145,7 @@ pub fn select_smsl_band_tier(bands: &[PeqBand], current_count: Option<u8>) -> u8
     let highest_enabled = bands
         .iter()
         .enumerate()
-        .take(32)
+        .take(SMSL_MAX_BANDS)
         .filter(|(_, b)| b.enabled)
         .map(|(i, _)| (i + 1) as u8)
         .max()
@@ -156,6 +157,35 @@ pub fn select_smsl_band_tier(bands: &[PeqBand], current_count: Option<u8>) -> u8
         }
     }
     32
+}
+
+/// Disabled default slot used to pad SMSL readback to the full 32-band UI grid.
+fn smsl_disabled_default_band(index: u8) -> PeqBand {
+    let freq = SMSL_DEFAULT_FREQS_32
+        .get(usize::from(index))
+        .copied()
+        .unwrap_or(1000.0);
+    PeqBand {
+        index,
+        enabled: false,
+        filter_type: FilterType::PK,
+        freq,
+        gain: 0.0,
+        q: 0.75,
+    }
+}
+
+/// Reads only the hardware's active tier (`8/16/24/32` bands) from the device, then
+/// exposes the full 32-band grid to the editor with disabled defaults. Enabling a band
+/// beyond the current tier makes `select_smsl_band_tier` raise the tier on Save so
+/// `0xB3` actually switches the device; padded bands stay unwritten until then.
+fn pad_smsl_bands_to_full(mut bands: Vec<PeqBand>, active_band_count: u8) -> Vec<PeqBand> {
+    let start = usize::from(active_band_count).min(SMSL_MAX_BANDS);
+    for i in start..SMSL_MAX_BANDS {
+        bands.push(smsl_disabled_default_band(i as u8));
+    }
+    bands.truncate(SMSL_MAX_BANDS);
+    bands
 }
 
 fn is_smsl_user_mode(mode: u8, mode_count: Option<(u8, u8)>) -> bool {
@@ -185,29 +215,27 @@ pub fn encode_smsl_band(mode: u8, index: u8, band: &PeqBand) -> [u8; 63] {
     pkt[1] = CMD_SET_EQ_PARAMS;
     pkt[2] = mode;
     pkt[3] = index;
-    if !band.enabled {
-        pkt[4] = FT_BYPASS;
-        pkt[5..9].copy_from_slice(&band.freq.clamp(20.0, 20000.0).to_le_bytes());
-        pkt[9..13].copy_from_slice(&band.q.clamp(SMSL_Q_MIN, SMSL_Q_MAX).to_le_bytes());
-        pkt[13..17].copy_from_slice(&0.0_f32.to_le_bytes());
-        pkt[17..21].copy_from_slice(&0.0_f32.to_le_bytes());
-        return pkt;
-    }
-
-    let type_code = match band.filter_type {
-        FilterType::LSQ => FT_LOW_SHELF,
-        FilterType::HSQ => FT_HIGH_SHELF,
-        FilterType::LP => FT_LOW_PASS,
-        FilterType::HP => FT_HIGH_PASS,
-        FilterType::PK => FT_PEAKING,
-    };
     let freq = band.freq.clamp(20.0, 20000.0);
     let q = band.q.clamp(SMSL_Q_MIN, SMSL_Q_MAX);
     let gain = band.gain.clamp(SMSL_GAIN_MIN, SMSL_GAIN_MAX);
+    // Official eq-interface.js / setEqParams always writes bandwidth = freq / q at
+    // byte 13 and keeps the band's gain value even when bypassed (`typeCode = 0`).
+    let bw = freq / q;
+    let type_code = if !band.enabled {
+        FT_BYPASS
+    } else {
+        match band.filter_type {
+            FilterType::LSQ => FT_LOW_SHELF,
+            FilterType::HSQ => FT_HIGH_SHELF,
+            FilterType::LP => FT_LOW_PASS,
+            FilterType::HP => FT_HIGH_PASS,
+            FilterType::PK => FT_PEAKING,
+        }
+    };
     pkt[4] = type_code;
     pkt[5..9].copy_from_slice(&freq.to_le_bytes());
     pkt[9..13].copy_from_slice(&q.to_le_bytes());
-    pkt[13..17].copy_from_slice(&0.0_f32.to_le_bytes());
+    pkt[13..17].copy_from_slice(&bw.to_le_bytes());
     pkt[17..21].copy_from_slice(&gain.to_le_bytes());
     pkt
 }
@@ -236,18 +264,35 @@ pub fn parse_smsl_band_for_slot(
     let q = f32::from_le_bytes([body[9], body[10], body[11], body[12]]);
     let gain = f32::from_le_bytes([body[17], body[18], body[19], body[20]]);
 
-    if !freq.is_finite() || !q.is_finite() || !gain.is_finite() || freq < 10.0 {
-        return Some(default_peq_band(expected_idx, fallback_freq));
-    }
     if type_code == FT_BYPASS {
+        // Official `_handleCmd8E`: `enabled = typeCode !== 0` and gain/freq/q are
+        // preserved from the report rather than zeroed when bypassed.
+        let freq = if freq.is_finite() {
+            freq.clamp(20.0, 20000.0)
+        } else {
+            fallback_freq
+        };
+        let q = if q.is_finite() {
+            q.clamp(SMSL_Q_MIN, SMSL_Q_MAX)
+        } else {
+            1.4
+        };
+        let gain = if gain.is_finite() {
+            gain.clamp(SMSL_GAIN_MIN, SMSL_GAIN_MAX)
+        } else {
+            0.0
+        };
         return Some(PeqBand {
             index: expected_idx,
             enabled: false,
             filter_type: FilterType::PK,
-            freq: freq.clamp(20.0, 20000.0),
-            gain: 0.0,
-            q: q.clamp(SMSL_Q_MIN, SMSL_Q_MAX),
+            freq,
+            gain,
+            q,
         });
+    }
+    if !freq.is_finite() || !q.is_finite() || !gain.is_finite() || freq < 10.0 {
+        return Some(default_peq_band(expected_idx, fallback_freq));
     }
     let filter_type = match type_code {
         FT_LOW_SHELF => FilterType::LSQ,
@@ -274,6 +319,36 @@ pub fn parse_smsl_band_count(raw: &[u8]) -> Option<u8> {
     matches!(body[2], 8 | 16 | 24 | 32).then_some(body[2])
 }
 
+/// Whether a normalized `0x9D` response body (`[0x77, cmd, status, enabled, ...]`)
+/// belongs to the current toggle request. Stale `0x9D` packets from a previous
+/// toggle (or the 160 ms static Feature snapshot) carrying an older `enabled`
+/// state are skipped until the deadline instead of failing the new toggle.
+fn smsl_enable_ack_matches(body: &[u8], expected: bool) -> bool {
+    body.len() >= 4
+        && body[1] == CMD_SET_EQ_ENABLE
+        && (body[3] == u8::from(expected) || body[2] != 0)
+}
+
+/// Same matching rule for `0xB3` band-count ACKs: ignore stale ACKs for a different tier.
+fn smsl_band_count_ack_matches(body: &[u8], target_count: u8) -> bool {
+    body.len() >= 4
+        && body[1] == CMD_SET_EQ_BAND_COUNT
+        && (body[3] == target_count || body[2] != 0)
+}
+
+/// Validates an XMOS `0x77` command ACK (`0x92`, `0x9D`, `0xB3`) whose byte 2 is the
+/// status code, returning the status byte on match or an error on mismatch.
+pub fn validate_smsl_ack(raw: &[u8], expected_cmd: u8) -> Result<u8, String> {
+    let body =
+        normalize_smsl_report(raw).ok_or_else(|| "SMSL ACK is not a 0x77 report".to_string())?;
+    if body.len() < 3 || body[1] != expected_cmd {
+        return Err(format!(
+            "SMSL ACK command mismatch (expected 0x{expected_cmd:02X})"
+        ));
+    }
+    Ok(body[2])
+}
+
 #[cfg(windows)]
 fn query_smsl_matching(
     ch: &crate::drivers::win_hid::HidChannel,
@@ -282,6 +357,17 @@ fn query_smsl_matching(
     matches: impl Fn(&[u8]) -> bool,
 ) -> Result<Option<Vec<u8>>, String> {
     ch.send_output_payload(REPORT_ID, pkt, 600)?;
+    poll_smsl_matching(ch, timeout_ms, matches)
+}
+
+/// Polls Input Reports (with a one-time Feature Report fallback at 160 ms, matching
+/// the official SMSL `CommandQueue`) for a response satisfying `matches`.
+#[cfg(windows)]
+fn poll_smsl_matching(
+    ch: &crate::drivers::win_hid::HidChannel,
+    timeout_ms: u64,
+    matches: impl Fn(&[u8]) -> bool,
+) -> Result<Option<Vec<u8>>, String> {
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let feature_fallback_at = Instant::now() + Duration::from_millis(160);
     let mut tried_feature = false;
@@ -290,7 +376,9 @@ fn query_smsl_matching(
             .saturating_duration_since(Instant::now())
             .as_millis()
             .clamp(1, 80) as u32;
-        if let Ok(Some(rx)) = ch.read_input_until(rem) {
+        // Propagate real HID I/O errors (e.g. unplug) immediately instead of busy-spinning
+        // on a dead handle for up to `timeout_ms`; normal timeouts arrive as `Ok(None)`.
+        if let Some(rx) = ch.read_input_until(rem)? {
             if let Some(body) = normalize_smsl_report(&rx) {
                 if matches(body) {
                     return Ok(Some(rx));
@@ -353,9 +441,13 @@ impl DacDriver for SmslDriver {
             ],
             has_peq_toggle: true,
             peq_slots: (SMSL_DEFAULT_USER_SLOT_MIN..=SMSL_DEFAULT_USER_SLOT_MAX)
-                .map(|slot| ExtraControlOption {
-                    value: i32::from(slot),
-                    label: format!("Custom {}", slot - SMSL_DEFAULT_USER_SLOT_MIN + 1),
+                .map(|slot| {
+                    ExtraControlOption::i18n_num(
+                        i32::from(slot),
+                        "peqSlotCustom",
+                        (slot - SMSL_DEFAULT_USER_SLOT_MIN + 1) as u32,
+                        "Custom",
+                    )
                 })
                 .collect(),
             ..Default::default()
@@ -366,31 +458,56 @@ impl DacDriver for SmslDriver {
     fn read_state(&self, path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
 
-        let firmware_version = query_smsl(&ch, &smsl_cmd(CMD_GET_FIRMWARE_VERSION, &[]), CMD_GET_FIRMWARE_VERSION, 400)
-            .and_then(|raw| crate::drivers::fosi::parse_fosi_firmware_version(&raw));
+        let firmware_version = query_smsl(
+            &ch,
+            &smsl_cmd(CMD_GET_FIRMWARE_VERSION, &[]),
+            CMD_GET_FIRMWARE_VERSION,
+            400,
+        )
+        .and_then(|raw| crate::drivers::fosi::parse_fosi_firmware_version(&raw));
 
-        let mode_count = query_smsl(&ch, &smsl_cmd(CMD_GET_EQ_MODE_COUNT, &[]), CMD_GET_EQ_MODE_COUNT, 500)
-            .and_then(|raw| {
-                let b = normalize_smsl_report(&raw)?;
-                (b.len() >= 4 && b[1] == CMD_GET_EQ_MODE_COUNT).then_some((b[2], b[3]))
-            });
+        let mode_count = query_smsl(
+            &ch,
+            &smsl_cmd(CMD_GET_EQ_MODE_COUNT, &[]),
+            CMD_GET_EQ_MODE_COUNT,
+            500,
+        )
+        .and_then(|raw| {
+            let b = normalize_smsl_report(&raw)?;
+            (b.len() >= 4 && b[1] == CMD_GET_EQ_MODE_COUNT).then_some((b[2], b[3]))
+        });
 
-        let band_count = query_smsl(&ch, &smsl_cmd(CMD_GET_EQ_BAND_COUNT, &[]), CMD_GET_EQ_BAND_COUNT, 400)
-            .and_then(|raw| parse_smsl_band_count(&raw))
-            .unwrap_or(32);
+        let band_count = query_smsl(
+            &ch,
+            &smsl_cmd(CMD_GET_EQ_BAND_COUNT, &[]),
+            CMD_GET_EQ_BAND_COUNT,
+            400,
+        )
+        .and_then(|raw| parse_smsl_band_count(&raw))
+        .unwrap_or(32);
 
-        let peq_enabled = query_smsl(&ch, &smsl_cmd(CMD_GET_EQ_ENABLE, &[]), CMD_GET_EQ_ENABLE, 400)
-            .and_then(|raw| {
-                let b = normalize_smsl_report(&raw)?;
-                (b.len() >= 3 && b[1] == CMD_GET_EQ_ENABLE).then_some(b[2] == 1)
-            })
-            .unwrap_or(true);
+        let peq_enabled = query_smsl(
+            &ch,
+            &smsl_cmd(CMD_GET_EQ_ENABLE, &[]),
+            CMD_GET_EQ_ENABLE,
+            400,
+        )
+        .and_then(|raw| {
+            let b = normalize_smsl_report(&raw)?;
+            (b.len() >= 3 && b[1] == CMD_GET_EQ_ENABLE).then_some(b[2] == 1)
+        })
+        .unwrap_or(true);
 
-        let reported_mode = query_smsl(&ch, &smsl_cmd(CMD_GET_EQ_MODE, &[0xFF]), CMD_GET_EQ_MODE, 500)
-            .and_then(|raw| {
-                let b = normalize_smsl_report(&raw)?;
-                (b.len() >= 3 && b[1] == CMD_GET_EQ_MODE).then_some(b[2])
-            });
+        let reported_mode = query_smsl(
+            &ch,
+            &smsl_cmd(CMD_GET_EQ_MODE, &[0xFF]),
+            CMD_GET_EQ_MODE,
+            500,
+        )
+        .and_then(|raw| {
+            let b = normalize_smsl_report(&raw)?;
+            (b.len() >= 3 && b[1] == CMD_GET_EQ_MODE).then_some(b[2])
+        });
 
         let active_slot = {
             let mut guard = lock_unpoison(&self.devices);
@@ -410,7 +527,7 @@ impl DacDriver for SmslDriver {
             }
         };
 
-        let mut bands = Vec::with_capacity(usize::from(band_count));
+        let mut bands = Vec::with_capacity(SMSL_MAX_BANDS);
         for i in 0..band_count {
             let fallback_freq = SMSL_DEFAULT_FREQS_32
                 .get(usize::from(i))
@@ -427,9 +544,9 @@ impl DacDriver for SmslDriver {
                         && body[3] == i
                 },
             )?;
-            let Some(band) = raw.and_then(|rx| {
-                parse_smsl_band_for_slot(&rx, Some(active_slot), i, fallback_freq)
-            }) else {
+            let Some(band) = raw
+                .and_then(|rx| parse_smsl_band_for_slot(&rx, Some(active_slot), i, fallback_freq))
+            else {
                 return Err(format!(
                     "SMSL PEQ readback was incomplete at band {i}; refusing to report a flat curve"
                 ));
@@ -437,6 +554,7 @@ impl DacDriver for SmslDriver {
             bands.push(band);
             thread::sleep(Duration::from_millis(12));
         }
+        let bands = pad_smsl_bands_to_full(bands, band_count);
 
         Ok(HardwareState {
             firmware_version,
@@ -471,7 +589,20 @@ impl DacDriver for SmslDriver {
                     &smsl_cmd(CMD_SET_EQ_BAND_COUNT, &[target_count]),
                     600,
                 )?;
-                thread::sleep(Duration::from_millis(30));
+                // Official setEqBandCount expects `0xB3` ACK `[status, bandCount]`
+                // (timeout 1200 ms). Only status == 0 and matching count succeed.
+                let raw = poll_smsl_matching(&ch, 1200, |b| {
+                    smsl_band_count_ack_matches(b, target_count)
+                })?
+                .ok_or_else(|| "SMSL band count switch (0xB3) timed out".to_string())?;
+                let status = validate_smsl_ack(&raw, CMD_SET_EQ_BAND_COUNT)?;
+                let actual = normalize_smsl_report(&raw).map(|b| b[3]).unwrap_or(0);
+                if status != 0 || actual != target_count {
+                    return Err(format!(
+                        "SMSL band count switch rejected (status={status}, reported={actual}, requested={target_count})"
+                    ));
+                }
+                thread::sleep(Duration::from_millis(50));
             }
             ch.send_output_payload(REPORT_ID, &smsl_cmd(CMD_SET_EQ_MODE, &[preset]), 600)?;
             thread::sleep(Duration::from_millis(25));
@@ -518,20 +649,21 @@ impl DacDriver for SmslDriver {
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
             let meta = self.meta_for(path);
             let preset = resolve_smsl_user_slot(slot, meta.mode_count);
-            let _ = query_smsl_matching(
-                &ch,
-                &smsl_cmd(CMD_SAVE_EQ_MODE, &[preset]),
-                1500,
-                |b| b.len() >= 2 && b[1] == CMD_SAVE_EQ_MODE,
-            )?;
+            // Official setAndSaveEqMode (`0x92 [mode]`) expects status byte at body[2]
+            // (0 = success) with timeout 8000 ms.
+            let raw =
+                query_smsl_matching(&ch, &smsl_cmd(CMD_SAVE_EQ_MODE, &[preset]), 8000, |b| {
+                    b.len() >= 3 && b[1] == CMD_SAVE_EQ_MODE
+                })?
+                .ok_or_else(|| "SMSL EQ save (0x92) timed out".to_string())?;
+            let status = validate_smsl_ack(&raw, CMD_SAVE_EQ_MODE)?;
+            if status != 0 {
+                return Err(format!(
+                    "SMSL EQ save rejected by firmware (status={status})"
+                ));
+            }
             thread::sleep(Duration::from_millis(30));
-            ch.send_output_payload(
-                REPORT_ID,
-                &smsl_cmd(CMD_SET_EQ_ENABLE, &[u8::from(enabled)]),
-                600,
-            )?;
-            thread::sleep(Duration::from_millis(20));
-            Ok(())
+            self.set_peq_enabled(path, preset, enabled)
         }
         #[cfg(not(windows))]
         {
@@ -549,15 +681,25 @@ impl DacDriver for SmslDriver {
                 &smsl_cmd(CMD_SET_EQ_ENABLE, &[u8::from(enabled)]),
                 600,
             )?;
-            thread::sleep(Duration::from_millis(20));
+            // Official setEqEnable expects `0x9D` ACK `[status, enabled]` within 1000 ms.
+            let raw = poll_smsl_matching(&ch, 1000, |b| smsl_enable_ack_matches(b, enabled))?
+                .ok_or_else(|| "SMSL EQ enable (0x9D) timed out".to_string())?;
+            let status = validate_smsl_ack(&raw, CMD_SET_EQ_ENABLE)?;
+            if status != 0 {
+                return Err(format!("SMSL EQ enable rejected (status={status})"));
+            }
+            let reported_enabled = normalize_smsl_report(&raw)
+                .map(|b| b[3] == 1)
+                .unwrap_or(enabled);
+            if reported_enabled != enabled {
+                return Err(format!(
+                    "SMSL EQ enable state mismatch (reported={reported_enabled}, expected={enabled})"
+                ));
+            }
             if enabled {
                 let meta = self.meta_for(path);
                 let preset = resolve_smsl_user_slot(slot, meta.mode_count);
-                ch.send_output_payload(
-                    REPORT_ID,
-                    &smsl_cmd(CMD_SET_EQ_MODE, &[preset]),
-                    600,
-                )?;
+                ch.send_output_payload(REPORT_ID, &smsl_cmd(CMD_SET_EQ_MODE, &[preset]), 600)?;
                 thread::sleep(Duration::from_millis(20));
                 lock_unpoison(&self.devices)
                     .entry(path.to_ascii_lowercase())
@@ -593,6 +735,25 @@ impl DacDriver for SmslDriver {
         {
             let _ = (path, slot);
             Err("SMSL HID requires Windows".to_string())
+        }
+    }
+
+    fn refresh_capabilities(&self, path: &str, caps: &mut DriverCapabilities) {
+        let Some((total, preset_count)) = self.meta_for(path).mode_count else {
+            return;
+        };
+        if total > preset_count && total <= 64 {
+            let end = total.min(preset_count.saturating_add(16));
+            caps.peq_slots = (preset_count..end)
+                .map(|slot| {
+                    ExtraControlOption::i18n_num(
+                        i32::from(slot),
+                        "peqSlotCustom",
+                        (slot - preset_count + 1) as u32,
+                        "Custom",
+                    )
+                })
+                .collect();
         }
     }
 }
@@ -636,16 +797,31 @@ mod tests {
         assert_eq!(su3.peq_q_max, Some(12.0));
 
         let d150 = drv
-            .probe(&mk_hid(SMSL_SHARED_VID, SMSL_STATUS_PID, "SMSL", "SMSL D150"))
+            .probe(&mk_hid(
+                SMSL_SHARED_VID,
+                SMSL_STATUS_PID,
+                "SMSL",
+                "SMSL D150",
+            ))
             .expect("SMSL D150 on 152A:889B should match");
         assert_eq!(d150.driver_name, "SMSL D150");
 
         // Must never claim Fosi DS3/ZH3 on shared 152A:889B
         assert!(drv
-            .probe(&mk_hid(SMSL_SHARED_VID, SMSL_STATUS_PID, "Fosi Audio", "Fosi Audio DS3"))
+            .probe(&mk_hid(
+                SMSL_SHARED_VID,
+                SMSL_STATUS_PID,
+                "Fosi Audio",
+                "Fosi Audio DS3"
+            ))
             .is_none());
         assert!(drv
-            .probe(&mk_hid(SMSL_SHARED_VID, SMSL_STATUS_PID, "Fosi Audio", "Fosi Audio ZH3"))
+            .probe(&mk_hid(
+                SMSL_SHARED_VID,
+                SMSL_STATUS_PID,
+                "Fosi Audio",
+                "Fosi Audio ZH3"
+            ))
             .is_none());
     }
 
@@ -690,19 +866,126 @@ mod tests {
         };
         let mut pkt = encode_smsl_band(6, 2, &off);
         assert_eq!(pkt[4], FT_BYPASS);
+        assert_eq!(f32::from_le_bytes(pkt[13..17].try_into().unwrap()), 500.0); // bw = freq / q
+        assert_eq!(f32::from_le_bytes(pkt[17..21].try_into().unwrap()), 3.0); // gain preserved
         pkt[1] = CMD_GET_EQ_PARAMS;
         let parsed = parse_smsl_band(&pkt, 2, 500.0).unwrap();
         assert!(!parsed.enabled);
-        assert_eq!(parsed.gain, 0.0);
+        assert_eq!(parsed.gain, 3.0);
 
         // Dynamic band count parsing & tier selection
-        assert_eq!(parse_smsl_band_count(&[REPORT_ID, SYNC, CMD_GET_EQ_BAND_COUNT, 32]), Some(32));
-        assert_eq!(parse_smsl_band_count(&[SYNC, CMD_GET_EQ_BAND_COUNT, 16]), Some(16));
-        assert_eq!(parse_smsl_band_count(&[SYNC, CMD_GET_EQ_BAND_COUNT, 12]), None);
+        assert_eq!(
+            parse_smsl_band_count(&[REPORT_ID, SYNC, CMD_GET_EQ_BAND_COUNT, 32]),
+            Some(32)
+        );
+        assert_eq!(
+            parse_smsl_band_count(&[SYNC, CMD_GET_EQ_BAND_COUNT, 16]),
+            Some(16)
+        );
+        assert_eq!(
+            parse_smsl_band_count(&[SYNC, CMD_GET_EQ_BAND_COUNT, 12]),
+            None
+        );
         let ten_enabled: Vec<PeqBand> = (0..10).map(|i| default_peq_band(i, 1000.0)).collect();
         assert_eq!(select_smsl_band_tier(&ten_enabled, Some(8)), 16);
         assert_eq!(select_smsl_band_tier(&ten_enabled, Some(32)), 32);
         assert!(parse_smsl_band_for_slot(&pkt, Some(6), 2, 500.0).is_some());
         assert!(parse_smsl_band_for_slot(&pkt, Some(7), 2, 500.0).is_none());
+    }
+
+    #[test]
+    fn smsl_padding_enables_band_tier_growth_from_32_band_grid() {
+        let actual: Vec<PeqBand> = (0..8)
+            .map(|i| default_peq_band(i, SMSL_DEFAULT_FREQS_32[i as usize]))
+            .collect();
+        let padded = pad_smsl_bands_to_full(actual, 8);
+        assert_eq!(padded.len(), 32);
+        assert_eq!(padded[8].index, 8);
+        assert!(!padded[8].enabled);
+        assert_eq!(padded[8].filter_type, FilterType::PK);
+        assert!(!padded[31].enabled);
+        assert_eq!(padded[31].freq, 20_000.0);
+
+        // Current tier is preserved when only its own bands are active.
+        assert_eq!(select_smsl_band_tier(&padded, Some(8)), 8);
+        // Enabling a higher padded band raises the required hardware tier.
+        let mut grown = padded.clone();
+        grown[19].enabled = true;
+        assert_eq!(select_smsl_band_tier(&grown, Some(8)), 24);
+        grown[31].enabled = true;
+        assert_eq!(select_smsl_band_tier(&grown, Some(8)), 32);
+        // Tier never silently shrinks below the active device tier.
+        assert_eq!(select_smsl_band_tier(&padded, Some(32)), 32);
+    }
+
+    #[test]
+    fn smsl_refresh_capabilities_uses_dynamic_mode_count_slots() {
+        let drv = SmslDriver::new();
+        let hid = mk_hid(SMSL_XMOS_VID, 0x0016, "SMSL", "SMSL SU-3");
+        let mut caps = drv.probe(&hid).unwrap();
+        assert_eq!(caps.peq_slots.len(), 4);
+        assert_eq!(caps.peq_slots[0].value, 6);
+
+        lock_unpoison(&drv.devices)
+            .entry(hid.path.to_ascii_lowercase())
+            .or_default()
+            .mode_count = Some((12, 4));
+        drv.refresh_capabilities(&hid.path, &mut caps);
+        assert_eq!(caps.peq_slots.len(), 8);
+        assert_eq!(caps.peq_slots[0].value, 4);
+        assert_eq!(caps.peq_slots[0].label, "Custom 1");
+        assert_eq!(caps.peq_slots[7].value, 11);
+        assert_eq!(caps.peq_slots[7].label, "Custom 8");
+
+        // Implausible mode_count must not replace the static slot list.
+        lock_unpoison(&drv.devices)
+            .entry(hid.path.to_ascii_lowercase())
+            .or_default()
+            .mode_count = Some((200, 4));
+        drv.refresh_capabilities(&hid.path, &mut caps);
+        assert_eq!(caps.peq_slots.len(), 8);
+        assert_eq!(caps.peq_slots[0].value, 4);
+    }
+
+    #[test]
+    fn smsl_ack_validation_matches_official_status_byte() {
+        // Official _handleCmd92 / _handleCmd9D / _handleCmdB3 read body[2] as status.
+        assert_eq!(
+            validate_smsl_ack(&[REPORT_ID, SYNC, CMD_SAVE_EQ_MODE, 0], CMD_SAVE_EQ_MODE),
+            Ok(0)
+        );
+        assert_eq!(
+            validate_smsl_ack(&[REPORT_ID, SYNC, CMD_SAVE_EQ_MODE, 2], CMD_SAVE_EQ_MODE),
+            Ok(2)
+        );
+        assert!(
+            validate_smsl_ack(&[REPORT_ID, SYNC, CMD_SET_EQ_MODE, 0], CMD_SAVE_EQ_MODE).is_err()
+        );
+        assert!(validate_smsl_ack(&[REPORT_ID, SYNC, CMD_SAVE_EQ_MODE], CMD_SAVE_EQ_MODE).is_err());
+        assert!(validate_smsl_ack(&[0x99, 0x00, 0x00], CMD_SAVE_EQ_MODE).is_err());
+
+        // NaN freq on a bypassed band must still decode enabled=false (never resurrect).
+        let mut rx = vec![REPORT_ID, SYNC, CMD_GET_EQ_PARAMS, 6, 0, FT_BYPASS];
+        rx.extend_from_slice(&f32::NAN.to_le_bytes());
+        rx.extend_from_slice(&1.0_f32.to_le_bytes());
+        rx.extend_from_slice(&[0u8; 4]);
+        rx.extend_from_slice(&(-6.0_f32).to_le_bytes());
+        let band = parse_smsl_band_for_slot(&rx, Some(6), 0, 1000.0).unwrap();
+        assert!(!band.enabled);
+        assert_eq!(band.gain, -6.0);
+
+        // Toggle / tier ACK matching skips stale ACKs with a different echoed state.
+        assert!(!smsl_enable_ack_matches(&[0x77, CMD_SET_EQ_ENABLE, 0, 0], true));
+        assert!(smsl_enable_ack_matches(&[0x77, CMD_SET_EQ_ENABLE, 0, 1], true));
+        assert!(smsl_enable_ack_matches(&[0x77, CMD_SET_EQ_ENABLE, 3, 0], true));
+        assert!(!smsl_enable_ack_matches(&[0x77, CMD_SET_EQ_ENABLE, 0], true));
+        assert!(!smsl_band_count_ack_matches(
+            &[0x77, CMD_SET_EQ_BAND_COUNT, 0, 16],
+            32
+        ));
+        assert!(smsl_band_count_ack_matches(
+            &[0x77, CMD_SET_EQ_BAND_COUNT, 0, 32],
+            32
+        ));
     }
 }

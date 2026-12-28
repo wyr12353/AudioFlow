@@ -192,6 +192,7 @@ impl DacDriver for QudelixBleDriver {
             is_software_eq: false,
             write_only: false,
             instant_commit: false,
+            ..Default::default()
         })
     }
 
@@ -478,6 +479,7 @@ impl DacDriver for FiioBleDriver {
             is_software_eq: false,
             write_only: false,
             instant_commit: true,
+            ..Default::default()
         })
     }
 
@@ -495,9 +497,8 @@ impl DacDriver for FiioBleDriver {
         ch.drain_rx();
         let req = spp_peq::build_fiio_spp_packet(0x03, 0x0D, &[0x01, 0x00, 0x09]);
         ch.write(&req, BleWriteMode::PreferWithResponse)?;
-        let frame = ch.read_until_extract(2500, |buf| {
-            extract_fiio_ble_frame_consumed(buf, 0x03, 0x0D)
-        })?;
+        let frame =
+            ch.read_until_extract(2500, |buf| extract_fiio_ble_frame_consumed(buf, 0x03, 0x0D))?;
         let bands = spp_peq::parse_fiio_spp_eq_response(&frame)?;
 
         // Query EQ enabled toggle (0x03 0x01 [0x01])
@@ -508,13 +509,11 @@ impl DacDriver for FiioBleDriver {
             )
             .is_ok()
         {
-            ch.read_until_extract(900, |buf| {
-                extract_fiio_ble_frame_consumed(buf, 0x03, 0x01)
-            })
-            .ok()
-            .and_then(|f| f.get(7).copied())
-            .map(|v| v == 1)
-            .unwrap_or(true)
+            ch.read_until_extract(900, |buf| extract_fiio_ble_frame_consumed(buf, 0x03, 0x01))
+                .ok()
+                .and_then(|f| f.get(7).copied())
+                .map(|v| v == 1)
+                .unwrap_or(true)
         } else {
             true
         };
@@ -653,9 +652,7 @@ pub fn build_airoha_ble_write(bands: &[PeqBand]) -> Vec<u8> {
     out
 }
 
-fn parse_airoha_ble_response_consumed(
-    buf: &[u8],
-) -> Option<(usize, (bool, Vec<PeqBand>))> {
+fn parse_airoha_ble_response_consumed(buf: &[u8]) -> Option<(usize, (bool, Vec<PeqBand>))> {
     let start = buf.windows(3).position(|w| w == [0x05, 0x5B, 0xBD])?;
     if buf.len() - start < AIROHA_BLE_RSP_LEN {
         return None;
@@ -782,6 +779,7 @@ impl DacDriver for AirohaBleDriver {
             is_software_eq: false,
             write_only: false,
             instant_commit: true,
+            ..Default::default()
         })
     }
 
@@ -1041,7 +1039,7 @@ impl DacDriver for WalkPlayBleDriver {
             shelf_q_is_slope: false,
             peq_uses_soft_eq: false,
             filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
-            supports_ram_preview: true,
+            supports_ram_preview: false,
             has_peq_toggle: false,
             has_global_gain: true,
             global_gain_range_db: None,
@@ -1064,16 +1062,13 @@ impl DacDriver for WalkPlayBleDriver {
             has_dre_switch: false,
             has_depop_switch: false,
             peq_slots: Vec::new(),
-            extra_controls: vec![ExtraControlSpec::toggle(
-                "walkplay_denoise",
-                "麦克风降噪 (ENC)",
-                "Mic Denoise (ENC)",
-            )],
+            extra_controls: vec![ExtraControlSpec::toggle("walkplay_denoise")],
             is_software_eq: false,
             // WalkPlay BLE bridge drops band index on 0x09 reads & caches extras;
             // only writes are reliable per walkplayBleHandler.js FINDINGS.md.
             write_only: true,
             instant_commit: false,
+            ..Default::default()
         })
     }
 

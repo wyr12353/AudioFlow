@@ -77,7 +77,7 @@
 
 - **Console PEQ interactive & Bibliothèque de casques** : courbe logarithmique glisser-déposer, molette pour le Q (Maj fin), double-clic pour ajouter une bande, menu contextuel clic droit, copier/coller AutoEQ (`Ctrl+C/V`), réajustement intelligent du nombre de bandes, bibliothèque de casques indépendante (`headphones.json` + sous-menu zone de notification + plafond de volume par casque), double canal G/D, RTA temps réel WASAPI, test A/B à sonie égale, signaux acoustiques, bibliothèque AutoEQ 8 850+, ajustement automatique CSV et cartes PNG.
 - **Contrôle multimarque & pilote `libusb-win32` WHQL intégré** : USB HID, USB-MIDI (RME ADI-2), USB Série, Bluetooth SPP, WinRT BLE et EP0. Installation/désinstallation en un clic pour Tanchjim (LUNA AT / LUNA / SPACE) et Shanling / ONIX / EarFun A-Gen, sans droits admin au quotidien.
-- **AudioFlow DSP — EQ système & améliorations audio (APO v5)** : PEQ double canal 10–32 bandes, convolueur FFT partitionné (réponses impulsionnelles `.wav` avec mixage Dry/Wet & gain), limiteur doux (`-0,1 dBFS` + GR en direct), balance G/D, mode Stéréo/Mono/Inversé, crossfeed BS2B, loudness dynamique ISO-226 et **fusion hybride sur les DAC matériels sans PEQ** (APO non signé ; approbation administrateur initiale et commutateur de compatibilité réversible).
+- **AudioFlow DSP — EQ système & améliorations audio (APO v5)** : PEQ double canal 1–32 bandes, convolueur FFT partitionné (réponses impulsionnelles `.wav` avec mixage Dry/Wet & gain), limiteur doux (`-0,1 dBFS` + GR en direct), balance G/D, mode Stéréo/Mono/Inversé, crossfeed BS2B, loudness dynamique ISO-226 et **fusion hybride sur les DAC matériels sans PEQ** (APO non signé ; approbation administrateur initiale et commutateur de compatibilité réversible).
 - **Raccourcis globaux, HUD, outils communautaires & 8 langues** : 7 raccourcis globaux (changer de sortie, basculer PEQ, gain, muet, volume +/- avec pas réglable, afficher/masquer la fenêtre) + raccourcis par profil, HUD Win32 flottant, bascule auto par application, **Inspecteur d’appareils**, **Vérificateur matériel**, rechargement à chaud `custom_device_db.json`, sauvegarde JSON et mises à jour SHA-256.
 
 ---
@@ -92,7 +92,7 @@ cargo test --workspace
 cargo build --release -p audioflow-gpui
 ./native/audioflow-apo/build-release.ps1 -Arch x64
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.8.3" /DAPP_ARCH=x64 installer\audioflow.iss
+iscc /DAPP_VERSION="0.8.4" /DAPP_ARCH=x64 installer\audioflow.iss
 ```
 
 ---

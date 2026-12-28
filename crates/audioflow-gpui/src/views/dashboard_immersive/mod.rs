@@ -13,7 +13,7 @@ use gpui_kit::*;
 
 use crate::app::{ActiveModal, ActivePage, AudioFlowApp, PopoverSlot};
 use crate::backdrop_blur;
-use crate::i18n::{is_chinese_lang, t};
+use crate::i18n::t;
 use crate::theme::{
     AppPalette, CONTROL_HEIGHT, FONT_CAPTION, FONT_CARD_TITLE, FONT_HERO, FONT_MICRO, FONT_MONO,
     FONT_SECTION, FONT_SUB, LINE_CAPTION, LINE_HERO, RADIUS_CONTROL, RADIUS_INNER, RADIUS_MINI,
@@ -26,8 +26,8 @@ use crate::views::dashboard_controls::{
 use crate::views::widgets::{
     action_btn, anchored_popover_shell, animated_pill_segmented, animated_toggle_switch,
     animated_toggle_switch_visual, card_box, danger_btn, device_vector_artwork_canvas,
-    format_audio_format, format_dac_filter_desc, format_gain_mode, format_profile_summary,
-    frosted_pill, frosted_pill_with_icon, glass_btn, glass_pill_btn,
+    format_audio_format, format_control_option_label, format_dac_filter_desc, format_gain_mode,
+    format_profile_summary, frosted_pill, frosted_pill_with_icon, glass_btn, glass_pill_btn,
     immersive_backdrop_canvas, immersive_glass_box_blurred, interactive_slider,
     interactive_slider_full, interactive_slider_with_ticks, lucide_icon, pill,
     soft_eq_status_badge, text_tooltip,
@@ -233,8 +233,7 @@ impl Render for HeroBackdropView {
         };
         let (pal, active_img, art_kind, bounds_slot, sidebar_collapsed) = {
             let app = parent.read(cx);
-            self.last_signature
-                .set(Some(hero_backdrop_signature(app)));
+            self.last_signature.set(Some(hero_backdrop_signature(app)));
             (
                 app.palette(),
                 app.active_device_image_path(),
@@ -252,8 +251,7 @@ impl Render for HeroBackdropView {
         .max(320.0);
         let compact_width = workspace_w < 780.0;
         let layout = immersive_layout_for_viewport(f32::from(viewport.height));
-        let photo_aspect =
-            f32::from(viewport.width).max(1.0) / layout.photo_layer_height.max(1.0);
+        let photo_aspect = f32::from(viewport.width).max(1.0) / layout.photo_layer_height.max(1.0);
         let backdrop_tex =
             backdrop_blur::immersive_textures(pal.dark, active_img.as_deref(), photo_aspect, cx);
         let sharp_backdrop = backdrop_tex.as_ref().map(|t| t.sharp.clone());
@@ -277,7 +275,11 @@ impl Render for HeroBackdropView {
                 .items_center()
                 .justify_center()
                 .pl(px(if compact_width { 16.0 } else { 72.0 }))
-                .pt(px(if layout.hero_height < 340.0 { 48.0 } else { 20.0 }))
+                .pt(px(if layout.hero_height < 340.0 {
+                    48.0
+                } else {
+                    20.0
+                }))
                 .pb(px(if layout.hero_height < 340.0 {
                     92.0
                 } else if compact_width {
@@ -358,8 +360,7 @@ pub fn render(
 
     // 1. Full-bleed Atmospheric Hero (opaque internal atmosphere inside solid workspace)
     let active_img = app.active_device_image_path();
-    let photo_aspect =
-        f32::from(viewport.width).max(1.0) / layout.photo_layer_height.max(1.0);
+    let photo_aspect = f32::from(viewport.width).max(1.0) / layout.photo_layer_height.max(1.0);
     let backdrop_tex =
         backdrop_blur::immersive_textures(pal.dark, active_img.as_deref(), photo_aspect, cx);
     let blur_tracks_photo = backdrop_tex.as_ref().is_some_and(|t| t.is_custom_photo);
@@ -499,8 +500,8 @@ pub fn render(
     let card_top = layout.hero_height - layout.body_overlap;
     let left_sticky_y = sticky_header_offset_y(scrolled_y, card_top, left_h_cell.get());
     let right_sticky_y = sticky_header_offset_y(scrolled_y, card_top, right_h);
-    let max_left_w = (workspace_w.min(1440.0) - side_padding * 2.0 - right_w - 16.0)
-        .clamp(120.0, 760.0);
+    let max_left_w =
+        (workspace_w.min(1440.0) - side_padding * 2.0 - right_w - 16.0).clamp(120.0, 760.0);
     let presets_btn_max_w = (workspace_w * 0.34).clamp(112.0, 260.0);
 
     // Smoothly fade out bottom-right photo hover actions once scrolled so the
@@ -1227,7 +1228,7 @@ pub fn render(
                     caps.peq_slots
                         .iter()
                         .find(|s| s.value == hw.peq_slot as i32)
-                        .map(|s| s.label.clone())
+                        .map(|s| format_control_option_label(s, lang).to_string())
                 } else {
                     None
                 };
@@ -1417,9 +1418,7 @@ pub fn render(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        cover_photo_geometry, immersive_layout_for_viewport, sticky_header_offset_y,
-    };
+    use super::{cover_photo_geometry, immersive_layout_for_viewport, sticky_header_offset_y};
 
     #[test]
     fn custom_photo_cover_geometry_preserves_aspect_and_vertical_focus() {

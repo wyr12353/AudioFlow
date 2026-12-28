@@ -163,10 +163,12 @@ impl AppState {
                             }
                         }
                     });
+                let mut caps = caps.clone();
+                drv.refresh_capabilities(&h.path, &mut caps);
                 // Hybrid 0-PEQ Hardware DAC + AudioFlow DSP Soft EQ fusion:
                 // Hardware DACs with 0 hardware PEQ bands (LUNA/SPACE, Shanling UA/H/EH,
                 // iBasso DC-Elite/Nunchaku, etc.) keep all hardware controls AND can mount
-                // AudioFlow DSP for 10-32 band dual-channel PEQ + Soft DSP enhancements.
+                // AudioFlow DSP for 1-32 band dual-channel PEQ + Soft DSP enhancements.
                 let (final_caps, final_soft_status) = if caps.peq_bands == 0 {
                     let soft_status = crate::native_apo::endpoint_status(&ep.id, engine.installed);
                     if soft_status.engine_installed && soft_status.endpoint_enabled {
@@ -620,17 +622,11 @@ mod tests {
     fn device_list_swap_preserves_concurrent_writes_during_scan() {
         let init_ep1 = stub_device("ep1", 0.3, Some(0.0));
         let init_ep2 = stub_device("ep2", 0.4, None);
-        let initial = HashMap::from([
-            ("ep1".to_string(), init_ep1),
-            ("ep2".to_string(), init_ep2),
-        ]);
+        let initial = HashMap::from([("ep1".to_string(), init_ep1), ("ep2".to_string(), init_ep2)]);
         // Concurrent writers changed ep1 volume and ep2 hardware cache during scan.
         let mut current_ep1 = stub_device("ep1", 0.75, Some(0.0));
         current_ep1.is_default = true;
-        let current = vec![
-            current_ep1,
-            stub_device("ep2", 0.4, Some(-6.0)),
-        ];
+        let current = vec![current_ep1, stub_device("ep2", 0.4, Some(-6.0))];
         // Scan returned stale ep1 volume and ep1/ep2 hardware snapshots.
         let mut unified = vec![
             stub_device("ep1", 0.3, Some(0.0)),
@@ -638,7 +634,10 @@ mod tests {
         ];
         merge_concurrent_device_updates(&mut unified, &initial, &current);
         assert_eq!(unified[0].volume, 0.75);
-        assert!(unified[0].is_default, "concurrent default-device change must survive");
+        assert!(
+            unified[0].is_default,
+            "concurrent default-device change must survive"
+        );
         assert_eq!(unified[1].hardware.as_ref().unwrap().global_gain_db, -6.0);
     }
 

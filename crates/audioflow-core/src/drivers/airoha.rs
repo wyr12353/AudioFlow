@@ -6,7 +6,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::drivers::{DacDriver, HidDeviceInfo};
-use crate::model::{default_peq_band, DriverCapabilities, FilterType, HardwareState, PeqBand};
+use crate::model::{
+    default_peq_band, DriverCapabilities, ExtraControlOption, FilterType, HardwareState, PeqBand,
+};
 use crate::state::lock_unpoison;
 
 // Audeze Maxwell / Airoha RACE USB HID driver (docs/IMPLEMENTATION_HANDOVER.md §2.4 & §4.2).
@@ -119,7 +121,10 @@ impl AirohaHidDriver {
             }
             stream.extend_from_slice(&rx[1..]);
 
-            if let Some(pos) = stream.windows(RESPONSE_HEADER.len()).position(|w| w == RESPONSE_HEADER) {
+            if let Some(pos) = stream
+                .windows(RESPONSE_HEADER.len())
+                .position(|w| w == RESPONSE_HEADER)
+            {
                 if pos > 0 {
                     stream.drain(..pos);
                 }
@@ -182,10 +187,7 @@ impl DacDriver for AirohaHidDriver {
             // LSQ/HSQ return -2 and have no official DLL evidence.
             filter_types: vec![FilterType::PK],
             peq_slots: (0..4)
-                .map(|i| crate::model::ExtraControlOption {
-                    value: i,
-                    label: format!("Custom {}", i + 1),
-                })
+                .map(|i| ExtraControlOption::i18n_num(i, "peqSlotCustom", (i + 1) as u32, "Custom"))
                 .collect(),
             ..Default::default()
         })
@@ -706,7 +708,10 @@ mod tests {
         ];
         let norm = normalize_bands(&bands_with_disabled);
         assert_eq!(norm.len(), NUM_BANDS);
-        assert_eq!(norm[0].index, 1, "active +4 dB band must sort ahead of disabled +12 dB band");
+        assert_eq!(
+            norm[0].index, 1,
+            "active +4 dB band must sort ahead of disabled +12 dB band"
+        );
 
         // 4. All-disabled / flat bands produce valid 206B section with tail = quantize_tail_gain(1.19)
         let flat: Vec<PeqBand> = AIROHA_BAND_FREQS

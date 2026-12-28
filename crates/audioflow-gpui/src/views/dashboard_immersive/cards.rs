@@ -3,7 +3,8 @@ use crate::theme::{
     FONT_BODY, FONT_SECTION, LINE_BODY, LINE_CAPTION, LINE_SECTION, RADIUS_INNER, SPACE_3, SPACE_4,
 };
 use crate::views::widgets::{
-    action_btn_with_icon, refresh_icon_canvas, soft_eq_progress_label,
+    action_btn_with_icon, format_control_option_label, format_extra_control_label,
+    refresh_icon_canvas, soft_eq_progress_label,
 };
 
 pub fn render_luna_guide_card(
@@ -148,11 +149,7 @@ pub fn render_soft_eq_card(
     glass: Option<GlassBackdrop>,
     cx: &mut Context<AudioFlowApp>,
 ) -> Option<AnyElement> {
-    if dev
-        .capabilities
-        .as_ref()
-        .is_some_and(|c| c.peq_bands > 0)
-    {
+    if dev.capabilities.as_ref().is_some_and(|c| c.peq_bands > 0) {
         return None;
     }
     let status = dev.soft_eq_status.as_ref()?;
@@ -241,35 +238,35 @@ pub fn render_soft_eq_card(
             .anim
             .refresh_spin_angle("soft-eq-progress", true)
             .map(|angle| refresh_icon_canvas(angle, 14.0, pal.soft_eq));
-        card = card.child(
-            div()
-                .px(px(SPACE_4))
-                .py(px(SPACE_3))
-                .rounded(px(RADIUS_INNER))
-                .bg(if is_glass {
-                    pal.glass_recessed
-                } else {
-                    pal.bg_elevated
-                })
-                .border_1()
-                .border_color(pal.border_subtle)
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    spin_icon
-                        .unwrap_or_else(|| lucide_icon(IconName::SlidersVertical, 14.0, pal.soft_eq)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .text_size(px(FONT_BODY))
-                        .line_height(px(LINE_BODY))
-                        .text_color(pal.text_primary)
-                        .child(stage_label),
-                ),
-        );
+        card =
+            card.child(
+                div()
+                    .px(px(SPACE_4))
+                    .py(px(SPACE_3))
+                    .rounded(px(RADIUS_INNER))
+                    .bg(if is_glass {
+                        pal.glass_recessed
+                    } else {
+                        pal.bg_elevated
+                    })
+                    .border_1()
+                    .border_color(pal.border_subtle)
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(spin_icon.unwrap_or_else(|| {
+                        lucide_icon(IconName::SlidersVertical, 14.0, pal.soft_eq)
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(px(FONT_BODY))
+                            .line_height(px(LINE_BODY))
+                            .text_color(pal.text_primary)
+                            .child(stage_label),
+                    ),
+            );
     } else {
         let mut primary_actions = div().flex().flex_wrap().items_center().gap(px(8.0));
         let mut trailing_danger: Option<AnyElement> = None;
@@ -343,15 +340,17 @@ pub fn render_soft_eq_card(
             .child(primary_actions)
             .when_some(trailing_danger, |el, btn| el.child(btn));
 
-        card = card.child(actions_row).when(!status.engine_installed, |el| {
-            el.child(
-                div()
-                    .text_size(px(FONT_CAPTION))
-                    .line_height(px(LINE_CAPTION))
-                    .text_color(pal.text_muted)
-                    .child(t(lang, "softEqInstallTempHint")),
-            )
-        });
+        card = card
+            .child(actions_row)
+            .when(!status.engine_installed, |el| {
+                el.child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .line_height(px(LINE_CAPTION))
+                        .text_color(pal.text_muted)
+                        .child(t(lang, "softEqInstallTempHint")),
+                )
+            });
     }
 
     Some(card.into_any_element())
@@ -371,7 +370,6 @@ pub fn render_extra_controls_immersive(
     if caps.extra_controls.is_empty() {
         return None;
     }
-    let zh = is_chinese_lang(app.lang());
     let lang = app.lang();
     let mut rows = div().flex().flex_col();
     let mut row_count = 0usize;
@@ -383,11 +381,7 @@ pub fn render_extra_controls_immersive(
         {
             continue;
         }
-        let label = if zh {
-            spec.label_zh.clone()
-        } else {
-            spec.label_en.clone()
-        };
+        let label = format_extra_control_label(spec, lang);
         let needs_border = row_count > 0 || first_needs_border;
         if matches!(&spec.kind, ExtraControlKind::Action) {
             row_count += 1;
@@ -502,7 +496,7 @@ pub fn render_extra_controls_immersive(
                     .map(|o| {
                         (
                             format!("extra-{key}-{}", o.value),
-                            SharedString::from(o.label.clone()),
+                            format_control_option_label(o, lang),
                         )
                     })
                     .collect();

@@ -39,6 +39,12 @@ impl AudioFlowApp {
             return;
         }
         let caps = self.active_device().and_then(|d| d.capabilities.clone());
+        let mut next_bands = next_bands;
+        if let Some(caps) = caps.as_ref() {
+            for (idx, band) in next_bands.iter_mut().enumerate() {
+                caps.normalize_band_limits(idx, band);
+            }
+        }
         let sample_rate = self.active_sample_rate();
         if push_history {
             self.record_peq_history();
@@ -261,8 +267,8 @@ impl AudioFlowApp {
             let sample_rate = self.active_sample_rate();
             let shelf_slope = caps.as_ref().is_some_and(|c| c.uses_shelf_slope());
             if let Some(draft) = self.draft_hw.as_mut() {
-                let mut max_pos =
-                    compute_combined_curve_at(&draft.bands, sample_rate, shelf_slope).max_positive_db;
+                let mut max_pos = compute_combined_curve_at(&draft.bands, sample_rate, shelf_slope)
+                    .max_positive_db;
                 if draft.dual_channel_peq && !draft.bands_right.is_empty() {
                     max_pos = max_pos.max(
                         compute_combined_curve_at(&draft.bands_right, sample_rate, shelf_slope)
@@ -293,7 +299,7 @@ impl AudioFlowApp {
         let Some(caps) = dev.capabilities.as_ref() else {
             return;
         };
-        if !caps.supports_ram_preview {
+        if !caps.can_live_preview_peq() {
             return;
         }
         let Some(draft) = self.draft_hw.clone() else {
@@ -513,13 +519,13 @@ impl AudioFlowApp {
             cx.notify();
             return;
         };
-        let q_max = caps.q_max_for_filter(band.filter_type);
+        let (q_min, q_max) = caps.q_range_for_band_filter(idx, band.filter_type);
         let editable_gain = !matches!(band.filter_type, FilterType::LP | FilterType::HP);
         let (minimum, maximum) = match field {
-            BandCellField::Freq => (20.0, 20_000.0),
+            BandCellField::Freq => caps.freq_range_for_band(idx),
             BandCellField::Gain if editable_gain => (caps.peq_gain_min, caps.peq_gain_max),
             BandCellField::Gain => (parsed, parsed),
-            BandCellField::Q => (0.1, q_max),
+            BandCellField::Q => (q_min, q_max),
         };
         if parsed < minimum || parsed > maximum {
             let reason = t_fmt(
@@ -535,7 +541,7 @@ impl AudioFlowApp {
         }
         match field {
             BandCellField::Freq => {
-                band.freq = parsed.round().clamp(20.0, 20_000.0);
+                band.freq = parsed.round().clamp(minimum, maximum);
             }
             BandCellField::Gain => {
                 if !matches!(band.filter_type, FilterType::LP | FilterType::HP) {
@@ -545,7 +551,7 @@ impl AudioFlowApp {
                 }
             }
             BandCellField::Q => {
-                band.q = ((parsed * 100.0).round() / 100.0).clamp(0.1, q_max);
+                band.q = ((parsed * 100.0).round() / 100.0).clamp(q_min, q_max);
             }
         }
         self.editing_band_cell = None;
@@ -870,7 +876,7 @@ impl AudioFlowApp {
             && self
                 .active_device()
                 .and_then(|d| d.capabilities.as_ref())
-                .is_some_and(|c| c.supports_ram_preview && !c.write_only && !c.uses_soft_eq_peq());
+                .is_some_and(|c| c.can_live_preview_peq() && !c.uses_soft_eq_peq());
 
         self.peq_ram.invalidate(&ep_id, Some(&self.state));
 
@@ -1221,6 +1227,15 @@ impl AudioFlowApp {
     }
 
     pub fn peq_sort_by_freq(&mut self, cx: &mut Context<Self>) {
+        // Devices with fixed per-slot filter roles (e.g. RME Bass/Treble slots) are
+        // position-bound hardware; reordering them would swap slot semantics.
+        if self
+            .active_device()
+            .and_then(|d| d.capabilities.as_ref())
+            .is_some_and(|c| c.band_filter_types.is_some())
+        {
+            return;
+        }
         let Some(mut bands) = self.active_peq_bands_cloned() else {
             return;
         };
@@ -1642,10 +1657,8 @@ impl AudioFlowApp {
                         {
                             this.share_curve_label = Some(format!("AutoEQ · {name}"));
                             let n = bands.len();
-                            let dual_active = this
-                                .draft_hw
-                                .as_ref()
-                                .is_some_and(|h| h.dual_channel_peq);
+                            let dual_active =
+                                this.draft_hw.as_ref().is_some_and(|h| h.dual_channel_peq);
                             let explicit_gain = if dual_active || this.auto_preamp {
                                 None
                             } else {
@@ -1730,10 +1743,8 @@ impl AudioFlowApp {
                                     && this.draft_hw.is_some()
                                 {
                                     let n = fit.bands.len();
-                                    let dual_active = this
-                                        .draft_hw
-                                        .as_ref()
-                                        .is_some_and(|h| h.dual_channel_peq);
+                                    let dual_active =
+                                        this.draft_hw.as_ref().is_some_and(|h| h.dual_channel_peq);
                                     let explicit_gain = if dual_active || this.auto_preamp {
                                         None
                                     } else {
@@ -1757,7 +1768,11 @@ impl AudioFlowApp {
                                         );
                                         this.notify(msg, false, cx);
                                     } else {
-                                        this.notify(t(this.lang(), "toastAutoEqApplied"), false, cx);
+                                        this.notify(
+                                            t(this.lang(), "toastAutoEqApplied"),
+                                            false,
+                                            cx,
+                                        );
                                     }
                                 }
                             }

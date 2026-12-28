@@ -138,6 +138,7 @@ impl DacDriver for ShanlingBGenDriver {
             is_software_eq: false,
             write_only: false,
             instant_commit: true,
+            ..Default::default()
         })
     }
 
@@ -231,7 +232,10 @@ impl DacDriver for ShanlingBGenDriver {
     #[cfg(windows)]
     fn set_dac_filter(&self, path: &str, filter: DacFilter) -> Result<(), String> {
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-        Self::write_bgen(&ch, build_bgen_write(BGEN_CMD_FILTER, encode_standard_5filter(filter)))
+        Self::write_bgen(
+            &ch,
+            build_bgen_write(BGEN_CMD_FILTER, encode_standard_5filter(filter)),
+        )
     }
 
     #[cfg(windows)]
@@ -246,6 +250,9 @@ impl DacDriver for ShanlingBGenDriver {
             return Err(format!("Unsupported Shanling B-Gen extra control: {key}"));
         }
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-        Self::write_bgen(&ch, build_bgen_write(BGEN_CMD_VOLUME, value.clamp(0, 100) as u8))
+        Self::write_bgen(
+            &ch,
+            build_bgen_write(BGEN_CMD_VOLUME, value.clamp(0, 100) as u8),
+        )
     }
 }

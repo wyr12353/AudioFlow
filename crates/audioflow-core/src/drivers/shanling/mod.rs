@@ -69,10 +69,7 @@ const MAX_BUSY_RETRIES: usize = 3;
 /// Note: shared XMOS `20B1:301F` is used by 10+ Shanling/ONIX models (`EH50`, `YBA P1`,
 /// `EH3`, `H0`, `H2`, `H5`, `H7`, `ONIX XP1`, `ONIX XP10`, `EH2`, `UA1s`) and MUST be
 /// gated by USB product name so C-Gen never hijacks B-Gen / A-Gen / OTA-only models.
-const DEDICATED_P1_VID_PIDS: &[(u16, u16)] = &[
-    (0x2E3C, 0x5745),
-    (0x2E3C, 0x5746),
-];
+const DEDICATED_P1_VID_PIDS: &[(u16, u16)] = &[(0x2E3C, 0x5745), (0x2E3C, 0x5746)];
 pub const SHANLING_XMOS_VID: u16 = 0x20B1;
 pub const SHANLING_SHARED_PID: u16 = 0x301F;
 
@@ -311,8 +308,9 @@ impl DacDriver for ShanlingDriver {
         let is_eh50 = product_lc.starts_with("shanling eh50");
         let is_yba_p1 = product_lc.starts_with("yba p1");
         let is_dedicated_p1 = DEDICATED_P1_VID_PIDS.contains(&(hid.vid, hid.pid));
-        let is_shared_cgen =
-            hid.vid == SHANLING_XMOS_VID && hid.pid == SHANLING_SHARED_PID && (is_eh50 || is_yba_p1);
+        let is_shared_cgen = hid.vid == SHANLING_XMOS_VID
+            && hid.pid == SHANLING_SHARED_PID
+            && (is_eh50 || is_yba_p1);
         if !is_dedicated_p1 && !is_shared_cgen {
             return None;
         }
@@ -378,6 +376,7 @@ impl DacDriver for ShanlingDriver {
             is_software_eq: false,
             write_only: false,
             instant_commit: true,
+            ..Default::default()
         })
     }
 
@@ -415,7 +414,8 @@ impl DacDriver for ShanlingDriver {
                 };
                 hw.dac_filter = Some(p1.dac_filter);
                 hw.dac_balance = Some(p1.dac_balance);
-                hw.extra_values.insert("hw_volume".to_string(), i32::from(p1.volume));
+                hw.extra_values
+                    .insert("hw_volume".to_string(), i32::from(p1.volume));
             }
         }
 
@@ -534,7 +534,9 @@ impl DacDriver for ShanlingDriver {
             .map(|c| (c.is_eh50, c.output_mode))
             .unwrap_or((false, 0));
         if is_eh50 && output_mode != 0 {
-            return Err("EH50 gain adjustment is only available in Headphone Output mode".to_string());
+            return Err(
+                "EH50 gain adjustment is only available in Headphone Output mode".to_string(),
+            );
         }
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
         Self::write_param_command(&ch, PARAM_CMD_GAIN, encode_shanling_gain(mode))
@@ -547,7 +549,11 @@ impl DacDriver for ShanlingDriver {
             .map(|c| c.is_eh50)
             .unwrap_or(true);
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-        Self::write_param_command(&ch, PARAM_CMD_FILTER, encode_shanling_filter(filter, is_eh50))
+        Self::write_param_command(
+            &ch,
+            PARAM_CMD_FILTER,
+            encode_shanling_filter(filter, is_eh50),
+        )
     }
 
     #[cfg(windows)]
@@ -709,7 +715,16 @@ pub fn build_bgen_balance(balance: i8) -> [u8; 8] {
     } else {
         (0, b as u8)
     };
-    [BGEN_HEAD0, BGEN_HEAD1, BGEN_CMD_BALANCE, left, right, 0, 0, 0]
+    [
+        BGEN_HEAD0,
+        BGEN_HEAD1,
+        BGEN_CMD_BALANCE,
+        left,
+        right,
+        0,
+        0,
+        0,
+    ]
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -724,7 +739,11 @@ pub struct BGenGroup1 {
 pub fn parse_bgen_group1(pkt: &[u8]) -> Option<BGenGroup1> {
     let payload = if pkt.len() >= 8 && pkt[0] == BGEN_HEAD0 && pkt[1] == BGEN_CMD_QUERY_G1 {
         &pkt[..8]
-    } else if pkt.len() >= 9 && pkt[0] == 0x00 && pkt[1] == BGEN_HEAD0 && pkt[2] == BGEN_CMD_QUERY_G1 {
+    } else if pkt.len() >= 9
+        && pkt[0] == 0x00
+        && pkt[1] == BGEN_HEAD0
+        && pkt[2] == BGEN_CMD_QUERY_G1
+    {
         &pkt[1..9]
     } else {
         return None;

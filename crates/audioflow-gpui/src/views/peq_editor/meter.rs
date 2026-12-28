@@ -3,7 +3,7 @@
 //! By hosting high-frequency audio meter updates in dedicated GPUI leaf entities,
 //! music playback repaints ONLY the two peak bars and 64 translucent RTA quads at
 //! 30 FPS — completely avoiding full-window re-renders of the title bar, sidebar,
-//! PEQ curve biquad math, and 10–32 row band table on every 33 ms tick.
+//! PEQ curve biquad math, and 1–32 row band table on every 33 ms tick.
 
 use audioflow_core::audio_meter::{MeterSnapshot, RTA_BINS};
 use gpui_kit::prelude::FluentBuilder;
@@ -65,9 +65,7 @@ impl Render for PeqMeterBarView {
         };
         let (pal, active_page, show_limiter_gr) = {
             let app = parent.read(cx);
-            let show = app
-                .active_device()
-                .is_some_and(|d| d.uses_soft_eq_peq())
+            let show = app.active_device().is_some_and(|d| d.uses_soft_eq_peq())
                 && app
                     .draft_hw
                     .as_ref()
@@ -141,8 +139,7 @@ impl Render for PeqMeterBarView {
             .when(limiter_gr_mdb >= 100, |el| {
                 let db = limiter_gr_mdb as f32 / 1000.0;
                 el.child(
-                    pill(format!("GR -{db:.1} dB"), pal.warn_soft, pal.warn)
-                        .font_family(FONT_MONO),
+                    pill(format!("GR -{db:.1} dB"), pal.warn_soft, pal.warn).font_family(FONT_MONO),
                 )
             })
             .when(clipped, |el| {

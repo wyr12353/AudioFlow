@@ -14,15 +14,27 @@ use crate::drivers::{HidDeviceInfo, TransportKind};
 use crate::model::DeviceArtworkKind;
 
 const CATALOG_FILES: &[(&str, &str)] = &[
-    ("walkplay.json", include_str!("../../../device-db/walkplay.json")),
+    (
+        "walkplay.json",
+        include_str!("../../../device-db/walkplay.json"),
+    ),
     ("fiio.json", include_str!("../../../device-db/fiio.json")),
-    ("moondrop.json", include_str!("../../../device-db/moondrop.json")),
+    (
+        "moondrop.json",
+        include_str!("../../../device-db/moondrop.json"),
+    ),
     (
         "ktmicro_tanchjim.json",
         include_str!("../../../device-db/ktmicro_tanchjim.json"),
     ),
-    ("shanling.json", include_str!("../../../device-db/shanling.json")),
-    ("ibasso.json", include_str!("../../../device-db/ibasso.json")),
+    (
+        "shanling.json",
+        include_str!("../../../device-db/shanling.json"),
+    ),
+    (
+        "ibasso.json",
+        include_str!("../../../device-db/ibasso.json"),
+    ),
     (
         "desktop_dac.json",
         include_str!("../../../device-db/desktop_dac.json"),
@@ -45,9 +57,13 @@ impl<'de> Deserialize<'de> for HexU16 {
         let hex = raw
             .strip_prefix("0x")
             .or_else(|| raw.strip_prefix("0X"))
-            .ok_or_else(|| de::Error::custom(format!("expected 0x-prefixed hex u16, got '{raw}'")))?;
+            .ok_or_else(|| {
+                de::Error::custom(format!("expected 0x-prefixed hex u16, got '{raw}'"))
+            })?;
         if hex.is_empty() || hex.len() > 4 {
-            return Err(de::Error::custom(format!("invalid hex u16 length: '{raw}'")));
+            return Err(de::Error::custom(format!(
+                "invalid hex u16 length: '{raw}'"
+            )));
         }
         let val = u16::from_str_radix(hex, 16)
             .map_err(|_| de::Error::custom(format!("invalid hex u16: '{raw}'")))?;
@@ -67,7 +83,9 @@ impl<'de> Deserialize<'de> for HexU8 {
         let hex = raw
             .strip_prefix("0x")
             .or_else(|| raw.strip_prefix("0X"))
-            .ok_or_else(|| de::Error::custom(format!("expected 0x-prefixed hex u8, got '{raw}'")))?;
+            .ok_or_else(|| {
+                de::Error::custom(format!("expected 0x-prefixed hex u8, got '{raw}'"))
+            })?;
         if hex.is_empty() || hex.len() > 2 {
             return Err(de::Error::custom(format!("invalid hex u8 length: '{raw}'")));
         }
@@ -233,8 +251,7 @@ impl MatchRule {
         self.norm_product_any = normalize(&self.product_any);
         self.norm_product_all = normalize(&self.product_all);
         self.norm_product_none = normalize(&self.product_none);
-        self.norm_manufacturer_or_product_any =
-            normalize(&self.manufacturer_or_product_any);
+        self.norm_manufacturer_or_product_any = normalize(&self.manufacturer_or_product_any);
     }
 
     fn has_positive_criterion(&self) -> bool {
@@ -348,7 +365,12 @@ fn text_matches_token(norm_haystack: &str, norm_needle: &str) -> bool {
     false
 }
 
-fn evaluate_rule(rule: &MatchRule, hid: &HidDeviceInfo, norm_prod: &str, norm_mfg: &str) -> Option<u32> {
+fn evaluate_rule(
+    rule: &MatchRule,
+    hid: &HidDeviceInfo,
+    norm_prod: &str,
+    norm_mfg: &str,
+) -> Option<u32> {
     if !rule.has_positive_criterion() {
         return None;
     }
@@ -508,7 +530,7 @@ impl DeviceDb {
         Ok(Self::from_models(models))
     }
 
-    #[cfg(test)]
+    /// All loaded catalog models (runtime and reference-only).
     pub fn models(&self) -> &[DeviceModel] {
         &self.models
     }
@@ -861,7 +883,10 @@ pub fn resolve_device_identity(
         // Matched hardware control device not explicitly cataloged (e.g. unnamed WalkPlay OEM PID)
         return (DeviceArtworkKind::Unknown, None);
     }
-    (classify_windows_fallback(raw_endpoint_name, form_factor), None)
+    (
+        classify_windows_fallback(raw_endpoint_name, form_factor),
+        None,
+    )
 }
 
 /// Looks up a unique canonical `"Brand Model"` name by USB VID:PID from the embedded catalog.
@@ -874,9 +899,9 @@ pub fn lookup_canonical_name_by_vid_pid(vid: u16, pid: u16) -> Option<&'static s
             continue;
         }
         let has_vid_pid = model.variants.iter().any(|v| {
-            v.match_rules.iter().any(|r| {
-                r.vids.iter().any(|v| v.0 == vid) && r.pids.iter().any(|p| p.0 == pid)
-            })
+            v.match_rules
+                .iter()
+                .any(|r| r.vids.iter().any(|v| v.0 == vid) && r.pids.iter().any(|p| p.0 == pid))
         });
         if has_vid_pid {
             match matched {
@@ -889,13 +914,87 @@ pub fn lookup_canonical_name_by_vid_pid(vid: u16, pid: u16) -> Option<&'static s
     matched.map(|(_, name)| name)
 }
 
+/// Convert catalog `TransportSpec` into runtime `TransportKind`.
+pub fn transport_spec_to_kind(t: TransportSpec) -> TransportKind {
+    match t {
+        TransportSpec::UsbHid => TransportKind::Hid,
+        TransportSpec::UsbMidi => TransportKind::Midi,
+        TransportSpec::UsbSerial => TransportKind::Serial,
+        TransportSpec::LibusbEp0 => TransportKind::LibUsb0,
+        TransportSpec::Spp => TransportKind::BluetoothSpp,
+        TransportSpec::Ble => TransportKind::BluetoothBle,
+    }
+}
+
+/// Build a representative HID descriptor from a catalog variant (used by routing & i18n tests).
+pub fn synthesize_hid_for_variant(m: &DeviceModel, v: &DeviceVariant) -> HidDeviceInfo {
+    let r = &v.match_rules[0];
+    let transport = transport_spec_to_kind(v.transport);
+    let vid = r.vids.first().map(|x| x.0).unwrap_or(0);
+    let pid = r.pids.first().map(|x| x.0).unwrap_or(0x0001);
+
+    let product = if let Some(exact) = r.product_exact.first() {
+        // Preserve canonical casing from alias when available (e.g. "ECHO-B", "E.S. combo")
+        m.aliases
+            .iter()
+            .find(|a| normalize_match_text(a) == normalize_match_text(exact))
+            .cloned()
+            .unwrap_or_else(|| exact.clone())
+    } else if let Some(prefix) = r.product_prefix.first() {
+        prefix.clone()
+    } else {
+        m.name.clone()
+    };
+
+    let (input_report_ids, output_report_ids, feature_report_len) = match v.driver_id.as_str() {
+        "fiio" => (vec![1, 2, 7], vec![1, 2, 7], 0),
+        "fosi" | "smsl" => (vec![0x01], vec![0x01], 64),
+        "airoha_hid" => (vec![0x07], vec![0x06], 0),
+        "qudelix" => (vec![9], vec![8], 0),
+        "hiby" => (vec![5], vec![5], 0),
+        "shanling" | "shanling_legacy41" => (vec![0x01, 0x03], vec![0x01, 0x03], 0),
+        "shanling_bgen" | "ibasso" | "topping" | "minidsp" => (vec![0x00], vec![0x00], 0),
+        "moondrop" => {
+            if r.report_ids.iter().any(|x| x.0 == 0x4B) {
+                (vec![0x4B], vec![0x4B], 0)
+            } else {
+                (vec![0x01], vec![0x01], 0)
+            }
+        }
+        _ => {
+            let ids: Vec<u8> = r.report_ids.iter().map(|x| x.0).collect();
+            (ids.clone(), ids, 0)
+        }
+    };
+
+    HidDeviceInfo {
+        path: format!("test://{}/{}", m.id, v.id),
+        transport,
+        vid,
+        pid,
+        version: 0,
+        manufacturer: Some(m.brand.clone()),
+        product: Some(product),
+        serial: None,
+        container_id: None,
+        bt_service_uuid: r.spp_uuids.first().cloned(),
+        usage_page: r.usage_page.map(|u| u.0).unwrap_or(0xFF00),
+        usage: r.usage_any.first().map(|u| u.0).unwrap_or(0x0001),
+        input_report_len: 64,
+        output_report_len: 64,
+        feature_report_len,
+        input_report_ids,
+        output_report_ids,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use std::collections::HashSet;
     use crate::drivers::serial_io::{GAIA_SPP_UUID, NOTHING_SPP_UUID, STANDARD_SPP_UUID};
+    use std::collections::HashSet;
 
     fn make_hid(
         transport: TransportKind,
@@ -939,9 +1038,10 @@ mod tests {
         for m in db.models() {
             assert!(
                 !m.id.is_empty()
-                    && m.id
-                        .chars()
-                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-'),
+                    && m.id.chars().all(|c| c.is_ascii_lowercase()
+                        || c.is_ascii_digit()
+                        || c == '.'
+                        || c == '-'),
                 "invalid model id format: '{}'",
                 m.id
             );
@@ -962,7 +1062,11 @@ mod tests {
             for alias in &m.aliases {
                 assert!(!alias.trim().is_empty(), "empty alias on {}", m.id);
             }
-            assert!(!m.variants.is_empty(), "model {} must have >= 1 variant", m.id);
+            assert!(
+                !m.variants.is_empty(),
+                "model {} must have >= 1 variant",
+                m.id
+            );
 
             let mut var_ids = HashSet::new();
             for v in &m.variants {
@@ -972,8 +1076,17 @@ mod tests {
                     v.id,
                     m.id
                 );
-                assert!(!v.driver_id.trim().is_empty(), "empty driver_id on {}", m.id);
-                assert!(v.peq_bands <= 64, "unreasonable peq_bands {} on {}", v.peq_bands, m.id);
+                assert!(
+                    !v.driver_id.trim().is_empty(),
+                    "empty driver_id on {}",
+                    m.id
+                );
+                assert!(
+                    v.peq_bands <= 64,
+                    "unreasonable peq_bands {} on {}",
+                    v.peq_bands,
+                    m.id
+                );
                 assert!(
                     !v.sources.is_empty(),
                     "variant {}#{} must cite at least one source",
@@ -997,12 +1110,7 @@ mod tests {
                         v.id
                     );
                     if !r.pids.is_empty() {
-                        assert!(
-                            !r.vids.is_empty(),
-                            "pids without vids in {}#{}",
-                            m.id,
-                            v.id
-                        );
+                        assert!(!r.vids.is_empty(), "pids without vids in {}#{}", m.id, v.id);
                     }
                 }
             }
@@ -1040,9 +1148,14 @@ mod tests {
                             let key = (v.transport, v.driver_id.as_str(), vid.0, pid.0);
                             if let Some(other) = seen.insert(key, m.id.as_str()) {
                                 assert_eq!(
-                                    other, m.id.as_str(),
+                                    other,
+                                    m.id.as_str(),
                                     "collision on {:?} {:04X}:{:04X} between {} and {}",
-                                    v.transport, vid.0, pid.0, other, m.id
+                                    v.transport,
+                                    vid.0,
+                                    pid.0,
+                                    other,
+                                    m.id
                                 );
                             }
                         }
@@ -1102,7 +1215,12 @@ mod tests {
         assert_eq!(hit.model_id, "moondrop.old-fashioned");
         assert_eq!(hit.art_kind, DeviceArtworkKind::Overear);
 
-        let zero = make_hid(TransportKind::Hid, 0x31B2, 0x0111, Some("Tanchjim ZERO DSP"));
+        let zero = make_hid(
+            TransportKind::Hid,
+            0x31B2,
+            0x0111,
+            Some("Tanchjim ZERO DSP"),
+        );
         assert_eq!(
             db.classify_hid(&zero, Some("ktmicro")).unwrap().model_id,
             "tanchjim.zero-dsp"
@@ -1119,7 +1237,11 @@ mod tests {
             db.classify_hid(&dx1, Some("topping")).unwrap().art_kind,
             DeviceArtworkKind::Desktop
         );
-        let ds3 = make_hid(TransportKind::Hid, 0x152A, 0x889B, Some("Fosi Audio DS3"));
+        let mut ds3 = make_hid(TransportKind::Hid, 0x152A, 0x889B, Some("Fosi Audio DS3"));
+        // Real Fosi descriptors expose vendor Report ID 0x01, which both the driver
+        // probe and the catalog rule gate require.
+        ds3.input_report_ids = vec![0x01];
+        ds3.output_report_ids = vec![0x01];
         assert_eq!(
             db.classify_hid(&ds3, Some("fosi")).unwrap().model_id,
             "fosi.ds3"
@@ -1138,7 +1260,12 @@ mod tests {
         );
 
         // Qudelix USB HID vs BLE (5K vs T71)
-        let q5k = make_hid(TransportKind::Hid, 0x0A12, 0x4005, Some("Qudelix-5K USB DAC"));
+        let q5k = make_hid(
+            TransportKind::Hid,
+            0x0A12,
+            0x4005,
+            Some("Qudelix-5K USB DAC"),
+        );
         assert_eq!(
             db.classify_hid(&q5k, Some("qudelix")).unwrap().model_id,
             "qudelix.5k"
@@ -1150,33 +1277,49 @@ mod tests {
         );
         let q5k_ble = make_hid(TransportKind::BluetoothBle, 0, 0, Some("Qudelix-5K"));
         assert_eq!(
-            db.classify_hid(&q5k_ble, Some("qudelix_ble")).unwrap().model_id,
+            db.classify_hid(&q5k_ble, Some("qudelix_ble"))
+                .unwrap()
+                .model_id,
             "qudelix.5k"
         );
         let qt71_ble = make_hid(TransportKind::BluetoothBle, 0, 0, Some("Qudelix T71"));
         assert_eq!(
-            db.classify_hid(&qt71_ble, Some("qudelix_ble")).unwrap().model_id,
+            db.classify_hid(&qt71_ble, Some("qudelix_ble"))
+                .unwrap()
+                .model_id,
             "qudelix.t71"
         );
 
         // Audeze Maxwell (USB + BLE) & AKG N9 Hybrid
-        let max_usb = make_hid(TransportKind::Hid, 0x3329, 0x4B18, Some("Maxwell Dongle"));
+        let mut max_usb = make_hid(TransportKind::Hid, 0x3329, 0x4B18, Some("Maxwell Dongle"));
+        // Real Airoha RACE descriptors expose OUT=6 / IN=7 (catalog rules + probe gate agree).
+        max_usb.input_report_ids = vec![0x07];
+        max_usb.output_report_ids = vec![0x06];
         let hit = db.classify_hid(&max_usb, Some("airoha_hid")).unwrap();
         assert_eq!(hit.model_id, "audeze.maxwell");
         assert_eq!(hit.art_kind, DeviceArtworkKind::Overear);
         let max_ble = make_hid(TransportKind::BluetoothBle, 0, 0, Some("Audeze Maxwell"));
         assert_eq!(
-            db.classify_hid(&max_ble, Some("airoha_ble")).unwrap().model_id,
+            db.classify_hid(&max_ble, Some("airoha_ble"))
+                .unwrap()
+                .model_id,
             "audeze.maxwell"
         );
-        let akg = make_hid(TransportKind::Hid, 0x0ECB, 0x20D9, Some("AKG Dongle"));
+        let mut akg = make_hid(TransportKind::Hid, 0x0ECB, 0x20D9, Some("AKG Dongle"));
+        akg.input_report_ids = vec![0x07];
+        akg.output_report_ids = vec![0x06];
         assert_eq!(
             db.classify_hid(&akg, Some("airoha_hid")).unwrap().model_id,
             "akg.n9-hybrid"
         );
 
         // USB-MIDI (RME ADI-2 DAC / Pro / 2/4 Pro SE)
-        let rme_dac = make_hid(TransportKind::Midi, 0x2A39, 0x0071, Some("ADI-2 DAC (52401234)"));
+        let rme_dac = make_hid(
+            TransportKind::Midi,
+            0x2A39,
+            0x0071,
+            Some("ADI-2 DAC (52401234)"),
+        );
         assert_eq!(
             db.classify_hid(&rme_dac, Some("rme")).unwrap().model_id,
             "rme.adi-2-dac"
@@ -1198,21 +1341,40 @@ mod tests {
         assert_eq!(hit.model_id, "jdslabs.element-iv");
         assert_eq!(hit.art_kind, DeviceArtworkKind::Desktop);
 
-        let fiio_ser = make_hid(TransportKind::Serial, 0x1A86, 0x55D3, Some("FiiO Audio DSP"));
+        let fiio_ser = make_hid(
+            TransportKind::Serial,
+            0x1A86,
+            0x55D3,
+            Some("FiiO Audio DSP"),
+        );
         assert_eq!(
-            db.classify_hid(&fiio_ser, Some("fiio_serial")).unwrap().model_id,
+            db.classify_hid(&fiio_ser, Some("fiio_serial"))
+                .unwrap()
+                .model_id,
             "fiio.usb-audio-dsp-serial"
         );
 
         // libusb0 (Tanchjim LUNA AT)
-        let luna_at = make_hid(TransportKind::LibUsb0, 0x2FC6, 0xF0F0, Some("TANCHJIM-LUNA AT"));
+        let luna_at = make_hid(
+            TransportKind::LibUsb0,
+            0x2FC6,
+            0xF0F0,
+            Some("TANCHJIM-LUNA AT"),
+        );
         assert_eq!(
-            db.classify_hid(&luna_at, Some("tanchjim_luna")).unwrap().model_id,
+            db.classify_hid(&luna_at, Some("tanchjim_luna"))
+                .unwrap()
+                .model_id,
             "tanchjim.luna-at"
         );
 
         // Bluetooth SPP (Nothing, EarFun, Edifier, FiiO EH11, Shanling BA1/MW200, Tanchjim ECHO)
-        let mut nothing = make_hid(TransportKind::BluetoothSpp, 0, 0, Some("Nothing Headphone (1)"));
+        let mut nothing = make_hid(
+            TransportKind::BluetoothSpp,
+            0,
+            0,
+            Some("Nothing Headphone (1)"),
+        );
         nothing.bt_service_uuid = Some(NOTHING_SPP_UUID.to_string());
         let hit = db.classify_hid(&nothing, Some("nothing_spp")).unwrap();
         assert_eq!(hit.model_id, "nothing.headphone-1");
@@ -1227,19 +1389,25 @@ mod tests {
         let mut mw200 = make_hid(TransportKind::BluetoothSpp, 0, 0, Some("Shanling MW200"));
         mw200.bt_service_uuid = Some(GAIA_SPP_UUID.to_string());
         assert_eq!(
-            db.classify_hid(&mw200, Some("shanling_gaia")).unwrap().art_kind,
+            db.classify_hid(&mw200, Some("shanling_gaia"))
+                .unwrap()
+                .art_kind,
             DeviceArtworkKind::Wireless
         );
 
         let mut eh11_spp = make_hid(TransportKind::BluetoothSpp, 0, 0, Some("FiiO EH11"));
         eh11_spp.bt_service_uuid = Some(STANDARD_SPP_UUID.to_string());
         assert_eq!(
-            db.classify_hid(&eh11_spp, Some("fiio_spp")).unwrap().model_id,
+            db.classify_hid(&eh11_spp, Some("fiio_spp"))
+                .unwrap()
+                .model_id,
             "fiio.eh11"
         );
         let eh11_ble = make_hid(TransportKind::BluetoothBle, 0, 0, Some("FiiO EH11"));
         assert_eq!(
-            db.classify_hid(&eh11_ble, Some("fiio_ble")).unwrap().model_id,
+            db.classify_hid(&eh11_ble, Some("fiio_ble"))
+                .unwrap()
+                .model_id,
             "fiio.eh11"
         );
     }
@@ -1248,14 +1416,62 @@ mod tests {
     fn shared_xmos_20b1_301f_disambiguates_all_models_and_rejects_unnamed() {
         let db = global();
         let cases = [
-            (TransportKind::Hid, "shanling", "Shanling EH50", "shanling.eh50", DeviceArtworkKind::Desktop),
-            (TransportKind::Hid, "shanling", "YBA P1", "yba.p1", DeviceArtworkKind::Desktop),
-            (TransportKind::Hid, "shanling_bgen", "Shanling EH3", "shanling.eh3", DeviceArtworkKind::Desktop),
-            (TransportKind::Hid, "shanling_bgen", "Shanling H0", "shanling.h0", DeviceArtworkKind::Desktop),
-            (TransportKind::Hid, "shanling_bgen", "Shanling H5", "shanling.h5", DeviceArtworkKind::Dongle),
-            (TransportKind::Hid, "shanling_bgen", "ONIX XP1", "onix.xp1", DeviceArtworkKind::Dongle),
-            (TransportKind::Hid, "shanling_bgen", "ONIX XP10", "onix.xp10", DeviceArtworkKind::Desktop),
-            (TransportKind::LibUsb0, "shanling_agen", "Shanling UA1s", "shanling.ua1s", DeviceArtworkKind::Dongle),
+            (
+                TransportKind::Hid,
+                "shanling",
+                "Shanling EH50",
+                "shanling.eh50",
+                DeviceArtworkKind::Desktop,
+            ),
+            (
+                TransportKind::Hid,
+                "shanling",
+                "YBA P1",
+                "yba.p1",
+                DeviceArtworkKind::Desktop,
+            ),
+            (
+                TransportKind::Hid,
+                "shanling_bgen",
+                "Shanling EH3",
+                "shanling.eh3",
+                DeviceArtworkKind::Desktop,
+            ),
+            (
+                TransportKind::Hid,
+                "shanling_bgen",
+                "Shanling H0",
+                "shanling.h0",
+                DeviceArtworkKind::Desktop,
+            ),
+            (
+                TransportKind::Hid,
+                "shanling_bgen",
+                "Shanling H5",
+                "shanling.h5",
+                DeviceArtworkKind::Dongle,
+            ),
+            (
+                TransportKind::Hid,
+                "shanling_bgen",
+                "ONIX XP1",
+                "onix.xp1",
+                DeviceArtworkKind::Dongle,
+            ),
+            (
+                TransportKind::Hid,
+                "shanling_bgen",
+                "ONIX XP10",
+                "onix.xp10",
+                DeviceArtworkKind::Desktop,
+            ),
+            (
+                TransportKind::LibUsb0,
+                "shanling_agen",
+                "Shanling UA1s",
+                "shanling.ua1s",
+                DeviceArtworkKind::Dongle,
+            ),
         ];
 
         for (transport, drv, product, expected_id, expected_art) in cases {
@@ -1382,78 +1598,6 @@ mod tests {
         assert!(db.classify_hid(&h, Some("ktmicro")).is_none());
     }
 
-    fn transport_spec_to_kind(t: TransportSpec) -> TransportKind {
-        match t {
-            TransportSpec::UsbHid => TransportKind::Hid,
-            TransportSpec::UsbMidi => TransportKind::Midi,
-            TransportSpec::UsbSerial => TransportKind::Serial,
-            TransportSpec::LibusbEp0 => TransportKind::LibUsb0,
-            TransportSpec::Spp => TransportKind::BluetoothSpp,
-            TransportSpec::Ble => TransportKind::BluetoothBle,
-        }
-    }
-
-    fn synthesize_hid_for_variant(m: &DeviceModel, v: &DeviceVariant) -> HidDeviceInfo {
-        let r = &v.match_rules[0];
-        let transport = transport_spec_to_kind(v.transport);
-        let vid = r.vids.first().map(|x| x.0).unwrap_or(0);
-        let pid = r.pids.first().map(|x| x.0).unwrap_or(0x0001);
-
-        let product = if let Some(exact) = r.product_exact.first() {
-            // Preserve canonical casing from alias when available (e.g. "ECHO-B", "E.S. combo")
-            m.aliases
-                .iter()
-                .find(|a| normalize_match_text(a) == normalize_match_text(exact))
-                .cloned()
-                .unwrap_or_else(|| exact.clone())
-        } else if let Some(prefix) = r.product_prefix.first() {
-            prefix.clone()
-        } else {
-            m.name.clone()
-        };
-
-        let (input_report_ids, output_report_ids, feature_report_len) = match v.driver_id.as_str() {
-            "fiio" => (vec![1, 2, 7], vec![1, 2, 7], 0),
-            "fosi" | "smsl" => (vec![0x01], vec![0x01], 64),
-            "airoha_hid" => (vec![0x07], vec![0x06], 0),
-            "qudelix" => (vec![9], vec![8], 0),
-            "hiby" => (vec![5], vec![5], 0),
-            "shanling" | "shanling_legacy41" => (vec![0x01, 0x03], vec![0x01, 0x03], 0),
-            "shanling_bgen" | "ibasso" | "topping" | "minidsp" => (vec![0x00], vec![0x00], 0),
-            "moondrop" => {
-                if r.report_ids.iter().any(|x| x.0 == 0x4B) {
-                    (vec![0x4B], vec![0x4B], 0)
-                } else {
-                    (vec![0x01], vec![0x01], 0)
-                }
-            }
-            _ => {
-                let ids: Vec<u8> = r.report_ids.iter().map(|x| x.0).collect();
-                (ids.clone(), ids, 0)
-            }
-        };
-
-        HidDeviceInfo {
-            path: format!("test://{}/{}", m.id, v.id),
-            transport,
-            vid,
-            pid,
-            version: 0,
-            manufacturer: Some(m.brand.clone()),
-            product: Some(product),
-            serial: None,
-            container_id: None,
-            bt_service_uuid: r.spp_uuids.first().cloned(),
-            usage_page: r.usage_page.map(|u| u.0).unwrap_or(0xFF00),
-            usage: r.usage_any.first().map(|u| u.0).unwrap_or(0x0001),
-            input_report_len: 64,
-            output_report_len: 64,
-            feature_report_len,
-            input_report_ids,
-            output_report_ids,
-        }
-    }
-
     #[test]
     fn every_catalog_variant_matches_self_and_agrees_with_driver_registry() {
         let db = global();
@@ -1515,7 +1659,9 @@ mod tests {
         d900.output_report_len = 64;
         d900.input_report_ids = vec![0x00];
         d900.output_report_ids = vec![0x00];
-        let (drv, caps) = registry.match_device(&d900).expect("Topping D900 should match");
+        let (drv, caps) = registry
+            .match_device(&d900)
+            .expect("Topping D900 should match");
         assert_eq!(drv.id(), "topping");
         assert_eq!(caps.peq_bands, 10);
         assert_eq!(caps.peq_slots.len(), 10);
@@ -1527,10 +1673,15 @@ mod tests {
             let mut d18 = make_hid(TransportKind::Hid, 0x0661, pid, Some(name));
             d18.input_report_ids = vec![0x4B];
             d18.output_report_ids = vec![0x4B];
-            let (drv, caps) = registry.match_device(&d18).expect("iBasso D18 should match");
+            let (drv, caps) = registry
+                .match_device(&d18)
+                .expect("iBasso D18 should match");
             assert_eq!(drv.id(), "walkplay");
             assert_eq!(caps.peq_bands, 10);
-            assert!(caps.extra_controls.iter().any(|c| c.key == "ibasso_dac_gain"));
+            assert!(caps
+                .extra_controls
+                .iter()
+                .any(|c| c.key == "ibasso_dac_gain"));
         }
 
         // iBasso DC07 Ultra UAC1 must be excluded per official UacManager, while UAC2 matches ibasso (0B).
@@ -1574,7 +1725,83 @@ mod tests {
             fosi.output_report_ids = vec![0x01];
             fosi.input_report_ids = vec![0x01];
             fosi.feature_report_len = 63;
-            assert!(registry.match_device(&fosi).is_none(), "{name} should be excluded");
+            assert!(
+                registry.match_device(&fosi).is_none(),
+                "{name} should be excluded"
+            );
         }
+    }
+
+    #[test]
+    fn catalog_rules_agree_with_driver_probe_for_normalized_and_shared_pid_cases() {
+        let registry = crate::drivers::DriverRegistry::new();
+        let db = global();
+
+        // Moondrop punctuation/space variants must route to moondrop (not generic WalkPlay)
+        // and classify to the matching catalog model.
+        for (product, expected_bands, expected_model) in [
+            ("Echo BP", 32u8, "moondrop.echo-bp"),
+            ("E S COMBO", 8, "moondrop.es-combo"),
+            ("INN DECO75 DH AUDIO", 8, "moondrop.inn-deco75-dh"),
+            ("DDHIFI DSP IEM MEMORY", 8, "ddhifi.dsp-iem-memory"),
+        ] {
+            let hid = make_hid(TransportKind::Hid, 0x3302, 0x1234, Some(product));
+            let (drv, caps) = registry
+                .match_device(&hid)
+                .unwrap_or_else(|| panic!("{product} should match moondrop"));
+            assert_eq!(drv.id(), "moondrop", "{product}");
+            assert_eq!(caps.peq_bands, expected_bands, "{product}");
+            assert_eq!(
+                db.classify_hid(&hid, Some("moondrop")).unwrap().model_id,
+                expected_model,
+                "{product}"
+            );
+        }
+
+        // D18 name variants including "D18Pro" agree with the catalog walkplay rule and use 10 bands.
+        for name in ["iBasso D18", "D18Pro"] {
+            let hid = make_hid(TransportKind::Hid, 0x0661, 0x0899, Some(name));
+            let (drv, caps) = registry
+                .match_device(&hid)
+                .unwrap_or_else(|| panic!("{name} should match walkplay"));
+            assert_eq!(drv.id(), "walkplay");
+            assert_eq!(caps.peq_bands, 10, "{name}");
+            assert_eq!(
+                db.classify_hid(&hid, Some("walkplay")).unwrap().model_id,
+                "ibasso.d18"
+            );
+            assert_eq!(db.classify_hid(&hid, None).unwrap().model_id, "ibasso.d18");
+        }
+
+        // DAWN PRO 2 on Moondrop VID resolves to moondrop.dawn-pro2, never the WalkPlay variant.
+        let dp2 = make_hid(TransportKind::Hid, 0x35D8, 0x011D, Some("Dawn Pro 2"));
+        assert_eq!(
+            db.classify_hid(&dp2, None).unwrap().model_id,
+            "moondrop.dawn-pro2"
+        );
+
+        // Fosi ZH1 must never hijack C3 PIDs; Fosi ZH3 rule must reject Topping-shared 152A:8750.
+        let mut c3 = make_hid(TransportKind::Hid, 0x152A, 0x889C, Some("Fosi Audio C3"));
+        c3.input_report_ids = vec![0x01];
+        c3.output_report_ids = vec![0x01];
+        c3.feature_report_len = 63;
+        assert_eq!(
+            db.classify_hid(&c3, Some("fosi")).unwrap().model_id,
+            "fosi.c3"
+        );
+        let mut zh3_8750 = make_hid(TransportKind::Hid, 0x152A, 0x8750, Some("Fosi Audio ZH3"));
+        zh3_8750.input_report_ids = vec![0x00];
+        zh3_8750.output_report_ids = vec![0x00];
+        zh3_8750.feature_report_len = 64;
+        assert!(registry.match_device(&zh3_8750).is_none());
+        assert!(db.classify_hid(&zh3_8750, None).is_none());
+
+        // SMSL catalog rules require Report ID 0x01 like probe; mismatched report IDs classify None.
+        let mut smsl_bad = make_hid(TransportKind::Hid, 0x152A, 0x889B, Some("SMSL D150"));
+        smsl_bad.input_report_ids = vec![0x00];
+        smsl_bad.output_report_ids = vec![0x00];
+        smsl_bad.feature_report_len = 64;
+        assert!(registry.match_device(&smsl_bad).is_none());
+        assert!(db.classify_hid(&smsl_bad, None).is_none());
     }
 }

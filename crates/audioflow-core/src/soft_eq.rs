@@ -50,7 +50,7 @@ pub fn soft_eq_capabilities() -> DriverCapabilities {
     DriverCapabilities {
         driver_id: "audioflow_apo".to_string(),
         driver_name: "AudioFlow DSP".to_string(),
-        scheme_label: Some("AudioFlow DSP · 10–32B".to_string()),
+        scheme_label: Some("AudioFlow DSP · 1–32B".to_string()),
         peq_bands: MAX_SOFT_EQ_BAND_COUNT as u8,
         peq_gain_min: -12.0,
         peq_gain_max: 12.0,
@@ -89,6 +89,7 @@ pub fn soft_eq_capabilities() -> DriverCapabilities {
         // makes the editor show the Save button and keeps edits dirty until
         // they are committed.
         instant_commit: false,
+        ..Default::default()
     }
 }
 
@@ -277,7 +278,7 @@ pub fn migrate_store(store: &mut HashMap<String, SoftEqEntry>) -> bool {
 
 /// Merges AudioFlow DSP PEQ capabilities onto a 0-PEQ hardware DAC driver so
 /// pure DACs (e.g. LUNA, Shanling UA/H, iBasso DC-Elite/Nunchaku) keep all
-/// hardware amp/filter controls while gaining 10-32 band dual-channel Soft EQ.
+/// hardware amp/filter controls while gaining 1-32 band dual-channel Soft EQ.
 pub fn merge_hybrid_soft_eq_capabilities(mut hw_caps: DriverCapabilities) -> DriverCapabilities {
     hw_caps.peq_bands = MAX_SOFT_EQ_BAND_COUNT as u8;
     hw_caps.peq_gain_min = -12.0;
@@ -299,7 +300,7 @@ pub fn merge_hybrid_soft_eq_capabilities(mut hw_caps: DriverCapabilities) -> Dri
     hw_caps.instant_commit = false;
     hw_caps.scheme_label = Some(match hw_caps.scheme_label {
         Some(ref existing) if !existing.is_empty() => format!("{existing} + AudioFlow DSP"),
-        _ => "AudioFlow DSP · 10–32B".to_string(),
+        _ => "AudioFlow DSP · 1–32B".to_string(),
     });
     hw_caps
 }
@@ -504,7 +505,10 @@ mod tests {
         let normalized = normalize_bands(&bands);
         assert_eq!(normalized[0].q, MAX_SOFT_EQ_SHELF_Q);
         assert_eq!(normalized[1].q, MAX_SOFT_EQ_SHELF_Q);
-        assert_eq!(soft_eq_capabilities().global_gain_range_db, Some((-60.0, 0.0)));
+        assert_eq!(
+            soft_eq_capabilities().global_gain_range_db,
+            Some((-60.0, 0.0))
+        );
     }
 
     #[test]

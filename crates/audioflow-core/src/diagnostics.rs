@@ -12,9 +12,8 @@ fn find_ascii_case_insensitive(hay: &str, needle: &str) -> Option<usize> {
     if needle.is_empty() || hay.len() < needle.len() {
         return None;
     }
-    (0..=hay.len() - needle.len()).find(|&index| {
-        hay[index..index + needle.len()].eq_ignore_ascii_case(needle)
-    })
+    (0..=hay.len() - needle.len())
+        .find(|&index| hay[index..index + needle.len()].eq_ignore_ascii_case(needle))
 }
 
 fn is_guid_bytes(bytes: &[u8]) -> bool {
@@ -107,8 +106,7 @@ fn redact_user_profile_paths(mut line: String) -> String {
         // Malformed or escaped paths can contain repeated separators. Skip
         // them so the username is still found and no slice lands mid-char.
         let rest = &line[after_marker..];
-        let name_start =
-            after_marker + (rest.len() - rest.trim_start_matches(['\\', '/']).len());
+        let name_start = after_marker + (rest.len() - rest.trim_start_matches(['\\', '/']).len());
         if name_start >= line.len() {
             break;
         }
@@ -175,137 +173,140 @@ pub fn diagnostics_report_json(diagnostics: &AppDiagnostics) -> String {
     serde_json::to_string_pretty(&report).unwrap_or_default()
 }
 
-pub fn build_diagnostics(state: &AppState) -> AppDiagnostics {
-    let devices = lock_unpoison(&state.devices).clone();
-    let supported_drivers = vec![
+pub fn supported_driver_brands() -> Vec<DriverBrandInfo> {
+    vec![
         DriverBrandInfo {
             id: "walkplay".into(),
             name: "WalkPlay (19 VIDs / 10 Schemes)".into(),
-            brands_zh: "EPZ (TP35 Pro 等)、天使吉米 (SPACE II / SPACE PRO / SPACE PRO AT / STARGATE II / OLA II / PINTO / BUNNY Gaming / DSP+ / RITA DSP / DSP M)、CrinEar (Protocol Max)、NICEHCK (Octave)、水月雨 (DAWN PRO 2)、Truthear (KEYX)、ddHiFi、JCally、Hi-Max / TTGK".into(),
+            brands_key: "diagBrandsWalkplay".into(),
             brands_en: "EPZ (TP35 Pro), Tanchjim (SPACE II / SPACE PRO / SPACE PRO AT / STARGATE II / OLA II / PINTO / BUNNY Gaming / DSP+ / RITA DSP / DSP M), CrinEar (Protocol Max), NICEHCK (Octave), Moondrop (DAWN PRO 2), Truthear (KEYX), ddHiFi, JCally, Hi-Max / TTGK".into(),
             protocol: "USB HID 0x4B · 5–10B PEQ + HW + DRE + LED".into(),
         },
         DriverBrandInfo {
             id: "tanchjim_luna".into(),
             name: "Tanchjim LUNA / SPACE (libusb0 EP0)".into(),
-            brands_zh: "天使吉米 LUNA AT「银之剑」 / LUNA / SPACE（内置 WHQL 签名 libusb0 过滤驱动一键安装，支持滤波 / 增益 / Class AB·H / 平衡 / LED / DRE / DEPOP）".into(),
+            brands_key: "diagBrandsTanchjimLuna".into(),
             brands_en: "Tanchjim LUNA AT / LUNA / SPACE (built-in WHQL-signed libusb0 filter driver with one-click setup: Filter / Gain / Class AB·H / Balance / LED / DRE / DEPOP)".into(),
             protocol: "USB EP0 Vendor Control (libusb0) · HW Only".into(),
         },
         DriverBrandInfo {
             id: "fiio".into(),
             name: "FiiO / JadeAudio / Snowsky".into(),
-            brands_zh: "飞傲 KA15 / KA17 / QX13 / QX11 / BTR13 / BTR17 / K13 R2R / K15 / K17 / K19、翡声 JA11 / JIEZI、雪漫天 Melody / Tiny".into(),
+            brands_key: "diagBrandsFiio".into(),
             brands_en: "FiiO KA15 / KA17 / QX13 / QX11 / BTR13 / BTR17 / K13 R2R / K15 / K17 / K19, JadeAudio JA11 / JIEZI, Snowsky Melody / Tiny".into(),
             protocol: "USB HID · 5–31B PEQ + HW".into(),
         },
         DriverBrandInfo {
             id: "moondrop".into(),
             name: "Moondrop (HID 0x4B & Conexant)".into(),
-            brands_zh: "水月雨 FreeDSP Pro / Mini / DAWN PRO2 / MOONRIVER 3 / Rays / Marigold / Echo A / FreeDSP / ECHO-B".into(),
+            brands_key: "diagBrandsMoondrop".into(),
             brands_en: "Moondrop FreeDSP Pro / Mini / DAWN PRO2 / MOONRIVER 3 / Rays / Marigold / Echo A / FreeDSP / ECHO-B".into(),
             protocol: "USB HID 0x4B & 0x01 · 8–32B PEQ + HW + LED".into(),
         },
         DriverBrandInfo {
             id: "ktmicro".into(),
             name: "KT Micro (KT02H20)".into(),
-            brands_zh: "水月雨 Chu II DSP / CDSP、天使吉米 ONE / ZERO / ZERO ULTIMA / TANYA / BUNNY / FISSION / FOLA / EA FORCE / NORA / ORIGIN AT / DSP S、Kiwi Ears Allegro / Chorus / S-Link、JCally JM12".into(),
+            brands_key: "diagBrandsKtmicro".into(),
             brands_en: "Moondrop Chu II DSP / CDSP, Tanchjim ONE / ZERO / ZERO ULTIMA / TANYA / BUNNY / FISSION / FOLA / EA FORCE / NORA / ORIGIN AT / DSP S, Kiwi Ears Allegro / Chorus / S-Link, JCally JM12".into(),
             protocol: "USB HID 0x4B (VID 31B2) · 5B PEQ".into(),
         },
         DriverBrandInfo {
             id: "topping".into(),
             name: "Topping".into(),
-            brands_zh: "拓品 DX1 II (11段 + 路由/8滤波/亮度/增益/平衡)、DX5 II (11段)、E50 II / D50 III / D90 III Discrete / Centaurus / DX9 Discrete (10段)".into(),
+            brands_key: "diagBrandsTopping".into(),
             brands_en: "Topping DX1 II (11B + Route/8-Filter/Brightness/Gain/Balance), DX5 II (11B), E50 II / D50 III / D90 III Discrete / Centaurus / DX9 Discrete (10B)".into(),
             protocol: "USB HID 0x00 (VID 152A) · 10–11B PEQ".into(),
         },
         DriverBrandInfo {
             id: "fosi".into(),
             name: "Fosi Audio".into(),
-            brands_zh: "弗西音频 DS3 等 HID 协议解码耳放".into(),
+            brands_key: "diagBrandsFosi".into(),
             brands_en: "Fosi Audio DS3 and compatible HID DACs".into(),
             protocol: "USB HID Feature 0x01 (VID 152A) · 8 / 32B PEQ".into(),
         },
         DriverBrandInfo {
             id: "shanling".into(),
             name: "Shanling / ONIX / YBA".into(),
-            brands_zh: "C 代 31段PEQ+硬件 (EH50 / YBA P1)；Legacy41 HID 硬件控制 (UA6 / UA6 II / UA7 / ONIX Beta XI2 / UA1 II)；B 代 HID 硬件控制 (EH3 / H0 / H2 / H5 / H7 / ONIX XP1 / XP10)；蓝牙 GAIA 5–10段GEQ+硬件 (UP2 / UP4 / UP4(22) / UP5 / UP6 / MW200 / BA1 / ONIX BT10)；A 代内置 libusb0 硬件控制 (UA1 / UA1 Pro / UA1s / UA1 Plus / UA2 / UA2 Plus / UA3 / UA4 / ONIX Alpha XI1 / UA5 / EarFun UA100)".into(),
+            brands_key: "diagBrandsShanling".into(),
             brands_en: "C-Gen 31B PEQ+HW (EH50 / YBA P1); Legacy41 HID HW (UA6 / UA6 II / UA7 / ONIX Beta XI2 / UA1 II); B-Gen HID HW (EH3 / H0 / H2 / H5 / H7 / ONIX XP1 / XP10); Bluetooth GAIA 5–10B GEQ+HW (UP2 / UP4 / UP4(22) / UP5 / UP6 / MW200 / BA1 / ONIX BT10); A-Gen built-in libusb0 HW (UA1 / UA1 Pro / UA1s / UA1 Plus / UA2 / UA2 Plus / UA3 / UA4 / ONIX Alpha XI1 / UA5 / EarFun UA100)".into(),
             protocol: "USB HID (CBOR/41B/C7A3) · BT GAIA · Built-in libusb0".into(),
         },
         DriverBrandInfo {
             id: "ibasso".into(),
             name: "iBasso (Family A / B / C)".into(),
-            brands_zh: "艾巴索 DC04 Ultra / Macchiato (10段 PEQ + PreAmp)；Nunchaku / DC-Tonfa R2R / DC07 Pro / DC-Elite / Macaron / DC04 Pro (硬件滤波/增益/平衡)".into(),
+            brands_key: "diagBrandsIbasso".into(),
             brands_en: "iBasso DC04 Ultra / Macchiato (10B PEQ + PreAmp); Nunchaku / DC-Tonfa R2R / DC07 Pro / DC-Elite / Macaron / DC04 Pro (HW Filter/Gain/Balance)".into(),
             protocol: "USB HID 0x4B / 0x00 · 10B PEQ or HW Only".into(),
         },
         DriverBrandInfo {
             id: "rme".into(),
             name: "RME ADI-2 (USB-MIDI)".into(),
-            brands_zh: "RME ADI-2 DAC / Pro / 2/4 Pro SE（多输出口 / Crossfeed / Loudness / 6档滤波 / 5+2段 PEQ，即时持久化）".into(),
+            brands_key: "diagBrandsRme".into(),
             brands_en: "RME ADI-2 DAC / Pro / 2/4 Pro SE (Multi-Out / Crossfeed / Loudness / 6-Filter / 5+2B PEQ, instant persist)".into(),
             protocol: "USB-MIDI SysEx · 5+2B PEQ + Full DSP Controls".into(),
         },
         DriverBrandInfo {
             id: "airoha_hid".into(),
             name: "Audeze / AKG (Airoha RACE HID)".into(),
-            brands_zh: "Audeze Maxwell、AKG N9 Hybrid（USB 接收器 HID 62B RACE 协议）".into(),
+            brands_key: "diagBrandsAirohaHid".into(),
             brands_en: "Audeze Maxwell, AKG N9 Hybrid (USB HID 62B Airoha RACE)".into(),
             protocol: "USB HID OUT=0x06/IN=0x07 · 10B PEQ".into(),
         },
         DriverBrandInfo {
             id: "hiby".into(),
             name: "HiBy FC Series".into(),
-            brands_zh: "海贝 FC3 / FC4 / FC5 / FC6 等 USB HID 协议小尾巴（写后 30ms 回读校验）".into(),
+            brands_key: "diagBrandsHiby".into(),
             brands_en: "HiBy FC3 / FC4 / FC5 / FC6 USB HID dongles (30ms settle + readback verify)".into(),
             protocol: "USB HID 0xFF32 Report 5 · 10B PEQ".into(),
         },
         DriverBrandInfo {
             id: "qudelix".into(),
             name: "Qudelix 5K / T71".into(),
-            brands_zh: "Qudelix 5K / 5K+ (10段) / T71 (20段)，动态探测 Report 长度防掉线".into(),
+            brands_key: "diagBrandsQudelix".into(),
             brands_en: "Qudelix 5K / 5K+ (10B) / T71 (20B), dynamic report length probe".into(),
             protocol: "USB HID 0xFF00 Report 8/9 · 10–20B PEQ".into(),
         },
         DriverBrandInfo {
             id: "minidsp".into(),
             name: "miniDSP (2x4 HD / Flex)".into(),
-            brands_zh: "miniDSP 2x4 HD / DDRC-24 / Flex / Flex DL（10段浮点 Biquad + 4预设槽 / 输入源 / Dirac Live / 总静音）".into(),
+            brands_key: "diagBrandsMinidsp".into(),
             brands_en: "miniDSP 2x4 HD / DDRC-24 / Flex / Flex DL (10B float Biquad + 4 Presets / Source / Dirac Live / Mute)".into(),
             protocol: "USB HID 0x00 (VID 2752) · 10B Biquad + DSP".into(),
         },
         DriverBrandInfo {
             id: "usb_serial".into(),
             name: "USB Serial (JDS Labs / FiiO DSP)".into(),
-            brands_zh: "JDS Labs Element IV (12段 JSON RPC)、飞傲 USB DSP 串口小尾巴 (0x1A86:0x55D3)".into(),
+            brands_key: "diagBrandsUsbSerial".into(),
             brands_en: "JDS Labs Element IV (12B JSON RPC), FiiO USB DSP serial dongle (0x1A86:0x55D3)".into(),
             protocol: "USB Serial CDC-ACM · 12B / 10B PEQ".into(),
         },
         DriverBrandInfo {
             id: "bluetooth_spp".into(),
             name: "Bluetooth SPP Headphones".into(),
-            brands_zh: "天使吉米 RITA / RITA AT / 初音版 (12段) / SOVA (9段) / REVO (8段) / MINO 系列 (10段) / ECHO (5段 GAIA)、水月雨 Edge (5段)、飞傲 EH11/EH13 (10段)、Nothing Headphone (1) (8段槽5)、EarFun Tune Pro (只写10段)、漫步者 W830NB (只写4段)".into(),
+            brands_key: "diagBrandsBluetoothSpp".into(),
             brands_en: "Tanchjim RITA / RITA AT / Miku (12B) / SOVA (9B) / REVO (8B) / MINO series (10B) / ECHO (5B GAIA), Moondrop Edge (5B), FiiO EH11/EH13 (10B), Nothing Headphone (1) (8B Slot 5), EarFun Tune Pro (WO 10B), Edifier W830NB (WO 4B)".into(),
             protocol: "Classic Bluetooth SPP · Dynamic COM Lookup".into(),
         },
         DriverBrandInfo {
             id: "bluetooth_ble".into(),
             name: "Bluetooth LE GATT (WinRT)".into(),
-            brands_zh: "Qudelix 5K / T71 无线 (10–20段)、飞傲 EH11/EH13 BLE (10段)、Audeze Maxwell 蓝牙 (10段)、WalkPlay BLE 小尾巴 (只写8段 + 滤波/增益/ENC)".into(),
+            brands_key: "diagBrandsBluetoothBle".into(),
             brands_en: "Qudelix 5K / T71 BLE (10–20B), FiiO EH11/EH13 BLE (10B), Audeze Maxwell BLE (10B), WalkPlay BLE dongles (WO 8B + Filter/Gain/ENC)".into(),
             protocol: "Windows WinRT BLE GATT · Zero 3rd-Party Driver".into(),
         },
         DriverBrandInfo {
             id: "audioflow_apo".into(),
             name: "AudioFlow DSP (Soft EQ)".into(),
-            brands_zh: "所有无硬件 EQ 的 Windows 播放设备（自研 AudioFlow APO、默认 10 段/最高 32 段 PEQ、实时平滑切换）".into(),
-            brands_en: "Windows playback endpoints without hardware EQ (native AudioFlow APO, 10–32-band PEQ, smoothed live updates)".into(),
-            protocol: "AudioFlow APO · 10–32B PEQ (Shared Mode)".into(),
+            brands_key: "diagBrandsAudioflowApo".into(),
+            brands_en: "Windows playback endpoints without hardware EQ (native AudioFlow APO, 1–32-band PEQ, smoothed live updates)".into(),
+            protocol: "AudioFlow APO · 1–32B PEQ (Shared Mode)".into(),
         },
-    ];
+    ]
+}
 
+pub fn build_diagnostics(state: &AppState) -> AppDiagnostics {
+    let devices = lock_unpoison(&state.devices).clone();
+    let supported_drivers = supported_driver_brands();
     AppDiagnostics {
         app_version: crate::APP_VERSION.to_string(),
         data_dir: storage::app_data_dir().display().to_string(),
@@ -376,16 +377,25 @@ fn guess_protocol_hint(h: &HidDeviceInfo, matched: Option<&str>) -> String {
             } else if h.vid == 0x3329 || h.vid == 0x0ECB {
                 "Likely Airoha RACE HID".to_string()
             } else if h.usage_page >= 0xFF00 {
-                format!("Vendor-defined HID (0x{:04X}, out={}B)", h.usage_page, h.output_report_len)
+                format!(
+                    "Vendor-defined HID (0x{:04X}, out={}B)",
+                    h.usage_page, h.output_report_len
+                )
             } else {
                 "Standard HID / unknown vendor protocol".to_string()
             }
         }
-        TransportKind::LibUsb0 => "USB EP0 Vendor Control (Tanchjim ComTrue / Shanling A-Gen)".to_string(),
+        TransportKind::LibUsb0 => {
+            "USB EP0 Vendor Control (Tanchjim ComTrue / Shanling A-Gen)".to_string()
+        }
         TransportKind::Midi => "USB-MIDI SysEx (RME ADI-2 / MIDI DSP)".to_string(),
         TransportKind::Serial => "USB CDC-ACM Serial (JDS Labs / FiiO Serial)".to_string(),
-        TransportKind::BluetoothSpp => "Classic Bluetooth SPP (GAIA / FiiO / Tanchjim / Nothing)".to_string(),
-        TransportKind::BluetoothBle => "Bluetooth LE GATT (Qudelix / FiiO / Airoha / WalkPlay)".to_string(),
+        TransportKind::BluetoothSpp => {
+            "Classic Bluetooth SPP (GAIA / FiiO / Tanchjim / Nothing)".to_string()
+        }
+        TransportKind::BluetoothBle => {
+            "Bluetooth LE GATT (Qudelix / FiiO / Airoha / WalkPlay)".to_string()
+        }
     }
 }
 
@@ -394,7 +404,8 @@ fn guess_protocol_hint(h: &HidDeviceInfo, matched: Option<&str>) -> String {
 pub fn inspect_connected_devices(state: &AppState) -> Vec<InspectedDeviceReport> {
     let devices: Vec<UnifiedDevice> = lock_unpoison(&state.devices).clone();
     let containers = crate::audio_win::enumerate_render_endpoint_containers();
-    let all_ctrl = crate::drivers::enumerate_all_control_devices_for_containers(containers.as_ref());
+    let all_ctrl =
+        crate::drivers::enumerate_all_control_devices_for_containers(containers.as_ref());
 
     let mut reports = Vec::with_capacity(devices.len());
     for dev in &devices {
@@ -480,9 +491,7 @@ pub fn inspect_connected_devices(state: &AppState) -> Vec<InspectedDeviceReport>
 
 fn sanitize_markdown_cell(text: &str) -> String {
     let cleaned = sanitize_log_line(text);
-    cleaned
-        .replace(['\r', '\n'], " ")
-        .replace('|', "\\|")
+    cleaned.replace(['\r', '\n'], " ").replace('|', "\\|")
 }
 
 /// Formats a sanitized GitHub `device-request.yml`-compatible Markdown report.
@@ -509,7 +518,11 @@ pub fn format_device_request_markdown(report: &InspectedDeviceReport) -> String 
         sanitize_markdown_cell(&report.protocol_hint)
     );
     if !report.interfaces.is_empty() {
-        let _ = writeln!(out, "\n#### Control Interfaces ({})", report.interfaces.len());
+        let _ = writeln!(
+            out,
+            "\n#### Control Interfaces ({})",
+            report.interfaces.len()
+        );
         let _ = writeln!(
             out,
             "| Transport | VID:PID | UsagePage:Usage | In/Out/Feat (B) | Report IDs (Out) | Hint |"
@@ -623,12 +636,18 @@ pub fn run_hardware_verification(
         });
     } else {
         let t0 = Instant::now();
-        match resolved.driver.read_state(&resolved.hid_path, &resolved.caps) {
+        match resolved
+            .driver
+            .read_state(&resolved.hid_path, &resolved.caps)
+        {
             Ok(first) => {
                 if first.firmware_version.is_some() {
                     fw_version = first.firmware_version.clone();
                 }
-                match resolved.driver.read_state(&resolved.hid_path, &resolved.caps) {
+                match resolved
+                    .driver
+                    .read_state(&resolved.hid_path, &resolved.caps)
+                {
                     Ok(second) => {
                         let ms = t0.elapsed().as_millis() as u64;
                         let consistent = hardware_states_match_for_sync(&first, &second);
@@ -660,10 +679,7 @@ pub fn run_hardware_verification(
                             name: "State Readback Consistency".to_string(),
                             status: VerifyCheckStatus::Fail,
                             duration_ms: t0.elapsed().as_millis() as u64,
-                            detail: format!(
-                                "2nd read_state failed: {}",
-                                sanitize_log_line(&e)
-                            ),
+                            detail: format!("2nd read_state failed: {}", sanitize_log_line(&e)),
                         });
                     }
                 }
@@ -834,10 +850,26 @@ pub fn format_hardware_verification_markdown(
         );
     }
     let _ = writeln!(out, "\n#### Manual Hardware Confirmation");
-    let _ = writeln!(out, "- [{}] Gain mode / Amp switch audible & synced", if manual_gain_ok { "x" } else { " " });
-    let _ = writeln!(out, "- [{}] DAC filter / extra hardware controls respond", if manual_filter_ok { "x" } else { " " });
-    let _ = writeln!(out, "- [{}] PEQ curve adjustment & toggle audible", if manual_peq_ok { "x" } else { " " });
-    let _ = writeln!(out, "- [{}] LED / display switch responds", if manual_led_ok { "x" } else { " " });
+    let _ = writeln!(
+        out,
+        "- [{}] Gain mode / Amp switch audible & synced",
+        if manual_gain_ok { "x" } else { " " }
+    );
+    let _ = writeln!(
+        out,
+        "- [{}] DAC filter / extra hardware controls respond",
+        if manual_filter_ok { "x" } else { " " }
+    );
+    let _ = writeln!(
+        out,
+        "- [{}] PEQ curve adjustment & toggle audible",
+        if manual_peq_ok { "x" } else { " " }
+    );
+    let _ = writeln!(
+        out,
+        "- [{}] LED / display switch responds",
+        if manual_led_ok { "x" } else { " " }
+    );
     out
 }
 

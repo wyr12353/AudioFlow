@@ -31,8 +31,9 @@ use crate::theme::{
 use crate::views::dashboard_immersive::{device_meta_line, device_scheme_badge};
 use crate::views::widgets::{
     action_btn, anchored_popover_shell, animated_pill_segmented, animated_toggle_switch, card_box,
-    check_box, frosted_popover_box, interactive_slider_opts, lucide_icon, pill, pill_with_icon,
-    segmented_container, segmented_option, soft_eq_status_badge, text_tooltip,
+    check_box, format_control_option_label, frosted_popover_box, interactive_slider_opts,
+    lucide_icon, pill, pill_with_icon, segmented_container, segmented_option, soft_eq_status_badge,
+    text_tooltip,
 };
 
 fn filter_label(ft: FilterType) -> &'static str {
@@ -192,8 +193,11 @@ pub fn render(
 
     let (gmin, gmax) = global_gain_range(Some(&caps));
     let sample_rate = app.active_sample_rate();
-    let combined =
-        compute_combined_curve_at(app.active_peq_bands(&draft), sample_rate, caps.uses_shelf_slope());
+    let combined = compute_combined_curve_at(
+        app.active_peq_bands(&draft),
+        sample_rate,
+        caps.uses_shelf_slope(),
+    );
     let dev_stats = app.overlay.as_ref().map(|ov| {
         compute_deviation_curve(&combined.total_db, &ov.target_db, ov.measured_db.as_deref())
     });
@@ -537,20 +541,14 @@ pub fn render(
                         })
                 })
                 .child(
-                    toolbar_ghost_btn(
-                        "peq-copy-clip",
-                        Some(IconName::Copy),
-                        None,
-                        false,
-                        pal,
-                    )
-                    .tooltip(text_tooltip(format!(
-                        "{} (Ctrl+C)",
-                        t(lang, "copyAutoEqQuick")
-                    )))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.copy_peq_to_clipboard(cx);
-                    })),
+                    toolbar_ghost_btn("peq-copy-clip", Some(IconName::Copy), None, false, pal)
+                        .tooltip(text_tooltip(format!(
+                            "{} (Ctrl+C)",
+                            t(lang, "copyAutoEqQuick")
+                        )))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.copy_peq_to_clipboard(cx);
+                        })),
                 )
                 .child({
                     let paste_disabled = peq_locked
@@ -693,7 +691,7 @@ pub fn render(
             .map(|o| {
                 (
                     format!("peq-slot-{}", o.value),
-                    SharedString::from(o.label.clone()),
+                    format_control_option_label(o, lang),
                 )
             })
             .collect();
@@ -879,81 +877,77 @@ pub fn render(
         .items_center()
         .justify_between()
         .gap(px(14.0))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(12.0))
-                .when(caps.has_global_gain, |el| {
-                    el.child(
-                        div()
-                            .text_size(px(FONT_SUB))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if app.auto_preamp {
-                                pal.text_muted
-                            } else {
-                                pal.text_primary
-                            })
-                            .child(t(lang, "preamp")),
-                    )
-                    .child(
-                        div()
-                            .id("peq-preamp-slider-wrap")
-                            .w(px(176.0))
-                            .max_w_full()
-                            .when(app.auto_preamp, |el| {
-                                el.tooltip(text_tooltip(t(lang, "preampLockedHint")))
-                            })
-                            .child(interactive_slider_opts(
-                                "peq-preamp-slider",
-                                draft.global_gain_db,
-                                gmin,
-                                gmax,
-                                0.5,
-                                None,
-                                false,
-                                app.auto_preamp || peq_locked,
-                                pal,
-                                move |v, _, cx| {
-                                    let _ = entity_gain.update(cx, |this, cx| {
-                                        this.auto_preamp = false;
-                                        this.update_global_gain(v, cx);
-                                    });
-                                },
-                            )),
-                    )
-                    .child(
-                        div()
-                            .min_w(px(64.0))
-                            .text_right()
-                            .font_family(FONT_MONO)
-                            .text_size(px(FONT_SUB))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if app.auto_preamp {
-                                pal.text_muted
-                            } else {
-                                pal.text_secondary
-                            })
-                            .child(format!("{:.1} dB", draft.global_gain_db)),
-                    )
-                    .child(animated_toggle_switch(
-                        "peq-auto-preamp",
-                        app.auto_preamp,
-                        &app.anim,
-                        pal,
-                        cx.listener(|this, next, _, cx| {
-                            this.toggle_auto_preamp(*next, cx);
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .text_size(px(FONT_SUB))
-                            .text_color(pal.text_primary)
-                            .child(t(lang, "autoPreamp")),
-                    )
-                }),
-        )
+        .child(div().flex().flex_wrap().items_center().gap(px(12.0)).when(
+            caps.has_global_gain,
+            |el| {
+                el.child(
+                    div()
+                        .text_size(px(FONT_SUB))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if app.auto_preamp {
+                            pal.text_muted
+                        } else {
+                            pal.text_primary
+                        })
+                        .child(t(lang, "preamp")),
+                )
+                .child(
+                    div()
+                        .id("peq-preamp-slider-wrap")
+                        .w(px(176.0))
+                        .max_w_full()
+                        .when(app.auto_preamp, |el| {
+                            el.tooltip(text_tooltip(t(lang, "preampLockedHint")))
+                        })
+                        .child(interactive_slider_opts(
+                            "peq-preamp-slider",
+                            draft.global_gain_db,
+                            gmin,
+                            gmax,
+                            0.5,
+                            None,
+                            false,
+                            app.auto_preamp || peq_locked,
+                            pal,
+                            move |v, _, cx| {
+                                let _ = entity_gain.update(cx, |this, cx| {
+                                    this.auto_preamp = false;
+                                    this.update_global_gain(v, cx);
+                                });
+                            },
+                        )),
+                )
+                .child(
+                    div()
+                        .min_w(px(64.0))
+                        .text_right()
+                        .font_family(FONT_MONO)
+                        .text_size(px(FONT_SUB))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if app.auto_preamp {
+                            pal.text_muted
+                        } else {
+                            pal.text_secondary
+                        })
+                        .child(format!("{:.1} dB", draft.global_gain_db)),
+                )
+                .child(animated_toggle_switch(
+                    "peq-auto-preamp",
+                    app.auto_preamp,
+                    &app.anim,
+                    pal,
+                    cx.listener(|this, next, _, cx| {
+                        this.toggle_auto_preamp(*next, cx);
+                    }),
+                ))
+                .child(
+                    div()
+                        .text_size(px(FONT_SUB))
+                        .text_color(pal.text_primary)
+                        .child(t(lang, "autoPreamp")),
+                )
+            },
+        ))
         .child(
             div()
                 .flex()
@@ -1235,7 +1229,10 @@ pub fn render(
                             ("ief_neutral_2023", t(lang, "targetIefNeutral")),
                             ("jm1_5128", SharedString::new_static("JM-1 (5128 Meta)")),
                             ("bk5128_df", SharedString::new_static("B&K 5128 DF")),
-                            ("ief_pref_2025", SharedString::new_static("IEF Preference 2025")),
+                            (
+                                "ief_pref_2025",
+                                SharedString::new_static("IEF Preference 2025"),
+                            ),
                             ("flat", t(lang, "targetFlat")),
                         ];
                         let mut list = div().flex().flex_col().gap(px(2.0));
@@ -1627,11 +1624,7 @@ pub fn render_band_node_context_menu(
     let cur_ft = band.filter_type;
     let cur_en = band.enabled;
     let is_solo = app.solo_band_idx == Some(idx);
-    let supported_fts: Vec<FilterType> = if caps.filter_types.is_empty() {
-        vec![FilterType::PK]
-    } else {
-        caps.filter_types.clone()
-    };
+    let supported_fts: Vec<FilterType> = caps.selectable_filter_types_for_band(idx);
     let caps_clone = caps.clone();
     let supports_custom_bands = caps.uses_soft_eq_peq();
     let can_delete =
@@ -1640,7 +1633,12 @@ pub fn render_band_node_context_menu(
     let p_anim = app.popover_progress.clamp(0.0, 1.0);
     let slide_y = (1.0 - p_anim) * -6.0;
 
-    let mut ft_row = div().flex().flex_wrap().gap(px(4.0)).px(px(6.0)).py(px(4.0));
+    let mut ft_row = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(4.0))
+        .px(px(6.0))
+        .py(px(4.0));
     for ft in supported_fts {
         let active = cur_ft == ft;
         let caps_ft = caps_clone.clone();
@@ -1681,7 +1679,8 @@ pub fn render_band_node_context_menu(
                     if let Some(mut next) = this.active_peq_bands_cloned() {
                         if let Some(b) = next.get_mut(idx) {
                             b.filter_type = ft;
-                            b.q = b.q.clamp(0.1, caps_ft.q_max_for_filter(ft));
+                            let (q_min, q_max) = caps_ft.q_range_for_band_filter(idx, ft);
+                            b.q = b.q.clamp(q_min, q_max);
                             this.update_peq_bands(next, None, true, cx);
                         }
                     }
@@ -1716,17 +1715,15 @@ pub fn render_band_node_context_menu(
             .text_size(px(FONT_SUB))
             .font_weight(FontWeight::MEDIUM)
             .text_color(fg)
-            .child(
-                div().flex_shrink_0().child(lucide_icon(
-                    icon,
-                    13.0,
-                    if danger {
-                        pal.danger
-                    } else {
-                        pal.text_secondary
-                    },
-                )),
-            )
+            .child(div().flex_shrink_0().child(lucide_icon(
+                icon,
+                13.0,
+                if danger {
+                    pal.danger
+                } else {
+                    pal.text_secondary
+                },
+            )))
             .child(div().flex_1().min_w(px(0.0)).truncate().child(label))
     };
 
@@ -1761,7 +1758,11 @@ pub fn render_band_node_context_menu(
         .child(
             menu_item(
                 format!("bnode-en-{idx}"),
-                if cur_en { IconName::EyeOff } else { IconName::Eye },
+                if cur_en {
+                    IconName::EyeOff
+                } else {
+                    IconName::Eye
+                },
                 if cur_en {
                     t(lang, "bandCtxDisable")
                 } else {

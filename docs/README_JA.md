@@ -77,7 +77,7 @@
 
 - **インタラクティブ PEQ コンソール＆ヘッドホンライブラリ**：対数グラフでのドラッグ・ホイール Q 調整（Shift 微調整）・空白ダブルクリック追加・右クリックメニュー・`Ctrl+C/V` AutoEQ クリップボード転送・スマートバンド数リフィット・独立ヘッドホンライブラリ（`headphones.json` / 機種別安全音量上限 / トレイメニュー）・左右独立デュアルチャンネル PEQ・WASAPI リアルタイム RTA・ラウドネス補正 A/B 比較・内蔵テストトーン・8,850+ AutoEQ ライブラリ＆測定 FR 自動フィッティング・PNG シェアカード出力。
 - **マルチブランド制御＆WHQL 署名 `libusb-win32` ワンクリック内蔵ドライバー**：USB HID / USB-MIDI（RME ADI-2）/ USB シリアル / Bluetooth SPP / WinRT BLE / EP0 にネイティブ対応。Tanchjim（LUNA AT / LUNA / SPACE）や Shanling / ONIX / EarFun A-Gen はアプリ内からワンクリックでフィルタードライバーを導入・削除可能（通常起動は非管理者権限）。
-- **AudioFlow DSP システム EQ＆オーディオ拡張（APO v5）**：10～32 バンド双チャンネル PEQ、パーティション FFT コンボルバー（`.wav` IR 読込・Mix/ゲイン対応）、ソフトリミッター（`-0.1 dBFS` + リアルタイム GR 表示）、左右バランス、ステレオ/モノラル/左右入替、BS2B クロスフィード、ISO-226 動的ラウドネスを搭載し、**0-PEQ ハードウェア DAC とのハイブリッド統合**にも対応（未署名のため初回のみ管理者承認が必要、互換スイッチは元に戻せます）。
+- **AudioFlow DSP システム EQ＆オーディオ拡張（APO v5）**：1～32 バンド双チャンネル PEQ、パーティション FFT コンボルバー（`.wav` IR 読込・Mix/ゲイン対応）、ソフトリミッター（`-0.1 dBFS` + リアルタイム GR 表示）、左右バランス、ステレオ/モノラル/左右入替、BS2B クロスフィード、ISO-226 動的ラウドネスを搭載し、**0-PEQ ハードウェア DAC とのハイブリッド統合**にも対応（未署名のため初回のみ管理者承認が必要、互換スイッチは元に戻せます）。
 - **グローバルホットキー・HUD・コミュニティツール＆8 言語 UI**：7 種のグローバルホットキー（出力切替・PEQ・ゲイン・ミュート・音量増減＆ステップ・ウィンドウ表示切替）＋プロファイル別ホットキー、Win32 レイヤード HUD、アプリ連動自動切替、**デバイスインスペクター**、**実機検証ツール**、`custom_device_db.json` ホットリロード、JSON バックアップ/復元、SHA-256 検証付き自動更新。
 
 ---
@@ -92,7 +92,7 @@ cargo test --workspace
 cargo build --release -p audioflow-gpui
 ./native/audioflow-apo/build-release.ps1 -Arch x64
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.8.3" /DAPP_ARCH=x64 installer\audioflow.iss
+iscc /DAPP_VERSION="0.8.4" /DAPP_ARCH=x64 installer\audioflow.iss
 ```
 
 ---

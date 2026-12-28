@@ -65,47 +65,45 @@ impl AudioFlowApp {
         // hidden in the system tray, waking immediately when the window becomes visible.
         let poll_state = Arc::clone(&self.state);
         let apo_poll_wake = Arc::clone(&self.apo_poll_wake);
-        cx.spawn(async move |this, cx| {
-            loop {
-                if !poll_state.is_live_sync_window_visible() {
-                    apo_poll_wake.wait().await;
-                    continue;
-                }
-                cx.background_executor().timer(Duration::from_secs(2)).await;
-                if !poll_state.is_live_sync_window_visible() {
-                    continue;
-                }
-                let poll_state_bg = Arc::clone(&poll_state);
-                let status_changed = cx
-                    .background_executor()
-                    .spawn(async move { poll_state_bg.refresh_native_apo_status() })
-                    .await;
-                let updated_statuses = status_changed.then(|| {
-                    lock_unpoison(&poll_state.devices)
-                        .iter()
-                        .filter_map(|device| {
-                            device
-                                .soft_eq_status
-                                .map(|status| (device.endpoint_id.clone(), status))
-                        })
-                        .collect::<HashMap<_, _>>()
-                });
-                let alive = this.update(cx, |this, cx| {
-                    if let Some(statuses) = updated_statuses {
-                        for device in &mut this.devices {
-                            if let Some(status) = statuses.get(&device.endpoint_id) {
-                                device.soft_eq_status = Some(*status);
-                            }
+        cx.spawn(async move |this, cx| loop {
+            if !poll_state.is_live_sync_window_visible() {
+                apo_poll_wake.wait().await;
+                continue;
+            }
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            if !poll_state.is_live_sync_window_visible() {
+                continue;
+            }
+            let poll_state_bg = Arc::clone(&poll_state);
+            let status_changed = cx
+                .background_executor()
+                .spawn(async move { poll_state_bg.refresh_native_apo_status() })
+                .await;
+            let updated_statuses = status_changed.then(|| {
+                lock_unpoison(&poll_state.devices)
+                    .iter()
+                    .filter_map(|device| {
+                        device
+                            .soft_eq_status
+                            .map(|status| (device.endpoint_id.clone(), status))
+                    })
+                    .collect::<HashMap<_, _>>()
+            });
+            let alive = this.update(cx, |this, cx| {
+                if let Some(statuses) = updated_statuses {
+                    for device in &mut this.devices {
+                        if let Some(status) = statuses.get(&device.endpoint_id) {
+                            device.soft_eq_status = Some(*status);
                         }
                     }
-                    let activated = this.maybe_activate_soft_eq_silent();
-                    if status_changed || activated {
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    break;
                 }
+                let activated = this.maybe_activate_soft_eq_silent();
+                if status_changed || activated {
+                    cx.notify();
+                }
+            });
+            if alive.is_err() {
+                break;
             }
         })
         .detach();
@@ -173,8 +171,7 @@ impl AudioFlowApp {
                 if self.selected_endpoint_id.as_deref() == Some(endpoint_id.as_str()) {
                     // A full readback while Solo audition is active contains the
                     // solo-only curve; never let it replace the draft/undo stack.
-                    let replace_peq =
-                        full && !self.is_peq_dirty() && self.solo_band_idx.is_none();
+                    let replace_peq = full && !self.is_peq_dirty() && self.solo_band_idx.is_none();
                     if replace_peq {
                         let peq_changed = self
                             .draft_hw
@@ -439,12 +436,13 @@ impl AudioFlowApp {
         // One silent activation per endpoint per app session is enough to make
         // the stickiness flag flip; failed attempts must not keep opening an
         // audio stream on every poll.
-        if !self.soft_eq_activation_attempted.insert(endpoint_id.clone()) {
+        if !self
+            .soft_eq_activation_attempted
+            .insert(endpoint_id.clone())
+        {
             return false;
         }
-        self.state
-            .soft_eq_activating
-            .store(true, Ordering::SeqCst);
+        self.state.soft_eq_activating.store(true, Ordering::SeqCst);
         let state = Arc::clone(&self.state);
         std::thread::spawn(move || {
             let _ = audioflow_core::native_apo::activate_endpoint_silent(&endpoint_id);
@@ -526,7 +524,7 @@ impl AudioFlowApp {
                     if dev
                         .capabilities
                         .as_ref()
-                        .is_some_and(|c| c.supports_ram_preview && !c.write_only)
+                        .is_some_and(|c| c.can_live_preview_peq())
                     {
                         let state = Arc::clone(&self.state);
                         let right = (committed.dual_channel_peq
@@ -1099,7 +1097,16 @@ impl AudioFlowApp {
                         }
                         this.state.events.emit(CoreEvent::TrayMenuChanged);
                         if show_toast {
-                            this.notify(t_refresh_success(this.lang(), count), false, cx);
+                            let count_s = count.to_string();
+                            this.notify(
+                                crate::i18n::t_fmt(
+                                    this.lang(),
+                                    "toastDevicesRefreshed",
+                                    &[("{count}", count_s.as_str())],
+                                ),
+                                false,
+                                cx,
+                            );
                         }
                     }
                     Err(e) => this.notify(e, true, cx),

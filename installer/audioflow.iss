@@ -1,11 +1,11 @@
 ﻿; AudioFlow Windows Installer (Inno Setup 6.3+; CI pinned to 6.7.1)
-; Build: ISCC.exe /DAPP_VERSION=0.8.3 /DAPP_ARCH=x64 installer\audioflow.iss
-;        ISCC.exe /DAPP_VERSION=0.8.3 /DAPP_ARCH=arm64 installer\audioflow.iss
+; Build: ISCC.exe /DAPP_VERSION=0.8.4 /DAPP_ARCH=x64 installer\audioflow.iss
+;        ISCC.exe /DAPP_VERSION=0.8.4 /DAPP_ARCH=arm64 installer\audioflow.iss
 
 #ifndef APP_VERSION
-  #define APP_VERSION "0.8.3"
+  #define APP_VERSION "0.8.4"
 #endif
-; Numeric quad for VersionInfoVersion; pre-release tags ("0.8.3-rc1") must
+; Numeric quad for VersionInfoVersion; pre-release tags ("0.8.4-rc1") must
 ; still pass a numeric value here.
 #ifndef APP_VERSION_QUAD
   #define APP_VERSION_QUAD APP_VERSION

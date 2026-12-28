@@ -9,7 +9,6 @@ pub(super) fn render_diagnostics(
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
     let diag = app.diagnostics_cache.as_ref();
-    let zh = is_chinese_lang(lang);
     let mut wrap = div().flex().flex_col().gap(px(18.0));
 
     let Some(d) = diag else {
@@ -211,220 +210,219 @@ pub(super) fn render_diagnostics(
             .filter(|dev| dev.is_hardware_dac())
             .map(|dev| dev.endpoint_id.clone());
         let custom_db = &app.custom_db_status;
-        wrap = wrap.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(group_label(t(lang, "groupCommunityTools"), pal))
-                .child(
-                    card_box_plain(pal)
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(12.0))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(200.0))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.0))
-                                        .child(
-                                            div()
-                                                .text_size(px(FONT_BODY))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(pal.text_primary)
-                                                .child(t(lang, "diagInspectorTitle")),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(FONT_CAPTION))
-                                                .text_color(pal.text_muted)
-                                                .child(t(lang, "diagInspectorDesc")),
-                                        ),
-                                )
-                                .child(
-                                    action_btn(
-                                        "diag-open-inspector",
-                                        t(lang, "diagInspectorBtn"),
-                                        false,
-                                        pal,
+        wrap =
+            wrap.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(group_label(t(lang, "groupCommunityTools"), pal))
+                    .child(
+                        card_box_plain(pal)
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(12.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(200.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(FONT_BODY))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_primary)
+                                                    .child(t(lang, "diagInspectorTitle")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(FONT_CAPTION))
+                                                    .text_color(pal.text_muted)
+                                                    .child(t(lang, "diagInspectorDesc")),
+                                            ),
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_device_inspector_modal(cx);
-                                    })),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .pt(px(12.0))
-                                .border_t_1()
-                                .border_color(pal.border_subtle)
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(12.0))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(200.0))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.0))
-                                        .child(
-                                            div()
-                                                .text_size(px(FONT_BODY))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(pal.text_primary)
-                                                .child(t(lang, "diagVerifyTitle")),
+                                    .child(
+                                        action_btn(
+                                            "diag-open-inspector",
+                                            t(lang, "diagInspectorBtn"),
+                                            false,
+                                            pal,
                                         )
-                                        .child(
-                                            div()
-                                                .text_size(px(FONT_CAPTION))
-                                                .text_color(pal.text_muted)
-                                                .child(t(lang, "diagVerifyDesc")),
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.open_device_inspector_modal(cx);
+                                            }),
                                         ),
-                                )
-                                .child({
-                                    let btn = action_btn(
-                                        "diag-open-verify",
-                                        t(lang, "diagVerifyBtn"),
-                                        verify_ep.is_some(),
-                                        pal,
-                                    );
-                                    if let Some(ep) = verify_ep {
-                                        btn.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.open_hardware_verify_modal(ep.clone(), cx);
-                                        }))
-                                    } else {
-                                        btn.opacity(0.45)
-                                            .cursor_default()
-                                            .tooltip(crate::views::widgets::text_tooltip(t(
-                                                lang,
-                                                "diagVerifyDesc",
-                                            )))
-                                    }
-                                }),
-                        )
-                        .child(
-                            div()
-                                .pt(px(12.0))
-                                .border_t_1()
-                                .border_color(pal.border_subtle)
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(12.0))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(200.0))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.0))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(8.0))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(FONT_BODY))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(pal.text_primary)
-                                                        .child(t(lang, "diagCustomDbTitle")),
-                                                )
-                                                .child(pill(
-                                                    if custom_db.error.is_some() {
-                                                        t(lang, "diagCustomDbErrBadge")
-                                                    } else {
-                                                        SharedString::from(format!(
-                                                            "{}",
-                                                            custom_db.loaded_count
-                                                        ))
-                                                    },
-                                                    if custom_db.error.is_some() {
-                                                        pal.danger_soft
-                                                    } else if custom_db.loaded_count > 0 {
-                                                        pal.ok_soft
-                                                    } else {
-                                                        pal.bg_elevated
-                                                    },
-                                                    if custom_db.error.is_some() {
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .pt(px(12.0))
+                                    .border_t_1()
+                                    .border_color(pal.border_subtle)
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(12.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(200.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(FONT_BODY))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text_primary)
+                                                    .child(t(lang, "diagVerifyTitle")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(FONT_CAPTION))
+                                                    .text_color(pal.text_muted)
+                                                    .child(t(lang, "diagVerifyDesc")),
+                                            ),
+                                    )
+                                    .child({
+                                        let btn = action_btn(
+                                            "diag-open-verify",
+                                            t(lang, "diagVerifyBtn"),
+                                            verify_ep.is_some(),
+                                            pal,
+                                        );
+                                        if let Some(ep) = verify_ep {
+                                            btn.on_click(cx.listener(move |this, _, _, cx| {
+                                                this.open_hardware_verify_modal(ep.clone(), cx);
+                                            }))
+                                        } else {
+                                            btn.opacity(0.45).cursor_default().tooltip(
+                                                crate::views::widgets::text_tooltip(t(
+                                                    lang,
+                                                    "diagVerifyDesc",
+                                                )),
+                                            )
+                                        }
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .pt(px(12.0))
+                                    .border_t_1()
+                                    .border_color(pal.border_subtle)
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(12.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(200.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(8.0))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(FONT_BODY))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(pal.text_primary)
+                                                            .child(t(lang, "diagCustomDbTitle")),
+                                                    )
+                                                    .child(pill(
+                                                        if custom_db.error.is_some() {
+                                                            t(lang, "diagCustomDbErrBadge")
+                                                        } else {
+                                                            SharedString::from(format!(
+                                                                "{}",
+                                                                custom_db.loaded_count
+                                                            ))
+                                                        },
+                                                        if custom_db.error.is_some() {
+                                                            pal.danger_soft
+                                                        } else if custom_db.loaded_count > 0 {
+                                                            pal.ok_soft
+                                                        } else {
+                                                            pal.bg_elevated
+                                                        },
+                                                        if custom_db.error.is_some() {
+                                                            pal.danger
+                                                        } else if custom_db.loaded_count > 0 {
+                                                            pal.ok
+                                                        } else {
+                                                            pal.text_muted
+                                                        },
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(FONT_CAPTION))
+                                                    .text_color(if custom_db.error.is_some() {
                                                         pal.danger
-                                                    } else if custom_db.loaded_count > 0 {
-                                                        pal.ok
                                                     } else {
                                                         pal.text_muted
-                                                    },
-                                                )),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(FONT_CAPTION))
-                                                .text_color(if custom_db.error.is_some() {
-                                                    pal.danger
-                                                } else {
-                                                    pal.text_muted
+                                                    })
+                                                    .child(custom_db.error.clone().unwrap_or_else(
+                                                        || t(lang, "diagCustomDbDesc").to_string(),
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                action_btn(
+                                                    "diag-reload-custom-db",
+                                                    t(lang, "diagCustomDbReload"),
+                                                    false,
+                                                    pal,
+                                                )
+                                                .when(app.custom_db_reloading, |el| {
+                                                    el.opacity(0.45).cursor_default()
                                                 })
-                                                .child(
-                                                    custom_db
-                                                        .error
-                                                        .clone()
-                                                        .unwrap_or_else(|| {
-                                                            t(lang, "diagCustomDbDesc").to_string()
-                                                        }),
-                                                ),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .child(
-                                            action_btn(
-                                                "diag-reload-custom-db",
-                                                t(lang, "diagCustomDbReload"),
-                                                false,
-                                                pal,
+                                                .when(!app.custom_db_reloading, |el| {
+                                                    el.on_click(cx.listener(|this, _, _, cx| {
+                                                        this.reload_custom_device_db(cx);
+                                                    }))
+                                                }),
                                             )
-                                            .when(app.custom_db_reloading, |el| {
-                                                el.opacity(0.45).cursor_default()
-                                            })
-                                            .when(!app.custom_db_reloading, |el| {
-                                                el.on_click(cx.listener(|this, _, _, cx| {
-                                                    this.reload_custom_device_db(cx);
-                                                }))
-                                            }),
-                                        )
-                                        .child(
-                                            action_btn(
-                                                "diag-open-custom-db-dir",
-                                                t(lang, "openDataDirBtn"),
-                                                false,
-                                                pal,
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if let Err(e) = storage::open_data_dir_in_explorer()
-                                                {
-                                                    this.notify(e, true, cx);
-                                                }
-                                            })),
-                                        ),
-                                ),
-                        ),
-                ),
-        );
+                                            .child(
+                                                action_btn(
+                                                    "diag-open-custom-db-dir",
+                                                    t(lang, "openDataDirBtn"),
+                                                    false,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if let Err(e) =
+                                                        storage::open_data_dir_in_explorer()
+                                                    {
+                                                        this.notify(e, true, cx);
+                                                    }
+                                                })),
+                                            ),
+                                    ),
+                            ),
+                    ),
+            );
         wrap = wrap.child(
             div()
                 .flex()
@@ -557,10 +555,10 @@ pub(super) fn render_diagnostics(
                         div()
                             .text_size(px(FONT_CAPTION))
                             .text_color(pal.text_secondary)
-                            .child(if zh {
-                                drv.brands_zh.clone()
-                            } else {
+                            .child(if drv.brands_key.is_empty() {
                                 drv.brands_en.clone()
+                            } else {
+                                t(lang, &drv.brands_key).to_string()
                             }),
                     ),
             );

@@ -58,7 +58,9 @@ fn spp_caps(
         shelf_q_is_slope: false,
         peq_uses_soft_eq: false,
         filter_types,
-        supports_ram_preview: true,
+        // Write-only SPP adapters have no RAM preview: edits must stay in the draft
+        // and go out once after the user confirms the write-only save modal.
+        supports_ram_preview: !write_only,
         has_peq_toggle,
         has_global_gain,
         global_gain_range_db: None,
@@ -78,7 +80,8 @@ fn spp_caps(
         extra_controls: Vec::new(),
         is_software_eq: false,
         write_only,
-        instant_commit: true,
+        instant_commit: !write_only,
+        ..Default::default()
     }
 }
 
@@ -1475,9 +1478,7 @@ fn fiio_spp_exchange(ch: &SerialChannel, tx: &[u8], timeout_ms: u64) -> Result<V
     ch.read_until_extract(timeout_ms, |buf| {
         extract_fiio_spp_frame_consumed(buf, cmd1, cmd2)
     })
-    .map_err(|error| {
-        format!("FiiO SPP: malformed response for cmd {cmd1:02X} {cmd2:02X}: {error}")
-    })
+    .map_err(|error| format!("FiiO SPP: malformed response for cmd {cmd1:02X} {cmd2:02X}: {error}"))
 }
 
 pub struct FiioSppDriver;

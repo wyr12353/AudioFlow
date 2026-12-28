@@ -745,7 +745,7 @@
           "driver_id": "walkplay",
           "peq_bands": 8,
           "match_rules": [
-            { "vids": ["0x3302", "0x35D8"], "product_any": ["dawn pro 2", "md qt 042"], "report_ids": ["0x4B"] }
+            { "vids": ["0x3302"], "product_any": ["dawn pro 2", "md qt 042"], "report_ids": ["0x4B"] }
           ],
           "sources": [
             "crates/audioflow-core/src/drivers/walkplay.rs#classify_scheme"

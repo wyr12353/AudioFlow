@@ -1,11 +1,12 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::drivers::{DacDriver, HidDeviceInfo};
 use crate::model::{
-    DacFilter, DriverCapabilities, ExtraControlSpec, FilterType, GainMode, HardwareState, PeqBand,
+    opt_i18n, opt_lit, DacFilter, DriverCapabilities, ExtraControlOption, ExtraControlSpec,
+    FilterType, GainMode, HardwareState, PeqBand,
 };
 use crate::state::lock_unpoison;
 
@@ -248,6 +249,21 @@ impl ToppingDriver {
         proto: u8,
         timeout_ms: u64,
     ) -> Result<ToppingFrame, String> {
+        Self::send_and_ack_stashing(ch, spec, cmd, data, proto, timeout_ms, None)
+    }
+
+    /// `send_and_ack` that preserves interleaved `0x1106` upload frames into
+    /// `upload_stash` instead of dropping them when `read_state` is listening.
+    #[cfg(windows)]
+    fn send_and_ack_stashing(
+        ch: &crate::drivers::win_hid::HidChannel,
+        spec: &ToppingSpec,
+        cmd: u16,
+        data: i32,
+        proto: u8,
+        timeout_ms: u64,
+        mut upload_stash: Option<&mut VecDeque<ToppingFrame>>,
+    ) -> Result<ToppingFrame, String> {
         Self::send_frame_for(ch, spec, cmd, data, proto)?;
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         while Instant::now() < deadline {
@@ -263,6 +279,14 @@ impl ToppingDriver {
             };
             if frame.cmd == cmd {
                 return Ok(frame);
+            }
+            if frame.cmd == CMD_UPLOAD {
+                if let Some(stash) = upload_stash.as_deref_mut() {
+                    // Bound memory if the device streams continuously on an unacked command.
+                    if stash.len() < 1024 {
+                        stash.push_back(frame);
+                    }
+                }
             }
         }
         Err(format!("Timeout waiting for Topping CMD 0x{cmd:04X}"))
@@ -322,11 +346,46 @@ impl ToppingDriver {
     ) -> Result<(), String> {
         let base = 0x9000u16 | (((idx as u16) + 1) << 8);
         for ch_off in [0u16, 5u16] {
-            Self::send_and_ack(ch, spec, base | (1 + ch_off), band.ftype, PROTO_WRITE_NACK, 800)?;
-            Self::send_and_ack(ch, spec, base | (2 + ch_off), band.freq, PROTO_WRITE_NACK, 800)?;
-            Self::send_and_ack(ch, spec, base | (3 + ch_off), band.gain_raw, PROTO_WRITE_NACK, 800)?;
-            Self::send_and_ack(ch, spec, base | (4 + ch_off), band.q_raw, PROTO_WRITE_NACK, 800)?;
-            Self::send_and_ack(ch, spec, base | (5 + ch_off), band.enabled, PROTO_WRITE_NACK, 800)?;
+            Self::send_and_ack(
+                ch,
+                spec,
+                base | (1 + ch_off),
+                band.ftype,
+                PROTO_WRITE_NACK,
+                800,
+            )?;
+            Self::send_and_ack(
+                ch,
+                spec,
+                base | (2 + ch_off),
+                band.freq,
+                PROTO_WRITE_NACK,
+                800,
+            )?;
+            Self::send_and_ack(
+                ch,
+                spec,
+                base | (3 + ch_off),
+                band.gain_raw,
+                PROTO_WRITE_NACK,
+                800,
+            )?;
+            Self::send_and_ack(
+                ch,
+                spec,
+                base | (4 + ch_off),
+                band.q_raw,
+                PROTO_WRITE_NACK,
+                800,
+            )?;
+            Self::send_and_ack(
+                ch,
+                spec,
+                base | (5 + ch_off),
+                band.enabled,
+                PROTO_WRITE_NACK,
+                800,
+            )?;
         }
         Ok(())
     }
@@ -352,67 +411,70 @@ impl DacDriver for ToppingDriver {
             vec![
                 ExtraControlSpec::select(
                     "dx1_output_route",
-                    "输出通道",
-                    "Output Route",
-                    &[(0, "HP"), (1, "Line"), (2, "Balanced")],
+                    &[
+                        opt_i18n(0, "optHeadphone", "Headphone"),
+                        opt_i18n(1, "optLineOut", "Line Out"),
+                        opt_i18n(2, "optBalanced", "Balanced"),
+                    ],
                 ),
                 ExtraControlSpec::select(
                     "dx1_input_switch",
-                    "输入源",
-                    "Input Source",
-                    &[(0, "USB"), (1, "Optical")],
+                    &[opt_lit(0, "USB"), opt_i18n(1, "optOptical", "Optical")],
                 ),
                 ExtraControlSpec::select(
                     "dx1_filter",
-                    "DAC 滤波器 (8 档)",
-                    "DAC Filter (8 Modes)",
                     &[
-                        (0, "F1"),
-                        (1, "F2"),
-                        (2, "F3"),
-                        (3, "F4"),
-                        (4, "F5"),
-                        (5, "F6"),
-                        (6, "F7"),
-                        (7, "F8"),
+                        opt_lit(0, "F1"),
+                        opt_lit(1, "F2"),
+                        opt_lit(2, "F3"),
+                        opt_lit(3, "F4"),
+                        opt_lit(4, "F5"),
+                        opt_lit(5, "F6"),
+                        opt_lit(6, "F7"),
+                        opt_lit(7, "F8"),
                     ],
                 ),
                 ExtraControlSpec::select(
                     "dx1_lineout_mode",
-                    "Line Out 模式",
-                    "Line Out Mode",
-                    &[(0, "Preamp"), (1, "Pure DAC")],
+                    &[
+                        opt_i18n(0, "optPreamp", "Preamp"),
+                        opt_i18n(1, "optPureDac", "Pure DAC"),
+                    ],
                 ),
                 ExtraControlSpec::select(
                     "dx1_brightness",
-                    "屏幕亮度",
-                    "Screen Brightness",
-                    &[(0, "Low"), (1, "Mid"), (2, "High"), (3, "Auto")],
+                    &[
+                        opt_i18n(0, "optLow", "Low"),
+                        opt_i18n(1, "optMid", "Mid"),
+                        opt_i18n(2, "optHigh", "High"),
+                        opt_i18n(3, "optAuto", "Auto"),
+                    ],
                 ),
-                ExtraControlSpec::toggle("dx1_auto_standby", "自动待机", "Auto Standby"),
-                ExtraControlSpec::toggle("dx1_mute", "硬件静音", "Hardware Mute"),
+                ExtraControlSpec::toggle("dx1_auto_standby"),
+                ExtraControlSpec::toggle("dx1_mute"),
             ]
         } else if spec.is_d900 {
             vec![
                 ExtraControlSpec::select(
                     "d900_output_type",
-                    "输出模式",
-                    "Output Mode",
-                    &[(0, "DAC"), (1, "Preamp"), (2, "All")],
+                    &[
+                        opt_lit(0, "DAC"),
+                        opt_i18n(1, "optPreamp", "Preamp"),
+                        opt_i18n(2, "optAll", "All"),
+                    ],
                 ),
                 ExtraControlSpec::select(
                     "d900_output_level",
-                    "输出电平",
-                    "Output Level",
-                    &[(0, "4V"), (1, "5V")],
+                    &[opt_lit(0, "4V"), opt_lit(1, "5V")],
                 ),
                 ExtraControlSpec::select(
                     "d900_polarity",
-                    "输出相位",
-                    "Polarity",
-                    &[(0, "Standard"), (1, "Reverse")],
+                    &[
+                        opt_i18n(0, "optStandard", "Standard"),
+                        opt_i18n(1, "optReverse", "Reverse"),
+                    ],
                 ),
-                ExtraControlSpec::toggle("d900_mute", "硬件静音", "Hardware Mute"),
+                ExtraControlSpec::toggle("d900_mute"),
             ]
         } else {
             Vec::new()
@@ -441,9 +503,8 @@ impl DacDriver for ToppingDriver {
             has_dac_balance: spec.has_hw_controls,
             peq_slots: if spec.profile_switch {
                 (0..i32::from(spec.max_slots))
-                    .map(|i| crate::model::ExtraControlOption {
-                        value: i,
-                        label: format!("Profile {}", i + 1),
+                    .map(|i| {
+                        ExtraControlOption::i18n_num(i, "peqSlotProfile", (i + 1) as u32, "Profile")
                     })
                     .collect()
             } else {
@@ -461,7 +522,13 @@ impl DacDriver for ToppingDriver {
 
         // Handshake starts the 0x1106 multiframe profile broadcast (never probe 0x9XYY directly — they write!)
         let connect_data = if spec.is_d900 { 2 } else { 1 };
-        let _ = Self::send_frame_for(&ch, &spec, CMD_CONNECT_STATE, connect_data, PROTO_WRITE_NACK);
+        let _ = Self::send_frame_for(
+            &ch,
+            &spec,
+            CMD_CONNECT_STATE,
+            connect_data,
+            PROTO_WRITE_NACK,
+        );
         thread::sleep(Duration::from_millis(80));
         let _ = Self::send_frame_for(&ch, &spec, CMD_AGREEMENT_CFG, 1, PROTO_WRITE_NACK);
         thread::sleep(Duration::from_millis(80));
@@ -471,15 +538,25 @@ impl DacDriver for ToppingDriver {
         let mut current_cfg_raw: Option<i32> = None;
         let mut live_slot: u8 = 0;
         let max_slot = spec.max_slots.saturating_sub(1);
+        // Frames captured while `send_and_ack` awaits `0x1206` must not be lost: upstream
+        // warns that `connectState` restarts the 0x1106 broadcast ~0.17 s later.
+        let mut upload_inbox: VecDeque<ToppingFrame> = VecDeque::new();
 
         if spec.is_d900 {
             let _ = Self::send_frame_for(&ch, &spec, CMD_D900_GET_SETTINGS, 0, PROTO_READ_NACK);
             thread::sleep(Duration::from_millis(30));
         } else {
-            current_cfg_raw =
-                Self::send_and_ack(&ch, &spec, CMD_CURRENT_CONFIG, 0, PROTO_READ_NACK, 350)
-                    .ok()
-                    .map(|f| f.data);
+            current_cfg_raw = Self::send_and_ack_stashing(
+                &ch,
+                &spec,
+                CMD_CURRENT_CONFIG,
+                0,
+                PROTO_READ_NACK,
+                350,
+                Some(&mut upload_inbox),
+            )
+            .ok()
+            .map(|f| f.data);
             live_slot = current_cfg_raw
                 .filter(|&v| v >= 0 && v <= i32::from(max_slot))
                 .map(|v| v as u8)
@@ -487,12 +564,9 @@ impl DacDriver for ToppingDriver {
         }
         let _ = Self::send_frame_for(&ch, &spec, CMD_UPLOAD, 0, PROTO_READ_NACK);
 
-        // Collect at least the live profile from the 0x1106 upload stream, plus passive
-        // state broadcasts (DX1 II DAC filter / gain / 0x1204 EQ state / D900 0x710C settings).
-        let mut configs: Vec<HashMap<u8, u32>> = Vec::new();
-        let mut current: HashMap<u8, u32> = HashMap::new();
-        let mut header_seen = false;
-        let mut expected_profiles = 0usize;
+        // Collect the exact live profile from the 0x1106 upload stream (indexed by true
+        // profile ordinal), plus passive state broadcasts (DX1 II controls / 0x1204 / D900 0x710C).
+        let mut upload = ToppingUploadAssembler::default();
         let mut passive_filter: Option<DacFilter> = None;
         let mut passive_gain: Option<GainMode> = None;
         let mut passive_balance: Option<i8> = None;
@@ -508,23 +582,20 @@ impl DacDriver for ToppingDriver {
             extra_values.insert("dx1_mute".to_string(), 0);
         }
 
-        let is_read_complete = |configs_len: usize,
-                                header_seen: bool,
-                                expected_profiles: usize,
-                                live_slot: u8,
-                                d900_ready: bool|
-         -> bool {
-            if !d900_ready {
-                return false;
-            }
-            let target_idx = live_slot as usize;
-            (header_seen && expected_profiles > 0 && configs_len >= expected_profiles)
-                || configs_len > target_idx
-        };
-
         let deadline = Instant::now() + Duration::from_millis(5500);
         let mut next_hb = Instant::now();
         while Instant::now() < deadline {
+            if let Some(stashed) = upload_inbox.pop_front() {
+                upload.feed(stashed);
+                if upload.malformed_header {
+                    break;
+                }
+                if upload.profile(live_slot).is_some() && (!spec.is_d900 || d900_settings.is_some())
+                {
+                    break;
+                }
+                continue;
+            }
             if Instant::now() >= next_hb {
                 Self::send_heartbeat(&ch, &spec);
                 next_hb = Instant::now() + Duration::from_millis(900);
@@ -555,13 +626,7 @@ impl DacDriver for ToppingDriver {
                     extra_values.insert("d900_polarity".to_string(), parsed.polarity);
                     extra_values.insert("d900_mute".to_string(), i32::from(parsed.muted));
                     d900_settings = Some(parsed);
-                    if is_read_complete(
-                        configs.len(),
-                        header_seen,
-                        expected_profiles,
-                        live_slot,
-                        true,
-                    ) {
+                    if upload.profile(live_slot).is_some() {
                         break;
                     }
                 }
@@ -618,48 +683,24 @@ impl DacDriver for ToppingDriver {
             if frame.cmd != CMD_UPLOAD {
                 continue;
             }
-            if frame.total_len == 2 {
-                if frame.cur_frame == 0 {
-                    let Some(profile_count) = valid_profile_count(frame.data) else {
-                        // A malformed upload header cannot be completed; stop
-                        // immediately instead of waiting for the 5.5 s deadline.
-                        break;
-                    };
-                    header_seen = true;
-                    expected_profiles = profile_count;
-                    configs.clear();
-                    current.clear();
-                }
-                continue;
+            upload.feed(frame);
+            if upload.malformed_header {
+                // A malformed upload header cannot be completed; stop
+                // immediately instead of waiting for the 5.5 s deadline.
+                break;
             }
-            if frame.total_len < 70 {
-                continue;
-            }
-            if frame.cur_frame == 0 {
-                current.clear();
-            }
-            current.insert(frame.cur_frame, frame.data as u32);
-            if usize::from(frame.cur_frame) + 1 == usize::from(frame.total_len)
-                && current.len() >= frame.total_len as usize
-            {
-                configs.push(std::mem::take(&mut current));
-                if is_read_complete(
-                    configs.len(),
-                    header_seen,
-                    expected_profiles,
-                    live_slot,
-                    !spec.is_d900 || d900_settings.is_some(),
-                ) {
-                    break;
-                }
+            if upload.profile(live_slot).is_some() && (!spec.is_d900 || d900_settings.is_some()) {
+                break;
             }
         }
 
-        let chosen = configs.get(live_slot as usize).or_else(|| configs.first());
-        let Some(words) = chosen else {
-            // Reporting a synthetic flat enabled curve would overwrite the
-            // user's real EQ on the next save.
-            return Err("Topping PEQ readback was incomplete; refusing to report defaults".to_string());
+        // Never substitute profile 0 (or another positional slot) for `live_slot`: doing so
+        // would label a different profile's curve as the live profile and overwrite `live_slot`
+        // on the next Save.
+        let Some(words) = upload.profile(live_slot) else {
+            return Err(format!(
+                "Topping PEQ readback did not capture live profile {live_slot}; refusing to substitute another profile or report defaults"
+            ));
         };
         let enabled = d900_settings
             .map(|s| s.peq_enabled)
@@ -751,7 +792,11 @@ impl DacDriver for ToppingDriver {
                 let live =
                     Self::send_and_ack(&ch, &spec, CMD_CURRENT_CONFIG, 0, PROTO_READ_NACK, 350)
                         .ok()
-                        .and_then(|f| (0..=i32::from(max_slot)).contains(&f.data).then_some(f.data));
+                        .and_then(|f| {
+                            (0..=i32::from(max_slot))
+                                .contains(&f.data)
+                                .then_some(f.data)
+                        });
                 if live != Some(i32::from(slot)) {
                     Self::send_and_ack(
                         &ch,
@@ -766,7 +811,9 @@ impl DacDriver for ToppingDriver {
                         Self::send_and_ack(&ch, &spec, CMD_CURRENT_CONFIG, 0, PROTO_READ_NACK, 350)
                             .ok()
                             .and_then(|f| {
-                                (0..=i32::from(max_slot)).contains(&f.data).then_some(f.data)
+                                (0..=i32::from(max_slot))
+                                    .contains(&f.data)
+                                    .then_some(f.data)
                             });
                     if after != Some(i32::from(slot)) {
                         return Err(format!(
@@ -855,7 +902,13 @@ impl DacDriver for ToppingDriver {
             if spec.is_d900 {
                 if enabled {
                     let target = i32::from(slot.min(spec.max_slots.saturating_sub(1)));
-                    Self::send_frame_for(&ch, &spec, CMD_SWITCH_MCU_CONFIG, target, PROTO_WRITE_NACK)?;
+                    Self::send_frame_for(
+                        &ch,
+                        &spec,
+                        CMD_SWITCH_MCU_CONFIG,
+                        target,
+                        PROTO_WRITE_NACK,
+                    )?;
                     thread::sleep(Duration::from_millis(60));
                 }
                 Self::send_frame_for(
@@ -895,7 +948,14 @@ impl DacDriver for ToppingDriver {
                 thread::sleep(Duration::from_millis(60));
                 return Ok(());
             }
-            Self::send_and_ack(&ch, &spec, CMD_SWITCH_MCU_CONFIG, profile, PROTO_WRITE_NACK, 800)?;
+            Self::send_and_ack(
+                &ch,
+                &spec,
+                CMD_SWITCH_MCU_CONFIG,
+                profile,
+                PROTO_WRITE_NACK,
+                800,
+            )?;
             Self::send_and_ack(&ch, &spec, CMD_CONFIG_SWITCH, 0, PROTO_WRITE_NACK, 1000)?;
             thread::sleep(Duration::from_millis(60));
             Ok(())
@@ -1126,6 +1186,132 @@ fn valid_profile_count(value: i32) -> Option<usize> {
         .filter(|count| (1..=32).contains(count))
 }
 
+/// Assembles the repeating `0x1106` broadcast into profiles keyed by their TRUE
+/// ordinal within the upload pass (not by arrival-vector position).
+///
+/// Safety rules:
+/// - A 2-frame header (`total_len == 2`, `cur_frame == 0`) starts a fresh pass with
+///   `data` profile count; `cur_frame == 1` metadata frame is ignored. A newer header
+///   resets any partial pass (device re-sends header when `connectState` restarts).
+/// - Data profiles must be preceded by `cur_frame == 0` to open a new ordinal; joining
+///   mid-profile never creates a shifted/partial profile.
+/// - A profile is stored only if all `0..total_len` words are present. Dropped interior
+///   words discard only that ordinal and never shift subsequent ordinals.
+/// - `profile(slot)` never falls back to another ordinal. Headerless complete cycles
+///   (legacy fallback) are only ever exposed as slot 0.
+#[derive(Default)]
+struct ToppingUploadAssembler {
+    header_seen: bool,
+    expected_profiles: usize,
+    next_ordinal: usize,
+    profile_open: bool,
+    last_cur_frame: Option<u8>,
+    active_ordinal: Option<usize>,
+    current: BTreeMap<u8, u32>,
+    profiles: BTreeMap<usize, BTreeMap<u8, u32>>,
+    headerless_profile: Option<BTreeMap<u8, u32>>,
+    malformed_header: bool,
+}
+
+impl ToppingUploadAssembler {
+    fn reset_pass(&mut self, count: usize) {
+        self.header_seen = true;
+        self.expected_profiles = count;
+        self.next_ordinal = 0;
+        self.profile_open = false;
+        self.last_cur_frame = None;
+        self.active_ordinal = None;
+        self.current.clear();
+        self.profiles.clear();
+        self.headerless_profile = None;
+        self.malformed_header = false;
+    }
+
+    fn open_profile_block(&mut self, insert_first: Option<ToppingFrame>) {
+        self.profile_open = true;
+        self.last_cur_frame = insert_first.as_ref().map(|f| f.cur_frame);
+        self.current.clear();
+        self.active_ordinal = if self.header_seen {
+            // Even a missed-start block (`cur_frame` began > 0) consumes its true ordinal
+            // slot so subsequent profiles never slide into earlier ordinals.
+            let ord = self.next_ordinal;
+            self.next_ordinal += 1;
+            Some(ord)
+        } else {
+            None
+        };
+        if let Some(f) = insert_first {
+            self.current.insert(f.cur_frame, f.data as u32);
+        }
+    }
+
+    fn feed(&mut self, frame: ToppingFrame) {
+        if frame.cmd != CMD_UPLOAD {
+            return;
+        }
+        if frame.total_len == 2 {
+            if frame.cur_frame == 0 {
+                if let Some(count) = valid_profile_count(frame.data) {
+                    self.reset_pass(count);
+                } else {
+                    self.malformed_header = true;
+                }
+            }
+            return;
+        }
+        if frame.total_len < 70 || usize::from(frame.cur_frame) >= usize::from(frame.total_len) {
+            return;
+        }
+
+        if frame.cur_frame == 0 {
+            self.open_profile_block(Some(frame));
+        } else {
+            if !self.profile_open
+                || self.last_cur_frame.is_some_and(|last| frame.cur_frame <= last)
+            {
+                // Non-increasing frame index: the previous block lost its tail and a new
+                // block already started with its `cur_frame == 0` dropped. Open a fresh
+                // block so leftover key 0 cannot merge into a hybrid curve or shift ordinals.
+                self.open_profile_block(None);
+            }
+            self.current.insert(frame.cur_frame, frame.data as u32);
+            self.last_cur_frame = Some(frame.cur_frame);
+        }
+
+        if usize::from(frame.cur_frame) + 1 != usize::from(frame.total_len) {
+            return;
+        }
+
+        // All keys inserted are strictly `< total_len` and unique, so `len() == total_len`
+        // proves the exact set `0..total_len` is present; missed starts miss word 0.
+        if self.current.len() == usize::from(frame.total_len) {
+            if self.header_seen {
+                if let Some(ord) = self.active_ordinal {
+                    if ord < self.expected_profiles {
+                        self.profiles.insert(ord, std::mem::take(&mut self.current));
+                    }
+                }
+            } else if self.headerless_profile.is_none() {
+                self.headerless_profile = Some(std::mem::take(&mut self.current));
+            }
+        }
+        self.profile_open = false;
+        self.last_cur_frame = None;
+        self.active_ordinal = None;
+        self.current.clear();
+    }
+
+    fn profile(&self, slot: u8) -> Option<&BTreeMap<u8, u32>> {
+        if self.header_seen {
+            self.profiles.get(&usize::from(slot))
+        } else if slot == 0 {
+            self.headerless_profile.as_ref()
+        } else {
+            None
+        }
+    }
+}
+
 pub fn encode_topping_preamp(db: f32) -> i32 {
     let g = db.clamp(-12.0, 12.0) as f64;
     (33_554_432.0 * 10.0_f64.powf(g / 20.0)).round() as i32
@@ -1346,8 +1532,16 @@ mod tests {
         let d900_spec = match_topping_spec(&mk_topping(0x8750, "D900")).unwrap();
         assert!(d900_spec.is_d900);
         assert_eq!(d900_spec.heartbeat_cmd, CMD_D900_HEARTBEAT);
-        assert!(match_topping_spec(&mk_topping(0x8750, "TOPPING D900 DAC")).unwrap().is_d900);
-        assert!(!match_topping_spec(&mk_topping(0x8750, "D90 III")).unwrap().is_d900);
+        assert!(
+            match_topping_spec(&mk_topping(0x8750, "TOPPING D900 DAC"))
+                .unwrap()
+                .is_d900
+        );
+        assert!(
+            !match_topping_spec(&mk_topping(0x8750, "D90 III"))
+                .unwrap()
+                .is_d900
+        );
 
         // D900 readback preserves 20..=22000 Hz and clamps Q to 15.0
         let packed_hi = 1u32 | (1u32 << 8);
@@ -1406,5 +1600,131 @@ mod tests {
         );
         words[48] = 10; // out of range
         assert!(parse_d900_settings(&words).is_none());
+    }
+
+    fn upload_frame(total_len: u8, cur_frame: u8, data: i32) -> ToppingFrame {
+        ToppingFrame {
+            total_len,
+            cur_frame,
+            cmd: CMD_UPLOAD,
+            data,
+        }
+    }
+
+    fn feed_full_profile(u: &mut ToppingUploadAssembler, total_len: u8, tag: u32, skip_first: u8) {
+        for idx in skip_first..total_len {
+            u.feed(upload_frame(total_len, idx, (tag + u32::from(idx)) as i32));
+        }
+    }
+
+    #[test]
+    fn topping_upload_two_frame_header_keeps_profile_ordinals_exact() {
+        let mut u = ToppingUploadAssembler::default();
+        u.feed(upload_frame(2, 0, 3));
+        u.feed(upload_frame(2, 1, 0x1234)); // header metadata frame must be ignored
+        assert!(u.header_seen && u.expected_profiles == 3);
+
+        feed_full_profile(&mut u, 70, 1000, 0);
+        feed_full_profile(&mut u, 70, 2000, 0);
+        feed_full_profile(&mut u, 70, 3000, 0);
+
+        assert_eq!(u.profile(0).unwrap()[&0], 1000);
+        assert_eq!(u.profile(1).unwrap()[&0], 2000);
+        assert_eq!(u.profile(2).unwrap()[&0], 3000);
+        assert!(u.profile(3).is_none());
+    }
+
+    #[test]
+    fn topping_upload_incomplete_middle_profile_never_shifts_later_ordinals() {
+        let mut u = ToppingUploadAssembler::default();
+        u.feed(upload_frame(2, 0, 3));
+        feed_full_profile(&mut u, 70, 1000, 0);
+        // Drop words 1..=4 of profile 1 (USB burst loss), then finish profile 1.
+        feed_full_profile(&mut u, 70, 2000, 5);
+        feed_full_profile(&mut u, 70, 3000, 0);
+
+        assert_eq!(u.profile(0).unwrap()[&0], 1000);
+        assert!(
+            u.profile(1).is_none(),
+            "profile 1 had dropped words so it must not be returned"
+        );
+        assert_eq!(
+            u.profile(2).unwrap()[&0],
+            3000,
+            "profile 2 must keep ordinal 2 instead of sliding into slot 1"
+        );
+    }
+
+    #[test]
+    fn topping_upload_missing_tail_then_missing_start_never_makes_hybrid_curve() {
+        let mut u = ToppingUploadAssembler::default();
+        u.feed(upload_frame(2, 0, 3));
+        // Profile 0 loses its final word (cur_frame 69): block stays open with keys 0..=68.
+        for idx in 0..69u8 {
+            u.feed(upload_frame(70, idx, (1000 + u32::from(idx)) as i32));
+        }
+        // Profile 1 also loses its first word: first arriving frame is cur_frame 1.
+        feed_full_profile(&mut u, 70, 2000, 1);
+        // Next complete profile 2 arrives cleanly.
+        feed_full_profile(&mut u, 70, 3000, 0);
+
+        assert!(u.profile(0).is_none(), "profile 0 lost tail; must not form hybrid with block 1");
+        assert!(u.profile(1).is_none(), "profile 1 lost word 0 and must be skipped, not shifted");
+        assert_eq!(u.profile(2).unwrap()[&0], 3000);
+        assert_eq!(u.profile(2).unwrap()[&69], 3069);
+    }
+
+    #[test]
+    fn topping_upload_live_slot_guard_never_substitutes_profile_0() {
+        // Simulate frames captured into upload_inbox while `send_and_ack(CMD_CURRENT_CONFIG)`
+        // runs for a device whose live profile is slot 2.
+        let mut inbox = VecDeque::new();
+        inbox.push_back(upload_frame(2, 0, 3));
+        for idx in 0..70u8 {
+            inbox.push_back(upload_frame(70, idx, 1000 + i32::from(idx)));
+        }
+
+        let live_slot: u8 = 2;
+        let mut u = ToppingUploadAssembler::default();
+        while let Some(f) = inbox.pop_front() {
+            u.feed(f);
+            // The read loop breaks ONLY when live_slot's own profile is present.
+            assert!(u.profile(live_slot).is_none() || u.profile(live_slot).unwrap()[&0] >= 2000);
+        }
+        assert!(u.profile(live_slot).is_none());
+        assert!(u.profile(0).is_some()); // profile 0 present but must never substitute slot 2
+
+        // Profile 2 arrives from the HID loop afterwards -> exact slot 2 data selected.
+        feed_full_profile(&mut u, 70, 2000, 0); // arrives as profile 1
+        assert!(u.profile(live_slot).is_none());
+        feed_full_profile(&mut u, 70, 3000, 0); // arrives as profile 2
+        assert_eq!(u.profile(live_slot).unwrap()[&0], 3000);
+    }
+
+    #[test]
+    fn topping_upload_header_restart_and_headerless_safety_rules() {
+        let mut u = ToppingUploadAssembler::default();
+        // Headerless mid-join must not produce a profile.
+        feed_full_profile(&mut u, 70, 1000, 10);
+        assert!(u.profile(0).is_none());
+
+        // Headerless complete cycle maps ONLY to slot 0.
+        feed_full_profile(&mut u, 70, 1500, 0);
+        assert!(u.profile(0).is_some());
+        assert!(u.profile(1).is_none());
+
+        // Restarting connectState emits a fresh header, discarding stale partial pass.
+        u.feed(upload_frame(2, 0, 2));
+        feed_full_profile(&mut u, 70, 1111, 0);
+        u.feed(upload_frame(2, 0, 2)); // restarted pass header before profile 0 finished
+        feed_full_profile(&mut u, 70, 7777, 0);
+        assert_eq!(u.profile(0).unwrap()[&0], 7777);
+        assert!(u.profile(1).is_none());
+
+        // Malformed header signals abort.
+        u.feed(upload_frame(2, 0, -1));
+        assert!(u.malformed_header);
+        u.feed(upload_frame(2, 0, 2));
+        assert!(!u.malformed_header);
     }
 }

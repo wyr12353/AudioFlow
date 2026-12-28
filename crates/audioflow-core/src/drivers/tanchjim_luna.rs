@@ -82,24 +82,44 @@ pub fn decode_filter(b: u8) -> Option<DacFilter> {
 }
 
 pub fn encode_gain(g: GainMode) -> u8 {
-    if g == GainMode::High { 0x01 } else { 0x00 }
+    if g == GainMode::High {
+        0x01
+    } else {
+        0x00
+    }
 }
 
 pub fn decode_gain(b: u8) -> GainMode {
-    if b == 0x01 { GainMode::High } else { GainMode::Low }
+    if b == 0x01 {
+        GainMode::High
+    } else {
+        GainMode::Low
+    }
 }
 
 pub fn encode_dac_mode(m: DacWorkMode) -> u8 {
-    if m == DacWorkMode::ClassH { 0x01 } else { 0x00 }
+    if m == DacWorkMode::ClassH {
+        0x01
+    } else {
+        0x00
+    }
 }
 
 pub fn decode_dac_mode(b: u8) -> DacWorkMode {
-    if b == 0x01 { DacWorkMode::ClassH } else { DacWorkMode::ClassAB }
+    if b == 0x01 {
+        DacWorkMode::ClassH
+    } else {
+        DacWorkMode::ClassAB
+    }
 }
 
 /// LED: `0x00` = ON, `0x02` = OFF (verified in `LUNACommand.getLedData`).
 pub fn encode_led(enabled: bool) -> u8 {
-    if enabled { 0x00 } else { 0x02 }
+    if enabled {
+        0x00
+    } else {
+        0x02
+    }
 }
 
 pub fn decode_led(b: u8) -> bool {
@@ -108,7 +128,11 @@ pub fn decode_led(b: u8) -> bool {
 
 /// DEPOP: `0x01` = ON, `0x00` = OFF (`LUNACommand.hardwareDEPOPSwitchSettingCommand`).
 pub fn encode_depop(enabled: bool) -> u8 {
-    if enabled { 0x01 } else { 0x00 }
+    if enabled {
+        0x01
+    } else {
+        0x00
+    }
 }
 
 pub fn decode_depop(b: u8) -> bool {
@@ -117,7 +141,11 @@ pub fn decode_depop(b: u8) -> bool {
 
 /// DRE uses inverted logic: `0x00` = ON, `0x01` = OFF (`LUNACommand.changeDreEnable/getDreEnable`).
 pub fn encode_dre(enabled: bool) -> u8 {
-    if enabled { 0x00 } else { 0x01 }
+    if enabled {
+        0x00
+    } else {
+        0x01
+    }
 }
 
 pub fn decode_dre(b: u8) -> bool {
@@ -228,7 +256,13 @@ pub(crate) mod win_libusb0 {
             Ok(Self(h))
         }
 
-        fn get_descriptor(&self, desc_type: u32, index: u32, lang_id: u32, out: &mut [u8]) -> Option<usize> {
+        fn get_descriptor(
+            &self,
+            desc_type: u32,
+            index: u32,
+            lang_id: u32,
+            out: &mut [u8],
+        ) -> Option<usize> {
             // libusb_request.descriptor layout: [timeout, type, index, language_id, recipient, 0]
             let req = pack_u32x6([1000, desc_type, index, lang_id, 0, 0]);
             let mut returned = 0u32;
@@ -271,7 +305,11 @@ pub(crate) mod win_libusb0 {
                 .map(|c| u16::from_le_bytes(*c))
                 .collect();
             let s = String::from_utf16_lossy(&units).trim().to_string();
-            if s.is_empty() { None } else { Some(s) }
+            if s.is_empty() {
+                None
+            } else {
+                Some(s)
+            }
         }
 
         pub fn vendor_write_slice(&self, frame: &[u8]) -> Result<(), String> {
@@ -392,15 +430,19 @@ pub(crate) mod win_libusb0 {
             let raw_product = h.get_string(desc[15]);
             let (fallback_mfr, fallback_name) = if let Some(name) = match_luna_model(vid, pid) {
                 ("TANCHJIM", name)
-            } else if let Some(m) =
-                crate::drivers::shanling_agen::AGenModel::match_device(vid, pid, raw_product.as_deref())
-            {
+            } else if let Some(m) = crate::drivers::shanling_agen::AGenModel::match_device(
+                vid,
+                pid,
+                raw_product.as_deref(),
+            ) {
                 (m.default_manufacturer(), m.display_model())
             } else {
                 continue;
             };
             let version = u16::from_le_bytes([desc[12], desc[13]]);
-            let manufacturer = h.get_string(desc[14]).or_else(|| Some(fallback_mfr.to_string()));
+            let manufacturer = h
+                .get_string(desc[14])
+                .or_else(|| Some(fallback_mfr.to_string()));
             let product = raw_product.or_else(|| Some(fallback_name.to_string()));
             let serial = h.get_string(desc[16]);
             out.push(HidDeviceInfo {
@@ -436,7 +478,12 @@ pub(crate) mod win_libusb0 {
         h.vendor_write_slice(payload)
     }
 
-    pub fn query_raw(path: &str, tx: &[u8], rx_len: usize, delay_ms: u64) -> Result<Vec<u8>, String> {
+    pub fn query_raw(
+        path: &str,
+        tx: &[u8],
+        rx_len: usize,
+        delay_ms: u64,
+    ) -> Result<Vec<u8>, String> {
         let h = LibUsb0Handle::open(path)?;
         h.vendor_write_slice(tx)?;
         if delay_ms > 0 {
@@ -509,16 +556,11 @@ impl DacDriver for TanchjimLunaDriver {
             has_dre_switch: true,
             has_depop_switch: true,
             peq_slots: Vec::new(),
-            extra_controls: vec![ExtraControlSpec::hw_volume(
-                0,
-                VOLUME_MAX_LEVEL,
-                1,
-                1.0,
-                "",
-            )],
+            extra_controls: vec![ExtraControlSpec::hw_volume(0, VOLUME_MAX_LEVEL, 1, 1.0, "")],
             is_software_eq: false,
             write_only: false,
             instant_commit: true,
+            ..Default::default()
         })
     }
 
@@ -714,13 +756,22 @@ mod tests {
         assert_eq!(match_luna_model(0x2FC6, 0xF0B9), None); // iBasso Nunchaku
 
         // DRE inverted polarity: 0x00 = ON, 0x01 = OFF
-        assert_eq!(build_cmd(CMD_SET_DRE, encode_dre(true), 0), [0xC1, 0xA5, 0x09, 0x00, 0, 0, 0]);
-        assert_eq!(build_cmd(CMD_SET_DRE, encode_dre(false), 0), [0xC1, 0xA5, 0x09, 0x01, 0, 0, 0]);
+        assert_eq!(
+            build_cmd(CMD_SET_DRE, encode_dre(true), 0),
+            [0xC1, 0xA5, 0x09, 0x00, 0, 0, 0]
+        );
+        assert_eq!(
+            build_cmd(CMD_SET_DRE, encode_dre(false), 0),
+            [0xC1, 0xA5, 0x09, 0x01, 0, 0, 0]
+        );
         assert!(decode_dre(0x00));
         assert!(!decode_dre(0x01));
 
         // DEPOP normal polarity: 0x01 = ON, 0x00 = OFF
-        assert_eq!(build_cmd(CMD_SET_DEPOP, encode_depop(true), 0), [0xC1, 0xA5, 0x07, 0x01, 0, 0, 0]);
+        assert_eq!(
+            build_cmd(CMD_SET_DEPOP, encode_depop(true), 0),
+            [0xC1, 0xA5, 0x07, 0x01, 0, 0, 0]
+        );
         assert!(decode_depop(0x01));
         assert!(!decode_depop(0x00));
 

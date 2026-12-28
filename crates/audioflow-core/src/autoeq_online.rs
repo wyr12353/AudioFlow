@@ -1,6 +1,6 @@
 //! Online AutoEQ library (jaakkopasanen/AutoEq) with local offline cache & ETag incremental sync.
 //!
-//! Fetches `results/INDEX.md` (~8,800+ headphones & IEMs) from GitHub raw CDN using WinHTTP
+//! Fetches `results/INDEX.md` (~8,850 headphones & IEMs) from GitHub raw CDN using WinHTTP
 //! (zero external crates), caches the parsed index locally in `<app_data_dir>/autoeq_index.json`,
 //! and supports conditional `If-None-Match` (304 Not Modified) incremental updates plus per-profile
 //! offline caching in `<app_data_dir>/autoeq_cache/`.
@@ -147,11 +147,17 @@ fn save_cached_index(cache: &AutoEqIndexCache) -> Result<(), String> {
 /// Synchronize AutoEQ index with ETag incremental update.
 /// - When `force == false` and local cache is fresh (< 7 days), returns cached index immediately.
 /// - Otherwise sends `If-None-Match` so GitHub returns `304 Not Modified` when unchanged.
-pub fn sync_index(app_version: &str, force: bool) -> Result<(AutoEqSyncResult, Vec<AutoEqIndexEntry>), String> {
+pub fn sync_index(
+    app_version: &str,
+    force: bool,
+) -> Result<(AutoEqSyncResult, Vec<AutoEqIndexEntry>), String> {
     let mut cache = load_cached_index();
     let now = now_epoch_secs();
 
-    if !force && !cache.entries.is_empty() && now.saturating_sub(cache.updated_at) < AUTO_REFRESH_AGE_SECS {
+    if !force
+        && !cache.entries.is_empty()
+        && now.saturating_sub(cache.updated_at) < AUTO_REFRESH_AGE_SECS
+    {
         return Ok((
             AutoEqSyncResult {
                 count: cache.entries.len(),
@@ -248,10 +254,7 @@ fn source_priority(source: &str) -> i32 {
     }
 }
 
-fn top_n_entries(
-    mut scored: Vec<(i32, &AutoEqIndexEntry)>,
-    limit: usize,
-) -> Vec<AutoEqIndexEntry> {
+fn top_n_entries(mut scored: Vec<(i32, &AutoEqIndexEntry)>, limit: usize) -> Vec<AutoEqIndexEntry> {
     if limit == 0 || scored.is_empty() {
         return Vec::new();
     }
@@ -267,7 +270,11 @@ fn top_n_entries(
 }
 
 /// Fast multi-token fuzzy search over the cached AutoEQ index.
-pub fn search_entries(entries: &[AutoEqIndexEntry], query: &str, limit: usize) -> Vec<AutoEqIndexEntry> {
+pub fn search_entries(
+    entries: &[AutoEqIndexEntry],
+    query: &str,
+    limit: usize,
+) -> Vec<AutoEqIndexEntry> {
     let tokens: Vec<String> = query
         .split_whitespace()
         .map(|s| s.to_ascii_lowercase())

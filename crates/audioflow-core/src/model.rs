@@ -90,22 +90,44 @@ pub struct AudioFormat {
     pub sample_rate: u32,
 }
 
+/// Convert `snake_case` driver keys into PascalCase suffixes for locale keys.
+fn snake_to_pascal(snake: &str) -> String {
+    let mut out = String::with_capacity(snake.len());
+    for part in snake.split('_').filter(|s| !s.is_empty()) {
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            out.extend(first.to_uppercase());
+            out.push_str(chars.as_str());
+        }
+    }
+    out
+}
+
+/// Locale key for an `ExtraControlSpec` label, derived deterministically from its `key`.
+pub fn extra_control_label_key(key: &str) -> String {
+    match key {
+        "kt_adc_gain" | "ttgk_adc_gain" => "extraDigitalAdcGain".to_string(),
+        "dx1_mute" | "d900_mute" => "extraHardwareMute".to_string(),
+        "restore_factory" => "factoryResetBtn".to_string(),
+        other => format!("extra{}", snake_to_pascal(other)),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkModeLabels {
-    pub ab_zh: String,
-    pub ab_en: String,
-    pub h_zh: String,
-    pub h_en: String,
+    /// Locale keys resolved by the UI for the active language (`ab` = ClassAB slot, `h` = ClassH slot).
+    #[serde(default)]
+    pub ab_key: String,
+    #[serde(default)]
+    pub h_key: String,
 }
 
 impl WorkModeLabels {
-    pub fn new(ab_zh: &str, ab_en: &str, h_zh: &str, h_en: &str) -> Self {
+    pub fn new(ab_key: &str, h_key: &str) -> Self {
         Self {
-            ab_zh: ab_zh.to_string(),
-            ab_en: ab_en.to_string(),
-            h_zh: h_zh.to_string(),
-            h_en: h_en.to_string(),
+            ab_key: ab_key.to_string(),
+            h_key: h_key.to_string(),
         }
     }
 }
@@ -114,7 +136,46 @@ impl WorkModeLabels {
 #[serde(rename_all = "camelCase")]
 pub struct ExtraControlOption {
     pub value: i32,
+    /// Literal label (always shown when `label_key` is `None`; also the English fallback in JSON).
     pub label: String,
+    /// Optional locale key resolved by the UI for the active language.
+    #[serde(default)]
+    pub label_key: Option<String>,
+    /// Optional `{n}` substitution for localized templates such as `Custom {n}`.
+    #[serde(default)]
+    pub label_num: Option<u32>,
+}
+
+impl ExtraControlOption {
+    /// Translatable label template containing `{n}` (e.g. `Custom {n}` / `自定义 {n}`).
+    pub fn i18n_num(value: i32, label_key: &str, n: u32, label_en_prefix: &str) -> Self {
+        Self {
+            value,
+            label: format!("{label_en_prefix} {n}"),
+            label_key: Some(label_key.to_string()),
+            label_num: Some(n),
+        }
+    }
+}
+
+/// Non-translatable literal option label (acronyms, voltages, vendor codes like `F1`/`4V`).
+pub fn opt_lit(value: i32, label: &str) -> ExtraControlOption {
+    ExtraControlOption {
+        value,
+        label: label.to_string(),
+        label_key: None,
+        label_num: None,
+    }
+}
+
+/// Translatable option label looked up by `label_key` (with `label_en` fallback in JSON).
+pub fn opt_i18n(value: i32, label_key: &str, label_en: &str) -> ExtraControlOption {
+    ExtraControlOption {
+        value,
+        label: label_en.to_string(),
+        label_key: Some(label_key.to_string()),
+        label_num: None,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -138,8 +199,9 @@ pub enum ExtraControlKind {
 #[serde(rename_all = "camelCase")]
 pub struct ExtraControlSpec {
     pub key: String,
-    pub label_zh: String,
-    pub label_en: String,
+    /// Locale key resolved by the UI (`extra_control_label_key(key)` by default).
+    #[serde(default)]
+    pub label_key: String,
     #[serde(flatten)]
     pub kind: ExtraControlKind,
     #[serde(default)]
@@ -147,70 +209,45 @@ pub struct ExtraControlSpec {
 }
 
 impl ExtraControlSpec {
-    pub fn toggle(key: &str, label_zh: &str, label_en: &str) -> Self {
+    pub fn toggle(key: &str) -> Self {
         Self {
             key: key.to_string(),
-            label_zh: label_zh.to_string(),
-            label_en: label_en.to_string(),
+            label_key: extra_control_label_key(key),
             kind: ExtraControlKind::Toggle,
             reloads_state: false,
         }
     }
 
-    pub fn select(key: &str, label_zh: &str, label_en: &str, options: &[(i32, &str)]) -> Self {
+    pub fn select(key: &str, options: &[ExtraControlOption]) -> Self {
         Self {
             key: key.to_string(),
-            label_zh: label_zh.to_string(),
-            label_en: label_en.to_string(),
+            label_key: extra_control_label_key(key),
             kind: ExtraControlKind::Select {
-                options: options
-                    .iter()
-                    .map(|&(value, label)| ExtraControlOption {
-                        value,
-                        label: label.to_string(),
-                    })
-                    .collect(),
+                options: options.to_vec(),
             },
             reloads_state: false,
         }
     }
 
-    pub fn action(key: &str, label_zh: &str, label_en: &str) -> Self {
+    pub fn action(key: &str) -> Self {
         Self {
             key: key.to_string(),
-            label_zh: label_zh.to_string(),
-            label_en: label_en.to_string(),
+            label_key: extra_control_label_key(key),
             kind: ExtraControlKind::Action,
             reloads_state: true,
         }
     }
 
-    pub fn select_reloading(
-        key: &str,
-        label_zh: &str,
-        label_en: &str,
-        options: &[(i32, &str)],
-    ) -> Self {
-        let mut s = Self::select(key, label_zh, label_en, options);
+    pub fn select_reloading(key: &str, options: &[ExtraControlOption]) -> Self {
+        let mut s = Self::select(key, options);
         s.reloads_state = true;
         s
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn slider(
-        key: &str,
-        label_zh: &str,
-        label_en: &str,
-        min: i32,
-        max: i32,
-        step: i32,
-        scale: f32,
-        unit: &str,
-    ) -> Self {
+    pub fn slider(key: &str, min: i32, max: i32, step: i32, scale: f32, unit: &str) -> Self {
         Self {
             key: key.to_string(),
-            label_zh: label_zh.to_string(),
-            label_en: label_en.to_string(),
+            label_key: extra_control_label_key(key),
             kind: ExtraControlKind::Slider {
                 min,
                 max,
@@ -223,16 +260,7 @@ impl ExtraControlSpec {
     }
 
     pub fn hw_volume(min: i32, max: i32, step: i32, scale: f32, unit: &str) -> Self {
-        Self::slider(
-            "hw_volume",
-            "硬件音量",
-            "Hardware Volume",
-            min,
-            max,
-            step,
-            scale,
-            unit,
-        )
+        Self::slider("hw_volume", min, max, step, scale, unit)
     }
 }
 
@@ -255,6 +283,19 @@ pub struct DriverCapabilities {
     #[serde(default)]
     pub peq_uses_soft_eq: bool,
     pub filter_types: Vec<FilterType>,
+    /// Optional per-band filter menus (same order as bands). When a non-empty entry
+    /// is present it overrides the global `filter_types` for that band index.
+    #[serde(default)]
+    pub band_filter_types: Option<Vec<Vec<FilterType>>>,
+    /// Optional per-band Q (or shelf slope) upper limits, overriding `peq_q_max`.
+    #[serde(default)]
+    pub band_q_max: Option<Vec<f32>>,
+    /// Optional per-band Q (or shelf slope) lower limits (defaults to `0.1`).
+    #[serde(default)]
+    pub band_q_min: Option<Vec<f32>>,
+    /// Optional per-band `(freq_min_hz, freq_max_hz)` ranges (defaults to `20..=20000`).
+    #[serde(default)]
+    pub band_freq_ranges: Option<Vec<(f32, f32)>>,
     pub supports_ram_preview: bool,
     pub has_peq_toggle: bool,
     pub has_global_gain: bool,
@@ -299,7 +340,15 @@ impl DriverCapabilities {
 
     /// Returns true for backends that expose independent Left & Right PEQ filter banks.
     pub fn supports_dual_channel_peq(&self) -> bool {
-        self.uses_soft_eq_peq() || matches!(self.driver_id.as_str(), "audioflow_apo" | "rme" | "minidsp")
+        self.uses_soft_eq_peq()
+            || matches!(self.driver_id.as_str(), "audioflow_apo" | "rme" | "minidsp")
+    }
+
+    /// Whether live drag previews may push RAM edits directly to hardware.
+    /// Write-only devices never support RAM-only preview: their edits must stay
+    /// in the draft until the user confirms the explicit write-only save modal.
+    pub fn can_live_preview_peq(&self) -> bool {
+        self.supports_ram_preview && !self.write_only
     }
 
     /// Q is the only numeric PEQ limit without a universal hardware range.
@@ -322,6 +371,134 @@ impl DriverCapabilities {
             q.min(1.0)
         } else {
             q
+        }
+    }
+
+    /// Filter types selectable for a specific band index. Falls back to the
+    /// global `filter_types` list when no per-band menu is configured.
+    pub fn filter_types_for_band(&self, band_index: usize) -> &[FilterType] {
+        self.band_filter_types
+            .as_ref()
+            .and_then(|bands| bands.get(band_index))
+            .filter(|list| !list.is_empty())
+            .map(Vec::as_slice)
+            .unwrap_or(self.filter_types.as_slice())
+    }
+
+    /// Maximum Q (or shelf slope) allowed on a specific band, honoring per-band
+    /// limits such as RME Bass/Treble shelves (`Q <= 1.5`).
+    pub fn q_max_for_band_filter(&self, band_index: usize, filter_type: FilterType) -> f32 {
+        let base = self
+            .band_q_max
+            .as_ref()
+            .and_then(|bands| bands.get(band_index))
+            .copied()
+            .filter(|q| q.is_finite() && *q >= 0.1)
+            .unwrap_or_else(|| self.q_max());
+        if self.uses_shelf_slope() && matches!(filter_type, FilterType::LSQ | FilterType::HSQ) {
+            base.min(1.0)
+        } else {
+            base
+        }
+    }
+
+    /// Minimum Q (or shelf slope) allowed on a specific band (defaults to `0.1`,
+    /// or `0.5` on hardware such as RME whose SysEx Q floor is `0.5`).
+    pub fn q_min_for_band_filter(&self, band_index: usize, _filter_type: FilterType) -> f32 {
+        self.band_q_min
+            .as_ref()
+            .and_then(|bands| bands.get(band_index))
+            .copied()
+            .filter(|q| q.is_finite() && *q >= 0.01)
+            .unwrap_or(0.1)
+    }
+
+    /// Allowed center-frequency range in Hz for a specific band (defaults to 20–20000 Hz).
+    pub fn freq_range_for_band(&self, band_index: usize) -> (f32, f32) {
+        self.band_freq_ranges
+            .as_ref()
+            .and_then(|ranges| ranges.get(band_index))
+            .copied()
+            .filter(|(lo, hi)| lo.is_finite() && hi.is_finite() && *lo < *hi)
+            .unwrap_or((20.0, 20_000.0))
+    }
+
+    /// Allowed `(q_min, q_max)` pair for a band (guaranteed finite with `q_min <= q_max`).
+    pub fn q_range_for_band_filter(&self, band_index: usize, filter_type: FilterType) -> (f32, f32) {
+        let q_min = self.q_min_for_band_filter(band_index, filter_type);
+        let q_max = self.q_max_for_band_filter(band_index, filter_type).max(q_min);
+        (q_min, q_max)
+    }
+
+    /// Filter types menu for a band that is safe for UI pickers (never empty;
+    /// defaults to `[PK]` if neither per-band nor global menus provide any type).
+    pub fn selectable_filter_types_for_band(&self, band_index: usize) -> Vec<FilterType> {
+        let menu = self.filter_types_for_band(band_index);
+        if menu.is_empty() {
+            vec![FilterType::PK]
+        } else {
+            menu.to_vec()
+        }
+    }
+
+    /// Maps a requested filter type onto an explicitly configured per-band menu
+    /// (first entry as fallback). Drivers without `band_filter_types` keep the
+    /// caller's filter type untouched so firmware LP/HP readbacks are never
+    /// rewritten into `filter_types[0]` behind the user's back.
+    pub fn normalize_filter_type_for_band(
+        &self,
+        band_index: usize,
+        filter_type: FilterType,
+    ) -> FilterType {
+        let Some(allowed) = self
+            .band_filter_types
+            .as_ref()
+            .and_then(|bands| bands.get(band_index))
+            .filter(|list| !list.is_empty())
+        else {
+            return filter_type;
+        };
+        if allowed.contains(&filter_type) {
+            filter_type
+        } else {
+            allowed[0]
+        }
+    }
+
+    /// Applies only explicitly declared per-band overrides (`band_filter_types`,
+    /// `band_freq_ranges`, `band_q_min`/`band_q_max`) to a band. Bands/devices
+    /// without per-band overrides are left unchanged (preserving firmware
+    /// filter/Q/frequency fidelity). Shared by UI edits and profile refits.
+    pub fn normalize_band_limits(&self, band_index: usize, band: &mut PeqBand) {
+        band.filter_type = self.normalize_filter_type_for_band(band_index, band.filter_type);
+        if let Some((lo, hi)) = self
+            .band_freq_ranges
+            .as_ref()
+            .and_then(|ranges| ranges.get(band_index))
+            .copied()
+            .filter(|(lo, hi)| lo.is_finite() && hi.is_finite() && *lo < *hi)
+        {
+            band.freq = if band.freq.is_finite() {
+                band.freq.clamp(lo, hi)
+            } else {
+                1_000.0_f32.clamp(lo, hi)
+            };
+        }
+        let has_band_q = self
+            .band_q_min
+            .as_ref()
+            .is_some_and(|v| v.get(band_index).is_some_and(|q| q.is_finite()))
+            || self
+                .band_q_max
+                .as_ref()
+                .is_some_and(|v| v.get(band_index).is_some_and(|q| q.is_finite()));
+        if has_band_q {
+            let (q_min, q_max) = self.q_range_for_band_filter(band_index, band.filter_type);
+            band.q = if band.q.is_finite() {
+                band.q.clamp(q_min, q_max)
+            } else {
+                q_min
+            };
         }
     }
 
@@ -1231,8 +1408,11 @@ pub struct BackupThemeImage {
 pub struct DriverBrandInfo {
     pub id: String,
     pub name: String,
-    pub brands_zh: String,
+    /// English fallback used when exporting diagnostics JSON outside the UI.
     pub brands_en: String,
+    /// Locale key resolved by the UI for the active language.
+    #[serde(default)]
+    pub brands_key: String,
     pub protocol: String,
 }
 
@@ -1298,5 +1478,68 @@ mod tests {
         settings.safe_volume_limit_enabled = false;
         assert_eq!(effective_system_volume(1.5, true, &settings), 1.0);
         assert_eq!(effective_system_volume(-0.5, true, &settings), 0.0);
+    }
+
+    #[test]
+    fn per_band_normalization_preserves_unconfigured_drivers_and_enforces_explicit_roles() {
+        let plain = DriverCapabilities {
+            filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
+            ..Default::default()
+        };
+        // Drivers without explicit per-band overrides keep firmware LP/HP and wider
+        // frequency/Q values untouched even when `filter_types` omits LP.
+        let mut fw_lp = default_peq_band(0, 100.0);
+        fw_lp.filter_type = FilterType::LP;
+        fw_lp.freq = 18.0;
+        fw_lp.q = 14.0;
+        let before = fw_lp.clone();
+        plain.normalize_band_limits(0, &mut fw_lp);
+        assert_eq!(fw_lp.filter_type, before.filter_type);
+        assert_eq!(fw_lp.freq, before.freq);
+        assert_eq!(fw_lp.q, before.q);
+
+        let rme_like = DriverCapabilities {
+            filter_types: vec![
+                FilterType::PK,
+                FilterType::LSQ,
+                FilterType::HSQ,
+                FilterType::HP,
+                FilterType::LP,
+            ],
+            band_filter_types: Some(vec![
+                vec![FilterType::PK, FilterType::LSQ],
+                vec![FilterType::PK],
+                vec![FilterType::LSQ],
+            ]),
+            band_q_max: Some(vec![9.9, 9.9, 1.5]),
+            band_q_min: Some(vec![0.5, 0.5, 0.5]),
+            band_freq_ranges: Some(vec![
+                (20.0, 20_000.0),
+                (20.0, 20_000.0),
+                (20.0, 150.0),
+            ]),
+            ..Default::default()
+        };
+        let mut bass = default_peq_band(2, 6_500.0);
+        bass.filter_type = FilterType::PK;
+        bass.q = 12.0;
+        rme_like.normalize_band_limits(2, &mut bass);
+        assert_eq!(bass.filter_type, FilterType::LSQ);
+        assert_eq!(bass.freq, 150.0);
+        assert_eq!(bass.q, 1.5);
+
+        let mut b0 = default_peq_band(0, 1_000.0);
+        b0.filter_type = FilterType::HP; // present in global filter_types but not band 0 menu
+        rme_like.normalize_band_limits(0, &mut b0);
+        assert_eq!(b0.filter_type, FilterType::PK);
+
+        // Misconfigured q_min > q_max still yields a non-panicking clamp range.
+        let inverted = DriverCapabilities {
+            band_q_min: Some(vec![5.0]),
+            band_q_max: Some(vec![1.0]),
+            ..Default::default()
+        };
+        let (lo, hi) = inverted.q_range_for_band_filter(0, FilterType::PK);
+        assert!(lo <= hi);
     }
 }

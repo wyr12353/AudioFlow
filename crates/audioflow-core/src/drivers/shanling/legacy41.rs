@@ -63,20 +63,35 @@ pub struct Legacy41Group3 {
 /// - UA6 II: `pkt[4] > 0` => Dual DAC (`ClassH`), else Single (`ClassAB`)
 /// - UA7 / ONIX XI2: `pkt[6] == 1` => Transistor (`ClassH`), `0` => Tube (`ClassAB`); `pkt[7] == 1` => DRE ON
 pub fn parse_legacy41_group3(pkt: &[u8], model: Legacy41Model) -> Option<Legacy41Group3> {
-    if !matches!(demux_in_packet(pkt), Some(ShanlingInPacket::ParamGroup { group: 3 })) {
+    if !matches!(
+        demux_in_packet(pkt),
+        Some(ShanlingInPacket::ParamGroup { group: 3 })
+    ) {
         return None;
     }
     match model {
         Legacy41Model::Ua6 => Some(Legacy41Group3 {
-            work_mode: Some(if pkt[5] > 0 { DacWorkMode::ClassH } else { DacWorkMode::ClassAB }),
+            work_mode: Some(if pkt[5] > 0 {
+                DacWorkMode::ClassH
+            } else {
+                DacWorkMode::ClassAB
+            }),
             dre_enabled: None,
         }),
         Legacy41Model::Ua6II => Some(Legacy41Group3 {
-            work_mode: Some(if pkt[4] > 0 { DacWorkMode::ClassH } else { DacWorkMode::ClassAB }),
+            work_mode: Some(if pkt[4] > 0 {
+                DacWorkMode::ClassH
+            } else {
+                DacWorkMode::ClassAB
+            }),
             dre_enabled: None,
         }),
         Legacy41Model::Ua7 | Legacy41Model::OnixXi2 => Some(Legacy41Group3 {
-            work_mode: Some(if pkt[6] == 1 { DacWorkMode::ClassH } else { DacWorkMode::ClassAB }),
+            work_mode: Some(if pkt[6] == 1 {
+                DacWorkMode::ClassH
+            } else {
+                DacWorkMode::ClassAB
+            }),
             dre_enabled: Some(pkt[7] == 1),
         }),
         Legacy41Model::Ua1II => Some(Legacy41Group3 {
@@ -136,7 +151,9 @@ impl ShanlingLegacy41Driver {
                 Err(_) => continue,
             }
         }
-        Err(format!("Timeout waiting for Shanling Legacy41 group {group}"))
+        Err(format!(
+            "Timeout waiting for Shanling Legacy41 group {group}"
+        ))
     }
 }
 
@@ -191,14 +208,11 @@ impl DacDriver for ShanlingLegacy41Driver {
             has_dac_work_mode: model.has_work_mode(),
             dac_work_mode_labels: match model {
                 Legacy41Model::Ua6 | Legacy41Model::Ua6II => {
-                    Some(WorkModeLabels::new("单 DAC", "Single DAC", "双 DAC", "Dual DAC"))
+                    Some(WorkModeLabels::new("workModeSingleDac", "workModeDualDac"))
                 }
-                Legacy41Model::Ua7 | Legacy41Model::OnixXi2 => Some(WorkModeLabels::new(
-                    "电子管 (Tube)",
-                    "Tube",
-                    "晶体管 (Transistor)",
-                    "Transistor",
-                )),
+                Legacy41Model::Ua7 | Legacy41Model::OnixXi2 => {
+                    Some(WorkModeLabels::new("workModeTube", "workModeTransistor"))
+                }
                 Legacy41Model::Ua1II => None,
             },
             has_dac_balance: true,
@@ -212,6 +226,7 @@ impl DacDriver for ShanlingLegacy41Driver {
             is_software_eq: false,
             write_only: false,
             instant_commit: true,
+            ..Default::default()
         })
     }
 
@@ -227,7 +242,11 @@ impl DacDriver for ShanlingLegacy41Driver {
 
         let g1 = Self::query_group(&ch, 1, Duration::from_millis(400))?;
         let hw_volume = g1[4].min(100);
-        let gain_mode = Some(if g1[5] > 0 { GainMode::High } else { GainMode::Low });
+        let gain_mode = Some(if g1[5] > 0 {
+            GainMode::High
+        } else {
+            GainMode::Low
+        });
         let dac_filter = Some(decode_standard_5filter(g1[6]));
         let dac_balance = Some((g1[7] as i8).clamp(-12, 12));
 
@@ -285,7 +304,11 @@ impl DacDriver for ShanlingLegacy41Driver {
     #[cfg(windows)]
     fn set_gain_mode(&self, path: &str, mode: GainMode) -> Result<(), String> {
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-        Self::write_cmd(&ch, PARAM_CMD_GAIN, if mode == GainMode::High { 1 } else { 0 })
+        Self::write_cmd(
+            &ch,
+            PARAM_CMD_GAIN,
+            if mode == GainMode::High { 1 } else { 0 },
+        )
     }
 
     #[cfg(windows)]
@@ -323,7 +346,9 @@ impl DacDriver for ShanlingLegacy41Driver {
     #[cfg(windows)]
     fn set_extra_control(&self, path: &str, key: &str, value: i32) -> Result<(), String> {
         if key != "hw_volume" {
-            return Err(format!("Unsupported Shanling Legacy41 extra control: {key}"));
+            return Err(format!(
+                "Unsupported Shanling Legacy41 extra control: {key}"
+            ));
         }
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
         Self::write_cmd(&ch, PARAM_CMD_VOLUME, value.clamp(0, 100) as u8)

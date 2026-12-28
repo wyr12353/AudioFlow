@@ -348,8 +348,6 @@ impl DacDriver for KtMicroDriver {
             extra_controls: if spec.supports_digital_adc {
                 vec![ExtraControlSpec::slider(
                     "kt_adc_gain",
-                    "数字 ADC 增益",
-                    "Digital ADC Gain",
                     DIGITAL_ADC_MIN_DB,
                     DIGITAL_ADC_MAX_DB,
                     1,
@@ -362,6 +360,7 @@ impl DacDriver for KtMicroDriver {
             is_software_eq: false,
             write_only: false,
             instant_commit: false,
+            ..Default::default()
         })
     }
 
@@ -417,8 +416,7 @@ impl DacDriver for KtMicroDriver {
         }
         if !bands_complete {
             return Err(
-                "KT Micro PEQ readback was incomplete; refusing to report a flat curve"
-                    .to_string(),
+                "KT Micro PEQ readback was incomplete; refusing to report a flat curve".to_string(),
             );
         }
         let mut extra_values = std::collections::BTreeMap::new();
@@ -428,10 +426,7 @@ impl DacDriver for KtMicroDriver {
                 &[REG_DIGITAL_ADC, 0, 0, 0, CMD_READ, 0, 0, 0, 0, 0],
                 500,
             ) {
-                extra_values.insert(
-                    "kt_adc_gain".to_string(),
-                    decode_kt_adc_gain(data[6]),
-                );
+                extra_values.insert("kt_adc_gain".to_string(), decode_kt_adc_gain(data[6]));
             }
         }
 
@@ -568,11 +563,7 @@ impl DacDriver for KtMicroDriver {
                 600,
             )?;
             thread::sleep(Duration::from_millis(20));
-            ch.send_output_payload(
-                REPORT_ID,
-                &[0, 0, 0, 0, CMD_COMMIT, 0, 0, 0, 0, 0],
-                600,
-            )?;
+            ch.send_output_payload(REPORT_ID, &[0, 0, 0, 0, CMD_COMMIT, 0, 0, 0, 0, 0], 600)?;
             thread::sleep(Duration::from_millis(150));
             Ok(())
         }

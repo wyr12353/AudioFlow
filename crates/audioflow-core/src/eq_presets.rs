@@ -1,8 +1,6 @@
 //! Built-in curated parametric EQ curves for music listening and competitive FPS gaming.
 
-use crate::model::{
-    default_band_freq, default_peq_band, DriverCapabilities, FilterType, PeqBand,
-};
+use crate::model::{default_band_freq, default_peq_band, DriverCapabilities, FilterType, PeqBand};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EqPresetCategory {
@@ -241,6 +239,7 @@ mod tests {
             is_software_eq: false,
             write_only: false,
             instant_commit: false,
+            ..Default::default()
         };
 
         for preset in BUILTIN_EQ_PRESETS {

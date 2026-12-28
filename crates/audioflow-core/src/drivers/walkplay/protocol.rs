@@ -51,12 +51,7 @@ pub fn build_ibasso_a_sec50(
 }
 
 /// iBasso D18 (`D18DeviceController`): section `0x50` writes `[uac, amp_mode, mic_mode, theme]`.
-pub fn build_ibasso_d18_sec50(
-    uac_version: u8,
-    amp_mode: u8,
-    mic_mode: u8,
-    theme: u8,
-) -> [u8; 9] {
+pub fn build_ibasso_d18_sec50(uac_version: u8, amp_mode: u8, mic_mode: u8, theme: u8) -> [u8; 9] {
     [WRITE, 63, 8, 33, 80, uac_version, amp_mode, mic_mode, theme]
 }
 
@@ -377,8 +372,6 @@ pub fn encode_mic_gain(db: f32) -> (u8, u8) {
 pub(super) fn ttgk_adc_gain_control() -> ExtraControlSpec {
     ExtraControlSpec::slider(
         "ttgk_adc_gain",
-        "数字 ADC 增益",
-        "Digital ADC Gain",
         TTGK_ADC_GAIN_MIN,
         TTGK_ADC_GAIN_MAX,
         1,
@@ -683,4 +676,3 @@ pub(super) fn build_peq_write_packet_for_scheme_with_q_limit(
     pkt.push(END);
     pkt
 }
-

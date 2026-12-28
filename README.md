@@ -95,7 +95,7 @@
 - **独立耳机调音库（Headphone Library）**：独立持久化 `headphones.json`（纳入全量 JSON 备份），支持为每副耳机绑定专属安全音量上限覆盖与推荐增益；跨 DAC 一键切换耳机曲线而不干扰采样率、滤波或功放模式，同步集成至仪表盘浮层、PEQ 工具栏与系统托盘子菜单。
 - **左右独立双声道 PEQ**：在 RME ADI-2 与 AudioFlow DSP 等支持的设备上可一键切换联动 / 左声道 / 右声道独立调校，并支持左右曲线互拷。
 - **实时频谱（RTA）与峰值 / GR 电平表**：基于 Windows WASAPI 回环实时叠加频谱响应与峰值监控，在 AudioFlow DSP 下同步显示软限幅实时增益衰减（`GR -X.X dB`）。
-- **专业调音辅助**：支持 **撤销 / 重做（`Ctrl+Z` / `Ctrl+Y`）**、一键按频点排序、自动防削波前级（Auto Preamp）、**RAM 实时预览 + Flash 持久化写入**以及机身多槽位切换（FiiO `USER 1~3`、Topping `Profile 1~3`、Airoha `Custom 1~4`、iBasso Family A 等）。
+- **专业调音辅助**：支持 **撤销 / 重做（`Ctrl+Z` / `Ctrl+Y`）**、一键按频点排序、自动防削波前级（Auto Preamp）、**RAM 实时预览 + Flash 持久化写入**以及机身多槽位切换（FiiO `USER 1~3`、Topping `Profile 1~3`（D900 为 10 槽、E50 II 不支持切槽）、Airoha `Custom 1~4`、iBasso Family A 等）。
 - **A/B 等响度盲测对比**：一键对比曲线 A/B 或平直直通，自动计算感知响度差并补偿增益，消除「越大声越好听」的听感误判。
 - **内置声学试听信号**：展开即可播放 **20 Hz–20 kHz 正弦扫频**（图表同步游标 + 一键在当前频点生成 `-3 dB` 陷波）、**粉红噪声**、**左右声道隔离** 与 **反相极性测试**；默认 `-24 dBFS` 柔顺淡入淡出防炸耳。
 - **在线 8,850+ AutoEQ 曲线库 & 实测曲线自动拟合**：支持离线秒搜与 AutoEQ `.txt` 导入导出；导入 REW / `squig.link` 实测 CSV 后可按 `6 / 8 / 10 / 16 kHz` 上限自动拟合 Harman IE/OE、IEF Neutral、JM-1、B&K 5128 DF、IEF 2025 或自定义目标曲线，提供响应/偏差视图与 RMSE 误差读数。
@@ -105,7 +105,7 @@
 - **按机型能力动态呈现**：推力增益（2/3 档）、DAC 数字滤波、功放模式（Class AB / Class H / 电子管 / 晶体管 / Boost / 单双 DAC）、左右声道平衡、麦克风增益与 ENC 降噪、LED 开关，以及 DRE、DEPOP、RME Crossfeed & 动态等响度、HPF、S/PDIF 输出、屏幕亮度与自动待机等进阶项。
 - **内置 WHQL 签名 `libusb-win32` 过滤驱动（免手动折腾）**：天使吉米（LUNA AT / LUNA / SPACE）与山灵 / ONIX / EarFun A 代小尾巴插入后，直接在控制台或设置里**一键安装 / 卸载**，无需外部软件；平时以标准用户权限运行，仅在安装/卸载时触发一次 UAC。助手先校验已验证解码器允许名单，再按当前播放端点的 USB ContainerId 与设备实例精确挂载，避免误伤共享 PID 的其他设备。
 - **自适应后台硬件同步**：自动回读机身实体按键与旋钮变化；窗口隐藏自动暂停、空闲自动退避降频、检测到外部变化后短时加速，亦可在设置中关闭以减少 USB 通信。
-- **原生 AudioFlow DSP 系统软 EQ 与音频增强（APO Protocol v5）**：为无硬件 EQ 的纯解码、板载声卡、蓝牙耳机提供 10–32 段双声道 PEQ 与 15 ms 平滑过渡，同时内置 **分区 FFT 卷积器（支持加载 AutoEQ FIR / REW / 声场 `.wav` 脉冲响应，带干湿比与卷积增益）**、**防削波软限幅器（`-0.1 dBFS` + 实时 GR）**、**纯衰减 L/R 声道平衡（`-12..+12 dB`）**、**声道模式（立体声 / 单声道 / 左右互换）**、**BS2B 耳机交叉馈送** 与 **ISO-226 动态等响度补偿**；对 Tanchjim / Shanling / iBasso 等 **0-PEQ 硬件小尾巴支持「硬件控制 + 软 DSP 融合」模式**。APO 当前尚未通过 WHQL 签名，首次启用需管理员授权；在受保护音频环境中会启用可回滚的兼容开关，还原设备或卸载时自动恢复。
+- **原生 AudioFlow DSP 系统软 EQ 与音频增强（APO Protocol v5）**：为无硬件 EQ 的纯解码、板载声卡、蓝牙耳机提供 1–32 段双声道 PEQ 与 15 ms 平滑过渡，同时内置 **分区 FFT 卷积器（支持加载 AutoEQ FIR / REW / 声场 `.wav` 脉冲响应，带干湿比与卷积增益）**、**防削波软限幅器（`-0.1 dBFS` + 实时 GR）**、**纯衰减 L/R 声道平衡（`-12..+12 dB`）**、**声道模式（立体声 / 单声道 / 左右互换）**、**BS2B 耳机交叉馈送** 与 **ISO-226 动态等响度补偿**；对 Tanchjim / Shanling / iBasso 等 **0-PEQ 硬件小尾巴支持「硬件控制 + 软 DSP 融合」模式**。APO 当前尚未通过 WHQL 签名，首次启用需管理员授权；在受保护音频环境中会启用可回滚的兼容开关，还原设备或卸载时自动恢复。
 
 ### ⚡ 全局热键、悬浮 HUD 与场景自动化
 - **全局快捷键（7 组系统热键 + 任意预设热键）**：支持绑定「切换默认输出」「开关 PEQ」「切换增益」「静音」「音量 + / -（可自选 `1% / 2% / 5%` 步进）」「老板键显示/隐藏主窗口」以及任意场景预设，实时检测系统热键冲突。
@@ -130,7 +130,7 @@
 | **便携小尾巴** | **山灵 / ONIX** | UA1~UA7、UP4 / UP5 / UP6、ONIX Alpha XI1、ONIX Beta XI2 |
 | **便携小尾巴** | **艾巴索 / 海贝** | D18（Crotalus）、DC04 Pro / Ultra、DC07 Pro / Ultra、DC-Elite、Nunchaku（双节棍）、Macaron、HiBy FC3~FC6 |
 | **便携小尾巴** | **WalkPlay 生态** | CrinEar Protocol Max、NICEHCK Octave、TRN 黑珍珠、ddHiFi TC44Grip、达音科 DTC 500 X、AFUL SnowyNight Pro、JCally JM12 / JM20 Pro |
-| **桌面一体机 / DSP** | **拓品 / 双木三林 / 弗西 / 飞傲 / 山灵 / 海外** | 拓品 DX1 II / DX5 II / E50 II / D50 III / D90 III / Centaurus / DX9 / D900；SMSL SU-3 / D150；Fosi DS3 / ZH3 / ZH1 / C1 / C3；飞傲 DM15 R2R / K13 R2R / K15 / K17 / K19；山灵 EH3 / EH50 / H2·H5·H7；Qudelix 5K / 5K+ / T71；RME ADI-2 DAC / Pro / 2/4 Pro SE；JDS Labs Element IV；miniDSP 2x4 HD / Flex |
+| **桌面一体机 / DSP** | **拓品 / 双木三林 / 弗西 / 飞傲 / 山灵 / 海外** | 拓品 DX1 II / DX5 II / E50 II / D50 III / D90 III / Centaurus / DX9 Discrete / D900；SMSL SU-3 / D150；Fosi DS3 / ZH3 / ZH1 / C1 / C3；飞傲 DM15 R2R / K13 R2R / K15 / K17 / K19；山灵 EH3 / EH50 / H2·H5·H7；Qudelix 5K / 5K+ / T71；RME ADI-2 DAC / Pro / 2/4 Pro SE；JDS Labs Element IV；miniDSP 2x4 HD / Flex |
 | **DSP 耳机 & 蓝牙耳机** | **多品牌** | 天使吉米 ONE / ZERO / BUNNY / FISSION / RITA / MINO / ECHO；水月雨 竹 2 DSP / FreeDSP / Rays / Edge ANC / Old Fashioned；飞傲 EH11 / EH13；Audeze Maxwell；AKG N9 Hybrid；Nothing Headphone (1)；EarFun Tune Pro；漫步者 W830NB |
 
 | 传输通道 | 适用协议 / 典型代表 |
@@ -152,7 +152,7 @@
    - **绿色便携 ZIP 版**：`AudioFlow_x.x.x_x64.zip` / `AudioFlow_x.x.x_arm64.zip`，解压即用；内置 `portable.flag` 标记，配置、预设、耳机库与缓存自动保存在程序同目录 `data/` 下（删除 `portable.flag` 即恢复使用 `%APPDATA%\AudioFlow`）。
 2. 插入 USB 解码耳放 / 小尾巴或连接蓝牙耳机，启动 AudioFlow 即可自动识别设备并读取当前硬件状态。
 3. 若使用天使吉米 LUNA AT / LUNA / SPACE 或山灵 A 代设备，点击控制台卡片内的「**一键安装内置驱动**」即可直接解锁硬件控制（x64 与 ARM64 均内置对应架构的微软 WHQL 签名 `libusb-win32` 驱动）。
-4. 若设备无内置硬件 EQ（纯解码、0-PEQ 硬件小尾巴、板载声卡、普通蓝牙耳机），可在设备卡片内为当前输出安装 **AudioFlow DSP**，启用 10–32 段双声道 PEQ、分区 FFT 卷积器（`.wav` IR）、防削波软限幅与 BS2B / 动态等响度等音频增强（系统需预先安装对应架构的 Microsoft Visual C++ 2015–2022 Redistributable）。
+4. 若设备无内置硬件 EQ（纯解码、0-PEQ 硬件小尾巴、板载声卡、普通蓝牙耳机），可在设备卡片内为当前输出安装 **AudioFlow DSP**，启用 1–32 段双声道 PEQ、分区 FFT 卷积器（`.wav` IR）、防削波软限幅与 BS2B / 动态等响度等音频增强（系统需预先安装对应架构的 Microsoft Visual C++ 2015–2022 Redistributable）。
 
 ---
 
@@ -177,7 +177,7 @@ cargo build --release -p audioflow-gpui
 # 可选：构建完整发布产物与 Inno Setup 安装包（先编译原生 APO 与宿主工具；ARM64 下传入 -Arch arm64 与 /DAPP_ARCH=arm64）
 ./native/audioflow-apo/build-release.ps1 -Arch x64
 cargo build --profile dist -p audioflow-gpui
-iscc /DAPP_VERSION="0.8.3" /DAPP_ARCH=x64 installer\audioflow.iss
+iscc /DAPP_VERSION="0.8.4" /DAPP_ARCH=x64 installer\audioflow.iss
 ```
 
 ### 工作区结构
@@ -192,8 +192,8 @@ AudioFlow/
 │   └── audioflow-apo-host/     # APO 端点诊断与探针工具
 ├── native/               # APO DLL、端点管理脚本与构建脚本
 ├── device-db/            # 195 个具名型号识别规则与能力元数据（协议族匹配覆盖 300+ 机型）
-├── installer/            # Windows Inno Setup 安装脚本与 8 国语言文件
-└── docs/                 # 多语言文档、协议说明与界面截图
+├── installer/            # Windows Inno Setup 安装脚本（8 种安装界面语言：随附 3 个语言文件 + Inno 内置 5 种）
+└── docs/                 # 多语言文档、设备库维护方案与界面截图
 ```
 
 - 构建与运行无需 Node.js、pnpm、Tauri CLI 或 WebView2 运行时。

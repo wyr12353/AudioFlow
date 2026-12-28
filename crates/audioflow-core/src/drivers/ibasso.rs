@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use crate::drivers::{DacDriver, HidDeviceInfo};
 use crate::model::{
-    DacFilter, DacWorkMode, DriverCapabilities, ExtraControlSpec, GainMode, HardwareState, PeqBand,
-    WorkModeLabels,
+    opt_i18n, opt_lit, DacFilter, DacWorkMode, DriverCapabilities, ExtraControlSpec, GainMode,
+    HardwareState, PeqBand, WorkModeLabels,
 };
 use crate::state::lock_unpoison;
 
@@ -54,6 +54,24 @@ struct IbassoCache {
 pub const FAMILY_C_GAIN_VALUES: [u8; 3] = [0, 32, 49];
 pub const FAMILY_C_FILTER_VALUES: [u8; 5] = [66, 130, 2, 194, 34];
 pub const FAMILY_C_OUTPUT_VALUES: [u8; 2] = [28, 30];
+
+/// Official `ibasso.cn/uac` Family C controllers declare `filterSet: "standard"`:
+/// `0=Fast Roll-off, 1=LD Slow Roll-off, 2=LD Fast Roll-off, 3=Slow Roll-off, 4=NOS`.
+/// `encode_ibasso_filter` returns Family B `phase` order (`SlowPC=1`, `SlowLL=3`), so
+/// Family C must use this direct mapping instead of indexing with the phase order.
+pub fn family_c_filter_index(filter: DacFilter) -> usize {
+    match filter {
+        DacFilter::FastPC => 0,
+        DacFilter::SlowLL => 1,
+        DacFilter::FastLL => 2,
+        DacFilter::SlowPC => 3,
+        DacFilter::NonOS => 4,
+    }
+}
+
+pub fn encode_family_c_filter_value(filter: DacFilter) -> u8 {
+    FAMILY_C_FILTER_VALUES[family_c_filter_index(filter)]
+}
 /// Official iBasso Web controller Family C (`we.VOLUME_TABLE`) attenuates the
 /// hardware register as UI volume increases: index 0 -> 255, index 100 -> 0.
 pub const FAMILY_C_VOLUME_TABLE: [u8; 101] = [
@@ -328,30 +346,27 @@ impl DacDriver for IbassoDriver {
                 is_dc07_ultra: true,
                 ..
             } => (
-                Some(WorkModeLabels::new("DAC x4", "DAC x4", "DAC x6", "DAC x6")),
+                Some(WorkModeLabels::new("workModeDacX4", "workModeDacX6")),
                 vec![
                     ExtraControlSpec::hw_volume(0, 100, 1, 1.0, ""),
-                    ExtraControlSpec::toggle("ibasso_hp_filter", "高通滤波 (HPF)", "HP Filter"),
-                    ExtraControlSpec::toggle("ibasso_spdif", "SPDIF 同轴输出", "S/PDIF Output"),
+                    ExtraControlSpec::toggle("ibasso_hp_filter"),
+                    ExtraControlSpec::toggle("ibasso_spdif"),
                     ExtraControlSpec::select(
                         "ibasso_dre_mode",
-                        "DRE 动态增强",
-                        "DRE Mode",
-                        &[(0, "OFF"), (1, "ON"), (2, "Optimization")],
+                        &[
+                            opt_i18n(0, "optOff", "Off"),
+                            opt_i18n(1, "optOn", "On"),
+                            opt_i18n(2, "optOptimization", "Optimization"),
+                        ],
                     ),
                 ],
             ),
             _ => match (hid.vid, hid.pid) {
                 (0x2FC6, 0xF0B9) => (
-                    Some(WorkModeLabels::new(
-                        "Class AB",
-                        "Class AB",
-                        "电子管模式",
-                        "Tube Mode",
-                    )),
+                    Some(WorkModeLabels::new("workModeClassAb", "workModeTubeMode")),
                     vec![
                         ExtraControlSpec::hw_volume(0, 100, 1, 1.0, ""),
-                        ExtraControlSpec::toggle("ibasso_hp_filter", "高通滤波 (HPF)", "HP Filter"),
+                        ExtraControlSpec::toggle("ibasso_hp_filter"),
                     ],
                 ),
                 (0x2FC6, 0x6011) => (None, vec![ExtraControlSpec::hw_volume(0, 100, 1, 1.0, "")]),
@@ -359,26 +374,23 @@ impl DacDriver for IbassoDriver {
                     None,
                     vec![
                         ExtraControlSpec::hw_volume(0, 100, 1, 1.0, ""),
-                        ExtraControlSpec::toggle("ibasso_hp_filter", "高通滤波 (HPF)", "HP Filter"),
-                        ExtraControlSpec::toggle("ibasso_spdif", "SPDIF 同轴输出", "S/PDIF Output"),
+                        ExtraControlSpec::toggle("ibasso_hp_filter"),
+                        ExtraControlSpec::toggle("ibasso_spdif"),
                     ],
                 ),
                 (0x2FC6, 0xF0B5) => (
                     None,
                     vec![ExtraControlSpec::select(
                         "ibasso_dsd_filter",
-                        "DSD 滤波器",
-                        "DSD Filter",
-                        &[(0, "DSD Low"), (1, "DSD Mid"), (2, "DSD High")],
+                        &[
+                            opt_lit(0, "DSD Low"),
+                            opt_lit(1, "DSD Mid"),
+                            opt_lit(2, "DSD High"),
+                        ],
                     )],
                 ),
                 (0x262A, _) => (
-                    Some(WorkModeLabels::new(
-                        "标准输出",
-                        "Normal",
-                        "Boost 高功率",
-                        "Boost",
-                    )),
+                    Some(WorkModeLabels::new("workModeOutputNormal", "workModeBoost")),
                     vec![ExtraControlSpec::hw_volume(0, 100, 1, 1.0, "")],
                 ),
                 _ => (None, Vec::new()),
@@ -420,33 +432,22 @@ impl DacDriver for IbassoDriver {
                 ..
             } => {
                 let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-                let fw = Self::query_family_b(
-                    &ch,
-                    &build_family_b_read(0x58, 0xF1),
-                    0x58,
-                    0xF1,
-                    300,
-                )
-                .ok()
-                .map(|r| {
-                    if is_dc07_ultra {
-                        format!("{}.{:02}.{:x}", r[4], r[5], r[6])
-                    } else {
-                        format!("{}.{}.{:02X}", r[4], r[5], r[6])
-                    }
-                });
+                let fw =
+                    Self::query_family_b(&ch, &build_family_b_read(0x58, 0xF1), 0x58, 0xF1, 300)
+                        .ok()
+                        .map(|r| {
+                            if is_dc07_ultra {
+                                format!("{}.{:02}.{:x}", r[4], r[5], r[6])
+                            } else {
+                                format!("{}.{}.{:02X}", r[4], r[5], r[6])
+                            }
+                        });
 
-                let sec20 = Self::query_family_b(
-                    &ch,
-                    &build_family_b_read(0x59, 0x21),
-                    0x59,
-                    0x22,
-                    300,
-                )
-                .ok();
-                let (filter_raw, hp_filter, dac_mode_raw, dre_mode_raw) = sec20
-                    .map(|r| (r[4], r[5], r[6], r[7]))
-                    .unwrap_or((
+                let sec20 =
+                    Self::query_family_b(&ch, &build_family_b_read(0x59, 0x21), 0x59, 0x22, 300)
+                        .ok();
+                let (filter_raw, hp_filter, dac_mode_raw, dre_mode_raw) =
+                    sec20.map(|r| (r[4], r[5], r[6], r[7])).unwrap_or((
                         cached.filter,
                         cached.hp_filter,
                         cached.dac_mode,
@@ -642,7 +643,7 @@ impl DacDriver for IbassoDriver {
                 Ok(())
             }
             IbassoFamily::FamilyC { .. } => {
-                let val = FAMILY_C_FILTER_VALUES[(f as usize).min(4)];
+                let val = encode_family_c_filter_value(filter);
                 ch.send_output_payload(0x00, &build_family_c_reg(17, 96, 9, 0, 0, 0, val), 500)?;
                 ch.send_output_payload(0x00, &build_family_c_reg(18, 98, 9, 0, 0, 0, val), 500)
             }
@@ -659,12 +660,8 @@ impl DacDriver for IbassoDriver {
                 ..
             }) => {
                 let dac_mode = encode_nunchaku_work_mode(mode);
-                let pkt = build_dc07_ultra_sec20(
-                    entry.filter,
-                    entry.hp_filter,
-                    dac_mode,
-                    entry.dre_mode,
-                );
+                let pkt =
+                    build_dc07_ultra_sec20(entry.filter, entry.hp_filter, dac_mode, entry.dre_mode);
                 ch.send_output_payload(0x00, &pkt, 500)?;
                 self.update_cache(key, |e| e.dac_mode = dac_mode);
                 Ok(())
@@ -773,7 +770,8 @@ impl DacDriver for IbassoDriver {
             }
             "ibasso_dre_mode" if is_dc07_ultra => {
                 let dre = value.clamp(0, 2) as u8;
-                let pkt = build_dc07_ultra_sec20(entry.filter, entry.hp_filter, entry.dac_mode, dre);
+                let pkt =
+                    build_dc07_ultra_sec20(entry.filter, entry.hp_filter, entry.dac_mode, dre);
                 ch.send_output_payload(0x00, &pkt, 500)?;
                 self.update_cache(map_key, |e| e.dre_mode = dre);
                 Ok(())
@@ -1029,6 +1027,26 @@ mod tests {
     }
 
     #[test]
+    fn family_c_filter_uses_official_standard_order_not_phase_order() {
+        // Official `ibasso.cn/uac` Family C FILTER_VALUES = [66, 130, 2, 194, 34]
+        // for standard order: 0=Fast, 1=LD Slow(SlowLL), 2=LD Fast(FastLL), 3=Slow(SlowPC), 4=NOS.
+        assert_eq!(encode_family_c_filter_value(DacFilter::FastPC), 66);
+        assert_eq!(encode_family_c_filter_value(DacFilter::SlowLL), 130);
+        assert_eq!(encode_family_c_filter_value(DacFilter::FastLL), 2);
+        assert_eq!(encode_family_c_filter_value(DacFilter::SlowPC), 194);
+        assert_eq!(encode_family_c_filter_value(DacFilter::NonOS), 34);
+        // Regression guard: indexing with Family B `phase` order swaps SlowPC and SlowLL.
+        assert_ne!(
+            FAMILY_C_FILTER_VALUES[encode_ibasso_filter(DacFilter::SlowPC) as usize],
+            encode_family_c_filter_value(DacFilter::SlowPC)
+        );
+        assert_ne!(
+            FAMILY_C_FILTER_VALUES[encode_ibasso_filter(DacFilter::SlowLL) as usize],
+            encode_family_c_filter_value(DacFilter::SlowLL)
+        );
+    }
+
+    #[test]
     fn ibasso_non_peq_models_report_exact_caps() {
         let drv = IbassoDriver::new();
         let mk = |vid: u16, pid: u16| HidDeviceInfo {
@@ -1054,7 +1072,12 @@ mod tests {
         // Nunchaku: Tube/Class AB work mode + 2-level gain (0=Low, 1=High) + balance (±10)
         let nun = drv.probe(&mk(0x2FC6, 0xF0B9)).unwrap();
         assert_eq!(nun.peq_bands, 0);
-        assert!(nun.has_dac_work_mode && nun.has_gain_mode && !nun.has_medium_gain && nun.has_dac_balance);
+        assert!(
+            nun.has_dac_work_mode
+                && nun.has_gain_mode
+                && !nun.has_medium_gain
+                && nun.has_dac_balance
+        );
         assert_eq!(nun.balance_max, Some(10));
         assert_eq!(encode_ibasso_gain_for(GainMode::High, false), 1);
         assert_eq!(decode_ibasso_gain_for(1, false), GainMode::High);
@@ -1096,12 +1119,18 @@ mod tests {
             dc07u
                 .dac_work_mode_labels
                 .as_ref()
-                .map(|l| (l.ab_en.as_str(), l.h_en.as_str())),
-            Some(("DAC x4", "DAC x6"))
+                .map(|l| (l.ab_key.as_str(), l.h_key.as_str())),
+            Some(("workModeDacX4", "workModeDacX6"))
         );
         assert_eq!(dc07u.balance_max, Some(10));
-        assert!(dc07u.extra_controls.iter().any(|c| c.key == "ibasso_dre_mode"));
-        assert!(dc07u.extra_controls.iter().any(|c| c.key == "ibasso_hp_filter"));
+        assert!(dc07u
+            .extra_controls
+            .iter()
+            .any(|c| c.key == "ibasso_dre_mode"));
+        assert!(dc07u
+            .extra_controls
+            .iter()
+            .any(|c| c.key == "ibasso_hp_filter"));
         assert!(dc07u.extra_controls.iter().any(|c| c.key == "ibasso_spdif"));
 
         // Official UacManager explicitly ignores UAC1 mode for DC07 Ultra
