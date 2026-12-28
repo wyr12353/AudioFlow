@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Centro de control nativo de Windows en Rust + GPUI acelerado por GPU para DAC USB, dongles, amplificadores y auriculares inalámbricos</strong><br />
-  Sin WebView2 ni Electron · PEQ por hardware, controles de chip y audio del sistema para 31 marcas; 185 modelos con nombre en device-db y cobertura de protocolo para 300+ dispositivos
+  Sin WebView2 ni Electron · PEQ por hardware, controles de chip y audio del sistema para 32 marcas; 195 modelos con nombre en device-db y cobertura de protocolo para 300+ dispositivos
 </p>
 
 <p align="center">

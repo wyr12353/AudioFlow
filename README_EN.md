@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Native Rust + GPUI GPU-accelerated control center for USB DACs, dongles, desktop amps, DSP IEMs & wireless headphones on Windows</strong><br />
-  No bloated vendor suites · Zero WebView2 / Electron runtime · Hardware PEQ, chip controls & system audio for 31 brands; 185 named models in device-db, with protocol coverage for 300+ devices
+  No bloated vendor suites · Zero WebView2 / Electron runtime · Hardware PEQ, chip controls & system audio for 32 brands; 195 named models in device-db, with protocol coverage for 300+ devices
 </p>
 
 <p align="center">
@@ -114,7 +114,7 @@ Portable dongles, desktop DAC/amps, and DSP IEMs each come with fragmented tools
 
 ## 🎧 Popular Supported Devices
 
-> See the complete device matrix in [SUPPORTED_DEVICES.md](./SUPPORTED_DEVICES.md). `device-db` lists **185** named models; the public **300+** figure also includes OEM and compatible devices matched by protocol families such as WalkPlay.
+> See the complete device matrix in [SUPPORTED_DEVICES.md](./SUPPORTED_DEVICES.md). `device-db` lists **195** named models across 32 brands; the public **300+** figure also includes OEM and compatible devices matched by protocol families such as WalkPlay.
 
 | Category | Brands | Notable Models |
 |---|---|---|
@@ -124,14 +124,14 @@ Portable dongles, desktop DAC/amps, and DSP IEMs each come with fragmented tools
 | **Portable Dongles** | **FiiO / JadeAudio / Snowsky** | KA15, KA17, QX13, BTR13, BTR15, BTR17, JA11, JIEZI, Melody, Retro Nano |
 | **Portable Dongles** | **Moondrop** | DAWN PRO 2, MOONRIVER 3, Echo-A, Echo-B, Echo-BP |
 | **Portable Dongles** | **Shanling / ONIX** | UA1–UA7, UP4 / UP5 / UP6, ONIX Alpha XI1, ONIX Beta XI2 |
-| **Portable Dongles** | **iBasso / HiBy** | DC04 Pro / Ultra, DC07 Pro, DC-Elite, Nunchaku, Macaron, HiBy FC3–FC6 |
+| **Portable Dongles** | **iBasso / HiBy** | D18 (Crotalus), DC04 Pro / Ultra, DC07 Pro / Ultra, DC-Elite, Nunchaku, Macaron, HiBy FC3–FC6 |
 | **Portable Dongles** | **WalkPlay Ecosystem** | CrinEar Protocol Max, NICEHCK Octave, TRN Black Pearl, ddHiFi TC44Grip, DUNU DTC 500 X, AFUL SnowyNight Pro, JCally JM12 / JM20 Pro |
-| **Desktop DAC / DSP** | **Topping / FiiO / Shanling / Pro** | Topping DX1 II / DX5 II / E50 II / D50 III / D90 III / Centaurus / DX9; FiiO K13 R2R / K15 / K17 / K19; Shanling EH3 / EH50 / H2·H5·H7; Qudelix 5K / 5K+ / T71; RME ADI-2 DAC / Pro / 2/4 Pro SE; JDS Labs Element IV; miniDSP 2x4 HD / Flex; Fosi DS3 |
+| **Desktop DAC / DSP** | **Topping / SMSL / Fosi / FiiO / Shanling / Pro** | Topping DX1 II / DX5 II / E50 II / D50 III / D90 III / Centaurus / DX9 / D900; SMSL SU-3 / D150; Fosi DS3 / ZH3 / ZH1 / C1 / C3; FiiO DM15 R2R / K13 R2R / K15 / K17 / K19; Shanling EH3 / EH50 / H2·H5·H7; Qudelix 5K / 5K+ / T71; RME ADI-2 DAC / Pro / 2/4 Pro SE; JDS Labs Element IV; miniDSP 2x4 HD / Flex |
 | **DSP IEMs & Wireless** | **Multi-Brand** | Tanchjim ONE / ZERO / BUNNY / FISSION / RITA / MINO / ECHO; Moondrop Chu II DSP / FreeDSP / Rays / Edge ANC / Old Fashioned; FiiO EH11 / EH13; Audeze Maxwell; AKG N9 Hybrid; Nothing Headphone (1); EarFun Tune Pro; Edifier W830NB |
 
 | Transport | Protocols / Representative Devices |
 |---|---|
-| **USB HID** | WalkPlay, FiiO, Moondrop, Topping, iBasso, HiBy, Qudelix, miniDSP, Fosi, KT Micro, Airoha |
+| **USB HID** | WalkPlay, FiiO, Moondrop, Topping, SMSL, Fosi, Shanling, iBasso, HiBy, Qudelix, miniDSP, KT Micro, Airoha |
 | **USB EP0 (`libusb0`)** | Tanchjim ComTrue (LUNA / LUNA AT / SPACE), Shanling / ONIX / EarFun A-Gen (built-in WHQL one-click driver) |
 | **USB-MIDI SysEx** | RME ADI-2 DAC / Pro / 2/4 Pro SE (dual-channel EQ, Crossfeed, dynamic Loudness) |
 | **USB Serial** | JDS Labs Element IV, FiiO USB DSP serial models |
@@ -187,7 +187,7 @@ AudioFlow/
 │   ├── audioflow-dsp/          # Real-time DSP core (PEQ, partitioned FFT convolver, soft limiter, BS2B crossfeed, balance & ISO-226 loudness)
 │   └── audioflow-apo-host/     # On-demand APO endpoint probe and snapshot inspection CLI
 ├── native/               # APO DLL, endpoint manager script and build scripts
-├── device-db/            # 185 named-model matching rules & capability specs (protocol families cover 300+ devices)
+├── device-db/            # 195 named-model matching rules & capability specs (protocol families cover 300+ devices)
 ├── installer/            # Windows Inno Setup installer script & 8 language files
 └── docs/                 # Localized READMEs, protocol notes & screenshots
 ```

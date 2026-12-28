@@ -12,22 +12,60 @@ use crate::model::{
 };
 use crate::state::lock_unpoison;
 
-/// Fosi Audio USB HID driver (e.g. Fosi Audio DS3).
-/// Protocol uses 63-byte payloads with 0x77 header on Report ID 0x01 via HID Feature Reports + Output Reports.
+/// Fosi Audio USB HID driver (`DS3`, `ZH3`, `ZH1`, `C1`, `C3`).
+///
+/// All models share the 63-byte `0x77` Report ID 0x01 command family verified from official
+/// `cc.fosiaudio.com` JS, with per-model VID/PID, transport, and PEQ protocol differences:
+/// - **DS3** (`152A:8751 / 889B / 88DB`): 8-band PEQ (32-band on fw >= 1.4.15), custom slots `7..=11`,
+///   Feature Report writes + per-band Output Report commit.
+/// - **ZH3** (`152A:889B` + product `ZH3`): 8-band PEQ, custom slots `6..=9` (modes `0..=9`),
+///   Output Report commands + Feature Report readback (`0x8A`/`0x8B` mode control).
+/// - **ZH1** (`152A:8988 / 8989` or product `ZH1`): 8-band PEQ, custom slots `6..=9`,
+///   Output Report `0x77` PEQ commands + `55 AA 00 EE 39 10` passthrough frames for `PEQ_MODE` (`0x08`).
+/// - **C1 / C3** (`152A` / `152B`): 10-band FPS PEQ (`0xB5..0xBA`, `0xC6`/`0xC7`), `PK/LSQ/HSQ/LP/HP`,
+///   pre-gain (`-30..=0 dB` on C1), custom slots `0..=9`, instant commit per band.
+///
+/// Unsupported Fosi families sharing VID `0x152A` (`Q8`, `DA30`, `K9`, `MD3`) and
+/// third-party devices sharing `0x152A` (Topping, JDS Labs, SMSL) are explicitly excluded.
 const FOSI_VID: u16 = 0x152A;
-const FOSI_PID_UAC1: u16 = 0x80D5;
+const FOSI_VID_ALT: u16 = 0x152B;
+const FOSI_PID_DS3_UAC1: u16 = 0x80D5;
+const FOSI_PID_DS3_ALT_1: u16 = 0x8751;
+const FOSI_PID_DS3_ZH3_SHARED: u16 = 0x889B;
+const FOSI_PID_DS3_ALT_2: u16 = 0x88DB;
+const FOSI_PID_ZH1_UAC1: u16 = 0x8988;
+const FOSI_PID_ZH1_UAC2: u16 = 0x8989;
+const FOSI_PID_C1_UAC1: u16 = 0x26C1;
+const FOSI_PID_C1_UAC2: u16 = 0x27C1;
+const FOSI_PID_C3_UAC1: u16 = 0x889C;
+const FOSI_PID_C3_UAC1_V3: u16 = 0x26C3;
+const FOSI_PID_C3_20C1: u16 = 0x20C1;
+const FOSI_PID_C3_21C1: u16 = 0x21C1;
+const FOSI_PID_C3_7DOT1: u16 = 0x8D77;
+const FOSI_PID_C3_7DOT1_V1: u16 = 0x27C3;
+const FOSI_PID_C3_UAC2: u16 = 0x8977;
 const FOSI_PID_TOPPING_SHARED: u16 = 0x8750;
 const FOSI_PID_JDS_ELEMENT_IV: u16 = 0x88FA;
+
 const REPORT_ID: u8 = 0x01;
 const HEADER: u8 = 0x77;
-const CUSTOM_SLOT_1: u8 = 7;
-const CUSTOM_SLOT_MIN: u8 = 7;
-const CUSTOM_SLOT_MAX: u8 = 11;
+
+const DS3_CUSTOM_SLOT_MIN: u8 = 7;
+const DS3_CUSTOM_SLOT_MAX: u8 = 11;
+const ZH_CUSTOM_SLOT_MIN: u8 = 6;
+const ZH_CUSTOM_SLOT_MAX: u8 = 9;
+const FPS_CUSTOM_SLOT_MIN: u8 = 0;
+const FPS_CUSTOM_SLOT_MAX: u8 = 9;
 const FOSI_DEFAULT_Q: f32 = 0.71;
+const FOSI_FPS_DEFAULT_Q: f32 = 0.707;
 const FOSI_MIN_32_BAND_FW: &str = "1.4.15";
 
 const FOSI_DEFAULT_FREQS_8: [f32; 8] = [
     32.0, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0,
+];
+
+const FOSI_FPS_DEFAULT_FREQS_10: [f32; 10] = [
+    63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 6000.0, 8000.0, 16000.0,
 ];
 
 const FOSI_DEFAULT_FREQS_32: [f32; 32] = [
@@ -37,6 +75,7 @@ const FOSI_DEFAULT_FREQS_32: [f32; 32] = [
 ];
 
 const CMD_SET_EQ_MODE: u8 = 0x8A;
+const CMD_GET_EQ_MODE: u8 = 0x8B;
 const CMD_SET_EQ_PARAMS: u8 = 0x8D;
 const CMD_GET_EQ_PARAMS: u8 = 0x8E;
 const CMD_INIT_MODE_COUNT: u8 = 0x91;
@@ -46,16 +85,198 @@ const CMD_GET_EQ_ENABLE: u8 = 0x9E;
 const CMD_GET_SAMPLE_FORMAT: u8 = 0x9F;
 const CMD_GET_FIRMWARE_VERSION: u8 = 0xA6;
 
+// C1 / C3 10-band FPS PEQ command family (`_t` / `pt` in cc.fosiaudio.com)
+const CMD_FPS_SET_MODULE_ENABLE: u8 = 0xB5;
+const CMD_FPS_GET_MODULE_ENABLE: u8 = 0xB6;
+const CMD_FPS_SET_EQ_MODE: u8 = 0xB7;
+const CMD_FPS_GET_EQ_MODE: u8 = 0xB8;
+const CMD_FPS_SET_EQ_BAND: u8 = 0xB9;
+const CMD_FPS_GET_EQ_BAND: u8 = 0xBA;
+const CMD_FPS_SET_PRE_GAIN: u8 = 0xC6;
+const CMD_FPS_GET_PRE_GAIN: u8 = 0xC7;
+
+const FPS_FT_PEAKING: u8 = 0;
+const FPS_FT_LOW_SHELF: u8 = 1;
+const FPS_FT_HIGH_SHELF: u8 = 2;
+const FPS_FT_LOW_PASS: u8 = 3;
+const FPS_FT_HIGH_PASS: u8 = 4;
+
+// ZH1 MCU passthrough parameter framing (`55 AA 00 EE 39 ... <sum8>`) from cc.fosiaudio.com
+const ZH1_HEAD_0: u8 = 0x55;
+const ZH1_HEAD_1: u8 = 0xAA;
+const ZH1_APP_VERSION: u8 = 0x00;
+const ZH1_CMD_PASSTHROUGH: u8 = 0xEE;
+const ZH1_DATA_LEN: u8 = 57;
+const ZH1_OP_PARAMETER: u8 = 0x10;
+const ZH1_PARAM_GET: u8 = 0x00;
+const ZH1_PARAM_SET: u8 = 0x01;
+const ZH1_ADDR_PEQ_MODE: u8 = 0x08;
+
 const FT_BYPASS: u8 = 0;
 const FT_PEAKING: u8 = 2;
 const FT_LOW_SHELF: u8 = 9;
 const FT_HIGH_SHELF: u8 = 10;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FosiModel {
+    #[default]
+    Ds3,
+    Zh3,
+    Zh1,
+    C1,
+    C3,
+}
+
+impl FosiModel {
+    fn is_fps_peq(self) -> bool {
+        matches!(self, FosiModel::C1 | FosiModel::C3)
+    }
+
+    fn default_custom_range(self) -> (u8, u8) {
+        match self {
+            FosiModel::Ds3 => (DS3_CUSTOM_SLOT_MIN, DS3_CUSTOM_SLOT_MAX),
+            FosiModel::Zh3 | FosiModel::Zh1 => (ZH_CUSTOM_SLOT_MIN, ZH_CUSTOM_SLOT_MAX),
+            FosiModel::C1 | FosiModel::C3 => (FPS_CUSTOM_SLOT_MIN, FPS_CUSTOM_SLOT_MAX),
+        }
+    }
+
+    fn display_label(self) -> &'static str {
+        match self {
+            FosiModel::Ds3 => "Fosi Audio DS3",
+            FosiModel::Zh3 => "Fosi Audio ZH3",
+            FosiModel::Zh1 => "Fosi Audio ZH1",
+            FosiModel::C1 => "Fosi Audio C1",
+            FosiModel::C3 => "Fosi Audio C3",
+        }
+    }
+
+    fn scheme_label(self) -> &'static str {
+        match self {
+            FosiModel::Ds3 => "Fosi Audio DS3 HID (8B)",
+            FosiModel::Zh3 => "Fosi Audio ZH3 HID (8B)",
+            FosiModel::Zh1 => "Fosi Audio ZH1 HID (8B)",
+            FosiModel::C1 => "Fosi Audio C1 FPS PEQ (10B)",
+            FosiModel::C3 => "Fosi Audio C3 FPS PEQ (10B)",
+        }
+    }
+
+    fn pre_gain_range_db(self) -> (f32, f32) {
+        match self {
+            FosiModel::C1 => (-30.0, 0.0),
+            FosiModel::C3 => (-12.0, 12.0),
+            _ => (-12.0, 12.0),
+        }
+    }
+
+    /// Official `cc.fosiaudio.com` ZH3/ZH1/C1/C3 controllers transmit `0x77` requests via Output Report
+    /// and read responses via Feature Report; DS3 uses Feature Report writes + Output Report commit.
+    fn uses_output_report_commands(self) -> bool {
+        matches!(
+            self,
+            FosiModel::Zh3 | FosiModel::Zh1 | FosiModel::C1 | FosiModel::C3
+        )
+    }
+}
+
+fn is_excluded_fosi_pid(pid: u16) -> bool {
+    matches!(
+        pid,
+        // Q8
+        0x8982 | 0x8983
+        // DA30 (UAC1/UAC2/DFU)
+        | 0x8991 | 0x8992 | 0x5982
+    )
+}
+
+fn is_excluded_fosi_product(upper: &str) -> bool {
+    upper.contains("SMSL")
+        || upper.contains("SU-3")
+        || upper.contains("SU3")
+        || upper.contains("D150")
+        || upper.contains("DA30")
+        || upper.contains("DA 30")
+        || upper.contains("MD3")
+        || has_model_token(upper, "Q8")
+        || has_model_token(upper, "K9")
+}
+
+fn has_model_token(upper: &str, token: &str) -> bool {
+    upper
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| part == token)
+}
+
+pub fn match_fosi_model(hid: &HidDeviceInfo) -> Option<FosiModel> {
+    if !matches!(hid.vid, FOSI_VID | FOSI_VID_ALT)
+        || hid.pid == FOSI_PID_JDS_ELEMENT_IV
+        || hid.pid == FOSI_PID_TOPPING_SHARED
+        || hid.pid == FOSI_PID_DS3_UAC1
+        || is_excluded_fosi_pid(hid.pid)
+    {
+        return None;
+    }
+    let p = hid.product.as_deref().unwrap_or("").to_ascii_uppercase();
+    let combined = format!(
+        "{} {}",
+        hid.manufacturer.as_deref().unwrap_or(""),
+        hid.product.as_deref().unwrap_or("")
+    )
+    .to_ascii_uppercase();
+    if is_excluded_fosi_product(&combined) {
+        return None;
+    }
+    if !hid.output_report_ids.contains(&REPORT_ID) && hid.feature_report_len < 22 {
+        return None;
+    }
+
+    if matches!(hid.pid, FOSI_PID_C1_UAC1 | FOSI_PID_C1_UAC2)
+        || (has_model_token(&p, "C1") && (combined.contains("FOSI") || combined.contains("STEPSENSE")))
+    {
+        return Some(FosiModel::C1);
+    }
+    if matches!(
+        hid.pid,
+        FOSI_PID_C3_UAC1 | FOSI_PID_C3_20C1 | FOSI_PID_C3_21C1
+    ) || (hid.vid == FOSI_VID_ALT
+        && matches!(hid.pid, FOSI_PID_C3_UAC1_V3 | FOSI_PID_C3_7DOT1_V1))
+        || (hid.vid == FOSI_VID && matches!(hid.pid, FOSI_PID_C3_7DOT1 | FOSI_PID_C3_UAC2))
+        || (has_model_token(&p, "C3") && combined.contains("FOSI"))
+    {
+        return Some(FosiModel::C3);
+    }
+
+    if hid.vid != FOSI_VID {
+        return None;
+    }
+
+    if has_model_token(&p, "ZH1")
+        || p.ends_with("ZH1")
+        || matches!(hid.pid, FOSI_PID_ZH1_UAC1 | FOSI_PID_ZH1_UAC2)
+    {
+        return Some(FosiModel::Zh1);
+    }
+    if has_model_token(&p, "ZH3") || p.ends_with("ZH3") {
+        return Some(FosiModel::Zh3);
+    }
+    if has_model_token(&p, "DS3")
+        || (combined.contains("FOSI")
+            && matches!(
+                hid.pid,
+                FOSI_PID_DS3_ALT_1 | FOSI_PID_DS3_ZH3_SHARED | FOSI_PID_DS3_ALT_2
+            ))
+    {
+        return Some(FosiModel::Ds3);
+    }
+    None
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct FosiDeviceMeta {
+    model: FosiModel,
     slot: Option<u8>,
     mode_count: Option<(u8, u8)>,
     band_count: Option<u8>,
+    fps_modules: Option<(u8, u8)>,
 }
 
 pub struct FosiDriver {
@@ -77,6 +298,29 @@ impl FosiDriver {
     }
 
     #[cfg(windows)]
+    fn set_mode_on_channel(
+        ch: &crate::drivers::win_hid::HidChannel,
+        model: FosiModel,
+        slot: u8,
+    ) -> Result<(), String> {
+        match model {
+            FosiModel::Ds3 => {
+                ch.set_feature_payload(REPORT_ID, &fosi_cmd(CMD_SET_EQ_MODE, &[slot]))
+            }
+            FosiModel::Zh3 => {
+                ch.send_output_payload(REPORT_ID, &fosi_cmd(CMD_SET_EQ_MODE, &[slot]), 600)
+            }
+            FosiModel::Zh1 => {
+                let frame = build_zh1_passthrough_frame(ZH1_PARAM_SET, ZH1_ADDR_PEQ_MODE, &[slot]);
+                ch.send_output_payload(REPORT_ID, &frame, 600)
+            }
+            FosiModel::C1 | FosiModel::C3 => {
+                ch.send_output_payload(REPORT_ID, &fosi_cmd(CMD_FPS_SET_EQ_MODE, &[slot]), 600)
+            }
+        }
+    }
+
+    #[cfg(windows)]
     fn set_peq_enabled_on_channel(
         &self,
         ch: &crate::drivers::win_hid::HidChannel,
@@ -84,6 +328,41 @@ impl FosiDriver {
         slot: u8,
         enabled: bool,
     ) -> Result<(), String> {
+        let meta = self.meta_for(path);
+        if meta.model.is_fps_peq() {
+            // Preserve live DRC & StepSense FPS switches before updating eqEnable via 0xB5.
+            let live_mods = read_fosi_fps_module_enable(ch).or_else(|| {
+                thread::sleep(Duration::from_millis(20));
+                read_fosi_fps_module_enable(ch)
+            });
+            let Some((drc_en, fps_en)) = live_mods
+                .map(|(d, f, _)| (d, f))
+                .or(meta.fps_modules)
+            else {
+                return Err(
+                    "Unable to read Fosi FPS module enable state (0xB6); refusing to overwrite DRC/FPS switches"
+                        .to_string(),
+                );
+            };
+            let preset = resolve_fosi_custom_slot(slot, meta.model, None);
+            if enabled {
+                Self::set_mode_on_channel(ch, meta.model, preset)?;
+                thread::sleep(Duration::from_millis(20));
+            }
+            let pkt = encode_fosi_fps_module_enable(drc_en, fps_en, u8::from(enabled));
+            ch.send_output_payload(REPORT_ID, &pkt, 600)?;
+            thread::sleep(Duration::from_millis(25));
+            let _ = ch.get_feature_report(REPORT_ID);
+            {
+                let mut guard = lock_unpoison(&self.devices);
+                let entry = guard.entry(path.to_ascii_lowercase()).or_default();
+                entry.fps_modules = Some((drc_en, fps_en));
+                if enabled {
+                    entry.slot = Some(preset);
+                }
+            }
+            return Ok(());
+        }
         ch.send_output_payload(
             REPORT_ID,
             &fosi_cmd(CMD_SET_EQ_ENABLE, &[u8::from(enabled)]),
@@ -94,29 +373,38 @@ impl FosiDriver {
             validate_fosi_enable_ack(&ack)?;
         }
         if enabled {
-            let mode_count = self.meta_for(path).mode_count;
-            let preset = if is_fosi_custom_mode(slot, mode_count) {
-                slot
-            } else {
-                CUSTOM_SLOT_1
-            };
-            let _ = ch.set_feature_payload(REPORT_ID, &fosi_cmd(CMD_SET_EQ_MODE, &[preset]));
+            let preset = resolve_fosi_custom_slot(slot, meta.model, meta.mode_count);
+            Self::set_mode_on_channel(ch, meta.model, preset)?;
+            thread::sleep(Duration::from_millis(25));
+            lock_unpoison(&self.devices)
+                .entry(path.to_ascii_lowercase())
+                .or_default()
+                .slot = Some(preset);
         }
         Ok(())
     }
 }
 
-fn is_custom_slot(slot: u8) -> bool {
-    (CUSTOM_SLOT_MIN..=CUSTOM_SLOT_MAX).contains(&slot)
-}
-
-fn is_fosi_custom_mode(mode: u8, mode_count: Option<(u8, u8)>) -> bool {
+fn is_fosi_custom_mode(mode: u8, model: FosiModel, mode_count: Option<(u8, u8)>) -> bool {
     if let Some((total, predefined)) = mode_count {
         if total > predefined {
             return mode >= predefined && mode < total;
         }
     }
-    is_custom_slot(mode)
+    let (min_slot, max_slot) = model.default_custom_range();
+    (min_slot..=max_slot).contains(&mode)
+}
+
+fn resolve_fosi_custom_slot(slot: u8, model: FosiModel, mode_count: Option<(u8, u8)>) -> u8 {
+    if is_fosi_custom_mode(slot, model, mode_count) {
+        return slot;
+    }
+    if let Some((total, predefined)) = mode_count {
+        if total > predefined {
+            return predefined;
+        }
+    }
+    model.default_custom_range().0
 }
 
 pub fn decode_fosi_version_byte(b: u8) -> u8 {
@@ -149,8 +437,14 @@ pub fn fosi_firmware_at_least(fw: Option<&str>, min_fw: &str) -> bool {
     let parse_triple = |s: &str| -> Option<(u32, u32, u32)> {
         let mut parts = s.trim().trim_start_matches(['v', 'V']).split('.');
         let major = parts.next()?.parse::<u32>().ok()?;
-        let minor = parts.next().and_then(|p| p.parse::<u32>().ok()).unwrap_or(0);
-        let patch = parts.next().and_then(|p| p.parse::<u32>().ok()).unwrap_or(0);
+        let minor = parts
+            .next()
+            .and_then(|p| p.parse::<u32>().ok())
+            .unwrap_or(0);
+        let patch = parts
+            .next()
+            .and_then(|p| p.parse::<u32>().ok())
+            .unwrap_or(0);
         Some((major, minor, patch))
     };
     match (parse_triple(fw), parse_triple(min_fw)) {
@@ -168,10 +462,41 @@ pub fn parse_fosi_mode_count(raw: &[u8]) -> Option<(u8, u8)> {
 }
 
 pub fn fosi_eq_band_count(mode: u8, mode_count: Option<(u8, u8)>, fw: Option<&str>) -> u8 {
-    if is_fosi_custom_mode(mode, mode_count) && fosi_firmware_at_least(fw, FOSI_MIN_32_BAND_FW) {
-        32
-    } else {
-        8
+    fosi_eq_band_count_for_model(FosiModel::Ds3, mode, mode_count, fw)
+}
+
+pub fn fosi_eq_band_count_for_model(
+    model: FosiModel,
+    mode: u8,
+    mode_count: Option<(u8, u8)>,
+    fw: Option<&str>,
+) -> u8 {
+    match model {
+        FosiModel::Ds3 => {
+            if is_fosi_custom_mode(mode, model, mode_count)
+                && fosi_firmware_at_least(fw, FOSI_MIN_32_BAND_FW)
+            {
+                32
+            } else {
+                8
+            }
+        }
+        FosiModel::Zh3 | FosiModel::Zh1 => 8,
+        FosiModel::C1 | FosiModel::C3 => 10,
+    }
+}
+
+fn fosi_fps_default_band(index: u8) -> PeqBand {
+    PeqBand {
+        index,
+        enabled: true,
+        filter_type: FilterType::PK,
+        freq: FOSI_FPS_DEFAULT_FREQS_10
+            .get(index as usize)
+            .copied()
+            .unwrap_or(1_000.0),
+        gain: 0.0,
+        q: FOSI_FPS_DEFAULT_Q,
     }
 }
 
@@ -197,7 +522,7 @@ fn fosi_default_band(index: u8, total_bands: u8) -> PeqBand {
     }
 }
 
-fn fosi_cmd(cmd: u8, args: &[u8]) -> [u8; 63] {
+pub(crate) fn build_xmos_77_cmd(cmd: u8, args: &[u8]) -> [u8; 63] {
     let mut pkt = [0u8; 63];
     pkt[0] = HEADER;
     pkt[1] = cmd;
@@ -206,11 +531,66 @@ fn fosi_cmd(cmd: u8, args: &[u8]) -> [u8; 63] {
     pkt
 }
 
+fn fosi_cmd(cmd: u8, args: &[u8]) -> [u8; 63] {
+    build_xmos_77_cmd(cmd, args)
+}
+
+/// Builds a 63-byte ZH1 MCU passthrough parameter frame (`55 AA 00 EE 39 10 <op> <addr> <len> [data...] <sum8>`).
+pub fn build_zh1_passthrough_frame(sub_cmd: u8, addr: u8, values: &[u8]) -> [u8; 63] {
+    let mut frame = [0u8; 63];
+    frame[0] = ZH1_HEAD_0;
+    frame[1] = ZH1_HEAD_1;
+    frame[2] = ZH1_APP_VERSION;
+    frame[3] = ZH1_CMD_PASSTHROUGH;
+    frame[4] = ZH1_DATA_LEN;
+    let payload = &mut frame[5..62];
+    payload[0] = ZH1_OP_PARAMETER;
+    payload[1] = sub_cmd;
+    payload[2] = addr;
+    let n = values.len().min(53);
+    payload[3] = n as u8;
+    if sub_cmd == ZH1_PARAM_SET {
+        payload[4..4 + n].copy_from_slice(&values[..n]);
+    }
+    let checksum: u8 = frame[..62].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+    frame[62] = checksum;
+    frame
+}
+
+/// Parses a ZH1 MCU passthrough parameter response frame and returns `(address, values)`.
+pub fn parse_zh1_passthrough_frame(raw: &[u8]) -> Option<(u8, Vec<u8>)> {
+    let body = if raw.len() >= 64 && raw[0] == REPORT_ID && raw[1] == ZH1_HEAD_0 {
+        &raw[1..64]
+    } else if raw.len() >= 63 && raw[0] == ZH1_HEAD_0 {
+        &raw[..63]
+    } else {
+        return None;
+    };
+    if body[0] != ZH1_HEAD_0
+        || body[1] != ZH1_HEAD_1
+        || body[3] != ZH1_CMD_PASSTHROUGH
+        || body[4] != ZH1_DATA_LEN
+    {
+        return None;
+    }
+    let expected_sum: u8 = body[..62].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+    if body[62] != expected_sum {
+        return None;
+    }
+    let payload = &body[5..62];
+    if payload[0] != ZH1_OP_PARAMETER {
+        return None;
+    }
+    let addr = payload[2];
+    let len = usize::from(payload[3]).min(53);
+    Some((addr, payload[4..4 + len].to_vec()))
+}
+
 pub fn validate_fosi_enable_ack(raw: &[u8]) -> Result<(), String> {
     if let Some(body) = normalize_fosi_report(raw) {
         if body.len() >= 5 && body[1] == CMD_SET_EQ_ENABLE && body[2] != 0 {
             return Err(format!(
-                "Fosi Audio DS3 rejected EQ enable command (status={})",
+                "Fosi Audio rejected EQ enable command (status={})",
                 body[2]
             ));
         }
@@ -231,61 +611,158 @@ impl DacDriver for FosiDriver {
         if crate::drivers::is_standard_input_hid(hid) {
             return None;
         }
-        if hid.vid != FOSI_VID
-            || hid.pid == FOSI_PID_JDS_ELEMENT_IV
-            || hid.pid == FOSI_PID_TOPPING_SHARED
-            || hid.pid == FOSI_PID_UAC1
+        let model = match_fosi_model(hid)?;
         {
-            return None;
+            let mut guard = lock_unpoison(&self.devices);
+            let meta = guard.entry(hid.path.to_ascii_lowercase()).or_default();
+            meta.model = model;
         }
-        let p = hid.product.as_deref().unwrap_or("").to_ascii_uppercase();
-        if !p.contains("FOSI") && !p.contains("DS3") {
-            return None;
-        }
-        if !hid.output_report_ids.contains(&REPORT_ID) && hid.feature_report_len < 22 {
-            return None;
+        let (min_slot, max_slot) = model.default_custom_range();
+        let peq_slots: Vec<ExtraControlOption> = (min_slot..=max_slot)
+            .map(|slot| ExtraControlOption {
+                value: i32::from(slot),
+                label: format!("Custom {}", slot - min_slot + 1),
+            })
+            .collect();
+
+        if model.is_fps_peq() {
+            return Some(DriverCapabilities {
+                driver_id: self.id().to_string(),
+                driver_name: model.display_label().to_string(),
+                scheme_label: Some(model.scheme_label().to_string()),
+                peq_bands: 10,
+                peq_gain_min: -12.0,
+                peq_gain_max: 12.0,
+                peq_q_max: Some(10.0),
+                filter_types: vec![
+                    FilterType::PK,
+                    FilterType::LSQ,
+                    FilterType::HSQ,
+                    FilterType::LP,
+                    FilterType::HP,
+                ],
+                has_peq_toggle: true,
+                has_global_gain: true,
+                global_gain_range_db: Some(model.pre_gain_range_db()),
+                instant_commit: true,
+                peq_slots,
+                ..Default::default()
+            });
         }
 
         Some(DriverCapabilities {
             driver_id: self.id().to_string(),
-            driver_name: self.display_name().to_string(),
-            scheme_label: Some("Fosi Audio HID (8B)".to_string()),
+            driver_name: model.display_label().to_string(),
+            scheme_label: Some(model.scheme_label().to_string()),
             peq_bands: 8,
             peq_gain_min: -12.0,
             peq_gain_max: 12.0,
             peq_q_max: Some(10.0),
             filter_types: vec![FilterType::PK, FilterType::LSQ, FilterType::HSQ],
             has_peq_toggle: true,
-            peq_slots: (CUSTOM_SLOT_MIN..=CUSTOM_SLOT_MAX)
-                .map(|slot| ExtraControlOption {
-                    value: i32::from(slot),
-                    label: format!("Custom {}", slot - CUSTOM_SLOT_MIN + 1),
-                })
-                .collect(),
+            peq_slots,
             ..Default::default()
         })
     }
 
     #[cfg(windows)]
     fn read_state(&self, path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
+        let model = self.meta_for(path).model;
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+        let firmware_version = read_fosi_firmware_version(&ch);
+
+        if model.is_fps_peq() {
+            let live_mods = read_fosi_fps_module_enable(&ch);
+            let eq_en = live_mods.map(|(_, _, e)| e).unwrap_or(1);
+            let reported_mode = read_fosi_fps_eq_mode(&ch);
+            let active_slot = {
+                let mut guard = lock_unpoison(&self.devices);
+                let meta = guard.entry(path.to_ascii_lowercase()).or_default();
+                meta.model = model;
+                if let Some((drc_en, fps_en, _)) = live_mods {
+                    meta.fps_modules = Some((drc_en, fps_en));
+                }
+                meta.band_count = Some(10);
+                if let Some(m) = reported_mode.filter(|&m| is_fosi_custom_mode(m, model, None)) {
+                    meta.slot = Some(m);
+                    m
+                } else {
+                    meta.slot
+                        .filter(|&s| is_fosi_custom_mode(s, model, None))
+                        .unwrap_or(FPS_CUSTOM_SLOT_MIN)
+                }
+            };
+
+            let (pg_min, pg_max) = model.pre_gain_range_db();
+            let global_gain_db = read_fosi_fps_pre_gain(&ch, active_slot)
+                .map(|g| g.clamp(pg_min, pg_max))
+                .unwrap_or(0.0);
+
+            let mut bands = Vec::with_capacity(10);
+            let mut bands_complete = true;
+            for i in 0..10u8 {
+                let req = fosi_cmd(CMD_FPS_GET_EQ_BAND, &[i, active_slot]);
+                if ch.send_output_payload(REPORT_ID, &req, 600).is_ok() {
+                    if let Ok(raw) = ch.get_feature_report(REPORT_ID) {
+                        if let Some(band) = parse_fosi_fps_band(&raw, i, active_slot) {
+                            bands.push(band);
+                            thread::sleep(Duration::from_millis(12));
+                            continue;
+                        }
+                    }
+                }
+                bands_complete = false;
+                bands.push(fosi_fps_default_band(i));
+            }
+            if !bands_complete {
+                return Err(
+                    "Fosi FPS PEQ readback was incomplete; refusing to report a flat curve"
+                        .to_string(),
+                );
+            }
+
+            return Ok(HardwareState {
+                firmware_version,
+                peq_slot: active_slot,
+                peq_enabled: eq_en != 0,
+                global_gain_db,
+                bands,
+                ..Default::default()
+            });
+        }
+
         let fs = read_fosi_sample_rate(&ch)
             .map(|rate| rate as f32)
             .unwrap_or(48_000.0);
-        let firmware_version = read_fosi_firmware_version(&ch);
-        let mode_count = read_fosi_mode_count(&ch);
+        let mode_count = read_fosi_mode_count(&ch, model);
 
         // Query EQ enable status & active preset mode (0x9E: [0x77, 0x9E, enable, mode])
-        let (peq_enabled, reported_mode) = {
+        let (peq_enabled, mut reported_mode) = {
             let _ = ch.send_output_payload(REPORT_ID, &fosi_cmd(CMD_GET_EQ_ENABLE, &[]), 600);
             ch.get_feature_report(REPORT_ID)
                 .ok()
                 .and_then(|raw| {
                     let b = normalize_fosi_report(&raw)?;
-                    (b.len() >= 4 && b[1] == CMD_GET_EQ_ENABLE).then_some((b[2] == 1, Some(b[3])))
+                    (b.len() >= 3 && b[1] == CMD_GET_EQ_ENABLE)
+                        .then_some((b[2] == 1, b.get(3).copied()))
                 })
                 .unwrap_or((true, None))
         };
+
+        // ZH3 reads active mode via `0x8B [0xFF]`; ZH1 reads via `55 AA` passthrough `PEQ_MODE (0x08)`.
+        match model {
+            FosiModel::Zh3 => {
+                if let Some(m) = read_zh3_current_mode(&ch) {
+                    reported_mode = Some(m);
+                }
+            }
+            FosiModel::Zh1 => {
+                if let Some(m) = read_zh1_current_mode(&ch) {
+                    reported_mode = Some(m);
+                }
+            }
+            FosiModel::Ds3 | FosiModel::C1 | FosiModel::C3 => {}
+        }
 
         // read_state must stay side-effect free: never switch the active preset
         // while polling. A built-in (non-custom) preset stays selected; readback
@@ -293,44 +770,62 @@ impl DacDriver for FosiDriver {
         let (active_slot, band_count) = {
             let mut guard = lock_unpoison(&self.devices);
             let meta = guard.entry(path.to_ascii_lowercase()).or_default();
+            meta.model = model;
             if let Some(mc) = mode_count {
                 meta.mode_count = Some(mc);
             }
+            let effective_mc = meta.mode_count;
             let active_slot = if let Some(mode) =
-                reported_mode.filter(|&m| is_fosi_custom_mode(m, mode_count))
+                reported_mode.filter(|&m| is_fosi_custom_mode(m, model, effective_mc))
             {
                 meta.slot = Some(mode);
                 mode
             } else {
-                meta.slot.unwrap_or(CUSTOM_SLOT_1)
+                meta.slot
+                    .filter(|&s| is_fosi_custom_mode(s, model, effective_mc))
+                    .unwrap_or_else(|| resolve_fosi_custom_slot(0, model, effective_mc))
             };
-            let band_count =
-                fosi_eq_band_count(active_slot, mode_count, firmware_version.as_deref());
+            let band_count = fosi_eq_band_count_for_model(
+                model,
+                active_slot,
+                effective_mc,
+                firmware_version.as_deref(),
+            );
             meta.band_count = Some(band_count);
             (active_slot, band_count)
         };
 
         let mut bands = Vec::with_capacity(band_count as usize);
-        let mut bands_complete = true;
         for i in 0..band_count {
             let default_band = fosi_default_band(i, band_count);
             let req = fosi_cmd(CMD_GET_EQ_PARAMS, &[active_slot, i]);
-            if ch.set_feature_payload(REPORT_ID, &req).is_ok() {
-                if let Ok(raw) = ch.get_feature_report(REPORT_ID) {
-                    if let Some(band) = parse_fosi_band_with_fs(&raw, i, default_band.freq, fs) {
-                        bands.push(band);
-                        thread::sleep(Duration::from_millis(15));
-                        continue;
-                    }
-                }
-            }
-            bands_complete = false;
-            bands.push(default_band);
-        }
-        if !bands_complete {
-            return Err(
-                "Fosi PEQ readback was incomplete; refusing to report a flat curve".to_string(),
-            );
+            let send_ok = if model.uses_output_report_commands() {
+                ch.send_output_payload(REPORT_ID, &req, 600).is_ok()
+            } else {
+                ch.set_feature_payload(REPORT_ID, &req).is_ok()
+            };
+            let parsed = if send_ok {
+                ch.get_feature_report(REPORT_ID)
+                    .ok()
+                    .and_then(|raw| {
+                        parse_fosi_band_with_fs_and_slot(
+                            &raw,
+                            Some(active_slot),
+                            i,
+                            default_band.freq,
+                            fs,
+                        )
+                    })
+            } else {
+                None
+            };
+            let Some(band) = parsed else {
+                return Err(format!(
+                    "Fosi PEQ readback was incomplete at band {i}; refusing to report a flat curve"
+                ));
+            };
+            bands.push(band);
+            thread::sleep(Duration::from_millis(15));
         }
 
         Ok(HardwareState {
@@ -351,41 +846,102 @@ impl DacDriver for FosiDriver {
         &self,
         path: &str,
         slot: u8,
-        _global_gain_db: f32,
+        global_gain_db: f32,
         bands: &[PeqBand],
     ) -> Result<(), String> {
         #[cfg(windows)]
         {
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
             let meta = self.meta_for(path);
-            let preset = if is_fosi_custom_mode(slot, meta.mode_count) {
-                slot
-            } else {
-                CUSTOM_SLOT_1
-            };
+            let model = meta.model;
+            let preset = resolve_fosi_custom_slot(slot, model, meta.mode_count);
+
+            if model.is_fps_peq() {
+                Self::set_mode_on_channel(&ch, model, preset)?;
+                thread::sleep(Duration::from_millis(20));
+
+                let (pg_min, pg_max) = model.pre_gain_range_db();
+                let pre_gain_pkt =
+                    encode_fosi_fps_pre_gain(preset, global_gain_db.clamp(pg_min, pg_max));
+                ch.send_output_payload(REPORT_ID, &pre_gain_pkt, 600)?;
+                thread::sleep(Duration::from_millis(15));
+
+                for i in 0..10u8 {
+                    let band = bands
+                        .get(i as usize)
+                        .cloned()
+                        .unwrap_or_else(|| fosi_fps_default_band(i));
+                    let pkt = encode_fosi_fps_band(i, &band);
+                    ch.send_output_payload(REPORT_ID, &pkt, 600)?;
+                    thread::sleep(Duration::from_millis(15));
+                }
+
+                lock_unpoison(&self.devices)
+                    .entry(path.to_ascii_lowercase())
+                    .or_default()
+                    .slot = Some(preset);
+                return Ok(());
+            }
+
             let fs = read_fosi_sample_rate(&ch)
                 .map(|rate| rate as f32)
                 .unwrap_or(48_000.0);
 
-            ch.set_feature_payload(REPORT_ID, &fosi_cmd(CMD_INIT_MODE_COUNT, &[]))?;
-            thread::sleep(Duration::from_millis(40));
-
-            ch.set_feature_payload(REPORT_ID, &fosi_cmd(CMD_SET_EQ_MODE, &[preset]))?;
-            thread::sleep(Duration::from_millis(25));
-
-            let max_bands = usize::from(meta.band_count.unwrap_or(8)).min(32);
-            for (i, band) in bands.iter().take(max_bands).enumerate() {
-                let pkt = encode_fosi_band_with_fs(preset, i as u8, band, fs);
-                ch.set_feature_payload(REPORT_ID, &pkt)?;
-                thread::sleep(Duration::from_millis(18));
-
-                // Per-band commit uses CMD_GET_EQ_PARAMS on output report
-                ch.send_output_payload(
+            if model.uses_output_report_commands() {
+                let _ = ch.send_output_payload(
                     REPORT_ID,
-                    &fosi_cmd(CMD_GET_EQ_PARAMS, &[preset, i as u8]),
+                    &fosi_cmd(CMD_INIT_MODE_COUNT, &[]),
                     600,
-                )?;
-                thread::sleep(Duration::from_millis(18));
+                );
+                thread::sleep(Duration::from_millis(25));
+                Self::set_mode_on_channel(&ch, model, preset)?;
+                thread::sleep(Duration::from_millis(25));
+
+                let max_bands = usize::from(meta.band_count.unwrap_or(8)).min(8);
+                for i in 0..max_bands {
+                    let fallback = PeqBand {
+                        index: i as u8,
+                        enabled: false,
+                        filter_type: FilterType::PK,
+                        freq: 1000.0,
+                        gain: 0.0,
+                        q: FOSI_DEFAULT_Q,
+                    };
+                    let band = bands.get(i).unwrap_or(&fallback);
+                    let pkt = encode_fosi_band_with_fs(preset, i as u8, band, fs);
+                    ch.send_output_payload(REPORT_ID, &pkt, 600)?;
+                    thread::sleep(Duration::from_millis(18));
+                }
+            } else {
+                ch.set_feature_payload(REPORT_ID, &fosi_cmd(CMD_INIT_MODE_COUNT, &[]))?;
+                thread::sleep(Duration::from_millis(40));
+
+                ch.set_feature_payload(REPORT_ID, &fosi_cmd(CMD_SET_EQ_MODE, &[preset]))?;
+                thread::sleep(Duration::from_millis(25));
+
+                let max_bands = usize::from(meta.band_count.unwrap_or(8)).min(32);
+                for i in 0..max_bands {
+                    let fallback = PeqBand {
+                        index: i as u8,
+                        enabled: false,
+                        filter_type: FilterType::PK,
+                        freq: 1000.0,
+                        gain: 0.0,
+                        q: FOSI_DEFAULT_Q,
+                    };
+                    let band = bands.get(i).unwrap_or(&fallback);
+                    let pkt = encode_fosi_band_with_fs(preset, i as u8, band, fs);
+                    ch.set_feature_payload(REPORT_ID, &pkt)?;
+                    thread::sleep(Duration::from_millis(18));
+
+                    // Per-band commit uses CMD_GET_EQ_PARAMS on output report
+                    ch.send_output_payload(
+                        REPORT_ID,
+                        &fosi_cmd(CMD_GET_EQ_PARAMS, &[preset, i as u8]),
+                        600,
+                    )?;
+                    thread::sleep(Duration::from_millis(18));
+                }
             }
             lock_unpoison(&self.devices)
                 .entry(path.to_ascii_lowercase())
@@ -395,7 +951,7 @@ impl DacDriver for FosiDriver {
         }
         #[cfg(not(windows))]
         {
-            let _ = (path, slot, bands);
+            let _ = (path, slot, global_gain_db, bands);
             Err("Fosi HID requires Windows".to_string())
         }
     }
@@ -404,13 +960,17 @@ impl DacDriver for FosiDriver {
         #[cfg(windows)]
         {
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-            let mode_count = self.meta_for(path).mode_count;
-            let preset = if is_fosi_custom_mode(slot, mode_count) {
-                slot
+            let meta = self.meta_for(path);
+            let preset = resolve_fosi_custom_slot(slot, meta.model, meta.mode_count);
+            if meta.model.is_fps_peq() {
+                return self.set_peq_enabled_on_channel(&ch, path, preset, enabled);
+            }
+            if meta.model.uses_output_report_commands() {
+                ch.send_output_payload(REPORT_ID, &fosi_cmd(CMD_SAVE_EQ_MODE, &[preset]), 600)?;
+                let _ = ch.get_feature_report(REPORT_ID);
             } else {
-                CUSTOM_SLOT_1
-            };
-            ch.set_feature_payload(REPORT_ID, &fosi_cmd(CMD_SAVE_EQ_MODE, &[preset]))?;
+                ch.set_feature_payload(REPORT_ID, &fosi_cmd(CMD_SAVE_EQ_MODE, &[preset]))?;
+            }
             thread::sleep(Duration::from_millis(40));
             self.set_peq_enabled_on_channel(&ch, path, preset, enabled)
         }
@@ -435,14 +995,19 @@ impl DacDriver for FosiDriver {
     }
 
     fn select_peq_slot(&self, path: &str, slot: u8) -> Result<(), String> {
-        let mode_count = self.meta_for(path).mode_count;
-        if !is_fosi_custom_mode(slot, mode_count) {
+        let meta = self.meta_for(path);
+        if !is_fosi_custom_mode(slot, meta.model, meta.mode_count) {
             return Err(format!("Unsupported Fosi Audio slot {slot}"));
         }
         #[cfg(windows)]
         {
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-            ch.set_feature_payload(REPORT_ID, &fosi_cmd(CMD_SET_EQ_MODE, &[slot]))?;
+            Self::set_mode_on_channel(&ch, meta.model, slot)?;
+            let settle_ms = match meta.model {
+                FosiModel::Zh1 => 60,
+                _ => 30,
+            };
+            thread::sleep(Duration::from_millis(settle_ms));
             lock_unpoison(&self.devices)
                 .entry(path.to_ascii_lowercase())
                 .or_default()
@@ -479,14 +1044,195 @@ fn read_fosi_firmware_version(ch: &crate::drivers::win_hid::HidChannel) -> Optio
 }
 
 #[cfg(windows)]
-fn read_fosi_mode_count(ch: &crate::drivers::win_hid::HidChannel) -> Option<(u8, u8)> {
-    ch.set_feature_payload(REPORT_ID, &fosi_cmd(CMD_INIT_MODE_COUNT, &[]))
-        .ok()?;
+fn read_fosi_mode_count(
+    ch: &crate::drivers::win_hid::HidChannel,
+    model: FosiModel,
+) -> Option<(u8, u8)> {
+    let req = fosi_cmd(CMD_INIT_MODE_COUNT, &[]);
+    if model.uses_output_report_commands() {
+        ch.send_output_payload(REPORT_ID, &req, 600).ok()?;
+    } else {
+        ch.set_feature_payload(REPORT_ID, &req).ok()?;
+    }
     let raw = ch.get_feature_report(REPORT_ID).ok()?;
     parse_fosi_mode_count(&raw)
 }
 
-fn normalize_fosi_report(raw: &[u8]) -> Option<&[u8]> {
+#[cfg(windows)]
+fn read_zh3_current_mode(ch: &crate::drivers::win_hid::HidChannel) -> Option<u8> {
+    ch.send_output_payload(REPORT_ID, &fosi_cmd(CMD_GET_EQ_MODE, &[0xFF]), 600)
+        .ok()?;
+    let raw = ch.get_feature_report(REPORT_ID).ok()?;
+    let body = normalize_fosi_report(&raw)?;
+    (body.len() >= 3 && body[1] == CMD_GET_EQ_MODE).then_some(body[2])
+}
+
+#[cfg(windows)]
+fn read_zh1_current_mode(ch: &crate::drivers::win_hid::HidChannel) -> Option<u8> {
+    let req = build_zh1_passthrough_frame(ZH1_PARAM_GET, ZH1_ADDR_PEQ_MODE, &[0]);
+    ch.send_output_payload(REPORT_ID, &req, 600).ok()?;
+    let deadline = std::time::Instant::now() + Duration::from_millis(350);
+    while std::time::Instant::now() < deadline {
+        let rem = deadline
+            .saturating_duration_since(std::time::Instant::now())
+            .as_millis()
+            .max(1) as u32;
+        if let Ok(Some(rx)) = ch.read_input_until(rem) {
+            if let Some((addr, vals)) = parse_zh1_passthrough_frame(&rx) {
+                if addr == ZH1_ADDR_PEQ_MODE {
+                    return vals.first().copied();
+                }
+            }
+        } else {
+            break;
+        }
+    }
+    if let Ok(raw) = ch.get_feature_report(REPORT_ID) {
+        if let Some((addr, vals)) = parse_zh1_passthrough_frame(&raw) {
+            if addr == ZH1_ADDR_PEQ_MODE {
+                return vals.first().copied();
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn read_fosi_fps_module_enable(
+    ch: &crate::drivers::win_hid::HidChannel,
+) -> Option<(u8, u8, u8)> {
+    ch.send_output_payload(REPORT_ID, &fosi_cmd(CMD_FPS_GET_MODULE_ENABLE, &[]), 600)
+        .ok()?;
+    let raw = ch.get_feature_report(REPORT_ID).ok()?;
+    parse_fosi_fps_module_enable(&raw)
+}
+
+#[cfg(windows)]
+fn read_fosi_fps_eq_mode(ch: &crate::drivers::win_hid::HidChannel) -> Option<u8> {
+    ch.send_output_payload(REPORT_ID, &fosi_cmd(CMD_FPS_GET_EQ_MODE, &[]), 600)
+        .ok()?;
+    let raw = ch.get_feature_report(REPORT_ID).ok()?;
+    let body = normalize_fosi_report(&raw)?;
+    (body.len() >= 3 && body[1] == CMD_FPS_GET_EQ_MODE).then_some(body[2])
+}
+
+#[cfg(windows)]
+fn read_fosi_fps_pre_gain(ch: &crate::drivers::win_hid::HidChannel, mode: u8) -> Option<f32> {
+    ch.send_output_payload(REPORT_ID, &fosi_cmd(CMD_FPS_GET_PRE_GAIN, &[mode]), 600)
+        .ok()?;
+    let raw = ch.get_feature_report(REPORT_ID).ok()?;
+    parse_fosi_fps_pre_gain(&raw, mode)
+}
+
+pub fn encode_fosi_fps_module_enable(drc_enable: u8, fps_enable: u8, eq_enable: u8) -> [u8; 63] {
+    fosi_cmd(
+        CMD_FPS_SET_MODULE_ENABLE,
+        &[
+            u8::from(drc_enable != 0),
+            u8::from(fps_enable != 0),
+            u8::from(eq_enable != 0),
+        ],
+    )
+}
+
+pub fn parse_fosi_fps_module_enable(raw: &[u8]) -> Option<(u8, u8, u8)> {
+    let body = normalize_fosi_report(raw)?;
+    if body.len() < 5
+        || !matches!(
+            body[1],
+            CMD_FPS_GET_MODULE_ENABLE | CMD_FPS_SET_MODULE_ENABLE
+        )
+    {
+        return None;
+    }
+    Some((
+        u8::from(body[2] != 0),
+        u8::from(body[3] != 0),
+        u8::from(body[4] != 0),
+    ))
+}
+
+pub fn encode_fosi_fps_filter_type(ft: FilterType) -> u8 {
+    match ft {
+        FilterType::PK => FPS_FT_PEAKING,
+        FilterType::LSQ => FPS_FT_LOW_SHELF,
+        FilterType::HSQ => FPS_FT_HIGH_SHELF,
+        FilterType::LP => FPS_FT_LOW_PASS,
+        FilterType::HP => FPS_FT_HIGH_PASS,
+    }
+}
+
+pub fn decode_fosi_fps_filter_type(code: u8) -> FilterType {
+    match code {
+        FPS_FT_LOW_SHELF => FilterType::LSQ,
+        FPS_FT_HIGH_SHELF => FilterType::HSQ,
+        FPS_FT_LOW_PASS => FilterType::LP,
+        FPS_FT_HIGH_PASS => FilterType::HP,
+        _ => FilterType::PK,
+    }
+}
+
+pub fn encode_fosi_fps_band(index: u8, band: &PeqBand) -> [u8; 63] {
+    let mut pkt = [0u8; 63];
+    pkt[0] = HEADER;
+    pkt[1] = CMD_FPS_SET_EQ_BAND;
+    pkt[2] = index.min(9);
+    pkt[3] = u8::from(band.enabled);
+    pkt[4] = encode_fosi_fps_filter_type(band.filter_type);
+    pkt[5..9].copy_from_slice(&band.freq.clamp(20.0, 20_000.0).to_le_bytes());
+    pkt[9..13].copy_from_slice(&band.q.clamp(0.1, 10.0).to_le_bytes());
+    pkt[13..17].copy_from_slice(&band.gain.clamp(-12.0, 12.0).to_le_bytes());
+    pkt
+}
+
+pub fn parse_fosi_fps_band(raw: &[u8], expected_idx: u8, expected_mode: u8) -> Option<PeqBand> {
+    let body = normalize_fosi_report(raw)?;
+    if body.len() < 18 || body[1] != CMD_FPS_GET_EQ_BAND {
+        return None;
+    }
+    if body[2] != expected_idx || body[3] != expected_mode {
+        return None;
+    }
+    let enabled = body[4] != 0;
+    let filter_type = decode_fosi_fps_filter_type(body[5]);
+    let freq = f32::from_le_bytes([body[6], body[7], body[8], body[9]]);
+    let q = f32::from_le_bytes([body[10], body[11], body[12], body[13]]);
+    let gain = f32::from_le_bytes([body[14], body[15], body[16], body[17]]);
+    if !freq.is_finite() || !q.is_finite() || !gain.is_finite() || freq < 10.0 {
+        return Some(fosi_fps_default_band(expected_idx));
+    }
+    Some(PeqBand {
+        index: expected_idx,
+        enabled,
+        filter_type,
+        freq: freq.clamp(20.0, 20_000.0),
+        gain: gain.clamp(-12.0, 12.0),
+        q: q.clamp(0.1, 10.0),
+    })
+}
+
+pub fn encode_fosi_fps_pre_gain(mode: u8, gain_db: f32) -> [u8; 63] {
+    let mut pkt = [0u8; 63];
+    pkt[0] = HEADER;
+    pkt[1] = CMD_FPS_SET_PRE_GAIN;
+    pkt[2] = mode;
+    pkt[3..7].copy_from_slice(&gain_db.to_le_bytes());
+    pkt
+}
+
+pub fn parse_fosi_fps_pre_gain(raw: &[u8], expected_mode: u8) -> Option<f32> {
+    let body = normalize_fosi_report(raw)?;
+    if body.len() < 7
+        || !matches!(body[1], CMD_FPS_GET_PRE_GAIN | CMD_FPS_SET_PRE_GAIN)
+        || body[2] != expected_mode
+    {
+        return None;
+    }
+    let gain = f32::from_le_bytes([body[3], body[4], body[5], body[6]]);
+    gain.is_finite().then_some(gain)
+}
+
+pub(crate) fn normalize_xmos_77_report(raw: &[u8]) -> Option<&[u8]> {
     if raw.len() >= 2 && raw[0] == REPORT_ID && raw[1] == HEADER {
         Some(&raw[1..])
     } else if raw.first() == Some(&HEADER) {
@@ -494,6 +1240,10 @@ fn normalize_fosi_report(raw: &[u8]) -> Option<&[u8]> {
     } else {
         None
     }
+}
+
+fn normalize_fosi_report(raw: &[u8]) -> Option<&[u8]> {
+    normalize_xmos_77_report(raw)
 }
 
 #[cfg(test)]
@@ -536,18 +1286,28 @@ fn encode_fosi_band_with_fs(preset: u8, index: u8, band: &PeqBand, fs: f32) -> [
 
 #[cfg(test)]
 pub fn parse_fosi_band(raw: &[u8], expected_idx: u8, fallback_freq: f32) -> Option<PeqBand> {
-    parse_fosi_band_with_fs(raw, expected_idx, fallback_freq, 48_000.0)
+    parse_fosi_band_with_fs_and_slot(raw, None, expected_idx, fallback_freq, 48_000.0)
 }
 
-fn parse_fosi_band_with_fs(
+#[cfg(any(windows, test))]
+fn parse_fosi_band_with_fs_and_slot(
     raw: &[u8],
+    expected_slot: Option<u8>,
     expected_idx: u8,
     fallback_freq: f32,
     fs: f32,
 ) -> Option<PeqBand> {
     let body = normalize_fosi_report(raw)?;
-    if body.len() < 21 || body[3] != expected_idx {
+    if body.len() < 21
+        || !matches!(body[1], CMD_GET_EQ_PARAMS | CMD_SET_EQ_PARAMS)
+        || body[3] != expected_idx
+    {
         return None;
+    }
+    if let Some(slot) = expected_slot {
+        if body[2] != slot {
+            return None;
+        }
     }
     let ftype_code = body[4];
     let freq_raw = f32::from_le_bytes([body[5], body[6], body[7], body[8]]);
@@ -584,6 +1344,32 @@ fn parse_fosi_band_with_fs(
 mod tests {
     use super::*;
 
+    fn mk_hid(pid: u16, product: &str) -> HidDeviceInfo {
+        mk_hid_vid(FOSI_VID, pid, product)
+    }
+
+    fn mk_hid_vid(vid: u16, pid: u16, product: &str) -> HidDeviceInfo {
+        HidDeviceInfo {
+            path: format!("hid://fosi-{vid:04x}-{pid:04x}-{product}"),
+            transport: crate::drivers::TransportKind::Hid,
+            vid,
+            pid,
+            version: 0,
+            manufacturer: Some("Fosi Audio".into()),
+            product: Some(product.into()),
+            serial: None,
+            container_id: None,
+            bt_service_uuid: None,
+            usage_page: 0xFF00,
+            usage: 1,
+            input_report_len: 63,
+            output_report_len: 63,
+            feature_report_len: 63,
+            input_report_ids: vec![REPORT_ID],
+            output_report_ids: vec![REPORT_ID],
+        }
+    }
+
     #[test]
     fn fosi_float32_band_roundtrip() {
         let band = PeqBand {
@@ -594,7 +1380,7 @@ mod tests {
             gain: 6.0,
             q: 1.5,
         };
-        let pkt = encode_fosi_band(CUSTOM_SLOT_1, 3, &band);
+        let pkt = encode_fosi_band(DS3_CUSTOM_SLOT_MIN, 3, &band);
         let mut raw = vec![REPORT_ID];
         raw.extend_from_slice(&pkt);
         let parsed = parse_fosi_band(&raw, 3, 1000.0).unwrap();
@@ -614,7 +1400,7 @@ mod tests {
                 gain: 12.0,
                 q: 0.71,
             };
-            let pkt = encode_fosi_band(CUSTOM_SLOT_1, 1, &band);
+            let pkt = encode_fosi_band(DS3_CUSTOM_SLOT_MIN, 1, &band);
             let mut raw = vec![REPORT_ID];
             raw.extend_from_slice(&pkt);
             let parsed = parse_fosi_band(&raw, 1, 1000.0).unwrap();
@@ -627,31 +1413,160 @@ mod tests {
     #[test]
     fn fosi_probe_reports_upstream_q_limit_and_custom_slots() {
         let drv = FosiDriver::new();
-        let hid = HidDeviceInfo {
-            path: "hid://fosi-ds3".into(),
-            transport: crate::drivers::TransportKind::Hid,
-            vid: FOSI_VID,
-            pid: 0x8751,
-            version: 0,
-            manufacturer: Some("Fosi Audio".into()),
-            product: Some("Fosi Audio DS3".into()),
-            serial: None,
-            container_id: None,
-            bt_service_uuid: None,
-            usage_page: 0xFF00,
-            usage: 1,
-            input_report_len: 63,
-            output_report_len: 63,
-            feature_report_len: 63,
-            input_report_ids: vec![REPORT_ID],
-            output_report_ids: vec![REPORT_ID],
-        };
-        let caps = drv.probe(&hid).expect("Fosi Audio DS3 should match");
+        let caps = drv
+            .probe(&mk_hid(0x8751, "Fosi Audio DS3"))
+            .expect("Fosi Audio DS3 should match");
         assert_eq!(caps.peq_bands, 8);
         assert_eq!(caps.peq_q_max, Some(10.0));
         assert_eq!(caps.peq_slots.len(), 5);
-        assert_eq!(caps.peq_slots[0].value, i32::from(CUSTOM_SLOT_MIN));
-        assert_eq!(caps.peq_slots[4].value, i32::from(CUSTOM_SLOT_MAX));
+        assert_eq!(caps.peq_slots[0].value, i32::from(DS3_CUSTOM_SLOT_MIN));
+        assert_eq!(caps.peq_slots[4].value, i32::from(DS3_CUSTOM_SLOT_MAX));
+    }
+
+    #[test]
+    fn fosi_probe_separates_ds3_zh3_zh1_c1_c3_and_excludes_q8_da30_k9_smsl() {
+        let drv = FosiDriver::new();
+
+        // DS3 and ZH3 share 0x152A:0x889B — product name cleanly separates them.
+        let ds3_caps = drv
+            .probe(&mk_hid(FOSI_PID_DS3_ZH3_SHARED, "Fosi Audio DS3"))
+            .expect("DS3 UAC2 matches");
+        assert_eq!(ds3_caps.driver_name, "Fosi Audio DS3");
+        assert_eq!(ds3_caps.peq_slots[0].value, 7);
+
+        let zh3_caps = drv
+            .probe(&mk_hid(FOSI_PID_DS3_ZH3_SHARED, "Fosi Audio ZH3"))
+            .expect("ZH3 matches");
+        assert_eq!(zh3_caps.driver_name, "Fosi Audio ZH3");
+        assert_eq!(zh3_caps.peq_bands, 8);
+        assert_eq!(zh3_caps.peq_slots.len(), 4);
+        assert_eq!(zh3_caps.peq_slots[0].value, 6);
+
+        let zh1_caps = drv
+            .probe(&mk_hid(FOSI_PID_ZH1_UAC2, "Fosi Audio ZH1"))
+            .expect("ZH1 matches");
+        assert_eq!(zh1_caps.driver_name, "Fosi Audio ZH1");
+        assert_eq!(zh1_caps.peq_bands, 8);
+        assert_eq!(zh1_caps.peq_slots[0].value, 6);
+
+        // C1 matches across both 0x152A and 0x152B with 10-band FPS PEQ & -30..=0 pre-gain
+        for (vid, pid, name) in [
+            (FOSI_VID, FOSI_PID_C1_UAC1, "Fosi Audio C1"),
+            (FOSI_VID_ALT, FOSI_PID_C1_UAC2, "Fosi StepSense C1"),
+        ] {
+            let c1_caps = drv.probe(&mk_hid_vid(vid, pid, name)).expect(name);
+            assert_eq!(c1_caps.driver_name, "Fosi Audio C1");
+            assert_eq!(c1_caps.peq_bands, 10);
+            assert_eq!(c1_caps.peq_slots.len(), 10);
+            assert_eq!(c1_caps.peq_slots[0].value, 0);
+            assert!(c1_caps.has_global_gain);
+            assert_eq!(c1_caps.global_gain_range_db, Some((-30.0, 0.0)));
+            assert!(c1_caps.instant_commit);
+            assert_eq!(c1_caps.filter_types.len(), 5);
+        }
+
+        // C3 matches across both 0x152A and 0x152B PIDs
+        for (vid, pid) in [
+            (FOSI_VID, FOSI_PID_C3_UAC1),
+            (FOSI_VID, FOSI_PID_C3_UAC2),
+            (FOSI_VID, FOSI_PID_C3_7DOT1),
+            (FOSI_VID_ALT, FOSI_PID_C3_UAC1_V3),
+            (FOSI_VID_ALT, FOSI_PID_C3_7DOT1_V1),
+            (FOSI_VID_ALT, FOSI_PID_C3_20C1),
+        ] {
+            let c3_caps = drv
+                .probe(&mk_hid_vid(vid, pid, "Fosi Audio C3"))
+                .expect("C3 should match");
+            assert_eq!(c3_caps.driver_name, "Fosi Audio C3");
+            assert_eq!(c3_caps.peq_bands, 10);
+            assert_eq!(c3_caps.peq_slots.len(), 10);
+            assert!(c3_caps.instant_commit);
+        }
+
+        // Unsupported Fosi models and SMSL must never be mis-matched.
+        assert!(drv.probe(&mk_hid(0x8983, "Fosi Audio Q8")).is_none());
+        assert!(drv.probe(&mk_hid(0x8992, "Fosi Audio DA30")).is_none());
+        assert!(drv.probe(&mk_hid(0x889B, "Fosi Audio K9")).is_none());
+        assert!(drv.probe(&mk_hid(0x889B, "SMSL SU-3")).is_none());
+    }
+
+    #[test]
+    fn fosi_fps_peq_band_pre_gain_and_module_enable_roundtrip() {
+        let band = PeqBand {
+            index: 4,
+            enabled: true,
+            filter_type: FilterType::HSQ,
+            freq: 6000.0,
+            gain: -3.5,
+            q: 1.25,
+        };
+        let tx = encode_fosi_fps_band(4, &band);
+        assert_eq!(tx[0], HEADER);
+        assert_eq!(tx[1], CMD_FPS_SET_EQ_BAND);
+        assert_eq!(tx[2], 4);
+        assert_eq!(tx[3], 1);
+        assert_eq!(tx[4], FPS_FT_HIGH_SHELF);
+        assert!((f32::from_le_bytes(tx[5..9].try_into().unwrap()) - 6000.0).abs() < 0.01);
+        assert!((f32::from_le_bytes(tx[9..13].try_into().unwrap()) - 1.25).abs() < 0.001);
+        assert!((f32::from_le_bytes(tx[13..17].try_into().unwrap()) + 3.5).abs() < 0.01);
+
+        // Simulate 0xBA Feature Report response (`[0x01, 0x77, 0xBA, band, mode, en, ftype, freq, q, gain]`)
+        let mut rx = vec![0u8; 64];
+        rx[0] = REPORT_ID;
+        rx[1] = HEADER;
+        rx[2] = CMD_FPS_GET_EQ_BAND;
+        rx[3] = 4;
+        rx[4] = 2;
+        rx[5] = 1;
+        rx[6] = FPS_FT_HIGH_SHELF;
+        rx[7..11].copy_from_slice(&6000.0_f32.to_le_bytes());
+        rx[11..15].copy_from_slice(&1.25_f32.to_le_bytes());
+        rx[15..19].copy_from_slice(&(-3.5_f32).to_le_bytes());
+        let parsed = parse_fosi_fps_band(&rx, 4, 2).expect("valid FPS band");
+        assert_eq!(parsed.index, 4);
+        assert!(parsed.enabled);
+        assert_eq!(parsed.filter_type, FilterType::HSQ);
+        assert!((parsed.freq - 6000.0).abs() < 0.01);
+        assert!((parsed.q - 1.25).abs() < 0.001);
+        assert!((parsed.gain + 3.5).abs() < 0.01);
+        assert!(parse_fosi_fps_band(&rx, 4, 3).is_none());
+
+        // Pre-gain 0xC6 / 0xC7
+        let pg_tx = encode_fosi_fps_pre_gain(2, -4.5);
+        assert_eq!(pg_tx[1], CMD_FPS_SET_PRE_GAIN);
+        assert_eq!(pg_tx[2], 2);
+        let mut pg_rx = vec![REPORT_ID];
+        pg_rx.extend_from_slice(&pg_tx);
+        pg_rx[2] = CMD_FPS_GET_PRE_GAIN;
+        let pg = parse_fosi_fps_pre_gain(&pg_rx, 2).expect("valid pre-gain");
+        assert!((pg + 4.5).abs() < 0.001);
+
+        // Module enable 0xB5 / 0xB6 preserves drc & fps switches
+        let mod_tx = encode_fosi_fps_module_enable(1, 1, 0);
+        assert_eq!(&mod_tx[..5], &[HEADER, CMD_FPS_SET_MODULE_ENABLE, 1, 1, 0]);
+        assert_eq!(parse_fosi_fps_module_enable(&mod_tx), Some((1, 1, 0)));
+    }
+
+    #[test]
+    fn zh1_passthrough_frame_roundtrips_with_checksum() {
+        let frame = build_zh1_passthrough_frame(ZH1_PARAM_SET, ZH1_ADDR_PEQ_MODE, &[7]);
+        assert_eq!(frame[0], 0x55);
+        assert_eq!(frame[1], 0xAA);
+        assert_eq!(frame[3], 0xEE);
+        assert_eq!(frame[4], 57);
+        assert_eq!(frame[5], 0x10);
+        assert_eq!(frame[6], 1);
+        assert_eq!(frame[7], 8);
+        assert_eq!(frame[8], 1);
+        assert_eq!(frame[9], 7);
+
+        let (addr, vals) = parse_zh1_passthrough_frame(&frame).expect("valid frame");
+        assert_eq!(addr, ZH1_ADDR_PEQ_MODE);
+        assert_eq!(vals, vec![7]);
+
+        let mut bad = frame;
+        bad[62] ^= 0xFF;
+        assert!(parse_zh1_passthrough_frame(&bad).is_none());
     }
 
     #[test]
@@ -664,7 +1579,7 @@ mod tests {
             gain: 0.0,
             q: 1.0,
         };
-        let mut pkt = encode_fosi_band(CUSTOM_SLOT_1, 1, &band);
+        let mut pkt = encode_fosi_band(DS3_CUSTOM_SLOT_MIN, 1, &band);
         pkt[9..13].copy_from_slice(&14.1_f32.to_le_bytes());
         let mut raw = vec![REPORT_ID];
         raw.extend_from_slice(&pkt);
@@ -682,11 +1597,20 @@ mod tests {
     fn fosi_firmware_version_mode_count_and_32_band_rules_match_apk() {
         // 0xA6 BCD nibble decoding
         assert_eq!(
-            parse_fosi_firmware_version(&[REPORT_ID, HEADER, CMD_GET_FIRMWARE_VERSION, 0x01, 0x06, 0x10]).as_deref(),
+            parse_fosi_firmware_version(&[
+                REPORT_ID,
+                HEADER,
+                CMD_GET_FIRMWARE_VERSION,
+                0x01,
+                0x06,
+                0x10
+            ])
+            .as_deref(),
             Some("1.6.10")
         );
         assert_eq!(
-            parse_fosi_firmware_version(&[HEADER, CMD_GET_FIRMWARE_VERSION, 0x01, 0x04, 0x15]).as_deref(),
+            parse_fosi_firmware_version(&[HEADER, CMD_GET_FIRMWARE_VERSION, 0x01, 0x04, 0x15])
+                .as_deref(),
             Some("1.4.15")
         );
         // Non-BCD byte (>9 nibble) falls back to raw integer per official decodeVersionByte
@@ -708,12 +1632,16 @@ mod tests {
         assert_eq!(fosi_eq_band_count(7, mc, Some("1.6.10")), 32); // custom + >=1.4.15 -> 32
         assert_eq!(fosi_eq_band_count(7, mc, Some("1.4.14")), 8); // old fw -> 8
         assert_eq!(fosi_eq_band_count(7, mc, None), 8); // unknown fw -> conservative 8
+        assert_eq!(
+            fosi_eq_band_count_for_model(FosiModel::Zh3, 6, Some((10, 6)), Some("2.0.0")),
+            8
+        );
 
         // Band 31 (0-indexed) roundtrips cleanly for 32-band mode
         let b31 = fosi_default_band(31, 32);
         assert_eq!(b31.freq, 20_000.0);
         assert!((b31.q - 0.71).abs() < 1e-4);
-        let pkt = encode_fosi_band(CUSTOM_SLOT_1, 31, &b31);
+        let pkt = encode_fosi_band(DS3_CUSTOM_SLOT_MIN, 31, &b31);
         let mut raw = vec![REPORT_ID];
         raw.extend_from_slice(&pkt);
         let parsed = parse_fosi_band(&raw, 31, 20_000.0).unwrap();
@@ -722,33 +1650,22 @@ mod tests {
 
         // 0x9D status ACK validation
         assert!(validate_fosi_enable_ack(&[REPORT_ID, HEADER, CMD_SET_EQ_ENABLE, 0, 1, 7]).is_ok());
-        assert!(validate_fosi_enable_ack(&[REPORT_ID, HEADER, CMD_SET_EQ_ENABLE, 1, 0, 7]).is_err());
+        assert!(
+            validate_fosi_enable_ack(&[REPORT_ID, HEADER, CMD_SET_EQ_ENABLE, 1, 0, 7]).is_err()
+        );
 
         // PID acceptance: 0x8751 & 0x88DB accepted; 0x80D5 (UAC1), 0x8750 (Topping), 0x88FA (JDS) rejected
         let drv = FosiDriver::new();
-        let mk = |pid: u16| HidDeviceInfo {
-            path: format!("hid://fosi-{pid:04x}"),
-            transport: crate::drivers::TransportKind::Hid,
-            vid: FOSI_VID,
-            pid,
-            version: 0,
-            manufacturer: Some("Fosi Audio".into()),
-            product: Some("Fosi Audio DS3".into()),
-            serial: None,
-            container_id: None,
-            bt_service_uuid: None,
-            usage_page: 0xFF00,
-            usage: 1,
-            input_report_len: 63,
-            output_report_len: 63,
-            feature_report_len: 63,
-            input_report_ids: vec![REPORT_ID],
-            output_report_ids: vec![REPORT_ID],
-        };
-        assert!(drv.probe(&mk(0x8751)).is_some());
-        assert!(drv.probe(&mk(0x88DB)).is_some());
-        assert!(drv.probe(&mk(FOSI_PID_UAC1)).is_none());
-        assert!(drv.probe(&mk(FOSI_PID_TOPPING_SHARED)).is_none());
-        assert!(drv.probe(&mk(FOSI_PID_JDS_ELEMENT_IV)).is_none());
+        assert!(drv.probe(&mk_hid(0x8751, "Fosi Audio DS3")).is_some());
+        assert!(drv.probe(&mk_hid(0x88DB, "Fosi Audio DS3")).is_some());
+        assert!(drv
+            .probe(&mk_hid(FOSI_PID_DS3_UAC1, "Fosi Audio DS3"))
+            .is_none());
+        assert!(drv
+            .probe(&mk_hid(FOSI_PID_TOPPING_SHARED, "Fosi Audio DS3"))
+            .is_none());
+        assert!(drv
+            .probe(&mk_hid(FOSI_PID_JDS_ELEMENT_IV, "Fosi Audio DS3"))
+            .is_none());
     }
 }

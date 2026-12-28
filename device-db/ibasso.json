@@ -20,7 +20,7 @@
             { "vids": ["0x0661"], "pids": ["0x0881", "0x0882"], "report_ids": ["0x4B"] }
           ],
           "sources": [
-            "crates/audioflow-core/src/drivers/walkplay.rs#classify_scheme",
+            "crates/audioflow-core/src/drivers/walkplay/mod.rs#classify_scheme",
             "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
           ],
           "verification": "protocol_only"
@@ -45,8 +45,34 @@
             { "vids": ["0x0661"], "pids": ["0x0883", "0x0884"], "report_ids": ["0x4B"] }
           ],
           "sources": [
-            "crates/audioflow-core/src/drivers/walkplay.rs#classify_scheme",
+            "crates/audioflow-core/src/drivers/walkplay/mod.rs#classify_scheme",
             "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "ibasso.d18",
+      "brand": "iBasso",
+      "name": "iBasso D18",
+      "aliases": ["D18", "D18 Crotalus", "D18 HiFi", "D18 7.1"],
+      "category": "portable_dac_amp",
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "walkplay",
+          "peq_bands": 10,
+          "match_rules": [
+            { "vids": ["0x0661"], "pids": ["0x0885", "0x0886"], "report_ids": ["0x4B"] },
+            { "vids": ["0x0661"], "product_any": ["d18", "crotalus"], "report_ids": ["0x4B"] }
+          ],
+          "sources": [
+            "crates/audioflow-core/src/drivers/walkplay/mod.rs#is_ibasso_d18_hid",
+            "iBassoUAC_2.3.3.apk#D18DeviceController"
           ],
           "verification": "protocol_only"
         }
@@ -122,6 +148,32 @@
           "sources": [
             "crates/audioflow-core/src/drivers/ibasso.rs#match_ibasso_non_peq",
             "crates/audioflow-core/src/state/refresh.rs#canonical_hardware_name"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "ibasso.dc07-ultra",
+      "brand": "iBasso",
+      "name": "iBasso DC07 Ultra",
+      "aliases": ["DC07 Ultra"],
+      "category": "usb_dongle",
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "ibasso",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x2FC6"], "pids": ["0xF124"], "product_none": ["uac1"] },
+            { "vids": ["0x2FC6"], "product_any": ["dc07 ultra"], "product_none": ["uac1"] }
+          ],
+          "sources": [
+            "crates/audioflow-core/src/drivers/ibasso.rs#match_ibasso_non_peq_hid",
+            "iBassoUAC_2.3.3.apk#Dc07UltraDeviceController"
           ],
           "verification": "protocol_only"
         }

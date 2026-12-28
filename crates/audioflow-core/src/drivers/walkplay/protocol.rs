@@ -14,8 +14,19 @@ pub fn build_ibasso_a_sec20(filter: u8, eq_index: u8, dre_status: u8) -> [u8; 8]
     [WRITE, 63, 8, 17, 32, filter, eq_index, dre_status]
 }
 
+/// iBasso D18 (`D18DeviceController`): section `0x20` omits DRE (byte 8 is always 0).
+pub fn build_ibasso_d18_sec20(filter: u8, eq_index: u8) -> [u8; 8] {
+    [WRITE, 63, 8, 17, 32, filter, eq_index, 0]
+}
+
 pub fn build_ibasso_a_sec30(spdif_mode: u8, balance_raw: u8, gain: u8) -> [u8; 8] {
     [WRITE, 63, 8, 25, 48, spdif_mode, balance_raw, gain]
+}
+
+/// iBasso D18 (`D18DeviceController`): section `0x30` carries dual gain (`dac_gain` at byte 8,
+/// 3-level AMP `gain` at byte 9) and sets byte 6 to 0 (no S/PDIF).
+pub fn build_ibasso_d18_sec30(balance_raw: u8, dac_gain: u8, gain: u8) -> [u8; 9] {
+    [WRITE, 63, 8, 25, 48, 0, balance_raw, dac_gain, gain]
 }
 
 pub fn build_ibasso_a_sec50(
@@ -39,6 +50,16 @@ pub fn build_ibasso_a_sec50(
     ]
 }
 
+/// iBasso D18 (`D18DeviceController`): section `0x50` writes `[uac, amp_mode, mic_mode, theme]`.
+pub fn build_ibasso_d18_sec50(
+    uac_version: u8,
+    amp_mode: u8,
+    mic_mode: u8,
+    theme: u8,
+) -> [u8; 9] {
+    [WRITE, 63, 8, 33, 80, uac_version, amp_mode, mic_mode, theme]
+}
+
 pub fn encode_ibasso_a_balance(balance: i8) -> u8 {
     (balance.clamp(-IBASSO_A_BALANCE_CENTER, IBASSO_A_BALANCE_CENTER) + IBASSO_A_BALANCE_CENTER)
         as u8
@@ -46,6 +67,16 @@ pub fn encode_ibasso_a_balance(balance: i8) -> u8 {
 
 pub fn decode_ibasso_a_balance(raw: u8) -> i8 {
     (raw.min(6) as i8) - IBASSO_A_BALANCE_CENTER
+}
+
+/// iBasso D18 (`D18Fragment`): L/R balance range is `-10..=+10`, encoded as `balance + 10` (`0..=20`).
+pub fn encode_ibasso_d18_balance(balance: i8) -> u8 {
+    (balance.clamp(-IBASSO_D18_BALANCE_CENTER, IBASSO_D18_BALANCE_CENTER)
+        + IBASSO_D18_BALANCE_CENTER) as u8
+}
+
+pub fn decode_ibasso_d18_balance(raw: u8) -> i8 {
+    (raw.min((IBASSO_D18_BALANCE_CENTER * 2) as u8) as i8) - IBASSO_D18_BALANCE_CENTER
 }
 
 pub fn encode_ibasso_a_amp_mode(mode: DacWorkMode) -> u8 {

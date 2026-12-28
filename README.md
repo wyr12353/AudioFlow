@@ -10,7 +10,7 @@
 
 <p align="center">
   <strong>纯 Rust + GPUI 原生 GPU 加速的 Windows 解码耳放 / 小尾巴 / 蓝牙耳机控制中心</strong><br />
-  免装臃肿厂商软件 · 零 WebView2 / Electron 依赖 · 一站式掌控 31 个品牌；设备库 185 个具名型号，协议覆盖 300+ 机型
+  免装臃肿厂商软件 · 零 WebView2 / Electron 依赖 · 一站式掌控 32 个品牌；设备库 195 个具名型号，协议覆盖 300+ 机型
 </p>
 
 <p align="center">
@@ -118,7 +118,7 @@
 
 ## 🎧 热门适配机型速览
 
-> 完整支持清单、传输协议与能力矩阵请查看 [SUPPORTED_DEVICES.md](./SUPPORTED_DEVICES.md)。`device-db` 收录 **185** 个具名型号；对外所说的 **300+** 还包含 WalkPlay 等协议族按 VID / 名称匹配到的 OEM 与兼容机型。
+> 完整支持清单、传输协议与能力矩阵请查看 [SUPPORTED_DEVICES.md](./SUPPORTED_DEVICES.md)。`device-db` 收录 **195** 个具名型号（32 个品牌）；对外所说的 **300+** 还包含 WalkPlay 等协议族按 VID / 名称匹配到的 OEM 与兼容机型。
 
 | 类别 | 品牌 | 代表型号 |
 |---|---|---|
@@ -128,14 +128,14 @@
 | **便携小尾巴** | **飞傲 / 翡声 / 雪漫天** | KA15、KA17、QX13、BTR13、BTR15、BTR17、JA11、JIEZI、Melody、Retro Nano |
 | **便携小尾巴** | **水月雨 Moondrop** | 破晓 2（DAWN PRO 2）、水解 3（MOONRIVER 3）、Echo-A、Echo-B、Echo-BP |
 | **便携小尾巴** | **山灵 / ONIX** | UA1~UA7、UP4 / UP5 / UP6、ONIX Alpha XI1、ONIX Beta XI2 |
-| **便携小尾巴** | **艾巴索 / 海贝** | DC04 Pro / Ultra、DC07 Pro、DC-Elite、Nunchaku（双节棍）、Macaron、HiBy FC3~FC6 |
+| **便携小尾巴** | **艾巴索 / 海贝** | D18（Crotalus）、DC04 Pro / Ultra、DC07 Pro / Ultra、DC-Elite、Nunchaku（双节棍）、Macaron、HiBy FC3~FC6 |
 | **便携小尾巴** | **WalkPlay 生态** | CrinEar Protocol Max、NICEHCK Octave、TRN 黑珍珠、ddHiFi TC44Grip、达音科 DTC 500 X、AFUL SnowyNight Pro、JCally JM12 / JM20 Pro |
-| **桌面一体机 / DSP** | **拓品 / 飞傲 / 山灵 / 海外** | 拓品 DX1 II / DX5 II / E50 II / D50 III / D90 III / Centaurus / DX9；飞傲 K13 R2R / K15 / K17 / K19；山灵 EH3 / EH50 / H2·H5·H7；Qudelix 5K / 5K+ / T71；RME ADI-2 DAC / Pro / 2/4 Pro SE；JDS Labs Element IV；miniDSP 2x4 HD / Flex；Fosi DS3 |
+| **桌面一体机 / DSP** | **拓品 / 双木三林 / 弗西 / 飞傲 / 山灵 / 海外** | 拓品 DX1 II / DX5 II / E50 II / D50 III / D90 III / Centaurus / DX9 / D900；SMSL SU-3 / D150；Fosi DS3 / ZH3 / ZH1 / C1 / C3；飞傲 DM15 R2R / K13 R2R / K15 / K17 / K19；山灵 EH3 / EH50 / H2·H5·H7；Qudelix 5K / 5K+ / T71；RME ADI-2 DAC / Pro / 2/4 Pro SE；JDS Labs Element IV；miniDSP 2x4 HD / Flex |
 | **DSP 耳机 & 蓝牙耳机** | **多品牌** | 天使吉米 ONE / ZERO / BUNNY / FISSION / RITA / MINO / ECHO；水月雨 竹 2 DSP / FreeDSP / Rays / Edge ANC / Old Fashioned；飞傲 EH11 / EH13；Audeze Maxwell；AKG N9 Hybrid；Nothing Headphone (1)；EarFun Tune Pro；漫步者 W830NB |
 
 | 传输通道 | 适用协议 / 典型代表 |
 |---|---|
-| **USB HID** | WalkPlay、FiiO、Moondrop、Topping、iBasso、HiBy、Qudelix、miniDSP、Fosi、KT Micro、Airoha |
+| **USB HID** | WalkPlay、FiiO、Moondrop、Topping、SMSL、Fosi、Shanling、iBasso、HiBy、Qudelix、miniDSP、KT Micro、Airoha |
 | **USB EP0 (`libusb0`)** | Tanchjim ComTrue（LUNA / LUNA AT / SPACE）、Shanling / ONIX / EarFun A-Gen（内置 WHQL 签名一键驱动） |
 | **USB-MIDI SysEx** | RME ADI-2 DAC / Pro / 2/4 Pro SE（含双声道 EQ、Crossfeed、动态等响度） |
 | **USB Serial** | JDS Labs Element IV、FiiO DSP 串口机型 |
@@ -191,7 +191,7 @@ AudioFlow/
 │   ├── audioflow-dsp/          # 实时 DSP 处理核心（PEQ、分区 FFT 卷积器、软限幅、BS2B 交叉馈送、平衡、动态等响度）
 │   └── audioflow-apo-host/     # APO 端点诊断与探针工具
 ├── native/               # APO DLL、端点管理脚本与构建脚本
-├── device-db/            # 185 个具名型号识别规则与能力元数据（协议族匹配覆盖 300+ 机型）
+├── device-db/            # 195 个具名型号识别规则与能力元数据（协议族匹配覆盖 300+ 机型）
 ├── installer/            # Windows Inno Setup 安装脚本与 8 国语言文件
 └── docs/                 # 多语言文档、协议说明与界面截图
 ```

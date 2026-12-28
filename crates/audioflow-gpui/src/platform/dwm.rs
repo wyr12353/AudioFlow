@@ -227,6 +227,69 @@ pub fn apply_window_material(
     active
 }
 
+/// Lightweight dark-mode sync when only the theme changes (chrome material unchanged).
+/// Updates Win32 native popup menus and `DWMWA_USE_IMMERSIVE_DARK_MODE` without
+/// clearing `AccentPolicy` or re-applying `DWMWA_SYSTEMBACKDROP_TYPE`, preventing
+/// Mica / Tabbed / Acrylic titlebar & sidebar flashes.
+pub fn sync_window_dark_mode(window: &Window, theme: &str) {
+    sync_native_menu_theme(theme);
+    sync_window_dark_mode_platform(window, theme);
+}
+
+#[cfg(windows)]
+unsafe fn set_dwm_immersive_dark_mode(
+    hwnd: windows::Win32::Foundation::HWND,
+    theme: &str,
+) -> bool {
+    use std::mem::size_of;
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    };
+
+    let is_dark = match theme {
+        "light" => false,
+        "dark" => true,
+        _ => storage::is_windows_dark_theme(),
+    };
+    let dark_val: u32 = u32::from(is_dark);
+    if DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+        (&dark_val as *const u32).cast(),
+        size_of::<u32>() as u32,
+    )
+    .is_err()
+    {
+        // Windows 10 1809–1909 used undocumented attribute ID 19 before 20 was standardized.
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(19),
+            (&dark_val as *const u32).cast(),
+            size_of::<u32>() as u32,
+        );
+    }
+    is_dark
+}
+
+#[cfg(windows)]
+fn sync_window_dark_mode_platform(window: &Window, theme: &str) {
+    use windows::Win32::Foundation::HWND;
+
+    let Some(hwnd_raw) = window_hwnd_raw(window) else {
+        return;
+    };
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    unsafe {
+        set_dwm_immersive_dark_mode(hwnd, theme);
+    }
+}
+
+#[cfg(not(windows))]
+fn sync_window_dark_mode_platform(_window: &Window, _theme: &str) {}
+
 /// Overrides `gpui-component`'s `WindowStateHost::style` (which paints an opaque
 /// `cx.theme().tokens.background` `#09090b` quad onto `gpui_base::Root`) so that
 /// transparent TitleBar/Sidebar regions actually expose the native DWM backdrop
@@ -260,7 +323,7 @@ fn apply_window_material_platform(window: &Window, theme: &str, material: &str) 
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMSBT_AUTO, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
-        DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     };
 
     let Some(hwnd_raw) = window_hwnd_raw(window) else {
@@ -273,25 +336,14 @@ fn apply_window_material_platform(window: &Window, theme: &str, material: &str) 
     }
 
     let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
-    let is_dark = match theme {
-        "light" => false,
-        "dark" => true,
-        _ => storage::is_windows_dark_theme(),
-    };
     let build = windows_build_number();
     let has_system_backdrop = build >= SYSTEM_BACKDROP_BUILD;
 
-    unsafe {
+    let is_dark = unsafe {
         // Sync native frame theme & Windows 11 rounded corners without mutating
         // GWL_STYLE (WS_CAPTION) or calling DwmExtendFrameIntoClientArea(-1),
         // which conflict with GPUI's borderless DirectComposition window.
-        let dark_val: u32 = u32::from(is_dark);
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            (&dark_val as *const u32).cast(),
-            size_of::<u32>() as u32,
-        );
+        let is_dark = set_dwm_immersive_dark_mode(hwnd, theme);
         let corner: i32 = DWMWCP_ROUND.0;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -299,7 +351,8 @@ fn apply_window_material_platform(window: &Window, theme: &str, material: &str) 
             (&corner as *const i32).cast(),
             size_of::<i32>() as u32,
         );
-    }
+        is_dark
+    };
 
     if material == "none" || !is_material_supported(material) {
         window.set_background_appearance(WindowBackgroundAppearance::Opaque);
@@ -616,18 +669,115 @@ pub fn show_and_focus_window(hwnd_raw: isize) {
 #[cfg(not(windows))]
 pub fn show_and_focus_window(_hwnd_raw: isize) {}
 
+/// Returns `true` if another visible, non-cloaked top-level window above `hwnd`
+/// in Z-order overlaps `target_rect` in screen coordinates.
+#[cfg(windows)]
+unsafe fn is_occluded_by_foreign_window(
+    hwnd: windows::Win32::Foundation::HWND,
+    target_rect: &windows::Win32::Foundation::RECT,
+) -> bool {
+    use std::mem::size_of;
+    use windows::Win32::Foundation::{COLORREF, RECT};
+    use windows::Win32::Graphics::Dwm::{
+        DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetLayeredWindowAttributes, GetWindow, GetWindowLongW, GetWindowRect, IsIconic,
+        IsWindowVisible, GWL_EXSTYLE, GW_HWNDPREV, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA,
+        WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    };
+
+    let mut cur = hwnd;
+    for _ in 0..1024 {
+        let Ok(prev) = GetWindow(cur, GW_HWNDPREV) else {
+            return false;
+        };
+        if prev.0.is_null() {
+            return false;
+        }
+        cur = prev;
+        if !IsWindowVisible(cur).as_bool() || IsIconic(cur).as_bool() {
+            continue;
+        }
+        let mut cloaked: u32 = 0;
+        if DwmGetWindowAttribute(
+            cur,
+            DWMWA_CLOAKED,
+            (&mut cloaked as *mut u32).cast(),
+            size_of::<u32>() as u32,
+        )
+        .is_ok()
+            && cloaked != 0
+        {
+            continue;
+        }
+        let ex_style = GetWindowLongW(cur, GWL_EXSTYLE) as u32;
+        if (ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0))
+            == (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0)
+        {
+            continue;
+        }
+        if (ex_style & WS_EX_LAYERED.0) != 0 {
+            let mut key = COLORREF(0);
+            let mut alpha: u8 = 255;
+            let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+            if GetLayeredWindowAttributes(cur, Some(&mut key), Some(&mut alpha), Some(&mut flags))
+                .is_ok()
+                && (flags.0 & LWA_ALPHA.0) != 0
+                && alpha == 0
+            {
+                continue;
+            }
+        }
+        let mut other = RECT::default();
+        let has_rect = DwmGetWindowAttribute(
+            cur,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut other as *mut RECT).cast(),
+            size_of::<RECT>() as u32,
+        )
+        .is_ok()
+            || GetWindowRect(cur, &mut other).is_ok();
+        if !has_rect || other.right <= other.left || other.bottom <= other.top {
+            continue;
+        }
+        if other.left < target_rect.right
+            && other.right > target_rect.left
+            && other.top < target_rect.bottom
+            && other.bottom > target_rect.top
+        {
+            return true;
+        }
+    }
+    // Z-order walk hit the safety cap without reaching the top; conservatively
+    // assume occluded so `capture_window_client_snapshot` falls back to PrintWindow.
+    true
+}
+
 /// Captures the live rendered client area of the window into an opaque BGRA
 /// `RenderImage` for true frame-to-frame view transitions (e.g. circular theme
-/// reveal). Uses `PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)` so D3D11 /
-/// DirectComposition content and DWM backdrops are captured faithfully.
+/// reveal).
+///
+/// For translucent DWM backdrop windows (Mica / Tabbed / Acrylic), `PrintWindow`
+/// only captures the HWND's DirectComposition surface (leaving transparent chrome
+/// pixels as `(0, 0, 0, 0)`), which would flash black if forced opaque. When
+/// fully on its monitor and unobstructed, this captures the true DWM-composited
+/// pixels from the desktop DC via `BitBlt`, preserving the exact wallpaper-tinted
+/// Mica/Acrylic titlebar and sidebar; otherwise it falls back to `PrintWindow`
+/// composited over a matching chrome tone.
 #[cfg(windows)]
-pub fn capture_window_client_snapshot(hwnd_raw: isize) -> Option<std::sync::Arc<gpui_kit::RenderImage>> {
+pub fn capture_window_client_snapshot(
+    hwnd_raw: isize,
+    translucent: bool,
+    was_dark: bool,
+) -> Option<std::sync::Arc<gpui_kit::RenderImage>> {
     use std::ffi::c_void;
     use std::sync::Arc;
-    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
     use windows::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-        SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+        BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject,
+        GdiFlush, GetDC, GetMonitorInfoW, MonitorFromWindow, ReleaseDC, SelectObject, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
     };
     use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
     use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic, IsWindowVisible};
@@ -650,13 +800,8 @@ pub fn capture_window_client_snapshot(hwnd_raw: isize) -> Option<std::sync::Arc<
             return None;
         }
 
-        let hdc_win = GetDC(Some(hwnd));
-        if hdc_win.is_invalid() {
-            return None;
-        }
-        let hdc_mem = CreateCompatibleDC(Some(hdc_win));
+        let hdc_mem = CreateCompatibleDC(None);
         if hdc_mem.is_invalid() {
-            let _ = ReleaseDC(Some(hwnd), hdc_win);
             return None;
         }
 
@@ -677,23 +822,82 @@ pub fn capture_window_client_snapshot(hwnd_raw: isize) -> Option<std::sync::Arc<
         let Ok(hbm) = CreateDIBSection(Some(hdc_mem), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
         else {
             let _ = DeleteDC(hdc_mem);
-            let _ = ReleaseDC(Some(hwnd), hdc_win);
             return None;
         };
         if bits.is_null() {
             let _ = DeleteObject(hbm.into());
             let _ = DeleteDC(hdc_mem);
-            let _ = ReleaseDC(Some(hwnd), hdc_win);
             return None;
         }
 
         let prev_obj = SelectObject(hdc_mem, hbm.into());
-        // PW_CLIENTONLY (1) | PW_RENDERFULLCONTENT (2) = 3
-        let captured = PrintWindow(hwnd, hdc_mem, PRINT_WINDOW_FLAGS(3)).as_bool();
+        if prev_obj.is_invalid() {
+            let _ = DeleteObject(hbm.into());
+            let _ = DeleteDC(hdc_mem);
+            return None;
+        }
+
+        // Try direct DWM-composited desktop BitBlt first for translucent Mica/Acrylic
+        // windows that are fully contained on their monitor and unobstructed so
+        // titlebar & sidebar keep their exact wallpaper-tinted backdrop without
+        // off-screen black margins or L-shaped multi-monitor dead zones.
+        let mut captured_screen_full = false;
+        let mut captured_print = false;
+        let mut screen_origin = POINT { x: 0, y: 0 };
+        if translucent && ClientToScreen(hwnd, &mut screen_origin).as_bool() {
+            let client_screen = RECT {
+                left: screen_origin.x,
+                top: screen_origin.y,
+                right: screen_origin.x + width,
+                bottom: screen_origin.y + height,
+            };
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let fully_on_monitor = !hmon.is_invalid()
+                && GetMonitorInfoW(hmon, &mut mi).as_bool()
+                && client_screen.left >= mi.rcMonitor.left
+                && client_screen.top >= mi.rcMonitor.top
+                && client_screen.right <= mi.rcMonitor.right
+                && client_screen.bottom <= mi.rcMonitor.bottom;
+
+            if fully_on_monitor && !is_occluded_by_foreign_window(hwnd, &client_screen) {
+                let hdc_screen = GetDC(None);
+                if !hdc_screen.is_invalid() {
+                    if BitBlt(
+                        hdc_mem,
+                        0,
+                        0,
+                        width,
+                        height,
+                        Some(hdc_screen),
+                        client_screen.left,
+                        client_screen.top,
+                        SRCCOPY,
+                    )
+                    .is_ok()
+                    {
+                        captured_screen_full = true;
+                    }
+                    let _ = ReleaseDC(None, hdc_screen);
+                }
+            }
+        }
+
+        if !captured_screen_full {
+            // PW_CLIENTONLY (1) | PW_RENDERFULLCONTENT (2) = 3
+            captured_print = PrintWindow(hwnd, hdc_mem, PRINT_WINDOW_FLAGS(3)).as_bool();
+        }
+
+        let captured = captured_screen_full || captured_print;
         let byte_len = (width as usize)
             .checked_mul(height as usize)
             .and_then(|px| px.checked_mul(4));
         let bgra = if captured {
+            // Flush batched GDI operations before reading directly from the DIB section.
+            let _ = GdiFlush();
             byte_len.map(|len| {
                 let slice = std::slice::from_raw_parts(bits as *const u8, len);
                 slice.to_vec()
@@ -705,13 +909,38 @@ pub fn capture_window_client_snapshot(hwnd_raw: isize) -> Option<std::sync::Arc<
         SelectObject(hdc_mem, prev_obj);
         let _ = DeleteObject(hbm.into());
         let _ = DeleteDC(hdc_mem);
-        let _ = ReleaseDC(Some(hwnd), hdc_win);
 
         let mut bgra = bgra?;
-        // GDI PrintWindow does not guarantee alpha=255 on 32-bit DIBs; force full opacity
-        // so the captured old window covers the live new theme cleanly outside the reveal circle.
-        for px in bgra.as_chunks_mut::<4>().0 {
-            px[3] = 255;
+        if captured_screen_full {
+            // Screen BitBlt already contains fully DWM-composited RGB; force alpha=255.
+            for px in bgra.as_chunks_mut::<4>().0 {
+                px[3] = 255;
+            }
+        } else if translucent {
+            // PrintWindow fallback for translucent windows: blend any transparent or
+            // semi-transparent chrome pixels against a matching dark/light tone instead
+            // of turning `(0, 0, 0, 0)` into pitch-black `#000000`.
+            let (fb_b, fb_g, fb_r): (u16, u16, u16) = if was_dark {
+                (0x28, 0x22, 0x20)
+            } else {
+                (0xf6, 0xf3, 0xf0)
+            };
+            for px in bgra.as_chunks_mut::<4>().0 {
+                let a = px[3];
+                if (a > 0 && a < 255) || (a == 0 && px[0] == 0 && px[1] == 0 && px[2] == 0) {
+                    let inv_a = (255 - a) as u16;
+                    px[0] = px[0].saturating_add(((fb_b * inv_a + 127) / 255) as u8);
+                    px[1] = px[1].saturating_add(((fb_g * inv_a + 127) / 255) as u8);
+                    px[2] = px[2].saturating_add(((fb_r * inv_a + 127) / 255) as u8);
+                }
+                px[3] = 255;
+            }
+        } else {
+            // Opaque PrintWindow: force full opacity so the captured frame cleanly
+            // covers the live new theme outside the reveal circle.
+            for px in bgra.as_chunks_mut::<4>().0 {
+                px[3] = 255;
+            }
         }
         let buffer = image::RgbaImage::from_raw(width as u32, height as u32, bgra)?;
         Some(Arc::new(gpui_kit::RenderImage::new(vec![
@@ -723,6 +952,8 @@ pub fn capture_window_client_snapshot(hwnd_raw: isize) -> Option<std::sync::Arc<
 #[cfg(not(windows))]
 pub fn capture_window_client_snapshot(
     _hwnd_raw: isize,
+    _translucent: bool,
+    _was_dark: bool,
 ) -> Option<std::sync::Arc<gpui_kit::RenderImage>> {
     None
 }

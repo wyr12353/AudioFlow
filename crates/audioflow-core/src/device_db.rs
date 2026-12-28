@@ -1119,7 +1119,7 @@ mod tests {
             db.classify_hid(&dx1, Some("topping")).unwrap().art_kind,
             DeviceArtworkKind::Desktop
         );
-        let ds3 = make_hid(TransportKind::Hid, 0x152A, 0x8750, Some("Fosi Audio DS3"));
+        let ds3 = make_hid(TransportKind::Hid, 0x152A, 0x889B, Some("Fosi Audio DS3"));
         assert_eq!(
             db.classify_hid(&ds3, Some("fosi")).unwrap().model_id,
             "fosi.ds3"
@@ -1414,7 +1414,7 @@ mod tests {
 
         let (input_report_ids, output_report_ids, feature_report_len) = match v.driver_id.as_str() {
             "fiio" => (vec![1, 2, 7], vec![1, 2, 7], 0),
-            "fosi" => (vec![0x01], vec![0x01], 64),
+            "fosi" | "smsl" => (vec![0x01], vec![0x01], 64),
             "airoha_hid" => (vec![0x07], vec![0x06], 0),
             "qudelix" => (vec![9], vec![8], 0),
             "hiby" => (vec![5], vec![5], 0),
@@ -1501,6 +1501,80 @@ mod tests {
                     m.id, v.id, caps.peq_bands, v.peq_bands
                 );
             }
+        }
+    }
+
+    #[test]
+    fn mismatch_guards_and_new_protocol_routes_match_verified_specs() {
+        let registry = crate::drivers::DriverRegistry::new();
+
+        // Topping D900 (verified from home.toppingaudio.com) routes to Topping 10B PEQ / 10 slots,
+        // never to 11-band legacy Topping HID.
+        let mut d900 = make_hid(TransportKind::Hid, 0x152A, 0x8750, Some("TOPPING D900"));
+        d900.input_report_len = 64;
+        d900.output_report_len = 64;
+        d900.input_report_ids = vec![0x00];
+        d900.output_report_ids = vec![0x00];
+        let (drv, caps) = registry.match_device(&d900).expect("Topping D900 should match");
+        assert_eq!(drv.id(), "topping");
+        assert_eq!(caps.peq_bands, 10);
+        assert_eq!(caps.peq_slots.len(), 10);
+        assert_eq!(caps.peq_q_max, Some(15.0));
+
+        // iBasso D18 (verified from iBassoUAC 2.3.3 APK) routes to WalkPlay iBasso Family A (10B PEQ),
+        // never to 8-band generic WalkPlay fallback.
+        for (pid, name) in [(0x0885u16, "D18"), (0x0886u16, "D18 7.1")] {
+            let mut d18 = make_hid(TransportKind::Hid, 0x0661, pid, Some(name));
+            d18.input_report_ids = vec![0x4B];
+            d18.output_report_ids = vec![0x4B];
+            let (drv, caps) = registry.match_device(&d18).expect("iBasso D18 should match");
+            assert_eq!(drv.id(), "walkplay");
+            assert_eq!(caps.peq_bands, 10);
+            assert!(caps.extra_controls.iter().any(|c| c.key == "ibasso_dac_gain"));
+        }
+
+        // iBasso DC07 Ultra UAC1 must be excluded per official UacManager, while UAC2 matches ibasso (0B).
+        let mut dc07u_uac1 = make_hid(
+            TransportKind::Hid,
+            0x2FC6,
+            0xF124,
+            Some("iBasso DC07 Ultra UAC1"),
+        );
+        dc07u_uac1.output_report_len = 8;
+        dc07u_uac1.input_report_ids = vec![0x00];
+        dc07u_uac1.output_report_ids = vec![0x00];
+        assert!(registry.match_device(&dc07u_uac1).is_none());
+
+        // Fosi Audio C1 & C3 route to Fosi 10-band FPS PEQ across 0x152A & 0x152B.
+        for (vid, pid, name) in [
+            (0x152Au16, 0x26C1u16, "Fosi Audio C1"),
+            (0x152Bu16, 0x27C1u16, "Fosi StepSense C1"),
+            (0x152Au16, 0x889Cu16, "Fosi Audio C3"),
+            (0x152Bu16, 0x26C3u16, "Fosi Audio C3"),
+        ] {
+            let mut fosi = make_hid(TransportKind::Hid, vid, pid, Some(name));
+            fosi.output_report_ids = vec![0x01];
+            fosi.input_report_ids = vec![0x01];
+            fosi.feature_report_len = 63;
+            let (drv, caps) = registry
+                .match_device(&fosi)
+                .unwrap_or_else(|| panic!("{name} should match fosi"));
+            assert_eq!(drv.id(), "fosi");
+            assert_eq!(caps.peq_bands, 10);
+            assert_eq!(caps.peq_slots.len(), 10);
+        }
+
+        // Unsupported Fosi models (Q8 / DA30 / K9) must NOT fall into Fosi DS3.
+        for (pid, name) in [
+            (0x8983u16, "Fosi Audio Q8"),
+            (0x8992u16, "Fosi Audio DA30"),
+            (0x889Bu16, "Fosi Audio K9"),
+        ] {
+            let mut fosi = make_hid(TransportKind::Hid, 0x152A, pid, Some(name));
+            fosi.output_report_ids = vec![0x01];
+            fosi.input_report_ids = vec![0x01];
+            fosi.feature_report_len = 63;
+            assert!(registry.match_device(&fosi).is_none(), "{name} should be excluded");
         }
     }
 }

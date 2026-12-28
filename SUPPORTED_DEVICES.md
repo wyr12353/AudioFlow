@@ -2,7 +2,7 @@
 
 本文档列出 **AudioFlow** 当前内置原生驱动支持的所有解码耳放 / 小尾巴 / DSP 耳机型号、匹配协议与支持能力，完全依据 [`crates/audioflow-core/src/drivers/`](./crates/audioflow-core/src/drivers/) 当前代码整理。
 
-`device-db` 当前收录 **185** 个具名型号。对外所说的 **300+** 还包含 WalkPlay 等协议族按 VID / 产品名匹配、未逐条写入设备库的 OEM 与兼容机型。
+`device-db` 当前收录 **195** 个具名型号（32 个品牌）。对外所说的 **300+** 还包含 WalkPlay 等协议族按 VID / 产品名匹配、未逐条写入设备库的 OEM 与兼容机型。
 
 > **状态标识说明**
 > - ✅ **已实机验证**：已在真实硬件上完成全链路读写与稳定性测试。
@@ -19,20 +19,21 @@
 - [四、KT Micro（KT02H20 方案）](#四kt-microkt02h20-方案)
 - [五、拓品 Topping](#五拓品-topping)
 - [六、弗西 Fosi Audio](#六弗西-fosi-audio)
-- [七、山灵 Shanling / ONIX / YBA（全系 5 类协议 Beta 适配）](#七山灵-shanling--onix--yba全系-5-类协议-beta-适配)
-- [八、艾巴索 iBasso（Family A PEQ + Family B/C 硬件控制）](#八艾巴索-ibassofamily-a-peq--family-bc-硬件控制)
-- [九、RME ADI-2 系列（USB-MIDI SysEx）](#九rme-adi-2-系列usb-midi-sysex)
-- [十、Audeze / AKG（Airoha RACE USB HID）](#十audeze--akgairoha-race-usb-hid)
-- [十一、海贝 HiBy FC 系列（USB HID）](#十一海贝-hiby-fc-系列usb-hid)
-- [十二、Qudelix 5K / 5K+ / T71（USB HID）](#十二qudelix-5k--5k--t71usb-hid)
-- [十三、USB 串口设备（JDS Labs Element IV / FiiO USB DSP）](#十三usb-串口设备jds-labs-element-iv--fiio-usb-dsp)
-- [十四、经典蓝牙 SPP 耳机（8 协议驱动 / 13+ 款）](#十四经典蓝牙-spp-耳机8-协议驱动--13-款)
-- [十五、miniDSP（2x4 HD / DDRC-24 / Flex，USB HID）](#十五minidsp2x4-hd--ddrc-24--flexusb-hid)
-- [十六、蓝牙低功耗 BLE GATT（Windows 原生 WinRT）](#十六蓝牙低功耗-ble-gattwindows-原生-winrt)
-- [十七、Windows 通用音频层](#十七windows-通用音频层)
-- [十八、天使吉米 ComTrue 系列（内置 WHQL libusb0 / EP0 通道）](#十八天使吉米-comtrue-系列内置-whql-libusb0--ep0-通道)
-- [十九、暂不支持硬件控制的常见型号](#十九暂不支持硬件控制的常见型号)
-- [二十、反馈实测结果与申请新设备适配](#二十反馈实测结果与申请新设备适配)
+- [七、双木三林 SMSL（32 段 WebHID PEQ）](#七双木三林-smsl32-段-webhid-peq)
+- [八、山灵 Shanling / ONIX / YBA（全系 5 类协议 Beta 适配）](#八山灵-shanling--onix--yba全系-5-类协议-beta-适配)
+- [九、艾巴索 iBasso（Family A PEQ + Family B/C 硬件控制）](#九艾巴索-ibassofamily-a-peq--family-bc-硬件控制)
+- [十、RME ADI-2 系列（USB-MIDI SysEx）](#十rme-adi-2-系列usb-midi-sysex)
+- [十一、Audeze / AKG（Airoha RACE USB HID）](#十一audeze--akgairoha-race-usb-hid)
+- [十二、海贝 HiBy FC 系列（USB HID）](#十二海贝-hiby-fc-系列usb-hid)
+- [十三、Qudelix 5K / 5K+ / T71（USB HID）](#十三qudelix-5k--5k--t71usb-hid)
+- [十四、USB 串口设备（JDS Labs Element IV / FiiO USB DSP）](#十四usb-串口设备jds-labs-element-iv--fiio-usb-dsp)
+- [十五、经典蓝牙 SPP 耳机（8 协议驱动 / 13+ 款）](#十五经典蓝牙-spp-耳机8-协议驱动--13-款)
+- [十六、miniDSP（2x4 HD / DDRC-24 / Flex，USB HID）](#十六minidsp2x4-hd--ddrc-24--flexusb-hid)
+- [十七、蓝牙低功耗 BLE GATT（Windows 原生 WinRT）](#十七蓝牙低功耗-ble-gattwindows-原生-winrt)
+- [十八、Windows 通用音频层](#十八windows-通用音频层)
+- [十九、天使吉米 ComTrue 系列（内置 WHQL libusb0 / EP0 通道）](#十九天使吉米-comtrue-系列内置-whql-libusb0--ep0-通道)
+- [二十、暂不支持硬件控制的常见型号](#二十暂不支持硬件控制的常见型号)
+- [二十一、反馈实测结果与申请新设备适配](#二十一反馈实测结果与申请新设备适配)
 
 ---
 
@@ -133,7 +134,8 @@
 | **飞傲 FiiO** | K15 | 10 段 | Report ID 7，Save V2（`0x21`），Slot 160 / 禁用 255，`-24..+12 dB` | 🟡 |
 | **飞傲 FiiO** | BT11 / Air Link | 10 段 | Report ID 7（Slot 7 / 禁用 11） | 🟡 |
 | **飞傲 FiiO** | LS-TC2（`FIIO DSP Audio`） | 5 段 | Report ID 7 | 🟡 |
-| **飞傲 FiiO** | K13 / K13 R2R / BR15 R2R / QX11 / AIR AMP / FP3 / FG3 / FX17 / FX25 / JD1 GAMING / KG13 / JK13 / TS13 / GAME ENGINE (MINI) / OAK NANO 等 | 10 段 | 按 `VID 0x2972 / 0x0A12` 自动探测 Report ID；FP3 / OAK NANO 不支持 LP/HP，FG3 / FX25 / JD1 GAMING / KG13 与 Retro Nano、Trustblu 同为 `-12..+12 dB`、Save V1 | 🟡 |
+| **飞傲 FiiO** | DM15 / DM15 R2R | 10 段 | 官方驱动 PID `2972:0153/0154/0163/0164`（Report ID 7，`USER1–10 = 160–169` / 禁用 240；亦兼容串口 `1A86:55D3`） | 🟡 |
+| **飞傲 FiiO** | K13 / K13 R2R / BR15 R2R / QX11 / AIR AMP / FP3 / FG3 / FX17 / FX25 / JD1 GAMING / KG13 / JK13 / TS13 / GAME ENGINE (MINI) 等 | 10 段 | 按 `VID 0x2972 / 0x0A12` 自动探测 Report ID；FP3 不支持 LP/HP，FG3 / FX25 / JD1 GAMING / KG13 与 Retro Nano、Trustblu 同为 `-12..+12 dB`、Save V1 | 🟡 |
 | **翡声 JadeAudio** | JA11 | 5 段 | Report ID 2（Slot 3 / 禁用 4） | 🟡 |
 | **翡声 JadeAudio** | JIEZI / ROO / Trustblu | 5 / 5 / 10 段 | JIEZI：Report ID 2（5 段，支持 LP/HP）；ROO：Report ID 7（5 段）；Trustblu：Report ID 7（10 段）；Slot 160 / 禁用 240 | 🟡 |
 | **雪漫天 Snowsky** | TINY A / TINY B / KORA | 5 段 | Report ID 7（TINY 支持 LP/HP，KORA 不支持；Slot 160 / 禁用 240） | 🟡 |
@@ -203,8 +205,8 @@
 
 ## 五、拓品 Topping
 
-- **驱动模块**：`topping`（`VID 0x152A`，要求 HID 输入/输出报告长度均 ≥ 16 字节，Report ID `0x00`；自动排除产品名含 FOSI / DS3 / JDS / ELEMENT、PID `0x88FA`（JDS Labs Element IV）及无硬件 PEQ 的老型号 `E70 VELVET / E70 / E30 II / D10 / D30 / DX3 Pro+ / D70 Pro / D90SE / D90LE / E50（一代）`；未列名但 PID 为 `0x8750` 的其他 Topping 设备会以通用 `Topping HID`（11 段）接入）
-- **通用能力**：双声道同步 PEQ（`PK / LSQ / HSQ / LP / HP`，±12 dB，Q ≤ 20；点击保存时全量推送并自动触发实时预览）、全局前级、EQ 开关、3 个 Profile 预设槽位（DX1 II / DX5 II / D50 III / D90 III / Centaurus / DX9 及通用兜底；E50 II 为单槽）。
+- **驱动模块**：`topping`（`VID 0x152A`，要求 HID 输入/输出报告长度均 ≥ 16 字节，Report ID `0x00`；自动排除产品名含 FOSI / STEPSENSE / DS3 / ZH3 / ZH1 / SMSL / SU-3 / D150 / JDS / ELEMENT、PID `0x88FA`（JDS Labs Element IV），以及无硬件 PEQ 的老型号 `E70 VELVET / E70 / E30 II / D10 / D30 / DX3 Pro+ / D70 Pro / D90SE / D90LE / L50 / E50（一代）`；未列名但 PID 为 `0x8750` 的其他 Topping 设备会以通用 `Topping HID`（11 段）接入）
+- **通用能力**：双声道同步 PEQ（`PK / LSQ / HSQ / LP / HP`，±12 dB，Q ≤ 20 / D900 为 Q ≤ 15；点击保存时全量推送并自动触发实时预览）、全局前级、EQ 开关、3 个 Profile 预设槽位（D900 支持 10 个 Profile 预设槽位；E50 II 为单槽）。
 
 | 品牌 | 型号 | PEQ 段数 | 额外硬件控制 | 验证状态 |
 |---|---|:---:|---|:---:|
@@ -215,20 +217,41 @@
 | **拓品 Topping** | D90 III / D90 III Discrete | 10 段 | — | 🟡 |
 | **拓品 Topping** | Centaurus（半人马座 R2R） | 10 段 | — | 🟡 |
 | **拓品 Topping** | DX9 Discrete | 10 段 | — | 🟡 |
+| **拓品 Topping** | D900（`152A:8750`） | 10 段 | 10 个 Profile 预设槽位（`0x710C` 状态快照、`0x7132` PEQ 开关、`0x7134` 心跳、第 11 保留段自动补齐）、输出模式（DAC / Preamp / All）、输出电平（4V / 5V）、输出相位、硬件静音 | 🟡 |
 
 ---
 
 ## 六、弗西 Fosi Audio
 
-- **驱动模块**：`fosi`（`VID 0x152A` 且设备名含 `FOSI` 或 `DS3`，兼容 `0x8751` / `0x88DB`，自动排除 `0x80D5` UAC1、`0x8750` Topping 与 `0x88FA` JDS；需暴露 Report ID `0x01` 或 ≥ 22 字节 Feature Report；Feature + Output Report）
+- **驱动模块**：`fosi`（`VID 0x152A / 0x152B`，Report ID `0x01` / 63 字节 `0x77` 协议族；按型号与 PID 精确路由 `DS3` / `ZH3` / `ZH1` / `C1` / `C3`，自动排除 `0x80D5` UAC1、`0x8750` Topping、`0x88FA` JDS、SMSL 以及尚未适配的 `Q8 / DA30 / K9 / MD3`）
 
-| 品牌 | 型号 | PEQ 段数 | 支持能力 | 验证状态 |
-|---|---|:---:|---|:---:|
-| **弗西 Fosi Audio** | DS3 | 8 / 32 段 | 浮点 PEQ（`PK / LSQ / HSQ`，±12 dB，Q ≤ 10，RBJ Q 补偿 + 架式频率预畸变；`0xA6` 固件版本查询 + `0x91` 模式计数，v1.4.15+ 自定义模式自动解锁 32 段）、Custom 1–5 槽位、EQ 开关（含 `0x9D` 状态校验）、Flash 保存（不支持 RAM 实时预览） | 🟡 |
+| 品牌 | 型号 | VID : PID | PEQ 段数 | 支持能力 | 验证状态 |
+|---|---|---|:---:|---|:---:|
+| **弗西 Fosi Audio** | DS3 | `152A:8751` / `889B` / `88DB` | 8 / 32 段 | 浮点 PEQ（`PK / LSQ / HSQ`，±12 dB，Q ≤ 10，RBJ Q 补偿 + 架式频率预畸变；`0xA6` 固件版本查询 + `0x91` 模式计数，v1.4.15+ 自定义模式自动解锁 32 段）、Custom 1–5 槽位（7–11）、EQ 开关（含 `0x9D` 状态校验）、Flash 保存 | 🟡 |
+| **弗西 Fosi Audio** | ZH3 | `152A:889B`（产品名 `ZH3`） | 8 段 | 浮点 PEQ（`PK / LSQ / HSQ`，±12 dB，Q ≤ 10，Output Report 发包 + Feature Report 回读）、`0x8A`/`0x8B` 模式切换、Custom 1–4 槽位（6–9）、EQ 开关、Flash 保存 | 🟡 |
+| **弗西 Fosi Audio** | ZH1 | `152A:8988` / `8989` | 8 段 | 浮点 PEQ（`PK / LSQ / HSQ`，±12 dB，Q ≤ 10，`0x77` 参数读写 + `55 AA 00 EE 39 10` 透传帧读写 `PEQ_MODE`）、Custom 1–4 槽位（6–9）、EQ 开关、Flash 保存 | 🟡 |
+| **弗西 Fosi Audio** | C1（StepSense C1） | `152A/152B:26C1` / `27C1` | 10 段 | FPS PEQ（`0xB5..0xBA` + `0xC6/0xC7`，`PK / LSQ / HSQ / LP / HP`，±12 dB，Q ≤ 10，前级 `-30..0 dB`，写入即生效）、Custom 1–10 槽位（0–9）、无损保留 StepSense FPS / DRC 开关状态 | 🟡 |
+| **弗西 Fosi Audio** | C3 | `152A/152B:889C / 20C1 / 21C1`、`152A:8D77 / 8977`、`152B:26C3 / 27C3` | 10 段 | FPS PEQ（`0xB5..0xBA` + `0xC6/0xC7`，`PK / LSQ / HSQ / LP / HP`，±12 dB，Q ≤ 10，全局前级 `±12 dB`，写入即生效）、Custom 1–10 槽位（0–9）、无损保留 StepSense FPS / DRC 开关状态 | 🟡 |
+
+> 注：Fosi Audio **Q8 / DA30 / K9** 已显式隔离以防误落入 DS3；**DS1**（ComTrue `2FC6:F823`）与 **DS2**（Savitech `262A:0001`）无硬件 PEQ，归入第二十章「Windows 通用音频 + AudioFlow DSP 软 EQ」。
 
 ---
 
-## 七、山灵 Shanling / ONIX / YBA（全系 5 类协议 Beta 适配）
+## 七、双木三林 SMSL（32 段 WebHID PEQ）
+
+- **驱动模块**：`smsl`（依据官方 `smsl-audio.com/peq/` SYS // 02 协议实现：`VID 0x20B1` PID `0x0016 / 0x0017 / 0x0018`，或共享 `152A:889B` 且品牌/产品名含 `SMSL / SU-3 / D150`，严格不抢占 Fosi 设备；Report ID `0x01`，`0x77` 63 字节帧，Output Report 发送 + Input Report 接收并兼容 Feature Report 回退）
+- **通用能力**：最高 **32 段**参数均衡（`0xB4` / `0xB3` 动态读写 `8 / 16 / 24 / 32` 段档位，`PK / LSQ / HSQ / LP / HP`，增益 `-24..+12 dB`，Q `0.1..12`）、`0x91` 动态用户槽位（默认 Custom 1–4 = 6–9）、EQ 开关（`0x9D`/`0x9E`）、Flash 保存（`0x92`）、固件版本查询（`0xA6`）。
+
+| 品牌 | 型号 | VID : PID | PEQ 段数 | 验证状态 |
+|---|---|---|:---:|:---:|
+| **双木三林 SMSL** | SU-3 | `20B1:0016`–`0018` / `152A:889B` | 32 段（支持 8/16/24/32 动态段数） | 🟡 |
+| **双木三林 SMSL** | D150 | `20B1:0016`–`0018` / `152A:889B` | 32 段（支持 8/16/24/32 动态段数） | 🟡 |
+
+> 注：SMSL **R100 / PL500**（`dsptuner.com` 10 段 R-2R 平台）使用混淆 JS + WASM 封装协议，**D400 MK2** 未出现在 SMSL 官方 Web PEQ 列表，暂以 Windows 通用音频 + AudioFlow DSP 软 EQ 支持。
+
+---
+
+## 八、山灵 Shanling / ONIX / YBA（全系 5 类协议 Beta 适配）
 
 所有山灵协议字节均通过 `EddictPlayer.apk` v2.3.8 静态逆向核实，当前均标记为 **Beta（待真机验证）**。共用 `20B1:301F` 的型号均按 USB 产品名严格隔离，避免误命中。
 
@@ -251,28 +274,30 @@
 
 ---
 
-## 八、艾巴索 iBasso（Family A PEQ + Family B/C 硬件控制）
+## 九、艾巴索 iBasso（Family A PEQ + Family B/C 硬件控制）
 
 - **驱动模块**：
-  - **Family A（10 段 PEQ）**：归入 `walkplay` 的 `IBASSO_SCHEME` 能力分支（`VID 0x0661`，PID `0x0881..0x0884`，Report ID `0x4B`，明文 `[3]=31` 10 段 PEQ + `[35]` 全局前级 + 槽位掩码提交 + Flash 保存）。
+  - **Family A（10 段 PEQ）**：归入 `walkplay` 的 `IBASSO_SCHEME` 能力分支（`VID 0x0661`，PID `0x0881..0x0886` 及产品名 `D18 / D18 HiFi / D18 7.1`，Report ID `0x4B`，明文 `[3]=31` 10 段 PEQ + `[35]` 全局前级 + 槽位掩码提交 + Flash 保存）。
   - **Family B / C（纯硬件控制 + 混合软 EQ 融合）**：`ibasso`（Report ID `0x00`，`peqBands = 0`，要求输出报告 ≥ 8 字节；未安装 AudioFlow DSP 时仅展示硬件滤波 / 增益 / 平衡 / 工作模式 / 附加开关，启用 AudioFlow DSP 后自动以「硬件控制 + 软 DSP 融合」模式挂载 10–32 段双声道 PEQ 与音频增强）。
-- **Family A 补充**：另提供 3 个自定义 PEQ 槽位（Custom 1–3）、设备硬件音量（0–100）、S/PDIF 同轴输出开关、录音输入（Mic）开关；增益为三档（低 / 中 / 高），平衡范围 ±3。
-- **Family B 补充**：声道平衡范围 ±20；Nunchaku 支持 HPF 开关与电子管 / AB 工作模式；DC07 Pro 支持 HPF 与 S/PDIF 输出开关；DC-Elite 无增益 / 平衡控制，提供 2 档滤波与 3 档 DSD 滤波（DSD Low / Mid / High）；Nunchaku / DC-Tonfa R2R / DC07 Pro 提供设备硬件音量（0–100）。
+- **Family A 补充**：另提供 3 个自定义 PEQ 槽位（Custom 1–3）、设备硬件音量（0–100）、录音输入（Mic）开关；DC04 Ultra / Macchiato 配备 S/PDIF 同轴输出、DRE、Class AB/H 与 ±3 平衡；**D18** 配备独立 **DAC 增益（Low / High）+ 三档耳放增益（Low / Med / High）** 与 ±10 平衡（无 S/PDIF、DRE 与 Class AB/H 工作模式）。
+- **Family B 补充**：Nunchaku / DC-Tonfa R2R / DC07 Pro / **DC07 Ultra** 声道平衡范围均为 ±10（中心偏移 `+10`）；Nunchaku 支持 HPF 开关与电子管 / AB 工作模式；DC07 Pro 支持 HPF 与 S/PDIF 输出开关；**DC07 Ultra** 在 DC07 Pro 基础上新增 **DAC x4 / x6 模式** 与 **三态 DRE（OFF / ON / Optimization）**（自动排除 UAC1 模式）；DC-Elite 无增益 / 平衡控制，提供 2 档滤波与 3 档 DSD 滤波（DSD Low / Mid / High）；Nunchaku / DC-Tonfa R2R / DC07 Pro / DC07 Ultra 提供设备硬件音量（0–100）。
 - **Family C 补充**：三档增益（低 / 中 / 高）+ Normal / Boost 输出模式，仅 DC04 Pro 读取 FPGA 固件版本。
 
 | 家族 | 型号 | VID : PID | 帧长 / Report ID | 支持能力 | 验证状态 |
 |---|---|---|---|:---:|:---:|
+| **Family A** | **D18（Crotalus）** | `0661:0885` / `0886`（或 `D18` 产品名） | 64B / `0x4B` | 10 段 PEQ + PreAmp + EQ 开关 + 5 档滤波 / **DAC 增益(2 档) + 耳放增益(3 档)** / 平衡(±10) / 音量 / 录音输入 | 🟡 |
 | **Family A** | **DC04 Ultra** | `0661:0883` / `0884` | 64B / `0x4B` | 10 段 PEQ + PreAmp + EQ 开关 + 滤波 / 三档增益 / 平衡(±3) / DRE / Class AB·H | 🟡 |
 | **Family A** | **Macchiato** | `0661:0881` / `0882` | 64B / `0x4B` | 10 段 PEQ + PreAmp + EQ 开关 + 滤波 / 三档增益 / 平衡(±3) / DRE / Class AB·H | 🟡 |
-| **Family B** | **Nunchaku** | `2FC6:F0B9` | 8B / `0x00` | 滤波（保留 hpFilter + HPF 开关）/ 高低增益 / 平衡(±20) / 音量 / **电子管·AB 模式**（无 PEQ） | 🟡 |
-| **Family B** | **DC-Tonfa R2R** | `2FC6:6011` | 8B / `0x00` | 滤波 / 高低增益 / 平衡(±20) / 音量（无 PEQ） | 🟡 |
-| **Family B** | **DC07 Pro** | `2FC6:F0B7` | 8B / `0x00` | 滤波（保留 hpFilter + HPF 开关）/ 三档增益 / 平衡(±20) / 音量 / S/PDIF 输出（无 PEQ） | 🟡 |
+| **Family B** | **DC07 Ultra** | `2FC6:F124`（或 `DC07 Ultra` 产品名，排除 UAC1） | 8B / `0x00` | 5 档滤波 + HPF / 三档增益 / 平衡(±10) / 音量 / S/PDIF / **DAC x4·x6 模式** / **三态 DRE（OFF/ON/Opt）**（无 PEQ） | 🟡 |
+| **Family B** | **Nunchaku** | `2FC6:F0B9` | 8B / `0x00` | 滤波（保留 hpFilter + HPF 开关）/ 高低增益 / 平衡(±10) / 音量 / **电子管·AB 模式**（无 PEQ） | 🟡 |
+| **Family B** | **DC-Tonfa R2R** | `2FC6:6011` | 8B / `0x00` | 滤波 / 高低增益 / 平衡(±10) / 音量（无 PEQ） | 🟡 |
+| **Family B** | **DC07 Pro** | `2FC6:F0B7` | 8B / `0x00` | 滤波（保留 hpFilter + HPF 开关）/ 三档增益 / 平衡(±10) / 音量 / S/PDIF 输出（无 PEQ） | 🟡 |
 | **Family B** | **DC-Elite** | `2FC6:F0B5` | 8B / `0x00` | 2 档滤波（FastPC / SlowPC，保留 dsdFilter / 3 档 DSD 滤波）；无增益 / 平衡控制（无 PEQ） | 🟡 |
 | **Family C** | **Macaron / DC04 Pro** | `262A:1A0B` / `187F` | 16B / `0x00` | 双芯片寄存器：滤波 / 三档增益 / **Normal·Boost 输出模式** + DC04 Pro 固件版本（无 PEQ） | 🟡 |
 
 ---
 
-## 九、RME ADI-2 系列（USB-MIDI SysEx）
+## 十、RME ADI-2 系列（USB-MIDI SysEx）
 
 - **驱动模块**：`rme`（Win32 `winmm` 原生 USB-MIDI，免装 RME 私有驱动；按 MIDI 端口名含 `ADI-2` 匹配）
 - **使用前提**：须在设备机身开启 **`SETUP → Options → Device Mode/DSD → MIDI Control = On`**。
@@ -286,7 +311,7 @@
 
 ---
 
-## 十、Audeze / AKG（Airoha RACE USB HID）
+## 十一、Audeze / AKG（Airoha RACE USB HID）
 
 - **驱动模块**：`airoha` / `airoha_hid`（USB HID 62 字节报告封装 Airoha RACE 帧：`OUT = 0x06 / IN = 0x07`，输出报告 ≥ 62B；Audeze 按 `VID 0x3329` 或产品名含 `Maxwell` 匹配，AKG 仅按 `0ECB:20D9` 精确匹配，不按名称匹配 `N9`）
 - **支持能力**：10 段参数均衡（保守仅开放 `PK`，±12 dB，Q ≤ 10，原厂 `AirohaPeqLibrary.dll` 仅实现 Type 0 PK 与 XPF；同步写入 4 组采样率 `44.1 / 48 / 88.2 / 96 kHz` biquad 系数；EQ 索引 `0–104`，其中 `101–104` 为 4 个自定义槽 Custom 1–4）；写帧 `0x4F` 与保存帧 `0x50` 按 Audeze 抓包重建（具体语义与槽位字节仍待真机确认；无 EQ 开关与全局前级）。
@@ -298,7 +323,7 @@
 
 ---
 
-## 十一、海贝 HiBy FC 系列（USB HID）
+## 十二、海贝 HiBy FC 系列（USB HID）
 
 - **驱动模块**：`hiby`（`VID 0x32BB` PID `[4, 5, 8, 10]` 或 `VID 0x22E1`（任意 PID），要求 `usagePage 0xFF32`、`usage 3`（描述符未给出时为 `0`）、Report ID `5`、61 字节帧 + XOR 校验；自动探测 V1/V2 协议与 `GET_FUNCTION_LIST` 能力位掩码）
 - **支持能力**：10 段参数均衡（`PK / LSQ / HSQ`，±12 dB）、全局前级、EQ 开关、**电源模式（Normal / Power Save）**、**灯光/屏幕自动熄灭开关**、**MQA 解码开关**、**显示模式（Off / VU Meter / Spectrum）**、**散热风扇（Off / On / Auto，仅协议 V2）**；写入后固定等待 30 ms 并执行回读校验，修改即时生效（无独立保存按钮）。不触碰认证/固件升级通道。
@@ -309,7 +334,7 @@
 
 ---
 
-## 十二、Qudelix 5K / 5K+ / T71（USB HID）
+## 十三、Qudelix 5K / 5K+ / T71（USB HID）
 
 - **驱动模块**：`qudelix`（`usagePage 0xFF00` 且产品名或厂商名含 `Qudelix`，输出报告长度 ≥ 8；TX Report ID `8` 回退 `7`，RX Report ID `9` 回退 `1`；产品名含 `T71` 按 20 段处理，其余为 10 段；**强制使用 HID 描述符动态探测的报告长度**，绝不硬编码 64 字节以避免 5K 总线掉线）
 - **支持能力**：10 段（5K / 5K+）或 20 段（T71）参数均衡（`PK / LSQ / HSQ / LP / HP`，±12 dB）、全局前级、EQ 开关、RAM 实时预览、V3 位流预设解析与保存。
@@ -321,19 +346,19 @@
 
 ---
 
-## 十三、USB 串口设备（JDS Labs Element IV / FiiO USB DSP）
+## 十四、USB 串口设备（JDS Labs Element IV / FiiO USB DSP）
 
 - **驱动模块**：`jds_labs`、`fiio_serial`（基于 Windows `SetupAPI` 枚举 `USB\VID_xxxx&PID_xxxx` 虚拟串口）
-- **安全约束**：通用串口芯片 `VID 0x1A86` **绝不单独匹配**，`fiio_serial` 严格要求 `PID == 0x55D3` 且厂商或产品名含 `FiiO / Jade / Snowsky / Audio DSP`。
+- **安全约束**：通用串口芯片 `VID 0x1A86` **绝不单独匹配**，`fiio_serial` 严格要求 `PID == 0x55D3` 且厂商或产品名含 `FiiO / Jade / Snowsky / DM15`。
 
 | 品牌 | 型号 | VID : PID | 波特率 | 协议与能力 | 验证状态 |
 |---|---|---|:---:|---|:---:|
 | **JDS Labs** | Element IV | `152A:88FA` | 19200 | NUL 结尾 JSON RPC，12 段（支持逐段自由切换 `PK / LSQ / HSQ` 并兼容旧固件 10 段布局，±30 dB，Q ≤ 50 / 架式二段 Q ≤ 3）+ PreAmp（`-30..+3 dB`）+ EQ 开关 + EQ 输出通道（Headphone / RCA），即时保存 | 🟡 |
-| **飞傲 FiiO** | USB Audio DSP 串口小尾巴 | `1A86:55D3` + 名称双条件 | 57600 | `AA 0A / BB 0B ... EE` 10 段 PEQ（±12 dB，`PK / LSQ / HSQ`，Q ≤ 10）+ PreAmp + EQ 开关 + RAM 实时预览 + Flash 保存 | 🟡 |
+| **飞傲 FiiO** | USB Audio DSP 串口小尾巴 / **DM15 R2R**（便携 R2R CD/USB DAC） | `1A86:55D3` + 名称双条件（亦兼容 HID `2972:0163/0164` · `0153/0154`） | 57600 | `AA 0A / BB 0B ... EE` 10 段 PEQ（±12 dB，`PK / LSQ / HSQ`，Q ≤ 10，USER1–10 = 160–169，BYPASS = 240）+ PreAmp + EQ 开关 + RAM 实时预览 + Flash 保存 | 🟡 |
 
 ---
 
-## 十四、经典蓝牙 SPP 耳机（8 协议驱动 / 13+ 款）
+## 十五、经典蓝牙 SPP 耳机（8 协议驱动 / 13+ 款）
 
 - **驱动模块**：`tanchjim_rita`、`tanchjim_mino`、`tanchjim_echo`、`moondrop_edge`、`earfun_spp`、`edifier_spp`、`fiio_spp`、`nothing_spp`
 - **动态端口发现**：Windows 蓝牙 SPP 分配的 COM 号在重配对后会变动；AudioFlow **绝不持久化 COM 号**，每次连接按 **`BTHENUM` 服务 UUID + 蓝牙设备名** 现查当前 `PortName`。
@@ -355,7 +380,7 @@
 
 ---
 
-## 十五、miniDSP（2x4 HD / DDRC-24 / Flex，USB HID）
+## 十六、miniDSP（2x4 HD / DDRC-24 / Flex，USB HID）
 
 - **驱动模块**：`minidsp`（`VID 0x2752`，Report ID `0x00`，64 字节累加和帧 `[len, payload..., sum_csum]`，按 `minidsp-rs` 开源协议实现）
 - **匹配规则**：仅要求 `VID 0x2752` 且 HID 输入或输出报告长度 ≥ 64 字节；产品名含 `Flex` / `DDRC` / `2X4` 仅用于显示标签、输入源选项与初始 DSP 采样率（`DDRC` / `DIRAC` 初始按 48 kHz，其余 96 kHz），连接后按硬件 ID（`0x31`）与 EEPROM DSP 版本（`0xFFA1`）自动校正为 `96 kHz`（2x4 HD / Flex）或 `48 kHz`（DDRC-24 / Flex DL）；其他同 VID 且 64 字节报告达标的 miniDSP 设备会以通用 `miniDSP HID` 标签接入。
@@ -369,7 +394,7 @@
 
 ---
 
-## 十六、蓝牙低功耗 BLE GATT（Windows 原生 WinRT）
+## 十七、蓝牙低功耗 BLE GATT（Windows 原生 WinRT）
 
 - **传输层**：`ble_io`（基于 Windows 原生 `Windows.Devices.Bluetooth.GenericAttributeProfile` WinRT API，零第三方驱动；仅枚举已在 Windows 蓝牙设置中配对且命中白名单的音频设备，不触发后台广播扫描）
 - **已验证协议驱动**：`qudelix_ble`、`fiio_ble`、`airoha_ble`、`walkplay_ble`
@@ -386,7 +411,7 @@
 
 ---
 
-## 十七、Windows 通用音频层
+## 十八、Windows 通用音频层
 
 凡是 Windows 能识别为标准播放端点的设备（无需任何专用 HID 协议），均可在 AudioFlow 中直接管理：
 
@@ -400,7 +425,7 @@
 
 ---
 
-## 十八、天使吉米 ComTrue 系列（内置 WHQL libusb0 / EP0 通道）
+## 十九、天使吉米 ComTrue 系列（内置 WHQL libusb0 / EP0 通道）
 
 - **驱动模块**：`tanchjim_luna`（通过 `libusb0` 过滤驱动的 Win32 `DeviceIoControl` EP0 通道通信，USB 控制传输 `0x43/0xA0` + `0xC3/0xA1`；**内置微软 WHQL 签名 `libusb-win32` 过滤驱动，应用内一键安装/卸载**，仅精确挂载到允许名单内的目标播放端点）
 - **匹配规则**：枚举 `VID 0x2FC6` 设备，PID 为 `0xF070`（SPACE）/ `0xF072`（LUNA）/ `0xF0F0`（LUNA AT）
@@ -416,7 +441,7 @@
 
 ---
 
-## 十九、暂不支持硬件控制的常见型号
+## 二十、暂不支持硬件控制的常见型号
 
 以下型号因硬件架构或私有非 HID 协议限制，目前插入后仅作为 **Windows 通用音频设备** 使用（可调采样率/音量/切换输出，并可一键启用 AudioFlow DSP 系统软 EQ）：
 
@@ -427,12 +452,16 @@
 | **原道 NICEHCK NK1 / NK1 Max / NK1 Ultra** | 采用 `CX31993`（+ 模拟运放）纯硬件方案，无内置 DSP/EQ 与硬件控制接口 |
 | **天使吉米 NEXUS（桌面声卡）** | NEXUS (`152A:8979`) 为多通道专业桌面声卡，暂不原生控制（可通过自研 AudioFlow DSP 系统软 EQ 调节 10–32 段双声道 PEQ）；注：**ECHO（蓝牙）**已通过 GAIA v3 SPP 原生适配 |
 | **水月雨 Dawn Pro（一代）/ MoonRiver 2 Ti / Dawn 3.5** | ComTrue 非 HID 方案，无硬件 PEQ（注：**DAWN PRO 2 / MOONRIVER 3** 已切换至 HID，已支持） |
+| **弗西 Fosi Audio DS1 / DS2（2024）** | `DS1`（`2FC6:F823` ComTrue）与 `DS2`（`262A:0001` Savitech）无硬件 PEQ 与原厂控制协议；**Q8 / DA30 / K9 / MD3** 暂未适配并已显式隔离，可使用 AudioFlow DSP 系统软 EQ |
+| **双木三林 SMSL R100 / PL500 / D400 MK2** | `R100 / PL500` 使用 WASM 封装协议，`D400 MK2` 未列入官方 Web PEQ；暂以 Windows 通用音频 + AudioFlow DSP 软 EQ 支持 |
+| **艾巴索 iBasso DC07 Ultra（UAC1 模式）** | 官方 UacManager 在 UAC1 模式下不开放 HID 控制会话（UAC2 模式已原生支持）；已显式排除 UAC1 名称以防误匹配 |
 | **Creative Sound Blaster X5 / G6 / AE 系列** | 仅 10 段固定频点图形 EQ，不支持自由设置频点与 Q 值 |
+| **iFi Audio / xDuoo / Cayin / Hidizs / Hifiman / Schiit / Chord / Gustard / Questyle / Aune 等无公开 USB PEQ 协议机型** | 机身物理旋钮/菜单控制或暂无公开 USB/WebHID PEQ 协议；插入后均作为 Windows 通用音频设备管理，并可一键启用 AudioFlow DSP 解锁 10–32 段双声道 PEQ 与音频增强 |
 | **苹果官方 Type-C 转 3.5mm 等纯转接线** | 无硬件 DSP/寄存器控制接口 |
 
 ---
 
-## 二十、反馈实测结果与申请新设备适配
+## 二十一、反馈实测结果与申请新设备适配
 
 1. 打开 AudioFlow，进入 **设置 → 诊断与兼容**（英文界面：Settings → Diagnostics & Compatibility）；
 2. **申请新设备适配**：点击 **打开设备探测仪**，自动只读扫描多传输控制接口描述元并提示协议族，点击 **复制 GitHub 报告** 提交至 [新设备适配模板](https://github.com/wyr12353/AudioFlow/issues/new?template=device-request.yml)；

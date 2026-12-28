@@ -847,6 +847,62 @@
     }
 
     #[test]
+    fn ibasso_d18_protocol_packets_and_caps_match_apk() {
+        // Verified against iBassoUAC_2.3.3.apk D18DeviceController & D18Fragment
+        assert_eq!(build_ibasso_d18_sec20(3, 8), [0x01, 63, 8, 17, 32, 3, 8, 0]);
+        assert_eq!(
+            build_ibasso_d18_sec30(encode_ibasso_d18_balance(-4), 1, 2),
+            [0x01, 63, 8, 25, 48, 0, 6, 1, 2]
+        );
+        assert_eq!(
+            build_ibasso_d18_sec50(1, 0, 1, 2),
+            [0x01, 63, 8, 33, 80, 1, 0, 1, 2]
+        );
+        assert_eq!(encode_ibasso_d18_balance(-10), 0);
+        assert_eq!(encode_ibasso_d18_balance(0), 10);
+        assert_eq!(encode_ibasso_d18_balance(10), 20);
+        assert_eq!(decode_ibasso_d18_balance(0), -10);
+        assert_eq!(decode_ibasso_d18_balance(10), 0);
+        assert_eq!(decode_ibasso_d18_balance(20), 10);
+
+        let drv = WalkPlayDriver::new();
+        for (pid, prod) in [
+            (0x0885u16, "D18"),
+            (0x0886u16, "D18 7.1"),
+            (0x0899u16, "D18 HiFi"),
+        ] {
+            let d18 = HidDeviceInfo {
+                path: format!("hid://ibasso_d18_{pid:04x}"),
+                transport: crate::drivers::TransportKind::Hid,
+                vid: 0x0661,
+                pid,
+                version: 0,
+                manufacturer: Some("iBasso".into()),
+                product: Some(prod.into()),
+                serial: None,
+                container_id: None,
+                bt_service_uuid: None,
+                usage_page: 0xFF00,
+                usage: 1,
+                input_report_len: 64,
+                output_report_len: 64,
+                feature_report_len: 0,
+                input_report_ids: vec![REPORT_ID],
+                output_report_ids: vec![REPORT_ID],
+            };
+            let caps = drv.probe(&d18).expect("D18 should match");
+            assert_eq!(caps.peq_bands, 10);
+            assert!(caps.has_peq_toggle);
+            assert!(caps.has_gain_mode && caps.has_medium_gain);
+            assert!(caps.has_dac_filter && !caps.has_dac_work_mode);
+            assert!(caps.has_dac_balance && caps.balance_max == Some(10));
+            assert!(!caps.has_dre_switch);
+            assert!(caps.extra_controls.iter().any(|c| c.key == "ibasso_dac_gain"));
+            assert!(!caps.extra_controls.iter().any(|c| c.key == "ibasso_spdif"));
+        }
+    }
+
+    #[test]
     fn malformed_and_extreme_packets_decode_safely_without_panics_or_nan() {
         for fill in [0x00u8, 0xFFu8, 0x7Fu8, 0x80u8] {
             let rx = [fill; 64];

@@ -14,6 +14,7 @@ pub mod serial_io;
 pub mod shanling;
 pub mod shanling_agen;
 pub mod shanling_gaia;
+pub mod smsl;
 pub mod spp_peq;
 pub mod tanchjim_luna;
 pub mod topping;
@@ -198,9 +199,10 @@ impl DriverRegistry {
     pub fn new() -> Self {
         // Order matters when multiple brands share a USB VID:
         // - Moondrop precedes WalkPlay (shares VID 0x3302/0x0762/0x2FC6, matched by exact product name)
-        // - Topping precedes Fosi (shares VID 0x152A, matched by PID 0x8750 / model name; both exclude JDS 0x88FA)
+        // - Topping -> SMSL -> Fosi on VID 0x152A (all exclude JDS 0x88FA; SMSL/Fosi disambiguate 152A:889B by brand/model)
+        // - SMSL (20B1:0016..0018) precedes Shanling (20B1:301F/303A) on VID 0x20B1
         // - FiiO excludes WalkPlay-SchemeNo10 PID 0x0104
-        // - iBasso non-PEQ (Family B/C, reportId=0) precedes WalkPlay; iBasso Family A (0x0661:0881..0884, 0x4B) runs in WalkPlay IBASSO_SCHEME
+        // - iBasso non-PEQ (Family B/C, reportId=0) precedes WalkPlay; iBasso Family A (0x0661:0881..0886, 0x4B) runs in WalkPlay IBASSO_SCHEME
         // - Non-HID transports (MIDI, USB Serial, Bluetooth SPP) are gated by `d.transport() == hid.transport`
         Self {
             drivers: vec![
@@ -209,6 +211,7 @@ impl DriverRegistry {
                 Arc::new(moondrop::MoondropDriver::new()),
                 Arc::new(ktmicro::KtMicroDriver::new()),
                 Arc::new(topping::ToppingDriver::new()),
+                Arc::new(smsl::SmslDriver::new()),
                 Arc::new(fosi::FosiDriver::new()),
                 Arc::new(shanling::ShanlingDriver::new()),
                 Arc::new(shanling::ShanlingLegacy41Driver::new()),
@@ -1647,6 +1650,49 @@ mod registry_tests {
         assert_eq!(d.id(), "jds_labs");
         assert_eq!(c.peq_bands, 12);
         assert!(c.instant_commit);
+
+        // SMSL SU-3 (20B1:0016) & D150 (152A:889B) vs Fosi DS3 / ZH3 / ZH1 / C1 / C3 & Topping D900
+        let mut smsl_su3 = mock_hid(0x20B1, 0x0016, "SMSL SU-3", &[1], &[1], 63);
+        smsl_su3.manufacturer = Some("SMSL".into());
+        let (d, c) = reg.match_device(&smsl_su3).unwrap();
+        assert_eq!(d.id(), "smsl");
+        assert_eq!(c.peq_bands, 32);
+
+        let mut smsl_d150 = mock_hid(0x152A, 0x889B, "SMSL D150", &[1], &[1], 63);
+        smsl_d150.manufacturer = Some("SMSL".into());
+        let (d, _) = reg.match_device(&smsl_d150).unwrap();
+        assert_eq!(d.id(), "smsl");
+
+        let mut fosi_zh3 = mock_hid(0x152A, 0x889B, "Fosi Audio ZH3", &[1], &[1], 63);
+        fosi_zh3.feature_report_len = 63;
+        let (d, c) = reg.match_device(&fosi_zh3).unwrap();
+        assert_eq!(d.id(), "fosi");
+        assert_eq!(c.peq_bands, 8);
+
+        let mut fosi_c1 = mock_hid(0x152B, 0x26C1, "Fosi Audio C1", &[1], &[1], 63);
+        fosi_c1.feature_report_len = 63;
+        let (d, c) = reg.match_device(&fosi_c1).unwrap();
+        assert_eq!(d.id(), "fosi");
+        assert_eq!(c.peq_bands, 10);
+
+        let (d, c) = reg
+            .match_device(&mock_hid(0x152A, 0x8750, "TOPPING D900", &[0], &[0], 64))
+            .unwrap();
+        assert_eq!(d.id(), "topping");
+        assert_eq!(c.peq_bands, 10);
+        assert_eq!(c.peq_slots.len(), 10);
+
+        let (d, c) = reg
+            .match_device(&mock_hid(0x2972, 0x0153, "FIIO DM15 R2R", &[7], &[7], 64))
+            .unwrap();
+        assert_eq!(d.id(), "fiio");
+        assert_eq!(c.peq_bands, 10);
+
+        let mut dm15_ser = mock_hid(0x1A86, 0x55D3, "DM15 R2R", &[], &[], 0);
+        dm15_ser.manufacturer = Some("wch.cn".into());
+        dm15_ser.transport = TransportKind::Serial;
+        let (d, _) = reg.match_device(&dm15_ser).unwrap();
+        assert_eq!(d.id(), "fiio_serial");
 
         // Generic WCH 0x1A86:0x55D3 must NOT match; FiiO Audio DSP serial MUST match
         let mut generic_wch = mock_hid(0x1A86, 0x55D3, "USB-ENHANCED-SERIAL CH343", &[], &[], 0);

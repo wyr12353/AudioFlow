@@ -11,9 +11,10 @@ impl AudioFlowApp {
         let mut next = previous.clone();
         f(&mut next);
         let (saved, revision) = stage_settings_update(&self.state, next);
-        let theme_changed = saved.theme != self.settings.theme
-            || saved.chrome_material != self.settings.chrome_material
-            || saved.accent_color != self.settings.accent_color;
+        let theme_mode_changed = saved.theme != self.settings.theme;
+        let material_changed = saved.chrome_material != self.settings.chrome_material;
+        let accent_changed = saved.accent_color != self.settings.accent_color;
+        let theme_changed = theme_mode_changed || material_changed || accent_changed;
         let hotkeys_changed = saved.hotkeys != self.settings.hotkeys;
         let lang_changed = saved.language != self.settings.language;
         let auto_preamp_changed = saved.auto_preamp_default != self.settings.auto_preamp_default;
@@ -61,12 +62,18 @@ impl AudioFlowApp {
                 window,
                 cx,
             );
-            self.backdrop_active = dwm::apply_window_material(
-                window,
-                &self.settings.theme,
-                &self.settings.chrome_material,
-                cx,
-            );
+            if material_changed {
+                self.anim.cancel_theme_ripple();
+                self.pending_dwm_dark_sync = false;
+                self.backdrop_active = dwm::apply_window_material(
+                    window,
+                    &self.settings.theme,
+                    &self.settings.chrome_material,
+                    cx,
+                );
+            } else if theme_mode_changed && !self.pending_dwm_dark_sync {
+                dwm::sync_window_dark_mode(window, &self.settings.theme);
+            }
             self.share_card_dark = Self::is_dark_mode(&self.settings.theme);
         }
         cx.notify();
@@ -134,6 +141,8 @@ impl AudioFlowApp {
                             window,
                             cx,
                         );
+                        this.anim.cancel_theme_ripple();
+                        this.pending_dwm_dark_sync = false;
                         this.backdrop_active = dwm::apply_window_material(
                             window,
                             &this.settings.theme,
@@ -495,6 +504,8 @@ impl AudioFlowApp {
                             window,
                             cx,
                         );
+                        this.anim.cancel_theme_ripple();
+                        this.pending_dwm_dark_sync = false;
                         this.backdrop_active = dwm::apply_window_material(
                             window,
                             &this.settings.theme,

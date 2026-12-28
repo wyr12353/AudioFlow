@@ -188,6 +188,19 @@ impl FilterMorph {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ThemeRippleStage {
+    /// First render frame: paints the captured frame 100% opaque (radius 0) so the
+    /// DirectComposition swap chain covers the entire window before DWM flips dark mode.
+    Armed,
+    /// Second render frame: DWM dark mode flips silently behind the opaque snapshot,
+    /// and the expansion clock starts at `t = 0` so DWM finishes compositing before
+    /// the circular cutout opens on the following frame.
+    ReadyToLaunch,
+    /// Actively expanding forward from `0.0 -> 1.0`.
+    Running { started: Instant },
+}
+
 #[derive(Clone)]
 pub struct ThemeRipple {
     pub origin_x: f32,
@@ -196,28 +209,40 @@ pub struct ThemeRipple {
     pub accent: Hsla,
     pub old_frame: Option<Arc<RenderImage>>,
     pub captured_viewport: (f32, f32),
-    pub start_frac: f32,
-    pub target_frac: f32,
-    pub started: Instant,
+    pub stage: ThemeRippleStage,
     pub duration: Duration,
 }
 
 impl ThemeRipple {
     pub fn radius_fraction(&self, now: Instant) -> f32 {
-        let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
+        let ThemeRippleStage::Running { started } = self.stage else {
+            return 0.0;
+        };
+        let elapsed = now.saturating_duration_since(started).as_secs_f32();
         let dur = self.duration.as_secs_f32().max(0.001);
-        let t = if elapsed >= dur {
+        if elapsed >= dur {
             1.0
         } else {
-            // Smooth cinematic S-out curve: gentle launch from the toggle button,
-            // fluid sweep across the canvas, graceful deceleration into the far corner.
-            cubic_bezier(0.32, 0.0, 0.16, 1.0, elapsed / dur)
-        };
-        (self.start_frac + (self.target_frac - self.start_frac) * t).clamp(0.0, 1.0)
+            // Crisp ease-out expansion: immediate responsive launch from the clicked
+            // button, graceful deceleration into the far corner (never reverses).
+            ease_out(elapsed / dur).clamp(0.0, 1.0)
+        }
     }
 
     pub fn is_active(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.started) < self.duration
+        match self.stage {
+            ThemeRippleStage::Armed | ThemeRippleStage::ReadyToLaunch => true,
+            ThemeRippleStage::Running { started } => {
+                now.saturating_duration_since(started) < self.duration
+            }
+        }
+    }
+
+    pub fn is_pre_launch(&self) -> bool {
+        matches!(
+            self.stage,
+            ThemeRippleStage::Armed | ThemeRippleStage::ReadyToLaunch
+        )
     }
 }
 
@@ -525,6 +550,13 @@ impl AnimState {
             }
             return;
         }
+        let stage = if old_frame.is_some() {
+            ThemeRippleStage::Armed
+        } else {
+            ThemeRippleStage::Running {
+                started: Instant::now(),
+            }
+        };
         *self.theme_ripple.borrow_mut() = Some(ThemeRipple {
             origin_x,
             origin_y,
@@ -532,52 +564,53 @@ impl AnimState {
             accent,
             old_frame,
             captured_viewport,
-            start_frac: 0.0,
-            target_frac: 1.0,
-            started: Instant::now(),
-            duration: Duration::from_millis(400),
+            stage,
+            duration: Duration::from_millis(380),
         });
     }
 
-    /// Smoothly retargets an in-flight theme ripple (e.g. reversing from expand to
-    /// retract or resuming expand) without capturing a dirty mid-transition frame.
-    /// Returns `true` if an active ripple was retargeted.
-    pub fn retarget_theme_ripple(&self, target_frac: f32, accent: Hsla) -> bool {
-        if self.reduce_motion.get() {
-            self.cancel_theme_ripple();
-            return false;
-        }
-        let now = Instant::now();
-        let mut slot = self.theme_ripple.borrow_mut();
-        let Some(r) = slot.as_mut() else {
-            return false;
-        };
-        if !r.is_active(now) {
-            if let Some(done) = slot.take() {
-                if let Some(img) = done.old_frame {
-                    self.retired_theme_images.borrow_mut().push(img);
-                }
-            }
-            return false;
-        }
-        let cur = r.radius_fraction(now);
-        let dist = (target_frac - cur).abs();
-        r.start_frac = cur;
-        r.target_frac = target_frac;
-        r.accent = accent;
-        r.started = now;
-        r.duration = Duration::from_millis((400.0 * dist.sqrt()).clamp(80.0, 400.0) as u64);
-        true
+    /// Returns `true` if a ripple has been armed for an upcoming frame but has not
+    /// yet flipped DWM dark mode or opened its circular cutout.
+    pub fn is_theme_ripple_pre_launch(&self) -> bool {
+        self.theme_ripple
+            .borrow()
+            .as_ref()
+            .is_some_and(ThemeRipple::is_pre_launch)
     }
 
-    pub fn active_theme_ripple(&self) -> Option<(ThemeRipple, f32)> {
+    /// Advances the active theme ripple state machine for the current frame.
+    ///
+    /// Returns `(ripple, radius_fraction, should_flush_dwm_dark)` when active.
+    /// `should_flush_dwm_dark` becomes `true` exactly once on the frame immediately
+    /// after the opaque snapshot has presented, so DWM flips Mica/Acrylic silently
+    /// behind the opaque cover before the reveal hole opens.
+    pub fn advance_theme_ripple(&self) -> Option<(ThemeRipple, f32, bool)> {
+        if self.reduce_motion.get() {
+            self.cancel_theme_ripple();
+            return None;
+        }
         let now = self.frame_now.get();
         let mut slot = self.theme_ripple.borrow_mut();
-        let active = slot.as_ref().is_some_and(|r| r.is_active(now));
+        let mut should_flush_dwm = false;
+        let active = match slot.as_mut() {
+            Some(r) => match r.stage {
+                ThemeRippleStage::Armed => {
+                    r.stage = ThemeRippleStage::ReadyToLaunch;
+                    true
+                }
+                ThemeRippleStage::ReadyToLaunch => {
+                    r.stage = ThemeRippleStage::Running { started: now };
+                    should_flush_dwm = true;
+                    true
+                }
+                ThemeRippleStage::Running { .. } => r.is_active(now),
+            },
+            None => false,
+        };
         if active {
             let r = slot.as_ref()?.clone();
             let frac = r.radius_fraction(now);
-            Some((r, frac))
+            Some((r, frac, should_flush_dwm))
         } else {
             if let Some(done) = slot.take() {
                 if let Some(img) = done.old_frame {
@@ -808,24 +841,40 @@ mod tests {
     }
 
     #[test]
-    fn theme_ripple_retargets_and_respects_reduce_motion() {
+    fn theme_ripple_expands_forward_and_respects_reduce_motion() {
         let anim = AnimState::new();
         anim.begin_frame();
         let bg = Hsla::default();
         let accent = Hsla::default();
+        let dummy = Arc::new(RenderImage::new(vec![image::Frame::new(
+            image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 0, 255])),
+        )]));
 
-        anim.trigger_theme_ripple(100.0, 20.0, bg, accent, None, (1000.0, 700.0));
-        assert!(anim.active_theme_ripple().is_some());
+        anim.trigger_theme_ripple(100.0, 20.0, bg, accent, Some(dummy.clone()), (1000.0, 700.0));
+        assert!(anim.is_theme_ripple_pre_launch());
         assert!(anim.has_active());
 
-        // Retargeting mid-flight reverses the single active circle without spawning a second.
-        assert!(anim.retarget_theme_ripple(0.0, accent));
-        let (retracted, _) = anim.active_theme_ripple().expect("still active");
-        assert_eq!(retracted.target_frac, 0.0);
+        // Frame 1: opaque cover presented before DWM flips dark mode.
+        let (_, p1, flush1) = anim.advance_theme_ripple().expect("frame 1 active");
+        assert_eq!(p1, 0.0);
+        assert!(!flush1);
+        assert!(anim.is_theme_ripple_pre_launch());
 
-        // Enabling reduce_motion immediately cancels any in-flight retarget.
+        // Frame 2: DWM dark mode flushes silently behind opaque cover; clock starts at 0.
+        let (_, p2, flush2) = anim.advance_theme_ripple().expect("frame 2 active");
+        assert_eq!(p2, 0.0);
+        assert!(flush2);
+        assert!(!anim.is_theme_ripple_pre_launch());
+
+        // Rapid re-trigger starts a fresh forward wave and retires the previous snapshot.
+        anim.trigger_theme_ripple(100.0, 20.0, bg, accent, Some(dummy), (1000.0, 700.0));
+        assert_eq!(anim.take_retired_theme_images().len(), 1);
+        assert!(anim.is_theme_ripple_pre_launch());
+
+        // Enabling reduce_motion cancels immediately and retires the snapshot.
         anim.set_reduce_motion(true);
-        assert!(!anim.retarget_theme_ripple(1.0, accent));
-        assert!(anim.active_theme_ripple().is_none());
+        assert!(anim.advance_theme_ripple().is_none());
+        assert_eq!(anim.take_retired_theme_images().len(), 1);
+        assert!(!anim.has_active());
     }
 }

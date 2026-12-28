@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Natives Rust + GPUI GPU-beschleunigtes Windows-Kontrollzentrum für USB-DACs, Dongles, Desktop-Amps & kabellose Kopfhörer</strong><br />
-  Ohne WebView2 / Electron · Hardware-PEQ, Chip-Steuerung & Systemaudio für 31 Marken; 185 benannte Modelle in device-db, Protokollabdeckung für 300+ Geräte
+  Ohne WebView2 / Electron · Hardware-PEQ, Chip-Steuerung & Systemaudio für 32 Marken; 195 benannte Modelle in device-db, Protokollabdeckung für 300+ Geräte
 </p>
 
 <p align="center">

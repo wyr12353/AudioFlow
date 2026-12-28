@@ -10,7 +10,7 @@ use crate::model::{
 use crate::state::lock_unpoison;
 
 /// Topping Tune USB HID driver (`DX1 II`, `DX5 II`, `E50 II`, `D50 III`, `D90 III Discrete`,
-/// `Centaurus`, `DX9 Discrete`).
+/// `Centaurus`, `DX9 Discrete`, `D900`).
 /// Shares VID 0x152A with Fosi Audio and non-PEQ Topping XMOS DACs (e.g. `E70 VELVET`),
 /// so non-PEQ models are explicitly excluded even if they share PID 0x8750.
 const TOPPING_VID: u16 = 0x152A;
@@ -26,6 +26,13 @@ const CMD_SWITCH_MCU_CONFIG: u16 = 0x110E;
 const CMD_EQ_PREVIEW: u16 = 0x111B;
 const CMD_HEARTBEAT: u16 = 0x111A;
 const CMD_E50II_HEARTBEAT: u16 = 0x7136;
+const CMD_D900_MUTE: u16 = 0x7103;
+const CMD_D900_OUTPUT_TYPE: u16 = 0x7105;
+const CMD_D900_GET_SETTINGS: u16 = 0x710C;
+const CMD_D900_OUTPUT_LEVEL: u16 = 0x7117;
+const CMD_D900_POLARITY: u16 = 0x711D;
+const CMD_D900_PEQ_STATE: u16 = 0x7132;
+const CMD_D900_HEARTBEAT: u16 = 0x7134;
 const CMD_AGREEMENT_CFG: u16 = 0x1120;
 const CMD_CURRENT_CONFIG: u16 = 0x1206;
 const CMD_MCU_EQ_ENABLE_STATE: u16 = 0x1204;
@@ -44,10 +51,16 @@ const CMD_PREAMP_R: u16 = 0x9C03;
 const CMD_ENABLE_R: u16 = 0x9C04;
 const CMD_CONFIG_SWITCH: u16 = 0x9E01;
 
+const D900_SETTINGS_WORDS: usize = 51;
+
 #[derive(Debug, Clone, Copy)]
 struct ToppingSpec {
     bands: u8,
+    max_slots: u8,
+    q_max: f32,
+    freq_max: f32,
     has_hw_controls: bool,
+    is_d900: bool,
     profile_switch: bool,
     heartbeat_cmd: u16,
     model_label: &'static str,
@@ -62,12 +75,29 @@ fn is_non_peq_topping_model(upper: &str) -> bool {
         || upper.contains("D70")
         || upper.contains("D90SE")
         || upper.contains("D90LE")
+        || upper.contains("L50")
         || (upper.contains("E50") && !upper.contains("E50 II"))
+}
+
+fn is_d900_product(upper: &str) -> bool {
+    let compact: String = upper
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '-' | '_' | '\t'))
+        .collect();
+    compact == "D900"
+        || compact.ends_with("D900")
+        || upper
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|token| token == "D900")
 }
 
 const DEFAULT_TOPPING_SPEC: ToppingSpec = ToppingSpec {
     bands: 11,
+    max_slots: 3,
+    q_max: 20.0,
+    freq_max: 20_000.0,
     has_hw_controls: false,
+    is_d900: false,
     profile_switch: true,
     heartbeat_cmd: CMD_HEARTBEAT,
     model_label: "Topping HID",
@@ -88,7 +118,14 @@ fn match_topping_spec(hid: &HidDeviceInfo) -> Option<ToppingSpec> {
     }
     let p = hid.product.as_deref().unwrap_or("").to_ascii_uppercase();
     if p.contains("FOSI")
+        || p.contains("STEPSENSE")
         || p.contains("DS3")
+        || p.contains("ZH3")
+        || p.contains("ZH1")
+        || p.contains("SMSL")
+        || p.contains("SU-3")
+        || p.contains("SU3")
+        || p.contains("D150")
         || p.contains("JDS")
         || p.contains("ELEMENT")
         || is_non_peq_topping_model(&p)
@@ -97,6 +134,18 @@ fn match_topping_spec(hid: &HidDeviceInfo) -> Option<ToppingSpec> {
     }
     if hid.output_report_len < 16 || hid.input_report_len < 16 {
         return None;
+    }
+    if is_d900_product(&p) {
+        return Some(ToppingSpec {
+            bands: 10,
+            max_slots: 10,
+            q_max: 15.0,
+            freq_max: 22_000.0,
+            is_d900: true,
+            heartbeat_cmd: CMD_D900_HEARTBEAT,
+            model_label: "Topping D900",
+            ..DEFAULT_TOPPING_SPEC
+        });
     }
     if p.contains("E50 II") {
         return Some(ToppingSpec {
@@ -173,30 +222,33 @@ impl ToppingDriver {
     }
 
     #[cfg(windows)]
-    fn send_frame(
+    fn send_frame_for(
         ch: &crate::drivers::win_hid::HidChannel,
+        spec: &ToppingSpec,
         cmd: u16,
         data: i32,
         proto: u8,
     ) -> Result<(), String> {
-        let frame = build_topping_frame(cmd, data, proto);
+        let cur_frame = if spec.is_d900 { 0 } else { 1 };
+        let frame = build_topping_frame_ex(cmd, data, proto, 1, cur_frame);
         ch.send_output_payload(REPORT_ID, &frame, 600)
     }
 
     #[cfg(windows)]
     fn send_heartbeat(ch: &crate::drivers::win_hid::HidChannel, spec: &ToppingSpec) {
-        let _ = Self::send_frame(ch, spec.heartbeat_cmd, 1, PROTO_WRITE_NACK);
+        let _ = Self::send_frame_for(ch, spec, spec.heartbeat_cmd, 1, PROTO_WRITE_NACK);
     }
 
     #[cfg(windows)]
     fn send_and_ack(
         ch: &crate::drivers::win_hid::HidChannel,
+        spec: &ToppingSpec,
         cmd: u16,
         data: i32,
         proto: u8,
         timeout_ms: u64,
     ) -> Result<ToppingFrame, String> {
-        Self::send_frame(ch, cmd, data, proto)?;
+        Self::send_frame_for(ch, spec, cmd, data, proto)?;
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         while Instant::now() < deadline {
             let rem = deadline
@@ -219,15 +271,11 @@ impl ToppingDriver {
     #[cfg(windows)]
     fn switch_eq_and_wait(
         ch: &crate::drivers::win_hid::HidChannel,
+        spec: &ToppingSpec,
         profile: i32,
         expected_enabled: bool,
     ) -> Result<(), String> {
-        Self::send_frame(
-            ch,
-            CMD_SWITCH_MCU_CONFIG,
-            profile,
-            PROTO_WRITE_NACK,
-        )?;
+        Self::send_frame_for(ch, spec, CMD_SWITCH_MCU_CONFIG, profile, PROTO_WRITE_NACK)?;
         let deadline = Instant::now() + Duration::from_millis(1500);
         let mut command_ack = false;
         let mut last_reported = None;
@@ -264,6 +312,24 @@ impl ToppingDriver {
              (last={last_reported:?}, switch_ack={command_ack})"
         ))
     }
+
+    #[cfg(windows)]
+    fn write_band_lr(
+        ch: &crate::drivers::win_hid::HidChannel,
+        spec: &ToppingSpec,
+        idx: usize,
+        band: ToppingWireBand,
+    ) -> Result<(), String> {
+        let base = 0x9000u16 | (((idx as u16) + 1) << 8);
+        for ch_off in [0u16, 5u16] {
+            Self::send_and_ack(ch, spec, base | (1 + ch_off), band.ftype, PROTO_WRITE_NACK, 800)?;
+            Self::send_and_ack(ch, spec, base | (2 + ch_off), band.freq, PROTO_WRITE_NACK, 800)?;
+            Self::send_and_ack(ch, spec, base | (3 + ch_off), band.gain_raw, PROTO_WRITE_NACK, 800)?;
+            Self::send_and_ack(ch, spec, base | (4 + ch_off), band.q_raw, PROTO_WRITE_NACK, 800)?;
+            Self::send_and_ack(ch, spec, base | (5 + ch_off), band.enabled, PROTO_WRITE_NACK, 800)?;
+        }
+        Ok(())
+    }
 }
 
 impl DacDriver for ToppingDriver {
@@ -282,6 +348,76 @@ impl DacDriver for ToppingDriver {
         let spec = match_topping_spec(hid)?;
         lock_unpoison(&self.specs).insert(hid.path.to_ascii_lowercase(), spec);
 
+        let extra_controls = if spec.has_hw_controls {
+            vec![
+                ExtraControlSpec::select(
+                    "dx1_output_route",
+                    "输出通道",
+                    "Output Route",
+                    &[(0, "HP"), (1, "Line"), (2, "Balanced")],
+                ),
+                ExtraControlSpec::select(
+                    "dx1_input_switch",
+                    "输入源",
+                    "Input Source",
+                    &[(0, "USB"), (1, "Optical")],
+                ),
+                ExtraControlSpec::select(
+                    "dx1_filter",
+                    "DAC 滤波器 (8 档)",
+                    "DAC Filter (8 Modes)",
+                    &[
+                        (0, "F1"),
+                        (1, "F2"),
+                        (2, "F3"),
+                        (3, "F4"),
+                        (4, "F5"),
+                        (5, "F6"),
+                        (6, "F7"),
+                        (7, "F8"),
+                    ],
+                ),
+                ExtraControlSpec::select(
+                    "dx1_lineout_mode",
+                    "Line Out 模式",
+                    "Line Out Mode",
+                    &[(0, "Preamp"), (1, "Pure DAC")],
+                ),
+                ExtraControlSpec::select(
+                    "dx1_brightness",
+                    "屏幕亮度",
+                    "Screen Brightness",
+                    &[(0, "Low"), (1, "Mid"), (2, "High"), (3, "Auto")],
+                ),
+                ExtraControlSpec::toggle("dx1_auto_standby", "自动待机", "Auto Standby"),
+                ExtraControlSpec::toggle("dx1_mute", "硬件静音", "Hardware Mute"),
+            ]
+        } else if spec.is_d900 {
+            vec![
+                ExtraControlSpec::select(
+                    "d900_output_type",
+                    "输出模式",
+                    "Output Mode",
+                    &[(0, "DAC"), (1, "Preamp"), (2, "All")],
+                ),
+                ExtraControlSpec::select(
+                    "d900_output_level",
+                    "输出电平",
+                    "Output Level",
+                    &[(0, "4V"), (1, "5V")],
+                ),
+                ExtraControlSpec::select(
+                    "d900_polarity",
+                    "输出相位",
+                    "Polarity",
+                    &[(0, "Standard"), (1, "Reverse")],
+                ),
+                ExtraControlSpec::toggle("d900_mute", "硬件静音", "Hardware Mute"),
+            ]
+        } else {
+            Vec::new()
+        };
+
         Some(DriverCapabilities {
             driver_id: self.id().to_string(),
             driver_name: self.display_name().to_string(),
@@ -289,7 +425,7 @@ impl DacDriver for ToppingDriver {
             peq_bands: spec.bands,
             peq_gain_min: -12.0,
             peq_gain_max: 12.0,
-            peq_q_max: Some(20.0),
+            peq_q_max: Some(spec.q_max),
             filter_types: vec![
                 FilterType::PK,
                 FilterType::LSQ,
@@ -304,7 +440,7 @@ impl DacDriver for ToppingDriver {
             // DX1 II exposes full 8-mode DAC filter in `extra_controls` (`dx1_filter`) to avoid truncating modes 5..7.
             has_dac_balance: spec.has_hw_controls,
             peq_slots: if spec.profile_switch {
-                (0..3)
+                (0..i32::from(spec.max_slots))
                     .map(|i| crate::model::ExtraControlOption {
                         value: i,
                         label: format!("Profile {}", i + 1),
@@ -313,53 +449,7 @@ impl DacDriver for ToppingDriver {
             } else {
                 Vec::new()
             },
-            extra_controls: if spec.has_hw_controls {
-                vec![
-                    ExtraControlSpec::select(
-                        "dx1_output_route",
-                        "输出通道",
-                        "Output Route",
-                        &[(0, "HP"), (1, "Line"), (2, "Balanced")],
-                    ),
-                    ExtraControlSpec::select(
-                        "dx1_input_switch",
-                        "输入源",
-                        "Input Source",
-                        &[(0, "USB"), (1, "Optical")],
-                    ),
-                    ExtraControlSpec::select(
-                        "dx1_filter",
-                        "DAC 滤波器 (8 档)",
-                        "DAC Filter (8 Modes)",
-                        &[
-                            (0, "F1"),
-                            (1, "F2"),
-                            (2, "F3"),
-                            (3, "F4"),
-                            (4, "F5"),
-                            (5, "F6"),
-                            (6, "F7"),
-                            (7, "F8"),
-                        ],
-                    ),
-                    ExtraControlSpec::select(
-                        "dx1_lineout_mode",
-                        "Line Out 模式",
-                        "Line Out Mode",
-                        &[(0, "Preamp"), (1, "Pure DAC")],
-                    ),
-                    ExtraControlSpec::select(
-                        "dx1_brightness",
-                        "屏幕亮度",
-                        "Screen Brightness",
-                        &[(0, "Low"), (1, "Mid"), (2, "High"), (3, "Auto")],
-                    ),
-                    ExtraControlSpec::toggle("dx1_auto_standby", "自动待机", "Auto Standby"),
-                    ExtraControlSpec::toggle("dx1_mute", "硬件静音", "Hardware Mute"),
-                ]
-            } else {
-                Vec::new()
-            },
+            extra_controls,
             ..Default::default()
         })
     }
@@ -370,22 +460,35 @@ impl DacDriver for ToppingDriver {
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
 
         // Handshake starts the 0x1106 multiframe profile broadcast (never probe 0x9XYY directly — they write!)
-        let _ = Self::send_frame(&ch, CMD_CONNECT_STATE, 1, PROTO_WRITE_NACK);
+        let connect_data = if spec.is_d900 { 2 } else { 1 };
+        let _ = Self::send_frame_for(&ch, &spec, CMD_CONNECT_STATE, connect_data, PROTO_WRITE_NACK);
         thread::sleep(Duration::from_millis(80));
-        let _ = Self::send_frame(&ch, CMD_AGREEMENT_CFG, 1, PROTO_WRITE_NACK);
+        let _ = Self::send_frame_for(&ch, &spec, CMD_AGREEMENT_CFG, 1, PROTO_WRITE_NACK);
         thread::sleep(Duration::from_millis(80));
-        let current_cfg_raw =
-            Self::send_and_ack(&ch, CMD_CURRENT_CONFIG, 0, PROTO_READ_NACK, 350)
-                .ok()
-                .map(|f| f.data);
-        let live_slot = current_cfg_raw
-            .filter(|v| (0..=2).contains(v))
-            .map(|v| v as u8)
-            .unwrap_or(0);
-        let _ = Self::send_frame(&ch, CMD_UPLOAD, 0, PROTO_READ_NACK);
+
+        let mut d900_settings: Option<D900Settings> = None;
+        let mut d900_settings_buf: BTreeMap<u8, u32> = BTreeMap::new();
+        let mut current_cfg_raw: Option<i32> = None;
+        let mut live_slot: u8 = 0;
+        let max_slot = spec.max_slots.saturating_sub(1);
+
+        if spec.is_d900 {
+            let _ = Self::send_frame_for(&ch, &spec, CMD_D900_GET_SETTINGS, 0, PROTO_READ_NACK);
+            thread::sleep(Duration::from_millis(30));
+        } else {
+            current_cfg_raw =
+                Self::send_and_ack(&ch, &spec, CMD_CURRENT_CONFIG, 0, PROTO_READ_NACK, 350)
+                    .ok()
+                    .map(|f| f.data);
+            live_slot = current_cfg_raw
+                .filter(|&v| v >= 0 && v <= i32::from(max_slot))
+                .map(|v| v as u8)
+                .unwrap_or(0);
+        }
+        let _ = Self::send_frame_for(&ch, &spec, CMD_UPLOAD, 0, PROTO_READ_NACK);
 
         // Collect at least the live profile from the 0x1106 upload stream, plus passive
-        // state broadcasts (DX1 II DAC filter / gain / 0x1204 EQ state) emitted right after connectState.
+        // state broadcasts (DX1 II DAC filter / gain / 0x1204 EQ state / D900 0x710C settings).
         let mut configs: Vec<HashMap<u8, u32>> = Vec::new();
         let mut current: HashMap<u8, u32> = HashMap::new();
         let mut header_seen = false;
@@ -404,6 +507,20 @@ impl DacDriver for ToppingDriver {
             extra_values.insert("dx1_auto_standby".to_string(), 1);
             extra_values.insert("dx1_mute".to_string(), 0);
         }
+
+        let is_read_complete = |configs_len: usize,
+                                header_seen: bool,
+                                expected_profiles: usize,
+                                live_slot: u8,
+                                d900_ready: bool|
+         -> bool {
+            if !d900_ready {
+                return false;
+            }
+            let target_idx = live_slot as usize;
+            (header_seen && expected_profiles > 0 && configs_len >= expected_profiles)
+                || configs_len > target_idx
+        };
 
         let deadline = Instant::now() + Duration::from_millis(5500);
         let mut next_hb = Instant::now();
@@ -428,6 +545,26 @@ impl DacDriver for ToppingDriver {
             };
             if frame.cmd == CMD_MCU_EQ_ENABLE_STATE {
                 passive_eq_enabled = Some(decode_topping_eq_enabled(frame.data as u32));
+                continue;
+            }
+            if spec.is_d900 && frame.cmd == CMD_D900_GET_SETTINGS {
+                if let Some(parsed) = ingest_d900_settings_frame(&mut d900_settings_buf, frame) {
+                    live_slot = parsed.peq_index.min(max_slot);
+                    extra_values.insert("d900_output_type".to_string(), parsed.output_type);
+                    extra_values.insert("d900_output_level".to_string(), parsed.output_level);
+                    extra_values.insert("d900_polarity".to_string(), parsed.polarity);
+                    extra_values.insert("d900_mute".to_string(), i32::from(parsed.muted));
+                    d900_settings = Some(parsed);
+                    if is_read_complete(
+                        configs.len(),
+                        header_seen,
+                        expected_profiles,
+                        live_slot,
+                        true,
+                    ) {
+                        break;
+                    }
+                }
                 continue;
             }
             if spec.has_hw_controls {
@@ -506,11 +643,13 @@ impl DacDriver for ToppingDriver {
                 && current.len() >= frame.total_len as usize
             {
                 configs.push(std::mem::take(&mut current));
-                let target_idx = live_slot as usize;
-                if (header_seen && expected_profiles > 0 && configs.len() >= expected_profiles)
-                    || (!header_seen && !configs.is_empty())
-                    || (header_seen && configs.len() > target_idx)
-                {
+                if is_read_complete(
+                    configs.len(),
+                    header_seen,
+                    expected_profiles,
+                    live_slot,
+                    !spec.is_d900 || d900_settings.is_some(),
+                ) {
                     break;
                 }
             }
@@ -522,7 +661,9 @@ impl DacDriver for ToppingDriver {
             // user's real EQ on the next save.
             return Err("Topping PEQ readback was incomplete; refusing to report defaults".to_string());
         };
-        let enabled = passive_eq_enabled
+        let enabled = d900_settings
+            .map(|s| s.peq_enabled)
+            .or(passive_eq_enabled)
             .or_else(|| (current_cfg_raw == Some(-1)).then_some(false))
             .or_else(|| words.get(&4).map(|v| *v == 1))
             .ok_or_else(|| "Topping PEQ readback missing enable word".to_string())?;
@@ -546,7 +687,14 @@ impl DacDriver for ToppingDriver {
                 .get(&(base + 2))
                 .copied()
                 .ok_or_else(|| format!("Topping PEQ readback missing band {i} Q word"))?;
-            out.push(decode_topping_packed_band(i, packed, freq, q_raw));
+            out.push(decode_topping_packed_band_with_limits(
+                i,
+                packed,
+                freq,
+                q_raw,
+                spec.freq_max,
+                spec.q_max,
+            ));
         }
         let (peq_enabled, global_gain_db, bands) = (enabled, preamp, out);
 
@@ -587,14 +735,27 @@ impl DacDriver for ToppingDriver {
         {
             let spec = self.spec_for(path);
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+            let max_slot = spec.max_slots.saturating_sub(1);
 
-            if spec.profile_switch && slot <= 2 {
-                let live = Self::send_and_ack(&ch, CMD_CURRENT_CONFIG, 0, PROTO_READ_NACK, 350)
-                    .ok()
-                    .and_then(|f| (0..=2).contains(&f.data).then_some(f.data));
+            if spec.is_d900 {
+                let target_slot = slot.min(max_slot);
+                Self::send_frame_for(
+                    &ch,
+                    &spec,
+                    CMD_SWITCH_MCU_CONFIG,
+                    i32::from(target_slot),
+                    PROTO_WRITE_NACK,
+                )?;
+                thread::sleep(Duration::from_millis(120));
+            } else if spec.profile_switch && slot <= max_slot {
+                let live =
+                    Self::send_and_ack(&ch, &spec, CMD_CURRENT_CONFIG, 0, PROTO_READ_NACK, 350)
+                        .ok()
+                        .and_then(|f| (0..=i32::from(max_slot)).contains(&f.data).then_some(f.data));
                 if live != Some(i32::from(slot)) {
                     Self::send_and_ack(
                         &ch,
+                        &spec,
                         CMD_SWITCH_MCU_CONFIG,
                         i32::from(slot),
                         PROTO_WRITE_NACK,
@@ -602,9 +763,11 @@ impl DacDriver for ToppingDriver {
                     )?;
                     thread::sleep(Duration::from_millis(400));
                     let after =
-                        Self::send_and_ack(&ch, CMD_CURRENT_CONFIG, 0, PROTO_READ_NACK, 350)
+                        Self::send_and_ack(&ch, &spec, CMD_CURRENT_CONFIG, 0, PROTO_READ_NACK, 350)
                             .ok()
-                            .and_then(|f| (0..=2).contains(&f.data).then_some(f.data));
+                            .and_then(|f| {
+                                (0..=i32::from(max_slot)).contains(&f.data).then_some(f.data)
+                            });
                     if after != Some(i32::from(slot)) {
                         return Err(format!(
                             "Topping failed to activate config slot {slot} (active slot {:?})",
@@ -616,37 +779,61 @@ impl DacDriver for ToppingDriver {
             Self::send_heartbeat(&ch, &spec);
 
             let preamp_raw = encode_topping_preamp(global_gain_db);
-            Self::send_and_ack(&ch, CMD_PREAMP_L, preamp_raw, PROTO_WRITE_NACK, 800)?;
-            Self::send_and_ack(&ch, CMD_ENABLE_L, 1, PROTO_WRITE_NACK, 800)?;
-            Self::send_and_ack(&ch, CMD_PREAMP_R, preamp_raw, PROTO_WRITE_NACK, 800)?;
-            Self::send_and_ack(&ch, CMD_ENABLE_R, 1, PROTO_WRITE_NACK, 800)?;
+            Self::send_and_ack(&ch, &spec, CMD_PREAMP_L, preamp_raw, PROTO_WRITE_NACK, 800)?;
+            Self::send_and_ack(&ch, &spec, CMD_ENABLE_L, 1, PROTO_WRITE_NACK, 800)?;
+            Self::send_and_ack(&ch, &spec, CMD_PREAMP_R, preamp_raw, PROTO_WRITE_NACK, 800)?;
+            Self::send_and_ack(&ch, &spec, CMD_ENABLE_R, 1, PROTO_WRITE_NACK, 800)?;
             Self::send_heartbeat(&ch, &spec);
 
-            for (idx, band) in bands.iter().take(spec.bands as usize).enumerate() {
-                let base = 0x9000u16 | (((idx as u16) + 1) << 8);
-                let ftype = match band.filter_type {
-                    FilterType::LP => 2,
-                    FilterType::HP => 3,
-                    FilterType::LSQ => 4,
-                    FilterType::HSQ => 5,
-                    FilterType::PK => 1,
+            for idx in 0..usize::from(spec.bands) {
+                let wire = if let Some(band) = bands.get(idx) {
+                    ToppingWireBand {
+                        ftype: match band.filter_type {
+                            FilterType::LP => 2,
+                            FilterType::HP => 3,
+                            FilterType::LSQ => 4,
+                            FilterType::HSQ => 5,
+                            FilterType::PK => 1,
+                        },
+                        freq: band.freq.round().clamp(20.0, spec.freq_max) as i32,
+                        gain_raw: (band.gain.clamp(-12.0, 12.0) * 10.0).round() as i32,
+                        q_raw: (band.q.clamp(0.1, spec.q_max) * 10000.0).round() as i32,
+                        enabled: i32::from(band.enabled),
+                    }
+                } else {
+                    ToppingWireBand {
+                        ftype: 1,
+                        freq: 1000,
+                        gain_raw: 0,
+                        q_raw: 7070,
+                        enabled: 0,
+                    }
                 };
-                let freq = band.freq.round().clamp(20.0, 20000.0) as i32;
-                let gain_raw = (band.gain.clamp(-12.0, 12.0) * 10.0).round() as i32;
-                let q_raw = (band.q.clamp(0.1, 20.0) * 10000.0).round() as i32;
-                let en = if band.enabled { 1 } else { 0 };
 
-                for ch_off in [0u16, 5u16] {
-                    Self::send_and_ack(&ch, base | (1 + ch_off), ftype, PROTO_WRITE_NACK, 800)?;
-                    Self::send_and_ack(&ch, base | (2 + ch_off), freq, PROTO_WRITE_NACK, 800)?;
-                    Self::send_and_ack(&ch, base | (3 + ch_off), gain_raw, PROTO_WRITE_NACK, 800)?;
-                    Self::send_and_ack(&ch, base | (4 + ch_off), q_raw, PROTO_WRITE_NACK, 800)?;
-                    Self::send_and_ack(&ch, base | (5 + ch_off), en, PROTO_WRITE_NACK, 800)?;
-                }
+                Self::write_band_lr(&ch, &spec, idx, wire)?;
                 Self::send_heartbeat(&ch, &spec);
             }
-            Self::send_and_ack(&ch, CMD_CONFIG_SWITCH, 0, PROTO_WRITE_NACK, 1000)?;
-            Self::send_frame(&ch, CMD_EQ_PREVIEW, 1, PROTO_WRITE_NACK)?;
+            if spec.is_d900 {
+                // D900 firmware expects an 11th reserved flat disabled band (`idx = 10`) on L+R
+                // per official `home.toppingaudio.com` Module 89988.
+                Self::write_band_lr(
+                    &ch,
+                    &spec,
+                    10,
+                    ToppingWireBand {
+                        ftype: 1,
+                        freq: 1000,
+                        gain_raw: 0,
+                        q_raw: 7070,
+                        enabled: 0,
+                    },
+                )?;
+                Self::send_heartbeat(&ch, &spec);
+                Self::send_and_ack(&ch, &spec, CMD_CONFIG_SWITCH, 0, PROTO_WRITE_NACK, 1000)?;
+            } else {
+                Self::send_and_ack(&ch, &spec, CMD_CONFIG_SWITCH, 0, PROTO_WRITE_NACK, 1000)?;
+                Self::send_frame_for(&ch, &spec, CMD_EQ_PREVIEW, 1, PROTO_WRITE_NACK)?;
+            }
             Ok(())
         }
         #[cfg(not(windows))]
@@ -665,8 +852,24 @@ impl DacDriver for ToppingDriver {
         {
             let spec = self.spec_for(path);
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+            if spec.is_d900 {
+                if enabled {
+                    let target = i32::from(slot.min(spec.max_slots.saturating_sub(1)));
+                    Self::send_frame_for(&ch, &spec, CMD_SWITCH_MCU_CONFIG, target, PROTO_WRITE_NACK)?;
+                    thread::sleep(Duration::from_millis(60));
+                }
+                Self::send_frame_for(
+                    &ch,
+                    &spec,
+                    CMD_D900_PEQ_STATE,
+                    i32::from(enabled),
+                    PROTO_WRITE_NACK,
+                )?;
+                thread::sleep(Duration::from_millis(60));
+                return Ok(());
+            }
             let profile = topping_switch_profile(spec.profile_switch, slot, enabled);
-            Self::switch_eq_and_wait(&ch, profile, enabled)
+            Self::switch_eq_and_wait(&ch, &spec, profile, enabled)
         }
         #[cfg(not(windows))]
         {
@@ -683,9 +886,17 @@ impl DacDriver for ToppingDriver {
                 return Err("This Topping model does not support profile switching".to_string());
             }
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-            let profile = (slot as i32).clamp(0, 2);
-            Self::send_and_ack(&ch, CMD_SWITCH_MCU_CONFIG, profile, PROTO_WRITE_NACK, 800)?;
-            Self::send_and_ack(&ch, CMD_CONFIG_SWITCH, 0, PROTO_WRITE_NACK, 1000)?;
+            let max_slot = i32::from(spec.max_slots.saturating_sub(1));
+            let profile = i32::from(slot).clamp(0, max_slot);
+            if spec.is_d900 {
+                Self::send_frame_for(&ch, &spec, CMD_SWITCH_MCU_CONFIG, profile, PROTO_WRITE_NACK)?;
+                thread::sleep(Duration::from_millis(100));
+                Self::send_and_ack(&ch, &spec, CMD_CONFIG_SWITCH, 0, PROTO_WRITE_NACK, 1000)?;
+                thread::sleep(Duration::from_millis(60));
+                return Ok(());
+            }
+            Self::send_and_ack(&ch, &spec, CMD_SWITCH_MCU_CONFIG, profile, PROTO_WRITE_NACK, 800)?;
+            Self::send_and_ack(&ch, &spec, CMD_CONFIG_SWITCH, 0, PROTO_WRITE_NACK, 1000)?;
             thread::sleep(Duration::from_millis(60));
             Ok(())
         }
@@ -699,9 +910,11 @@ impl DacDriver for ToppingDriver {
     fn set_dac_filter(&self, path: &str, filter: DacFilter) -> Result<(), String> {
         #[cfg(windows)]
         {
+            let spec = self.spec_for(path);
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-            Self::send_frame(
+            Self::send_frame_for(
                 &ch,
+                &spec,
                 CMD_DX1_FILTER,
                 encode_topping_filter(filter),
                 PROTO_WRITE_NACK,
@@ -718,9 +931,11 @@ impl DacDriver for ToppingDriver {
         let high_gain = mode == GainMode::High;
         #[cfg(windows)]
         {
+            let spec = self.spec_for(path);
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
             Self::send_and_ack(
                 &ch,
+                &spec,
                 CMD_HIGH_GAIN,
                 if high_gain { 1 } else { 0 },
                 PROTO_WRITE_NACK,
@@ -738,9 +953,17 @@ impl DacDriver for ToppingDriver {
     fn set_dac_balance(&self, path: &str, balance: i8) -> Result<(), String> {
         #[cfg(windows)]
         {
+            let spec = self.spec_for(path);
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-            Self::send_and_ack(&ch, CMD_CHANNEL_BAL, balance as i32, PROTO_WRITE_NACK, 800)
-                .map(|_| ())
+            Self::send_and_ack(
+                &ch,
+                &spec,
+                CMD_CHANNEL_BAL,
+                balance as i32,
+                PROTO_WRITE_NACK,
+                800,
+            )
+            .map(|_| ())
         }
         #[cfg(not(windows))]
         {
@@ -750,21 +973,28 @@ impl DacDriver for ToppingDriver {
     }
 
     fn set_extra_control(&self, path: &str, key: &str, value: i32) -> Result<(), String> {
+        let spec = self.spec_for(path);
         let (cmd, wire_val) = match key {
-            "dx1_output_route" => (CMD_DX1_OUTPUT_ROUTE, value.clamp(0, 2)),
-            "dx1_input_switch" => (CMD_DX1_INPUT_SWITCH, value.clamp(0, 1)),
-            "dx1_filter" => (CMD_DX1_FILTER, value.clamp(0, 7)),
-            "dx1_lineout_mode" => (CMD_DX1_LINEOUT_MODE, value.clamp(0, 1)),
-            "dx1_brightness" => (CMD_DX1_BRIGHTNESS, value.clamp(0, 3)),
+            "dx1_output_route" if spec.has_hw_controls => (CMD_DX1_OUTPUT_ROUTE, value.clamp(0, 2)),
+            "dx1_input_switch" if spec.has_hw_controls => (CMD_DX1_INPUT_SWITCH, value.clamp(0, 1)),
+            "dx1_filter" if spec.has_hw_controls => (CMD_DX1_FILTER, value.clamp(0, 7)),
+            "dx1_lineout_mode" if spec.has_hw_controls => (CMD_DX1_LINEOUT_MODE, value.clamp(0, 1)),
+            "dx1_brightness" if spec.has_hw_controls => (CMD_DX1_BRIGHTNESS, value.clamp(0, 3)),
             // DX1 II autoStandby is inverted on wire (`+!enabled`)
-            "dx1_auto_standby" => (CMD_DX1_AUTO_STANDBY, i32::from(value == 0)),
-            "dx1_mute" => (CMD_DX1_MUTE, i32::from(value != 0)),
+            "dx1_auto_standby" if spec.has_hw_controls => {
+                (CMD_DX1_AUTO_STANDBY, i32::from(value == 0))
+            }
+            "dx1_mute" if spec.has_hw_controls => (CMD_DX1_MUTE, i32::from(value != 0)),
+            "d900_output_type" if spec.is_d900 => (CMD_D900_OUTPUT_TYPE, value.clamp(0, 2)),
+            "d900_output_level" if spec.is_d900 => (CMD_D900_OUTPUT_LEVEL, value.clamp(0, 1)),
+            "d900_polarity" if spec.is_d900 => (CMD_D900_POLARITY, value.clamp(0, 1)),
+            "d900_mute" if spec.is_d900 => (CMD_D900_MUTE, i32::from(value != 0)),
             _ => return Err(format!("Unsupported Topping extra control: {key}")),
         };
         #[cfg(windows)]
         {
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-            Self::send_frame(&ch, cmd, wire_val, PROTO_WRITE_NACK)
+            Self::send_frame_for(&ch, &spec, cmd, wire_val, PROTO_WRITE_NACK)
         }
         #[cfg(not(windows))]
         {
@@ -772,6 +1002,16 @@ impl DacDriver for ToppingDriver {
             Err("Topping HID requires Windows".to_string())
         }
     }
+}
+
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy)]
+struct ToppingWireBand {
+    ftype: i32,
+    freq: i32,
+    gain_raw: i32,
+    q_raw: i32,
+    enabled: i32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -782,13 +1022,82 @@ pub struct ToppingFrame {
     pub data: i32,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct D900Settings {
+    pub muted: bool,
+    pub output_type: i32,
+    pub output_level: i32,
+    pub polarity: i32,
+    pub peq_enabled: bool,
+    pub peq_index: u8,
+}
+
+/// Ingests one `0x710C` frame into the 51-word assembly buffer, rejecting out-of-range
+/// `cur_frame` indices so stray packets cannot trigger a premature or broken parse.
+#[cfg(any(windows, test))]
+fn ingest_d900_settings_frame(
+    buf: &mut BTreeMap<u8, u32>,
+    frame: ToppingFrame,
+) -> Option<D900Settings> {
+    if usize::from(frame.total_len) != D900_SETTINGS_WORDS
+        || usize::from(frame.cur_frame) >= D900_SETTINGS_WORDS
+    {
+        return None;
+    }
+    if frame.cur_frame == 0 {
+        buf.clear();
+    }
+    buf.insert(frame.cur_frame, frame.data as u32);
+    if buf.len() < D900_SETTINGS_WORDS {
+        return None;
+    }
+    let words: Vec<u32> = (0..D900_SETTINGS_WORDS as u8)
+        .filter_map(|k| buf.get(&k).copied())
+        .collect();
+    parse_d900_settings(&words)
+}
+
+/// Parses Topping D900's 51-word `0x710C` settings snapshot (`home.toppingaudio.com` Module 89988).
+pub fn parse_d900_settings(words: &[u32]) -> Option<D900Settings> {
+    if words.len() != D900_SETTINGS_WORDS {
+        return None;
+    }
+    if words[10] > 1
+        || words[12] > 3
+        || words[13] > 1
+        || words[31] > 1
+        || words[47] > 1
+        || words[48] > 9
+    {
+        return None;
+    }
+    Some(D900Settings {
+        muted: words[10] != 0,
+        output_type: (words[12] as i32).clamp(0, 2),
+        output_level: i32::from(words[13] != 0),
+        polarity: i32::from(words[31] != 0),
+        peq_enabled: words[47] != 0,
+        peq_index: (words[48] as u8).min(9),
+    })
+}
+
 pub fn build_topping_frame(cmd: u16, data: i32, proto: u8) -> [u8; 15] {
+    build_topping_frame_ex(cmd, data, proto, 1, 1)
+}
+
+pub fn build_topping_frame_ex(
+    cmd: u16,
+    data: i32,
+    proto: u8,
+    total_len: u8,
+    cur_frame: u8,
+) -> [u8; 15] {
     let mut f = [0u8; 15];
     f[0] = 0x22;
     f[1] = 0x33;
     f[2] = proto;
-    f[3] = 1;
-    f[4] = 1;
+    f[3] = total_len;
+    f[4] = cur_frame;
     f[5..7].copy_from_slice(&cmd.to_be_bytes());
     f[7..11].copy_from_slice(&data.to_be_bytes());
     f[13] = 0x66;
@@ -849,6 +1158,17 @@ fn topping_switch_profile(can_switch_profile: bool, slot: u8, enabled: bool) -> 
 }
 
 pub fn decode_topping_packed_band(index: u8, packed: u32, freq: u32, q_raw: u32) -> PeqBand {
+    decode_topping_packed_band_with_limits(index, packed, freq, q_raw, 20_000.0, 20.0)
+}
+
+pub fn decode_topping_packed_band_with_limits(
+    index: u8,
+    packed: u32,
+    freq: u32,
+    q_raw: u32,
+    freq_max: f32,
+    q_max: f32,
+) -> PeqBand {
     let enabled = (packed & 0xFF) == 1;
     let filter_type = match (packed >> 8) & 0xFF {
         2 => FilterType::LP,
@@ -862,9 +1182,9 @@ pub fn decode_topping_packed_band(index: u8, packed: u32, freq: u32, q_raw: u32)
         index,
         enabled,
         filter_type,
-        freq: (freq as f32).clamp(20.0, 20000.0),
+        freq: (freq as f32).clamp(20.0, freq_max),
         gain: gain.clamp(-12.0, 12.0),
-        q: ((q_raw as f32 / 10000.0) * 100.0).round().max(10.0) / 100.0,
+        q: (((q_raw as f32 / 10000.0) * 100.0).round().max(10.0) / 100.0).clamp(0.1, q_max),
     }
 }
 
@@ -1009,5 +1329,82 @@ mod tests {
         assert_eq!(e50ii.heartbeat_cmd, CMD_E50II_HEARTBEAT);
         let dx1 = match_topping_spec(&mk_topping(0x8750, "DX1 II")).unwrap();
         assert_eq!(dx1.heartbeat_cmd, CMD_HEARTBEAT);
+
+        // Topping D900: 10-band PEQ, 10 profiles, Q<=15, 0x7134 heartbeat, 4 extra controls
+        let d900_caps = drv
+            .probe(&mk_topping(0x8750, "TOPPING D900"))
+            .expect("Topping D900 should match");
+        assert_eq!(d900_caps.peq_bands, 10);
+        assert_eq!(d900_caps.peq_q_max, Some(15.0));
+        assert_eq!(d900_caps.peq_slots.len(), 10);
+        assert_eq!(d900_caps.peq_slots[9].value, 9);
+        assert_eq!(d900_caps.extra_controls.len(), 4);
+        assert!(d900_caps
+            .extra_controls
+            .iter()
+            .any(|c| c.key == "d900_output_type"));
+        let d900_spec = match_topping_spec(&mk_topping(0x8750, "D900")).unwrap();
+        assert!(d900_spec.is_d900);
+        assert_eq!(d900_spec.heartbeat_cmd, CMD_D900_HEARTBEAT);
+        assert!(match_topping_spec(&mk_topping(0x8750, "TOPPING D900 DAC")).unwrap().is_d900);
+        assert!(!match_topping_spec(&mk_topping(0x8750, "D90 III")).unwrap().is_d900);
+
+        // D900 readback preserves 20..=22000 Hz and clamps Q to 15.0
+        let packed_hi = 1u32 | (1u32 << 8);
+        let d900_band = decode_topping_packed_band_with_limits(
+            0,
+            packed_hi,
+            21_500,
+            180_000,
+            d900_spec.freq_max,
+            d900_spec.q_max,
+        );
+        assert_eq!(d900_band.freq, 21_500.0);
+        assert_eq!(d900_band.q, 15.0);
+
+        // D900 51-word ingest rejects out-of-range cur_frame
+        let mut buf = BTreeMap::new();
+        assert!(ingest_d900_settings_frame(
+            &mut buf,
+            ToppingFrame {
+                total_len: D900_SETTINGS_WORDS as u8,
+                cur_frame: 99,
+                cmd: CMD_D900_GET_SETTINGS,
+                data: 1,
+            }
+        )
+        .is_none());
+        assert!(buf.is_empty());
+
+        // D900 single-frame layout uses cur_frame = 0
+        let d900_hb = build_topping_frame_ex(CMD_D900_HEARTBEAT, 1, PROTO_WRITE_NACK, 1, 0);
+        let parsed_hb = parse_topping_frame(&d900_hb).unwrap();
+        assert_eq!(parsed_hb.total_len, 1);
+        assert_eq!(parsed_hb.cur_frame, 0);
+        assert_eq!(parsed_hb.cmd, CMD_D900_HEARTBEAT);
+        assert_eq!(parsed_hb.data, 1);
+
+        // D900 51-word 0x710C settings parser
+        let mut words = [0u32; D900_SETTINGS_WORDS];
+        words[10] = 1; // muted
+        words[12] = 2; // output = All
+        words[13] = 1; // 5V
+        words[31] = 1; // reverse polarity
+        words[47] = 1; // peqEnabled
+        words[48] = 7; // peqIndex = 7 (Profile 8)
+        let parsed = parse_d900_settings(&words).expect("valid D900 settings");
+        assert_eq!(
+            parsed,
+            D900Settings {
+                muted: true,
+                output_type: 2,
+                output_level: 1,
+                polarity: 1,
+                peq_enabled: true,
+                peq_index: 7,
+            }
+        );
+        words[48] = 10; // out of range
+        assert!(parse_d900_settings(&words).is_none());
     }
 }

@@ -755,6 +755,7 @@ pub fn is_fiio_usb_serial(hid: &HidDeviceInfo) -> bool {
     combined.contains("FIIO")
         || combined.contains("JADE")
         || combined.contains("SNOWSKY")
+        || combined.contains("DM15")
 }
 
 pub fn build_fiio_serial_packet(h1: u8, h2: u8, cmd: u8, data: &[u8]) -> Vec<u8> {

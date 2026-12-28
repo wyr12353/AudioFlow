@@ -140,11 +140,26 @@ const TANCHJIM_TTGK_PIDS: &[u16] = &[
 ];
 const TANCHJIM_DSP_M_PID: u16 = 0x129D;
 
-/// Dedicated scheme marker for iBasso Family A (DC04 Ultra / Macchiato) which shares Report ID 0x4B
+/// Dedicated scheme marker for iBasso Family A (DC04 Ultra / Macchiato / D18) which shares Report ID 0x4B
 /// and readback layout with WalkPlay, but uses 10-band plaintext `[3]=31` PEQ writes + `[35]` PreAmp
-/// plus section-based hardware registers (`0x20` filter/EQ/DRE, `0x30` SPDIF/balance/gain, `0x50` UAC/ampMode).
+/// plus section-based hardware registers (`0x20` filter/EQ[/DRE], `0x30` SPDIF/balance/[dac_gain]/gain, `0x50` UAC/ampMode/mic).
 const IBASSO_SCHEME: u8 = 99;
 const IBASSO_A_BALANCE_CENTER: i8 = 3;
+const IBASSO_D18_BALANCE_CENTER: i8 = 10;
+
+pub(crate) fn is_ibasso_d18_hid(vid: u16, pid: u16, product: Option<&str>) -> bool {
+    if vid != 0x0661 {
+        return false;
+    }
+    if matches!(pid, 0x0885 | 0x0886) {
+        return true;
+    }
+    let prod_upper = product.unwrap_or("").trim().to_ascii_uppercase();
+    prod_upper == "D18"
+        || prod_upper.starts_with("D18 ")
+        || prod_upper.contains("IBASSO D18")
+        || prod_upper.contains("CROTALUS")
+}
 
 #[derive(Debug, Clone, Copy)]
 struct IbassoACache {
@@ -153,6 +168,7 @@ struct IbassoACache {
     dre_status: u8,
     spdif_mode: u8,
     balance_raw: u8,
+    dac_gain: u8,
     gain: u8,
     uac_version: u8,
     amp_mode: u8,
@@ -169,6 +185,7 @@ impl Default for IbassoACache {
             dre_status: 0,
             spdif_mode: 0,
             balance_raw: IBASSO_A_BALANCE_CENTER as u8,
+            dac_gain: 0,
             gain: 0,
             uac_version: 0,
             amp_mode: 0,
@@ -180,8 +197,9 @@ impl Default for IbassoACache {
 }
 
 pub(crate) fn classify_scheme(vid: u16, pid: u16, product: Option<&str>) -> (Option<u8>, u8, bool) {
-    // §3.1: iBasso DC04U (0x0883/0x0884) & Macchiato (0x0881/0x0882) share VID 0x0661 & Report 0x4B.
-    if vid == 0x0661 && matches!(pid, 0x0881..=0x0884) {
+    // §3.1 + iBassoUAC 2.3.3 APK: iBasso DC04U (0x0883/0x0884), Macchiato (0x0881/0x0882),
+    // and D18 (0x0885/0x0886 or "D18"/"D18 HiFi"/"D18 7.1") share VID 0x0661 & Report 0x4B.
+    if is_ibasso_d18_hid(vid, pid, product) || (vid == 0x0661 && matches!(pid, 0x0881..=0x0884)) {
         return (Some(IBASSO_SCHEME), 10, false);
     }
     let prod_upper = product.unwrap_or("").to_ascii_uppercase();
@@ -239,6 +257,7 @@ pub(crate) fn classify_scheme(vid: u16, pid: u16, product: Option<&str>) -> (Opt
 struct WalkPlayDeviceMeta {
     busy_until: Option<Instant>,
     is_ibasso: bool,
+    is_ibasso_d18: bool,
     ibasso_cache: IbassoACache,
     scheme: Option<u8>,
     /// TANCHJIM SPACE family devices (`Space2Command`: SPACE II / SPACE PRO / SPACE PRO AT):
@@ -292,6 +311,12 @@ impl WalkPlayDriver {
         lock_unpoison(&self.devices)
             .get(&path.to_ascii_lowercase())
             .is_some_and(|m| m.is_ibasso)
+    }
+
+    fn is_ibasso_d18(&self, path: &str) -> bool {
+        lock_unpoison(&self.devices)
+            .get(&path.to_ascii_lowercase())
+            .is_some_and(|m| m.is_ibasso_d18)
     }
 
     fn is_space(&self, path: &str) -> bool {
@@ -698,11 +723,22 @@ impl DacDriver for WalkPlayDriver {
         if !has_4b || (!known_vid && !is_ttgk) {
             return None;
         }
-
+        let prod_upper = hid.product.as_deref().unwrap_or("").to_ascii_uppercase();
+        // Never allow WalkPlay to swallow iBasso Family B (VID 0x2FC6) models (including UAC1 mode).
+        if hid.vid == 0x2FC6
+            && (matches!(hid.pid, 0xF0B5 | 0xF0B7 | 0xF0B9 | 0x6011 | 0xF124)
+                || prod_upper.contains("DC07")
+                || prod_upper.contains("DC-ELITE")
+                || prod_upper.contains("DC-TONFA")
+                || prod_upper.contains("NUNCHAKU"))
+        {
+            return None;
+        }
         let (scheme, bands, has_gain_mode) =
             classify_scheme(hid.vid, hid.pid, hid.product.as_deref());
 
         let is_ibasso_a = scheme == Some(IBASSO_SCHEME);
+        let is_ibasso_d18 = is_ibasso_a && is_ibasso_d18_hid(hid.vid, hid.pid, hid.product.as_deref());
         let path_key = hid.path.to_ascii_lowercase();
         let stable_key = match hid.serial.as_deref() {
             Some(s) if !s.trim().is_empty() => {
@@ -710,7 +746,6 @@ impl DacDriver for WalkPlayDriver {
             }
             _ => format!("{:04x}:{:04x}", hid.vid, hid.pid),
         };
-        let prod_upper = hid.product.as_deref().unwrap_or("").to_ascii_uppercase();
         let is_space = !is_ibasso_a
             && ((hid.vid == 0x3302 && TANCHJIM_SPACE_PIDS.contains(&hid.pid))
                 || prod_upper.contains("SPACE"));
@@ -730,9 +765,14 @@ impl DacDriver for WalkPlayDriver {
 
         {
             let mut guard = lock_unpoison(&self.devices);
+            let is_new_d18 = is_ibasso_d18 && !guard.get(&path_key).is_some_and(|m| m.is_ibasso_d18);
             let meta = guard.entry(path_key).or_default();
             meta.scheme = scheme;
             meta.is_ibasso = is_ibasso_a;
+            meta.is_ibasso_d18 = is_ibasso_d18;
+            if is_new_d18 {
+                meta.ibasso_cache.balance_raw = IBASSO_D18_BALANCE_CENTER as u8;
+            }
             meta.is_space = is_space;
             meta.is_space_pro = is_space_pro;
             meta.is_dsp_m = is_dsp_m;
@@ -755,6 +795,7 @@ impl DacDriver for WalkPlayDriver {
                 self.display_name().to_string()
             },
             scheme_label: Some(match scheme {
+                Some(IBASSO_SCHEME) if is_ibasso_d18 => "iBasso D18 (10B PEQ)".to_string(),
                 Some(IBASSO_SCHEME) => "iBasso Family A (10B PEQ)".to_string(),
                 Some(n) => format!("WalkPlay Scheme {n}"),
                 None => "WalkPlay HID".to_string(),
@@ -776,12 +817,18 @@ impl DacDriver for WalkPlayDriver {
             has_gain_mode: has_gain_mode || is_ibasso_a,
             has_medium_gain: is_ibasso_a,
             has_dac_filter: !is_tanchjim_ttgk || is_space,
-            has_dac_work_mode: !is_tanchjim_ttgk || is_space,
+            has_dac_work_mode: !is_ibasso_d18 && (!is_tanchjim_ttgk || is_space),
             has_dac_balance: !is_tanchjim_ttgk || is_space,
-            balance_max: is_ibasso_a.then_some(IBASSO_A_BALANCE_CENTER),
+            balance_max: if is_ibasso_d18 {
+                Some(IBASSO_D18_BALANCE_CENTER)
+            } else if is_ibasso_a {
+                Some(IBASSO_A_BALANCE_CENTER)
+            } else {
+                None
+            },
             has_mic_gain: !is_ibasso_a && !is_tanchjim_ttgk,
             has_led_switch: !is_ibasso_a && !is_tanchjim_ttgk,
-            has_dre_switch: is_space || is_ibasso_a,
+            has_dre_switch: is_space || (is_ibasso_a && !is_ibasso_d18),
             peq_slots: if is_ibasso_a {
                 (0..3)
                     .map(|i| crate::model::ExtraControlOption {
@@ -792,7 +839,18 @@ impl DacDriver for WalkPlayDriver {
             } else {
                 Vec::new()
             },
-            extra_controls: if is_ibasso_a {
+            extra_controls: if is_ibasso_d18 {
+                vec![
+                    ExtraControlSpec::hw_volume(0, 100, 1, 1.0, ""),
+                    ExtraControlSpec::select(
+                        "ibasso_dac_gain",
+                        "DAC 增益",
+                        "DAC Gain",
+                        &[(0, "Low"), (1, "High")],
+                    ),
+                    ExtraControlSpec::toggle("ibasso_mic", "录音输入", "Mic Input"),
+                ]
+            } else if is_ibasso_a {
                 vec![
                     ExtraControlSpec::hw_volume(0, 100, 1, 1.0, ""),
                     ExtraControlSpec::toggle("ibasso_spdif", "SPDIF 同轴输出", "S/PDIF Output"),
@@ -849,6 +907,7 @@ impl DacDriver for WalkPlayDriver {
         let meta = self.meta_for(path);
         if meta.is_ibasso {
             let key = path.to_ascii_lowercase();
+            let is_d18 = meta.is_ibasso_d18;
             let fpga_ver = Self::query_ibasso_section(&ch, 88, 0xF0, 350)
                 .ok()
                 .map(|r| {
@@ -866,9 +925,11 @@ impl DacDriver for WalkPlayDriver {
             if let Ok(r) = Self::query_ibasso_section(&ch, 89, 0x20, 350) {
                 cached.filter = r[6];
                 cached.eq_index = r[7];
-                cached.dre_status = r[8];
                 dac_filter = Some(crate::drivers::ibasso::decode_ibasso_filter(r[6]));
-                dre_enabled = Some(r[8] != 0);
+                if !is_d18 {
+                    cached.dre_status = r[8];
+                    dre_enabled = Some(r[8] != 0);
+                }
             }
 
             let mut gain_mode = None;
@@ -876,9 +937,16 @@ impl DacDriver for WalkPlayDriver {
             if let Ok(r) = Self::query_ibasso_section(&ch, 96, 0x30, 350) {
                 cached.spdif_mode = r[6];
                 cached.balance_raw = r[7];
-                cached.gain = r[8];
-                dac_balance = Some(decode_ibasso_a_balance(r[7]));
-                gain_mode = Some(crate::drivers::ibasso::decode_ibasso_gain(r[8]));
+                if is_d18 {
+                    cached.dac_gain = r[8];
+                    cached.gain = r[9];
+                    dac_balance = Some(decode_ibasso_d18_balance(r[7]));
+                    gain_mode = Some(crate::drivers::ibasso::decode_ibasso_gain(r[9]));
+                } else {
+                    cached.gain = r[8];
+                    dac_balance = Some(decode_ibasso_a_balance(r[7]));
+                    gain_mode = Some(crate::drivers::ibasso::decode_ibasso_gain(r[8]));
+                }
             }
 
             let mut dac_work_mode = None;
@@ -887,8 +955,10 @@ impl DacDriver for WalkPlayDriver {
                 cached.amp_mode = r[7];
                 cached.mic_mode = r[8];
                 cached.theme = r[9];
-                cached.brightness = r[10];
-                dac_work_mode = Some(decode_ibasso_a_amp_mode(r[7]));
+                if !is_d18 {
+                    cached.brightness = r[10];
+                    dac_work_mode = Some(decode_ibasso_a_amp_mode(r[7]));
+                }
             }
 
             lock_unpoison(&self.devices)
@@ -926,7 +996,7 @@ impl DacDriver for WalkPlayDriver {
                     }
                 }
             }
-            let hw_volume = Self::query_ibasso_section(&ch, 1, 0x10, 350)
+            let hw_volume = Self::query_ibasso_section(&ch, 66, 0x10, 350)
                 .ok()
                 .filter(|r| r.len() >= 7 && r[6] <= 100)
                 .map(|r| i32::from(r[6]));
@@ -935,10 +1005,17 @@ impl DacDriver for WalkPlayDriver {
             if let Some(v) = hw_volume {
                 extra_values.insert("hw_volume".to_string(), v);
             }
-            extra_values.insert(
-                "ibasso_spdif".to_string(),
-                i32::from(cached.spdif_mode != 0),
-            );
+            if is_d18 {
+                extra_values.insert(
+                    "ibasso_dac_gain".to_string(),
+                    i32::from(cached.dac_gain != 0),
+                );
+            } else {
+                extra_values.insert(
+                    "ibasso_spdif".to_string(),
+                    i32::from(cached.spdif_mode != 0),
+                );
+            }
             extra_values.insert("ibasso_mic".to_string(), i32::from(cached.mic_mode != 0));
             return Ok(HardwareState {
                 firmware_version: fpga_ver.or(firmware_version),
@@ -1193,10 +1270,15 @@ impl DacDriver for WalkPlayDriver {
         if !self.is_ibasso(path) {
             return Err("PEQ slot selection is not supported by this WalkPlay device".to_string());
         }
+        let is_d18 = self.is_ibasso_d18(path);
         let target_slot = slot.clamp(7, 9);
         self.update_ibasso_cache(path, |c| {
             c.eq_index = target_slot + 1; // 8..=10
-            build_ibasso_a_sec20(c.filter, c.eq_index, c.dre_status)
+            if is_d18 {
+                build_ibasso_d18_sec20(c.filter, c.eq_index)
+            } else {
+                build_ibasso_a_sec20(c.filter, c.eq_index, c.dre_status)
+            }
         })?;
         thread::sleep(Duration::from_millis(40));
         Ok(())
@@ -1204,6 +1286,7 @@ impl DacDriver for WalkPlayDriver {
 
     fn set_peq_enabled(&self, path: &str, slot: u8, enabled: bool) -> Result<(), String> {
         if self.is_ibasso(path) {
+            let is_d18 = self.is_ibasso_d18(path);
             return self.update_ibasso_cache(path, |c| {
                 c.eq_index = if enabled {
                     if (7..=9).contains(&slot) {
@@ -1214,7 +1297,11 @@ impl DacDriver for WalkPlayDriver {
                 } else {
                     0
                 };
-                build_ibasso_a_sec20(c.filter, c.eq_index, c.dre_status)
+                if is_d18 {
+                    build_ibasso_d18_sec20(c.filter, c.eq_index)
+                } else {
+                    build_ibasso_a_sec20(c.filter, c.eq_index, c.dre_status)
+                }
             });
         }
         // WalkPlay / TTGK silicon (EPZ TP35 Pro, Tanchjim SPACE, etc.) stores only a single active
@@ -1267,9 +1354,14 @@ impl DacDriver for WalkPlayDriver {
 
     fn set_gain_mode(&self, path: &str, mode: GainMode) -> Result<(), String> {
         if self.is_ibasso(path) {
+            let is_d18 = self.is_ibasso_d18(path);
             return self.update_ibasso_cache(path, |c| {
                 c.gain = crate::drivers::ibasso::encode_ibasso_gain(mode);
-                build_ibasso_a_sec30(c.spdif_mode, c.balance_raw, c.gain)
+                if is_d18 {
+                    build_ibasso_d18_sec30(c.balance_raw, c.dac_gain, c.gain).to_vec()
+                } else {
+                    build_ibasso_a_sec30(c.spdif_mode, c.balance_raw, c.gain).to_vec()
+                }
             });
         }
         let high_gain = mode == GainMode::High;
@@ -1284,9 +1376,14 @@ impl DacDriver for WalkPlayDriver {
 
     fn set_dac_filter(&self, path: &str, filter: DacFilter) -> Result<(), String> {
         if self.is_ibasso(path) {
+            let is_d18 = self.is_ibasso_d18(path);
             return self.update_ibasso_cache(path, |c| {
                 c.filter = crate::drivers::ibasso::encode_ibasso_filter(filter);
-                build_ibasso_a_sec20(c.filter, c.eq_index, c.dre_status)
+                if is_d18 {
+                    build_ibasso_d18_sec20(c.filter, c.eq_index)
+                } else {
+                    build_ibasso_a_sec20(c.filter, c.eq_index, c.dre_status)
+                }
             });
         }
         self.wait_settle(path);
@@ -1298,6 +1395,9 @@ impl DacDriver for WalkPlayDriver {
 
     fn set_dac_work_mode(&self, path: &str, mode: DacWorkMode) -> Result<(), String> {
         if self.is_ibasso(path) {
+            if self.is_ibasso_d18(path) {
+                return Err("iBasso D18 does not expose amp work mode control".to_string());
+            }
             return self.update_ibasso_cache(path, |c| {
                 c.amp_mode = encode_ibasso_a_amp_mode(mode);
                 build_ibasso_a_sec50(c.uac_version, c.amp_mode, c.mic_mode, c.theme, c.brightness)
@@ -1312,9 +1412,15 @@ impl DacDriver for WalkPlayDriver {
 
     fn set_dac_balance(&self, path: &str, balance: i8) -> Result<(), String> {
         if self.is_ibasso(path) {
+            let is_d18 = self.is_ibasso_d18(path);
             return self.update_ibasso_cache(path, |c| {
-                c.balance_raw = encode_ibasso_a_balance(balance);
-                build_ibasso_a_sec30(c.spdif_mode, c.balance_raw, c.gain)
+                if is_d18 {
+                    c.balance_raw = encode_ibasso_d18_balance(balance);
+                    build_ibasso_d18_sec30(c.balance_raw, c.dac_gain, c.gain).to_vec()
+                } else {
+                    c.balance_raw = encode_ibasso_a_balance(balance);
+                    build_ibasso_a_sec30(c.spdif_mode, c.balance_raw, c.gain).to_vec()
+                }
             });
         }
         self.wait_settle(path);
@@ -1349,6 +1455,9 @@ impl DacDriver for WalkPlayDriver {
 
     fn set_dre_enabled(&self, path: &str, enabled: bool) -> Result<(), String> {
         if self.is_ibasso(path) {
+            if self.is_ibasso_d18(path) {
+                return Err("当前设备不支持硬件 DRE 开关".to_string());
+            }
             return self.update_ibasso_cache(path, |c| {
                 c.dre_status = u8::from(enabled);
                 build_ibasso_a_sec20(c.filter, c.eq_index, c.dre_status)
@@ -1363,6 +1472,7 @@ impl DacDriver for WalkPlayDriver {
 
     fn set_extra_control(&self, path: &str, key: &str, value: i32) -> Result<(), String> {
         if self.is_ibasso(path) {
+            let is_d18 = self.is_ibasso_d18(path);
             return match key {
                 "hw_volume" => {
                     let v = value.clamp(0, 100) as u8;
@@ -1370,19 +1480,29 @@ impl DacDriver for WalkPlayDriver {
                     let pkt = build_ibasso_a_sec10(v);
                     Self::send_only(path, &pkt)
                 }
-                "ibasso_spdif" => self.update_ibasso_cache(path, |c| {
+                "ibasso_dac_gain" if is_d18 => self.update_ibasso_cache(path, |c| {
+                    c.dac_gain = u8::from(value != 0);
+                    build_ibasso_d18_sec30(c.balance_raw, c.dac_gain, c.gain)
+                }),
+                "ibasso_spdif" if !is_d18 => self.update_ibasso_cache(path, |c| {
                     c.spdif_mode = u8::from(value != 0);
                     build_ibasso_a_sec30(c.spdif_mode, c.balance_raw, c.gain)
                 }),
                 "ibasso_mic" => self.update_ibasso_cache(path, |c| {
                     c.mic_mode = u8::from(value != 0);
-                    build_ibasso_a_sec50(
-                        c.uac_version,
-                        c.amp_mode,
-                        c.mic_mode,
-                        c.theme,
-                        c.brightness,
-                    )
+                    if is_d18 {
+                        build_ibasso_d18_sec50(c.uac_version, c.amp_mode, c.mic_mode, c.theme)
+                            .to_vec()
+                    } else {
+                        build_ibasso_a_sec50(
+                            c.uac_version,
+                            c.amp_mode,
+                            c.mic_mode,
+                            c.theme,
+                            c.brightness,
+                        )
+                        .to_vec()
+                    }
                 }),
                 _ => Err(format!("Unsupported iBasso extra control: {key}")),
             };

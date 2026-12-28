@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>純 Rust + GPUI 製 Windows ネイティブ USB DAC / ドングル / ワイヤレスヘッドホン制御センター</strong><br />
-  WebView2 / Electron 不要 · 31 ブランド、device-db 185 機種（プロトコル対応 300+）のハードウェア PEQ とシステムオーディオを一元管理
+  WebView2 / Electron 不要 · 32 ブランド、device-db 195 機種（プロトコル対応 300+）のハードウェア PEQ とシステムオーディオを一元管理
 </p>
 
 <p align="center">

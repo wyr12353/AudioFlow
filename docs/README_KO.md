@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>순수 Rust + GPUI 기반 Windows 네이티브 USB DAC / 꼬다리 / 무선 헤드폰 제어 센터</strong><br />
-  WebView2 / Electron 불필요 · 31개 브랜드, device-db 185개 모델(프로토콜 지원 300+)의 하드웨어 PEQ와 시스템 오디오를 한 곳에서 제어
+  WebView2 / Electron 불필요 · 32개 브랜드, device-db 195개 모델(프로토콜 지원 300+)의 하드웨어 PEQ와 시스템 오디오를 한 곳에서 제어
 </p>
 
 <p align="center">

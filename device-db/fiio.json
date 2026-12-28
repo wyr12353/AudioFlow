@@ -439,7 +439,8 @@
             {
               "vids": ["0x1A86"],
               "pids": ["0x55D3"],
-              "manufacturer_or_product_any": ["fiio", "jade", "snowsky", "audio dsp"]
+              "manufacturer_or_product_any": ["fiio", "jade", "snowsky"],
+              "product_none": ["dm15"]
             }
           ],
           "sources": ["crates/audioflow-core/src/drivers/usb_serial.rs#is_fiio_usb_serial"],
@@ -977,6 +978,53 @@
             { "vids": ["0x2972", "0x0A12"], "product_any": ["ts13"] }
           ],
           "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.dm15-r2r",
+      "brand": "FiiO",
+      "name": "FiiO DM15 R2R",
+      "aliases": ["DM15 R2R", "DM15"],
+      "category": "portable_dac_amp",
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb_serial",
+          "transport": "usb_serial",
+          "driver_id": "fiio_serial",
+          "peq_bands": 10,
+          "match_rules": [
+            {
+              "vids": ["0x1A86"],
+              "pids": ["0x55D3"],
+              "product_any": ["dm15"]
+            }
+          ],
+          "sources": ["crates/audioflow-core/src/drivers/usb_serial.rs#is_fiio_usb_serial"],
+          "verification": "protocol_only"
+        },
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio",
+          "peq_bands": 10,
+          "match_rules": [
+            {
+              "vids": ["0x2972"],
+              "pids": ["0x0153", "0x0154", "0x0163", "0x0164"]
+            },
+            {
+              "vids": ["0x2972", "0x0A12"],
+              "product_any": ["dm15"]
+            }
+          ],
+          "sources": [
+            "crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec",
+            "FiiO_USB_DAC_driver_V6.16.0#fiio_usbaudio.inf"
+          ],
           "verification": "protocol_only"
         }
       ]

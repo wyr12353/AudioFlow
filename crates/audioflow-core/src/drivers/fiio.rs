@@ -222,6 +222,15 @@ fn match_fiio_spec(product: Option<&str>, hid: &HidDeviceInfo) -> Option<FiioMod
             },
             ..DEFAULT_FIIO_SPEC
         }
+    } else if p.contains("DM15")
+        || (hid.vid == 0x2972 && matches!(hid.pid, 0x0153 | 0x0154 | 0x0163 | 0x0164))
+    {
+        // FiiO DM15 / DM15 R2R (official driver v6.16.0 INF: 2972:0153/0154 & 2972:0163/0164):
+        // 10B PEQ, USER1..USER10 = 160..169, disabled = 240.
+        FiioModelSpec {
+            user_slots: SLOTS_160_169,
+            ..DEFAULT_FIIO_SPEC
+        }
     } else if p.contains("RETRO NANO") {
         // Both official Web (`close_eq_values=[11]`) and upstream devicePEQ (`disabledPresetId=11`) agree
         FiioModelSpec {
@@ -379,7 +388,8 @@ impl DacDriver for FiioDriver {
                 || p_up.contains("AIR LINK")
                 || p_up.contains("UTWS")
                 || p_up.contains("FW5")
-                || p_up.contains("FW3");
+                || p_up.contains("FW3")
+                || p_up.contains("DM15");
             if !is_fiio_csr {
                 return None;
             }
@@ -1213,5 +1223,22 @@ mod tests {
         assert_eq!(caps.q_max_for_filter(FilterType::PK), 8.0);
         assert_eq!(caps.q_max_for_filter(FilterType::LSQ), 1.0);
         assert_eq!(caps.q_max_for_filter(FilterType::HSQ), 1.0);
+
+        // DM15 / DM15 R2R matches by product name or official INF PIDs (2972:0153/0154/0163/0164)
+        for pid in [0x0153u16, 0x0154, 0x0163, 0x0164] {
+            let mut h = mock_fiio_hid("DM15 R2R", &[7]);
+            h.pid = pid;
+            let spec = match_fiio_spec(None, &h).expect("DM15 PID should match");
+            assert_eq!(spec.max_bands, 10);
+            assert_eq!(spec.user_slots, SLOTS_160_169);
+            assert_eq!(spec.disabled_slot, 240);
+        }
+        let mut dm15_csr = mock_fiio_hid("DM15 R2R", &[7]);
+        dm15_csr.vid = 0x0A12;
+        dm15_csr.manufacturer = None;
+        let dm15_caps = FiioDriver::new()
+            .probe(&dm15_csr)
+            .expect("DM15 on 0x0A12 should match");
+        assert_eq!(dm15_caps.peq_bands, 10);
     }
 }

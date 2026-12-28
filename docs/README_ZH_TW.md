@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>純 Rust + GPUI 原生 GPU 加速的 Windows DAC 耳擴 / 隨身耳擴 / 藍牙耳機控制中心</strong><br />
-  免裝臃腫原廠軟體 · 零 WebView2 / Electron 依賴 · 一站式掌控 31 個品牌；裝置庫 185 個具名型號，協定覆蓋 300+ 機型
+  免裝臃腫原廠軟體 · 零 WebView2 / Electron 依賴 · 一站式掌控 32 個品牌；裝置庫 195 個具名型號，協定覆蓋 300+ 機型
 </p>
 
 <p align="center">
