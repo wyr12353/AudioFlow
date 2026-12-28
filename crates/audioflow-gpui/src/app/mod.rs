@@ -120,7 +120,7 @@ pub struct AudioFlowApp {
     pub profile_applying: bool,
     pub profile_io_busy: bool,
     pending_profile_apply: Option<(String, Option<String>)>,
-    pending_dwm_dark_sync: bool,
+    pending_theme_after_ripple: Option<String>,
     apply_profile_after_peq_save: Option<(String, Option<String>)>,
     profile_after_ram_restore: Option<(String, Option<String>)>,
     pub libusb0_busy: bool,
@@ -530,8 +530,6 @@ impl AudioFlowApp {
         let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
             if this.settings.theme == "system" {
                 audioflow_core::storage::invalidate_windows_dark_theme_cache();
-                this.anim.cancel_theme_ripple();
-                this.pending_dwm_dark_sync = false;
                 Self::sync_gpui_theme(
                     &this.settings.theme,
                     &this.settings.accent_color,
@@ -543,13 +541,8 @@ impl AudioFlowApp {
                 } else {
                     "acrylic"
                 };
-                let want_backdrop = material != "none" && dwm::is_material_supported(material);
-                if want_backdrop == this.backdrop_active {
-                    dwm::sync_window_dark_mode(window, &this.settings.theme);
-                } else {
-                    this.backdrop_active =
-                        dwm::apply_window_material(window, &this.settings.theme, material, cx);
-                }
+                this.backdrop_active =
+                    dwm::apply_window_material(window, &this.settings.theme, material, cx);
                 this.share_card_dark = Self::is_dark_mode(&this.settings.theme);
                 cx.notify();
             }
@@ -585,10 +578,6 @@ impl AudioFlowApp {
                 this.clear_meter_views(cx);
                 for img in backdrop_blur::release_background_caches() {
                     let _ = window.drop_image(img);
-                }
-                this.anim.cancel_theme_ripple();
-                if std::mem::take(&mut this.pending_dwm_dark_sync) {
-                    dwm::sync_window_dark_mode(window, &this.settings.theme);
                 }
                 for img in this.anim.take_retired_theme_images() {
                     let _ = window.drop_image(img);
@@ -682,7 +671,7 @@ impl AudioFlowApp {
             profile_applying: false,
             profile_io_busy: false,
             pending_profile_apply: None,
-            pending_dwm_dark_sync: false,
+            pending_theme_after_ripple: None,
             apply_profile_after_peq_save: None,
             profile_after_ram_restore: None,
             libusb0_busy: false,
@@ -1054,17 +1043,22 @@ impl AudioFlowApp {
         )
     }
 
-    /// Effective theme setting.
+    /// Effective theme taking any mid-retraction theme switch into account so rapid
+    /// clicks always alternate predictably and the title-bar icon reacts immediately.
     pub fn effective_theme(&self) -> &str {
-        &self.settings.theme
+        self.pending_theme_after_ripple
+            .as_deref()
+            .unwrap_or(&self.settings.theme)
     }
 
-    /// Switches theme with a forward-only frame-to-frame GPU circular reveal
-    /// originating from `origin` (defaults to the title-bar theme button area).
+    /// Switches theme with a true frame-to-frame GPU circular reveal originating
+    /// from `origin` (defaults to the title-bar theme button area). Captures the
+    /// live window client frame before applying the new theme so the old UI is
+    /// seamlessly revealed into the new UI with zero blank solid-color flash.
     ///
-    /// Rapid clicks always launch a fresh outward wave (never retracting backwards)
-    /// and defer `DWMWA_USE_IMMERSIVE_DARK_MODE` until the opaque snapshot covers
-    /// the window, eliminating titlebar and sidebar Mica/Acrylic flashes.
+    /// Rapid clicks while a reveal is already in flight smoothly reverse/retarget
+    /// the single active circle instead of capturing a mid-transition screenshot,
+    /// preventing frozen nested rings.
     pub fn switch_theme_with_ripple(
         &mut self,
         next_theme: String,
@@ -1077,36 +1071,38 @@ impl AudioFlowApp {
         let (accent, _, _, _) =
             crate::theme::accent_tokens(&self.settings.accent_color, new_dark);
 
-        if live_dark != new_dark {
-            let reduce_motion = cx.reduce_motion();
-            self.anim.set_reduce_motion(reduce_motion);
-
-            // If a double-click arrives before the previous click's opaque cover has
-            // even opened a hole or flipped DWM, the on-screen window is still 100%
-            // in the target polarity — cancel cleanly with zero flash.
-            if reduce_motion || self.anim.is_theme_ripple_pre_launch() {
-                self.anim.cancel_theme_ripple();
-                self.pending_dwm_dark_sync = false;
+        // If a reveal circle is already mid-flight, smoothly retract (back to the
+        // captured old frame) or resume expanding (to the live new theme) without
+        // ever calling PrintWindow on a partially revealed frame.
+        if new_dark != live_dark && self.anim.retarget_theme_ripple(0.0, accent) {
+            self.pending_theme_after_ripple = Some(next_theme);
+            cx.notify();
+            return;
+        }
+        if new_dark == live_dark && self.anim.retarget_theme_ripple(1.0, accent) {
+            self.pending_theme_after_ripple = None;
+            if self.settings.theme != next_theme {
                 self.update_settings_with(|s| s.theme = next_theme, window, cx);
-                return;
+            } else {
+                cx.notify();
             }
+            return;
+        }
 
+        self.pending_theme_after_ripple = None;
+        if live_dark != new_dark {
             let old_pal = self.palette();
             let vp = window.viewport_size();
             let vp_w = f32::from(vp.width).max(1.0);
             let vp_h = f32::from(vp.height).max(1.0);
             let (ox, oy) = origin
-                .map(|p| {
-                    (
-                        f32::from(p.x).clamp(0.0, vp_w),
-                        f32::from(p.y).clamp(0.0, vp_h),
-                    )
-                })
+                .map(|p| (f32::from(p.x).clamp(0.0, vp_w), f32::from(p.y).clamp(0.0, vp_h)))
                 .unwrap_or(((vp_w - 172.0).max(0.0), 18.0));
-            let old_frame = dwm::window_hwnd_raw(window).and_then(|hwnd| {
-                dwm::capture_window_client_snapshot(hwnd, old_pal.translucent, live_dark)
-            });
-            let has_snapshot = old_frame.is_some();
+            let old_frame = if cx.reduce_motion() {
+                None
+            } else {
+                dwm::window_hwnd_raw(window).and_then(dwm::capture_window_client_snapshot)
+            };
             self.anim.trigger_theme_ripple(
                 ox,
                 oy,
@@ -1115,10 +1111,6 @@ impl AudioFlowApp {
                 old_frame,
                 (vp_w, vp_h),
             );
-            // Defer DWM dark-mode attribute flip until Frame N+1's opaque snapshot
-            // has presented to DirectComposition so DWM Mica/Acrylic never flashes
-            // ahead of the reveal wave.
-            self.pending_dwm_dark_sync = has_snapshot;
         }
         self.update_settings_with(|s| s.theme = next_theme, window, cx);
     }

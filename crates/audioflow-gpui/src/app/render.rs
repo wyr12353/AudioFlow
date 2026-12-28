@@ -6,12 +6,11 @@ impl Render for AudioFlowApp {
         let reduce_motion = cx.reduce_motion();
         self.anim.set_reduce_motion(reduce_motion);
 
-        // Advance active theme ripple before resolving `self.palette()`.
-        // `should_flush_dwm` fires on the frame right after the 100% opaque snapshot
-        // has presented, flipping `DWMWA_USE_IMMERSIVE_DARK_MODE` invisibly behind
-        // the cover before the circular reveal opens on the following frame.
-        let mut active_theme_ripple = self.anim.advance_theme_ripple();
-        if let Some((ref ripple, _, should_flush_dwm)) = active_theme_ripple {
+        // Poll active theme ripple BEFORE resolving `self.palette()` so that when a
+        // retracting circle finishes closing back to radius 0, the pending theme commits
+        // in the exact same frame with zero 1-frame flash.
+        let mut active_theme_ripple = self.anim.active_theme_ripple();
+        if let Some((ref ripple, _)) = active_theme_ripple {
             let vp = window.viewport_size();
             let vp_w = f32::from(vp.width).max(1.0);
             let vp_h = f32::from(vp.height).max(1.0);
@@ -20,8 +19,6 @@ impl Render for AudioFlowApp {
             {
                 self.anim.cancel_theme_ripple();
                 active_theme_ripple = None;
-            } else if should_flush_dwm && std::mem::take(&mut self.pending_dwm_dark_sync) {
-                dwm::sync_window_dark_mode(window, &self.settings.theme);
             }
         }
         for retired_img in self.anim.take_retired_theme_images() {
@@ -30,8 +27,10 @@ impl Render for AudioFlowApp {
         for retired_img in backdrop_blur::take_retired_images() {
             let _ = window.drop_image(retired_img);
         }
-        if active_theme_ripple.is_none() && std::mem::take(&mut self.pending_dwm_dark_sync) {
-            dwm::sync_window_dark_mode(window, &self.settings.theme);
+        if active_theme_ripple.is_none() {
+            if let Some(pending) = self.pending_theme_after_ripple.take() {
+                self.update_settings_with(|s| s.theme = pending, window, cx);
+            }
         }
 
         if self.reveal_window_pending {
@@ -399,7 +398,7 @@ impl Render for AudioFlowApp {
             }
         }
 
-        if let Some((ripple, p, _)) = active_theme_ripple {
+        if let Some((ripple, p)) = active_theme_ripple {
             let has_snapshot = ripple.old_frame.is_some();
             let top_inset = if has_snapshot || !pal.translucent {
                 0.0
@@ -422,9 +421,8 @@ impl Render for AudioFlowApp {
 
                     if let Some(old_frame) = ripple.old_frame.as_ref() {
                         if r <= 0.25 {
-                            // At radius ~0 (pre-launch opaque cover), paint the full
-                            // captured frame with no cutout so no center pinhole leaks
-                            // and DWM dark-mode flips invisibly underneath.
+                            // At radius ~0 (launch or final retract frame), paint the full
+                            // captured frame with no cutout so no center pinhole ever leaks.
                             let _ = window.paint_image(
                                 bounds,
                                 bounds,
@@ -437,7 +435,7 @@ impl Render for AudioFlowApp {
                             // True view-transition circular reveal: renders the captured previous
                             // frame outside radius `r` and discards pixels inside `r` on the GPU
                             // with a smooth anti-aliased edge, unveiling the live new theme.
-                            let softness = (r * 0.35).clamp(1.0, 2.5);
+                            let softness = (r * 0.5).clamp(0.5, 2.0);
                             let _ = window.paint_image_with_circle_hole(
                                 bounds,
                                 center,
@@ -467,12 +465,11 @@ impl Render for AudioFlowApp {
                         ));
                     }
 
-                    // Ultra-subtle luminous frontier riding the expanding boundary
-                    // (low alpha avoids baking a harsh ring if re-captured mid-flight).
-                    let ring_in = (p / 0.08).clamp(0.0, 1.0);
-                    let ring_out = (1.0 - p).clamp(0.0, 1.0).powf(1.5);
-                    let ring_alpha = ring_in * ring_out * 0.12;
-                    if r > 1.0 && ring_alpha > 0.004 {
+                    // Subtle luminous frontier ring riding the expanding/retracting boundary.
+                    let ring_in = (p / 0.06).clamp(0.0, 1.0);
+                    let ring_out = (1.0 - p).clamp(0.0, 1.0).powf(1.35);
+                    let ring_alpha = ring_in * ring_out * 0.28;
+                    if r > 1.0 && ring_alpha > 0.005 {
                         let edge_bounds = Bounds::new(
                             point(center.x - px(r), center.y - px(r)),
                             size(px(r * 2.0), px(r * 2.0)),
@@ -481,7 +478,7 @@ impl Render for AudioFlowApp {
                             edge_bounds,
                             px(r),
                             transparent_black(),
-                            px(1.25),
+                            px(1.5),
                             ripple.accent.opacity(ring_alpha),
                             BorderStyle::Solid,
                         ));
