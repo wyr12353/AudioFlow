@@ -889,29 +889,274 @@ pub fn resolve_device_identity(
     )
 }
 
-/// Looks up a unique canonical `"Brand Model"` name by USB VID:PID from the embedded catalog.
-/// Returns `None` if zero or multiple distinct runtime models claim the same VID:PID pair.
-pub fn lookup_canonical_name_by_vid_pid(vid: u16, pid: u16) -> Option<&'static str> {
+fn lookup_unconditional_model_by_vid_pid(vid: u16, pid: u16) -> Option<&'static DeviceModel> {
     let db = global();
-    let mut matched: Option<(&str, &str)> = None;
+    let mut matched: Option<(&'static DeviceModel, bool)> = None;
     for model in &db.models {
         if model.status != ModelStatus::Runtime {
             continue;
         }
-        let has_vid_pid = model.variants.iter().any(|v| {
-            v.match_rules
-                .iter()
-                .any(|r| r.vids.iter().any(|v| v.0 == vid) && r.pids.iter().any(|p| p.0 == pid))
-        });
-        if has_vid_pid {
+        let mut mentions_vid_pid = false;
+        let mut has_unconditional_vid_pid = false;
+        for v in &model.variants {
+            for r in &v.match_rules {
+                if r.vids.iter().any(|x| x.0 == vid) && r.pids.iter().any(|p| p.0 == pid) {
+                    mentions_vid_pid = true;
+                    let has_name_qualifier = !r.product_exact.is_empty()
+                        || !r.product_prefix.is_empty()
+                        || !r.product_any.is_empty()
+                        || !r.product_all.is_empty()
+                        || !r.manufacturer_or_product_any.is_empty();
+                    if !has_name_qualifier {
+                        has_unconditional_vid_pid = true;
+                    }
+                }
+            }
+        }
+        if mentions_vid_pid {
             match matched {
-                None => matched = Some((model.id.as_str(), model.name.as_str())),
-                Some((prev_id, _)) if prev_id == model.id.as_str() => {}
+                None => matched = Some((model, has_unconditional_vid_pid)),
+                Some((prev, prev_uncond)) if prev.id == model.id => {
+                    if has_unconditional_vid_pid && !prev_uncond {
+                        matched = Some((model, true));
+                    }
+                }
                 Some(_) => return None,
             }
         }
     }
-    matched.map(|(_, name)| name)
+    matched.and_then(|(model, unconditional)| unconditional.then_some(model))
+}
+
+/// Looks up a unique canonical `"Brand Model"` name by USB VID:PID from the embedded catalog.
+/// Returns `None` if zero or multiple distinct runtime models claim the same VID:PID pair,
+/// or if the only matching rules also require product/manufacturer string qualifiers.
+pub fn lookup_canonical_name_by_vid_pid(vid: u16, pid: u16) -> Option<&'static str> {
+    lookup_unconditional_model_by_vid_pid(vid, pid).map(|m| m.name.as_str())
+}
+
+/// Official brand support/driver landing page (always a stable landing page, never a versioned file URL).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OfficialSupportLink {
+    pub brand: &'static str,
+    pub url: &'static str,
+}
+
+const OFFICIAL_BRAND_SUPPORT_LINKS: &[OfficialSupportLink] = &[
+    OfficialSupportLink {
+        brand: "FiiO",
+        url: "https://www.fiio.com/supports",
+    },
+    OfficialSupportLink {
+        brand: "Tanchjim",
+        url: "https://tanchjim.com/",
+    },
+    OfficialSupportLink {
+        brand: "EPZ",
+        url: "https://github.com/EPZAudio/EPZ-Driver-Downloads",
+    },
+    OfficialSupportLink {
+        brand: "Moondrop",
+        url: "https://moondroplab.com/en/download",
+    },
+    OfficialSupportLink {
+        brand: "iBasso",
+        url: "https://ibasso.com/downloads/",
+    },
+    OfficialSupportLink {
+        brand: "Shanling",
+        url: "https://en.shanling.com/",
+    },
+    OfficialSupportLink {
+        brand: "HiBy",
+        url: "https://www.hiby.com/",
+    },
+    OfficialSupportLink {
+        brand: "Topping",
+        url: "https://www.toppingaudio.com/supports",
+    },
+    OfficialSupportLink {
+        brand: "Fosi Audio",
+        url: "https://fosiaudio.com/",
+    },
+    OfficialSupportLink {
+        brand: "SMSL",
+        url: "https://www.smsl-audio.com/",
+    },
+    OfficialSupportLink {
+        brand: "RME",
+        url: "https://rme-audio.de/downloads.html",
+    },
+    OfficialSupportLink {
+        brand: "JDS Labs",
+        url: "https://jdslabs.com/support/",
+    },
+    OfficialSupportLink {
+        brand: "Qudelix",
+        url: "https://www.qudelix.com/",
+    },
+    OfficialSupportLink {
+        brand: "miniDSP",
+        url: "https://www.minidsp.com/",
+    },
+    OfficialSupportLink {
+        brand: "Khadas",
+        url: "https://dl.khadas.com/products/",
+    },
+    OfficialSupportLink {
+        brand: "Audeze",
+        url: "https://www.audeze.com/",
+    },
+    OfficialSupportLink {
+        brand: "ddHiFi",
+        url: "https://www.ddhifi.com/",
+    },
+    OfficialSupportLink {
+        brand: "DUNU",
+        url: "https://www.dunu-topsound.com/",
+    },
+];
+
+/// Exact-match allowlist check used by `updater::open_allowed_url`.
+pub fn is_official_brand_support_url(url: &str) -> bool {
+    OFFICIAL_BRAND_SUPPORT_LINKS.iter().any(|l| l.url == url)
+}
+
+/// Resolves an official support/driver landing page for a catalog brand or sub-brand alias.
+pub fn official_support_link_for_brand(brand: &str) -> Option<OfficialSupportLink> {
+    let norm = normalize_match_text(brand);
+    let canonical = match norm.as_str() {
+        "fiio" | "jadeaudio" | "jade audio" | "snowsky" => "FiiO",
+        "tanchjim" => "Tanchjim",
+        "epz" => "EPZ",
+        "moondrop" => "Moondrop",
+        "ibasso" => "iBasso",
+        "shanling" | "onix" | "yba" => "Shanling",
+        "hiby" => "HiBy",
+        "topping" => "Topping",
+        "fosi" | "fosi audio" => "Fosi Audio",
+        "smsl" => "SMSL",
+        "rme" => "RME",
+        "jds" | "jds labs" => "JDS Labs",
+        "qudelix" => "Qudelix",
+        "minidsp" => "miniDSP",
+        "khadas" => "Khadas",
+        "audeze" => "Audeze",
+        "ddhifi" => "ddHiFi",
+        "dunu" => "DUNU",
+        _ => return None,
+    };
+    OFFICIAL_BRAND_SUPPORT_LINKS
+        .iter()
+        .copied()
+        .find(|l| l.brand == canonical)
+}
+
+/// Resolves an optional official driver/firmware support page for a connected audio device.
+/// Returns `None` for generic/system/unrecognized devices so no misleading link is ever shown.
+pub fn official_support_link_for_device(
+    vid: Option<u16>,
+    pid: Option<u16>,
+    name: &str,
+    manufacturer: Option<&str>,
+    product: Option<&str>,
+    driver_id: Option<&str>,
+) -> Option<OfficialSupportLink> {
+    // 1. Unambiguous catalog VID:PID -> brand
+    if let (Some(v), Some(p)) = (vid, pid) {
+        if let Some(model) = lookup_unconditional_model_by_vid_pid(v, p) {
+            if let Some(link) = official_support_link_for_brand(&model.brand) {
+                return Some(link);
+            }
+        }
+    }
+
+    // 2. Brand-specific driver IDs
+    if let Some(drv) = driver_id {
+        let brand = match drv {
+            "fiio" | "fiio_ka5" | "fiio_xmos_legacy" | "fiio_serial" | "fiio_spp"
+            | "fiio_ble" => Some("FiiO"),
+            "tanchjim_luna" | "tanchjim_rita" | "tanchjim_mino" | "tanchjim_echo" => {
+                Some("Tanchjim")
+            }
+            "moondrop" | "moondrop_edge" => Some("Moondrop"),
+            "ibasso" => Some("iBasso"),
+            "shanling" | "shanling_agen" | "shanling_bgen" | "shanling_legacy41"
+            | "shanling_gaia" => Some("Shanling"),
+            "hiby" => Some("HiBy"),
+            "topping" => Some("Topping"),
+            "fosi" => Some("Fosi Audio"),
+            "smsl" => Some("SMSL"),
+            "rme" => Some("RME"),
+            "qudelix" | "qudelix_ble" => Some("Qudelix"),
+            "minidsp" => Some("miniDSP"),
+            "jds_labs" => Some("JDS Labs"),
+            _ => None,
+        };
+        if let Some(b) = brand {
+            if let Some(link) = official_support_link_for_brand(b) {
+                return Some(link);
+            }
+        }
+    }
+
+    // 3. Brand-exclusive USB VIDs (covers non-PEQ/UAC2 models like Khadas Tone2 Pro)
+    if let Some(v) = vid {
+        let brand = match v {
+            0x2972 => Some("FiiO"),
+            0x0661 => Some("iBasso"),
+            0x32BB => Some("HiBy"),
+            0x2A39 => Some("RME"),
+            0x3353 => Some("Khadas"),
+            0x2752 => Some("miniDSP"),
+            0x3329 => Some("Audeze"),
+            _ => None,
+        };
+        if let Some(b) = brand {
+            if let Some(link) = official_support_link_for_brand(b) {
+                return Some(link);
+            }
+        }
+    }
+
+    // 4. Token match on normalized name / product / manufacturer
+    const BRAND_TOKENS: &[(&str, &str)] = &[
+        ("fiio", "FiiO"),
+        ("jadeaudio", "FiiO"),
+        ("snowsky", "FiiO"),
+        ("tanchjim", "Tanchjim"),
+        ("epz", "EPZ"),
+        ("moondrop", "Moondrop"),
+        ("ibasso", "iBasso"),
+        ("shanling", "Shanling"),
+        ("onix", "Shanling"),
+        ("hiby", "HiBy"),
+        ("topping", "Topping"),
+        ("fosi", "Fosi Audio"),
+        ("smsl", "SMSL"),
+        ("rme", "RME"),
+        ("jds labs", "JDS Labs"),
+        ("qudelix", "Qudelix"),
+        ("minidsp", "miniDSP"),
+        ("khadas", "Khadas"),
+        ("audeze", "Audeze"),
+        ("ddhifi", "ddHiFi"),
+        ("dunu", "DUNU"),
+    ];
+    for candidate in [Some(name), product, manufacturer].into_iter().flatten() {
+        let norm = normalize_match_text(candidate);
+        if norm.is_empty() {
+            continue;
+        }
+        for &(tok, brand) in BRAND_TOKENS {
+            if text_matches_token(&norm, tok) {
+                if let Some(link) = official_support_link_for_brand(brand) {
+                    return Some(link);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Convert catalog `TransportSpec` into runtime `TransportKind`.
@@ -1354,7 +1599,7 @@ mod tests {
             "fiio.usb-audio-dsp-serial"
         );
 
-        // libusb0 (Tanchjim LUNA AT)
+        // libusb0 (Tanchjim LUNA AT + Yunji 43198 Pro)
         let luna_at = make_hid(
             TransportKind::LibUsb0,
             0x2FC6,
@@ -1367,6 +1612,15 @@ mod tests {
                 .model_id,
             "tanchjim.luna-at"
         );
+        let yj_pro = make_hid(
+            TransportKind::LibUsb0,
+            0x2FC6,
+            0xF0FC,
+            Some("YUNJI43198PRO"),
+        );
+        let hit = db.classify_hid(&yj_pro, Some("yunji_xuanrun")).unwrap();
+        assert_eq!(hit.model_id, "yunji.43198-pro");
+        assert_eq!(hit.art_kind, DeviceArtworkKind::Dongle);
 
         // Bluetooth SPP (Nothing, EarFun, Edifier, FiiO EH11, Shanling BA1/MW200, Tanchjim ECHO)
         let mut nothing = make_hid(
@@ -1803,5 +2057,65 @@ mod tests {
         smsl_bad.feature_report_len = 64;
         assert!(registry.match_device(&smsl_bad).is_none());
         assert!(db.classify_hid(&smsl_bad, None).is_none());
+    }
+
+    #[test]
+    fn official_brand_support_links_resolve_known_brands_and_ignore_generic() {
+        let epz = official_support_link_for_device(
+            Some(0x3302),
+            Some(0x43E6),
+            "EPZ TP35 Pro",
+            Some("TTGK"),
+            Some("TP35 Pro"),
+            Some("walkplay"),
+        )
+        .expect("EPZ TP35 Pro should resolve EPZ support link");
+        assert_eq!(epz.brand, "EPZ");
+        assert!(is_official_brand_support_url(epz.url));
+
+        let ka17 = official_support_link_for_device(
+            Some(0x2972),
+            Some(0x0093),
+            "FiiO KA17",
+            None,
+            None,
+            Some("fiio"),
+        )
+        .expect("FiiO KA17 should resolve FiiO support link");
+        assert_eq!(ka17.brand, "FiiO");
+        assert_eq!(ka17.url, "https://www.fiio.com/supports");
+
+        let khadas = official_support_link_for_device(
+            Some(0x3353),
+            Some(0xA002),
+            "Tone2 Pro",
+            Some("Khadas"),
+            Some("Tone2 Pro"),
+            None,
+        )
+        .expect("Khadas Tone2 Pro should resolve Khadas support link");
+        assert_eq!(khadas.brand, "Khadas");
+
+        // Sub-brands map cleanly to parent official support hubs
+        assert_eq!(
+            official_support_link_for_brand("Snowsky").map(|l| l.brand),
+            Some("FiiO")
+        );
+        assert_eq!(
+            official_support_link_for_brand("ONIX").map(|l| l.brand),
+            Some("Shanling")
+        );
+
+        // Generic Windows speakers / unknown DACs must return None
+        assert!(official_support_link_for_device(
+            None,
+            None,
+            "Realtek High Definition Audio",
+            None,
+            None,
+            None,
+        )
+        .is_none());
+        assert!(!is_official_brand_support_url("https://evil.example.com/"));
     }
 }

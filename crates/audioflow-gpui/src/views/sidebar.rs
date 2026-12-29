@@ -238,6 +238,7 @@ pub fn render(
                         .gap(px(3.0))
                         .child(
                             div()
+                                .min_w(px(0.0))
                                 .text_size(px(FONT_BODY))
                                 .line_height(px(LINE_BODY))
                                 .font_weight(FontWeight::MEDIUM)

@@ -190,11 +190,18 @@ pub fn supported_driver_brands() -> Vec<DriverBrandInfo> {
             protocol: "USB EP0 Vendor Control (libusb0) · HW Only".into(),
         },
         DriverBrandInfo {
+            id: "yunji_xuanrun".into(),
+            name: "YUNJI 43198 Pro / Ultra (libusb0 EP0)".into(),
+            brands_key: "diagBrandsYunjiXuanrun".into(),
+            brands_en: "YUNJI 43198 Pro / 43198 Ultra / You Got Me (built-in WHQL-signed libusb0 filter driver with one-click setup: 60-Step HW Volume / Filter / Gain / Balance / LED / DEPOP)".into(),
+            protocol: "USB EP0 Vendor Control (libusb0) · HW Only".into(),
+        },
+        DriverBrandInfo {
             id: "fiio".into(),
             name: "FiiO / JadeAudio / Snowsky".into(),
             brands_key: "diagBrandsFiio".into(),
-            brands_en: "FiiO KA15 / KA17 / QX13 / QX11 / BTR13 / BTR17 / K13 R2R / K15 / K17 / K19, JadeAudio JA11 / JIEZI, Snowsky Melody / Tiny".into(),
-            protocol: "USB HID · 5–31B PEQ + HW".into(),
+            brands_en: "FiiO KA15 / KA17 / QX13 / QX11 / BTR13 / BTR17 / K13 R2R / K15 / K17 / K19, JadeAudio JA11 / JIEZI, Snowsky Melody / Tiny; legacy HW+SoftEQ: KA5 (libusb0 EP0), KA13 / KA11 / Q11 (XMOS HID)".into(),
+            protocol: "USB HID · libusb0 EP0 · 5–31B PEQ or HW+SoftEQ".into(),
         },
         DriverBrandInfo {
             id: "moondrop".into(),

@@ -50,7 +50,7 @@ fn compute_signature_from_parts(
             .unwrap_or("");
         let _ = write!(
             sig,
-            "{}:{}:{}:{}:{}{}{}:{};",
+            "{}:{}:{}:{}:{}{}{}{}:{};",
             dev.endpoint_id,
             display_name,
             u8::from(dev.is_default),
@@ -58,6 +58,7 @@ fn compute_signature_from_parts(
             u8::from(caps.is_some_and(|c| c.has_gain_mode)),
             u8::from(caps.is_some_and(|c| c.has_medium_gain)),
             u8::from(caps.is_some_and(|c| c.has_led_switch)),
+            u8::from(caps.is_some_and(|c| c.peq_bands > 0)),
             active_hp,
         );
     }
@@ -610,6 +611,7 @@ pub fn spawn_tray_thread(state: Arc<AppState>, shell_tx: mpsc::Sender<ShellComma
             CoreEvent::TrayMenuChanged
                 | CoreEvent::DevicesChanged
                 | CoreEvent::HardwareSynced { .. }
+                | CoreEvent::QuitRequested
         )
     });
     std::thread::spawn(move || {
@@ -662,15 +664,23 @@ pub fn spawn_tray_thread(state: Arc<AppState>, shell_tx: mpsc::Sender<ShellComma
                 }
 
                 let mut need_rebuild = false;
+                let mut should_exit = false;
                 while let Ok(core_ev) = event_rx.try_recv() {
-                    if matches!(
-                        core_ev,
+                    match core_ev {
+                        CoreEvent::QuitRequested => {
+                            should_exit = true;
+                        }
                         CoreEvent::TrayMenuChanged
-                            | CoreEvent::DevicesChanged
-                            | CoreEvent::HardwareSynced { .. }
-                    ) {
-                        need_rebuild = true;
+                        | CoreEvent::DevicesChanged
+                        | CoreEvent::HardwareSynced { .. } => {
+                            need_rebuild = true;
+                        }
+                        _ => {}
                     }
+                }
+                if should_exit {
+                    drop(tray);
+                    break;
                 }
                 if need_rebuild {
                     let state = Arc::clone(&state);

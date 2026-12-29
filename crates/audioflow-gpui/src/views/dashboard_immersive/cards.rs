@@ -353,158 +353,190 @@ pub fn render_soft_eq_card(
     Some(card.into_any_element())
 }
 
-pub fn render_extra_controls_immersive(
+fn is_secondary_extra_control(key: &str) -> bool {
+    matches!(
+        key,
+        "fiio_hid_mode"
+            | "fiio_brightness"
+            | "fiio_screen_off"
+            | "fiio_screen_rotation"
+            | "fiio_language"
+            | "fiio_theme"
+            | "fiio_indicator"
+            | "fiio_uac_mode"
+            | "dx1_brightness"
+            | "dx1_auto_standby"
+            | "rme_auto_dark"
+            | "rme_dim"
+            | "hiby_spectrum"
+            | "hiby_fan"
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_extra_control_value_row(
     app: &AudioFlowApp,
-    dev: &UnifiedDevice,
+    spec: &audioflow_core::model::ExtraControlSpec,
+    cur_val: i32,
     pal: &AppPalette,
     glass: bool,
-    first_needs_border: bool,
+    needs_border: bool,
     narrow: bool,
     cx: &mut Context<AudioFlowApp>,
 ) -> Option<AnyElement> {
-    let caps = dev.capabilities.as_ref()?;
-    let hw = app.draft_hw.as_ref()?;
-    if caps.extra_controls.is_empty() {
-        return None;
-    }
     let lang = app.lang();
-    let mut rows = div().flex().flex_col();
-    let mut row_count = 0usize;
-
-    for spec in &caps.extra_controls {
-        if !app.settings.dashboard_show_amp
-            && spec.key != "hw_volume"
-            && !matches!(&spec.kind, ExtraControlKind::Action)
-        {
-            continue;
+    let label = format_extra_control_label(spec, lang);
+    let key = spec.key.clone();
+    let reloads = spec.reloads_state;
+    let make_row = || {
+        if narrow {
+            div().flex().flex_col().gap(px(8.0))
+        } else {
+            div().grid().grid_cols(3).gap(px(18.0)).items_center()
         }
-        let label = format_extra_control_label(spec, lang);
-        let needs_border = row_count > 0 || first_needs_border;
-        if matches!(&spec.kind, ExtraControlKind::Action) {
-            row_count += 1;
+    };
+    let label_el = div()
+        .when(!narrow, |el| el.col_span(1))
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .truncate()
+        .text_size(px(FONT_SUB))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(pal.text_secondary)
+        .child(label);
+
+    match &spec.kind {
+        ExtraControlKind::Toggle => {
             let entity = cx.entity().downgrade();
-            let endpoint_id = dev.endpoint_id.clone();
-            let device_name = app.device_display_name(dev);
-            let action_busy = app.hw_saving || app.peq_saving;
-            rows = rows.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .min_h(px(52.0))
-                    .pt(px(14.0))
-                    .pb(px(6.0))
+            let k = key.clone();
+            let anim_key = format!("extra-tog-{key}");
+            let labels = vec![
+                (format!("extra-{key}-off"), t(lang, "ledOff")),
+                (format!("extra-{key}-on"), t(lang, "ledOn")),
+            ];
+            let seg = animated_pill_segmented(
+                &anim_key,
+                &labels,
+                if cur_val != 0 { 1 } else { 0 },
+                glass,
+                false,
+                false,
+                &app.anim,
+                pal,
+                move |idx, _, cx| {
+                    let _ = entity.update(cx, |this, cx| {
+                        let mut patch = HardwareControlsPatch::default();
+                        patch.extra_values.insert(k.clone(), idx as i32);
+                        this.apply_hw_patch(patch, false, reloads, false, cx);
+                    });
+                },
+            );
+            Some(
+                make_row()
+                    .py(px(14.0))
                     .when(needs_border, |el| {
                         el.border_t_1().border_color(pal.border_subtle)
                     })
+                    .child(label_el)
                     .child(
-                        danger_btn_opts(
-                            SharedString::from(format!("extra-action-{}", spec.key)),
-                            label,
-                            action_busy,
-                            pal,
-                        )
-                        .when(!action_busy, |el| {
-                            el.on_click(move |_, _, cx| {
-                                let _ = entity.update(cx, |this, cx| {
-                                    if this.hw_saving || this.peq_saving {
-                                        return;
-                                    }
-                                    this.open_modal(
-                                        ActiveModal::ConfirmFactoryReset {
-                                            endpoint_id: endpoint_id.clone(),
-                                            device_name: device_name.clone(),
-                                        },
-                                        cx,
-                                    );
+                        div()
+                            .when(!narrow, |el| el.col_span(2))
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .child(seg),
+                    )
+                    .into_any_element(),
+            )
+        }
+        ExtraControlKind::Select { options } => {
+            let entity = cx.entity().downgrade();
+            let k = key.clone();
+            let opts_vals: Vec<i32> = options.iter().map(|o| o.value).collect();
+            let active_idx = opts_vals.iter().position(|&v| v == cur_val).unwrap_or(0);
+            let labels: Vec<(String, SharedString)> = options
+                .iter()
+                .map(|o| {
+                    (
+                        format!("extra-{key}-{}", o.value),
+                        format_control_option_label(o, lang),
+                    )
+                })
+                .collect();
+            let control_el: AnyElement = if options.len() > 5 {
+                let track_bg = if glass {
+                    pal.glass_recessed
+                } else {
+                    pal.bg_canvas
+                };
+                let track_border = if glass {
+                    pal.glass_border
+                } else {
+                    pal.border_subtle
+                };
+                let mut wrap = div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.0))
+                    .p(px(4.0))
+                    .rounded(px(RADIUS_CONTROL))
+                    .bg(track_bg)
+                    .border_1()
+                    .border_color(track_border);
+                let text_hover = pal.text_primary;
+                let hover_bg = pal.subtle_hover_bg();
+                let press_bg = pal.subtle_active_bg();
+                for (idx, (id_str, opt_label)) in labels.into_iter().enumerate() {
+                    let is_active = idx == active_idx;
+                    let val = opts_vals[idx];
+                    let ent = entity.clone();
+                    let k_btn = k.clone();
+                    wrap = wrap.child(
+                        div()
+                            .id(SharedString::from(id_str))
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(RADIUS_MINI))
+                            .bg(if is_active {
+                                pal.accent
+                            } else {
+                                transparent_black()
+                            })
+                            .text_color(if is_active {
+                                pal.accent_contrast
+                            } else {
+                                pal.text_secondary
+                            })
+                            .text_size(px(FONT_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .whitespace_nowrap()
+                            .hover(move |s| {
+                                if is_active {
+                                    s
+                                } else {
+                                    s.text_color(text_hover).bg(hover_bg)
+                                }
+                            })
+                            .active(move |s| if is_active { s } else { s.bg(press_bg) })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(move |_, _, cx| {
+                                let _ = ent.update(cx, |this, cx| {
+                                    let mut patch = HardwareControlsPatch::default();
+                                    patch.extra_values.insert(k_btn.clone(), val);
+                                    this.apply_hw_patch(patch, false, reloads, false, cx);
                                 });
                             })
-                        }),
-                    ),
-            );
-            continue;
-        }
-        let Some(&cur_val) = hw.extra_values.get(&spec.key) else {
-            continue;
-        };
-        row_count += 1;
-        let key = spec.key.clone();
-        let reloads = spec.reloads_state;
-        let make_row = || {
-            if narrow {
-                div().flex().flex_col().gap(px(8.0))
+                            .child(opt_label),
+                    );
+                }
+                wrap.into_any_element()
             } else {
-                div().grid().grid_cols(3).gap(px(18.0)).items_center()
-            }
-        };
-        let label_el = div()
-            .when(!narrow, |el| el.col_span(1))
-            .min_w(px(0.0))
-            .overflow_hidden()
-            .truncate()
-            .text_size(px(FONT_SUB))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(pal.text_secondary)
-            .child(label);
-
-        match &spec.kind {
-            ExtraControlKind::Toggle => {
-                let entity = cx.entity().downgrade();
-                let k = key.clone();
-                let anim_key = format!("extra-tog-{key}");
-                let labels = vec![
-                    (format!("extra-{key}-off"), t(lang, "ledOff")),
-                    (format!("extra-{key}-on"), t(lang, "ledOn")),
-                ];
-                let seg = animated_pill_segmented(
-                    &anim_key,
-                    &labels,
-                    if cur_val != 0 { 1 } else { 0 },
-                    glass,
-                    false,
-                    false,
-                    &app.anim,
-                    pal,
-                    move |idx, _, cx| {
-                        let _ = entity.update(cx, |this, cx| {
-                            let mut patch = HardwareControlsPatch::default();
-                            patch.extra_values.insert(k.clone(), idx as i32);
-                            this.apply_hw_patch(patch, false, reloads, false, cx);
-                        });
-                    },
-                );
-                rows = rows.child(
-                    make_row()
-                        .py(px(14.0))
-                        .when(needs_border, |el| {
-                            el.border_t_1().border_color(pal.border_subtle)
-                        })
-                        .child(label_el)
-                        .child(
-                            div()
-                                .when(!narrow, |el| el.col_span(2))
-                                .min_w(px(0.0))
-                                .overflow_hidden()
-                                .child(seg),
-                        ),
-                );
-            }
-            ExtraControlKind::Select { options } => {
-                let entity = cx.entity().downgrade();
-                let k = key.clone();
-                let opts_vals: Vec<i32> = options.iter().map(|o| o.value).collect();
-                let active_idx = opts_vals.iter().position(|&v| v == cur_val).unwrap_or(0);
-                let labels: Vec<(String, SharedString)> = options
-                    .iter()
-                    .map(|o| {
-                        (
-                            format!("extra-{key}-{}", o.value),
-                            format_control_option_label(o, lang),
-                        )
-                    })
-                    .collect();
                 let anim_key = format!("extra-sel-{key}");
-                let seg = animated_pill_segmented(
+                animated_pill_segmented(
                     &anim_key,
                     &labels,
                     active_idx,
@@ -522,85 +554,314 @@ pub fn render_extra_controls_immersive(
                             });
                         }
                     },
-                );
-                rows = rows.child(
-                    make_row()
-                        .py(px(14.0))
-                        .when(needs_border, |el| {
-                            el.border_t_1().border_color(pal.border_subtle)
-                        })
-                        .child(label_el)
-                        .child(
-                            div()
-                                .when(!narrow, |el| el.col_span(2))
-                                .min_w(px(0.0))
-                                .overflow_hidden()
-                                .child(seg),
-                        ),
-                );
-            }
-            ExtraControlKind::Slider {
-                min,
-                max,
-                step,
-                scale,
-                unit,
-            } => {
-                let display_val = if *scale != 0.0 && (*scale - 1.0).abs() > 1e-4 {
-                    format!("{:.1} {}", cur_val as f32 * *scale, unit)
-                } else if key == "hw_volume" && unit.trim().is_empty() {
-                    format!("{cur_val} / {max}")
-                } else {
-                    format!("{cur_val} {unit}").trim().to_string()
-                };
-                let entity = cx.entity().downgrade();
-                let k = key.clone();
-                rows = rows.child(
-                    make_row()
-                        .py(px(14.0))
-                        .when(needs_border, |el| {
-                            el.border_t_1().border_color(pal.border_subtle)
-                        })
-                        .child(label_el)
-                        .child(
-                            div()
-                                .when(!narrow, |el| el.col_span(2))
-                                .min_w(px(0.0))
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(div().flex_1().child(interactive_slider(
-                                    SharedString::from(format!("extra-slider-{key}")),
-                                    cur_val as f32,
-                                    *min as f32,
-                                    *max as f32,
-                                    (*step).max(1) as f32,
-                                    None,
-                                    pal,
-                                    move |v, _, cx| {
-                                        let _ = entity.update(cx, |this, cx| {
-                                            let mut patch = HardwareControlsPatch::default();
-                                            patch.extra_values.insert(k.clone(), v.round() as i32);
-                                            this.apply_hw_patch(patch, false, reloads, true, cx);
-                                        });
-                                    },
-                                )))
-                                .child(
-                                    div()
-                                        .min_w(px(68.0))
-                                        .flex_shrink_0()
-                                        .text_right()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(FONT_CAPTION))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_secondary)
-                                        .child(display_val),
-                                ),
-                        ),
-                );
-            }
-            ExtraControlKind::Action => {}
+                )
+                .into_any_element()
+            };
+            Some(
+                make_row()
+                    .py(px(14.0))
+                    .when(needs_border, |el| {
+                        el.border_t_1().border_color(pal.border_subtle)
+                    })
+                    .child(label_el)
+                    .child(
+                        div()
+                            .when(!narrow, |el| el.col_span(2))
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .child(control_el),
+                    )
+                    .into_any_element(),
+            )
         }
+        ExtraControlKind::Slider {
+            min,
+            max,
+            step,
+            scale,
+            unit,
+        } => {
+            let unit_trimmed = unit.trim();
+            let display_val = if *scale != 0.0 && (*scale - 1.0).abs() > 1e-4 {
+                if unit_trimmed.is_empty() {
+                    format!("{:.1}", cur_val as f32 * *scale)
+                } else {
+                    format!("{:.1} {unit_trimmed}", cur_val as f32 * *scale)
+                }
+            } else if matches!(key.as_str(), "hw_volume" | "fiio_vol_limit")
+                && unit_trimmed.is_empty()
+            {
+                format!("{cur_val} / {max}")
+            } else if unit_trimmed.is_empty() {
+                format!("{cur_val}")
+            } else {
+                format!("{cur_val} {unit_trimmed}")
+            };
+            let entity = cx.entity().downgrade();
+            let k = key.clone();
+            Some(
+                make_row()
+                    .py(px(14.0))
+                    .when(needs_border, |el| {
+                        el.border_t_1().border_color(pal.border_subtle)
+                    })
+                    .child(label_el)
+                    .child(
+                        div()
+                            .when(!narrow, |el| el.col_span(2))
+                            .min_w(px(0.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(div().flex_1().child(interactive_slider(
+                                SharedString::from(format!("extra-slider-{key}")),
+                                cur_val as f32,
+                                *min as f32,
+                                *max as f32,
+                                (*step).max(1) as f32,
+                                None,
+                                pal,
+                                move |v, _, cx| {
+                                    let _ = entity.update(cx, |this, cx| {
+                                        let mut patch = HardwareControlsPatch::default();
+                                        patch.extra_values.insert(k.clone(), v.round() as i32);
+                                        this.apply_hw_patch(patch, false, reloads, true, cx);
+                                    });
+                                },
+                            )))
+                            .child(
+                                div()
+                                    .min_w(px(68.0))
+                                    .flex_shrink_0()
+                                    .text_right()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(FONT_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text_secondary)
+                                    .child(display_val),
+                            ),
+                    )
+                    .into_any_element(),
+            )
+        }
+        ExtraControlKind::Action => None,
+    }
+}
+
+pub fn render_extra_controls_immersive(
+    app: &AudioFlowApp,
+    dev: &UnifiedDevice,
+    pal: &AppPalette,
+    glass: bool,
+    first_needs_border: bool,
+    narrow: bool,
+    cx: &mut Context<AudioFlowApp>,
+) -> Option<AnyElement> {
+    let caps = dev.capabilities.as_ref()?;
+    let hw = app.draft_hw.as_ref()?;
+    if caps.extra_controls.is_empty() {
+        return None;
+    }
+    let lang = app.lang();
+
+    let mut primary_items: Vec<(&audioflow_core::model::ExtraControlSpec, i32)> = Vec::new();
+    let mut secondary_items: Vec<(&audioflow_core::model::ExtraControlSpec, i32)> = Vec::new();
+    let mut action_specs: Vec<&audioflow_core::model::ExtraControlSpec> = Vec::new();
+
+    for spec in &caps.extra_controls {
+        if !app.settings.dashboard_show_amp
+            && spec.key != "hw_volume"
+            && !matches!(&spec.kind, ExtraControlKind::Action)
+        {
+            continue;
+        }
+        if matches!(&spec.kind, ExtraControlKind::Action) {
+            action_specs.push(spec);
+            continue;
+        }
+        let Some(&cur_val) = hw.extra_values.get(&spec.key) else {
+            continue;
+        };
+        if is_secondary_extra_control(&spec.key) {
+            secondary_items.push((spec, cur_val));
+        } else {
+            primary_items.push((spec, cur_val));
+        }
+    }
+
+    let collapse_secondary = secondary_items.len() >= 2 && !primary_items.is_empty();
+    let mut rows = div().flex().flex_col();
+    let mut row_count = 0usize;
+
+    if !collapse_secondary {
+        // Keep original order when there aren't enough secondary items to justify a fold group.
+        for spec in &caps.extra_controls {
+            if !app.settings.dashboard_show_amp && spec.key != "hw_volume" {
+                continue;
+            }
+            if matches!(&spec.kind, ExtraControlKind::Action) {
+                continue;
+            }
+            let Some(&cur_val) = hw.extra_values.get(&spec.key) else {
+                continue;
+            };
+            let needs_border = row_count > 0 || first_needs_border;
+            if let Some(el) = render_extra_control_value_row(
+                app,
+                spec,
+                cur_val,
+                pal,
+                glass,
+                needs_border,
+                narrow,
+                cx,
+            ) {
+                row_count += 1;
+                rows = rows.child(el);
+            }
+        }
+    } else {
+        for (spec, cur_val) in &primary_items {
+            let needs_border = row_count > 0 || first_needs_border;
+            if let Some(el) = render_extra_control_value_row(
+                app,
+                spec,
+                *cur_val,
+                pal,
+                glass,
+                needs_border,
+                narrow,
+                cx,
+            ) {
+                row_count += 1;
+                rows = rows.child(el);
+            }
+        }
+
+        let dev_key = dev.device_key.clone();
+        let expanded = app.expanded_secondary_extras.contains(&dev_key);
+        let toggle_needs_border = row_count > 0 || first_needs_border;
+        let hover_bg = pal.subtle_hover_bg();
+        let active_bg = pal.subtle_active_bg();
+        let secondary_count = secondary_items.len();
+        row_count += 1;
+        rows = rows.child(
+            div()
+                .id("extra-secondary-toggle")
+                .cursor_pointer()
+                .py(px(12.0))
+                .px(px(4.0))
+                .rounded(px(RADIUS_MINI))
+                .when(toggle_needs_border, |el| {
+                    el.border_t_1().border_color(pal.border_subtle)
+                })
+                .hover(move |s| s.bg(hover_bg))
+                .active(move |s| s.bg(active_bg))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.expanded_secondary_extras.remove(&dev_key) {
+                        this.expanded_secondary_extras.insert(dev_key.clone());
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(FONT_SUB))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.text_secondary)
+                                .child(t(lang, "extraDeviceSettingsGroup")),
+                        )
+                        .child(
+                            div()
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(RADIUS_MINI))
+                                .bg(if glass {
+                                    pal.glass_recessed
+                                } else {
+                                    pal.bg_canvas
+                                })
+                                .font_family(FONT_MONO)
+                                .text_size(px(FONT_MICRO))
+                                .text_color(pal.text_muted)
+                                .child(format!("{secondary_count}")),
+                        ),
+                )
+                .child(lucide_icon(
+                    if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    },
+                    15.0,
+                    pal.text_muted,
+                )),
+        );
+
+        if expanded {
+            for (spec, cur_val) in &secondary_items {
+                if let Some(el) = render_extra_control_value_row(
+                    app, spec, *cur_val, pal, glass, true, narrow, cx,
+                ) {
+                    row_count += 1;
+                    rows = rows.child(el);
+                }
+            }
+        }
+    }
+
+    for spec in action_specs {
+        let label = format_extra_control_label(spec, lang);
+        let needs_border = row_count > 0 || first_needs_border;
+        row_count += 1;
+        let entity = cx.entity().downgrade();
+        let endpoint_id = dev.endpoint_id.clone();
+        let device_name = app.device_display_name(dev);
+        let action_busy = app.hw_saving || app.peq_saving;
+        rows = rows.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .min_h(px(52.0))
+                .pt(px(14.0))
+                .pb(px(6.0))
+                .when(needs_border, |el| {
+                    el.border_t_1().border_color(pal.border_subtle)
+                })
+                .child(
+                    danger_btn_opts(
+                        SharedString::from(format!("extra-action-{}", spec.key)),
+                        label,
+                        action_busy,
+                        pal,
+                    )
+                    .when(!action_busy, |el| {
+                        el.on_click(move |_, _, cx| {
+                            let _ = entity.update(cx, |this, cx| {
+                                if this.hw_saving || this.peq_saving {
+                                    return;
+                                }
+                                this.open_modal(
+                                    ActiveModal::ConfirmFactoryReset {
+                                        endpoint_id: endpoint_id.clone(),
+                                        device_name: device_name.clone(),
+                                    },
+                                    cx,
+                                );
+                            });
+                        })
+                    }),
+                ),
+        );
     }
 
     if row_count > 0 {

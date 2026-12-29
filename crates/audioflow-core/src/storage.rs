@@ -85,13 +85,18 @@ fn write_staged_file_with_sync(path: &Path, content: &[u8], sync: bool) -> Resul
         NEXT_STAGE_ID.fetch_add(1, Ordering::Relaxed)
     ));
     let stage = PathBuf::from(stage_os);
-    {
+    let write_res = (|| -> Result<(), String> {
         let mut f = fs::File::create(&stage).map_err(|e| format!("create temp failed: {e}"))?;
         f.write_all(content)
             .map_err(|e| format!("write temp failed: {e}"))?;
         if sync {
             f.sync_all().map_err(|e| format!("sync temp failed: {e}"))?;
         }
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&stage);
+        return Err(err);
     }
     Ok(stage)
 }
@@ -483,7 +488,10 @@ pub fn deduplicate_headphone_ids(headphones: &mut [HeadphonePreset]) {
         let base = hp.id.clone();
         let mut suffix = 2u32;
         loop {
-            let candidate: String = format!("{base}-{suffix}").chars().take(96).collect();
+            let suffix_str = format!("-{suffix}");
+            let max_base = 96usize.saturating_sub(suffix_str.len());
+            let prefix: String = base.chars().take(max_base).collect();
+            let candidate = format!("{prefix}{suffix_str}");
             if seen.insert(candidate.clone()) {
                 hp.id = candidate;
                 break;
@@ -813,6 +821,141 @@ pub fn save_custom_targets(targets: &[crate::model::SavedTargetCurve]) -> Result
     write_atomic(&app_data_dir().join("custom_targets.json"), &json)
 }
 
+/// Persisted last-written hardware control snapshot for `write_only` DAC drivers
+/// (e.g. FiiO KA13/KA11/Q11, iBasso Family C, WalkPlay BLE, miniDSP) that cannot
+/// query their hardware registers on reconnect or app restart.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct WriteOnlyHwSnapshot {
+    #[serde(default)]
+    pub gain_mode: Option<crate::model::GainMode>,
+    #[serde(default)]
+    pub dac_filter: Option<crate::model::DacFilter>,
+    #[serde(default)]
+    pub dac_work_mode: Option<crate::model::DacWorkMode>,
+    #[serde(default)]
+    pub dac_balance: Option<i8>,
+    #[serde(default)]
+    pub mic_gain_db: Option<f32>,
+    #[serde(default)]
+    pub led_enabled: Option<bool>,
+    #[serde(default)]
+    pub dre_enabled: Option<bool>,
+    #[serde(default)]
+    pub depop_enabled: Option<bool>,
+    #[serde(default)]
+    pub extra_values: std::collections::BTreeMap<String, i32>,
+}
+
+pub fn write_only_snapshot_from_hw(hw: &crate::model::HardwareState) -> WriteOnlyHwSnapshot {
+    WriteOnlyHwSnapshot {
+        gain_mode: hw.gain_mode,
+        dac_filter: hw.dac_filter,
+        dac_work_mode: hw.dac_work_mode,
+        dac_balance: hw.dac_balance,
+        mic_gain_db: hw.mic_gain_db,
+        led_enabled: hw.led_enabled,
+        dre_enabled: hw.dre_enabled,
+        depop_enabled: hw.depop_enabled,
+        extra_values: hw.extra_values.clone(),
+    }
+}
+
+/// Overlays a persisted write-only snapshot onto a freshly initialized `HardwareState`,
+/// keeping only fields and value ranges that `caps` actually supports.
+pub fn apply_write_only_snapshot(
+    hw: &mut crate::model::HardwareState,
+    caps: &crate::model::DriverCapabilities,
+    snap: &WriteOnlyHwSnapshot,
+) {
+    if caps.has_gain_mode {
+        if let Some(gm) = snap.gain_mode {
+            if gm != crate::model::GainMode::Medium || caps.has_medium_gain {
+                hw.gain_mode = Some(gm);
+            }
+        }
+    }
+    if caps.has_dac_filter {
+        if let Some(df) = snap.dac_filter {
+            if caps.dac_filters.is_empty() || caps.dac_filters.contains(&df) {
+                hw.dac_filter = Some(df);
+            }
+        }
+    }
+    if caps.has_dac_work_mode {
+        if let Some(wm) = snap.dac_work_mode {
+            hw.dac_work_mode = Some(wm);
+        }
+    }
+    if caps.has_dac_balance {
+        if let Some(bal) = snap.dac_balance {
+            let max_b = caps.balance_max.unwrap_or(30).max(1);
+            hw.dac_balance = Some(bal.clamp(-max_b, max_b));
+        }
+    }
+    if caps.has_mic_gain {
+        if let Some(mg) = snap.mic_gain_db.filter(|v| v.is_finite()) {
+            hw.mic_gain_db = Some(mg.clamp(-15.0, 30.0));
+        }
+    }
+    if caps.has_led_switch {
+        if let Some(v) = snap.led_enabled {
+            hw.led_enabled = Some(v);
+        }
+    }
+    if caps.has_dre_switch {
+        if let Some(v) = snap.dre_enabled {
+            hw.dre_enabled = Some(v);
+        }
+    }
+    if caps.has_depop_switch {
+        if let Some(v) = snap.depop_enabled {
+            hw.depop_enabled = Some(v);
+        }
+    }
+    for spec in &caps.extra_controls {
+        let Some(&val) = snap.extra_values.get(&spec.key) else {
+            continue;
+        };
+        let sanitized = match &spec.kind {
+            crate::model::ExtraControlKind::Toggle => i32::from(val != 0),
+            crate::model::ExtraControlKind::Select { options } => {
+                if options.iter().any(|o| o.value == val) {
+                    val
+                } else {
+                    continue;
+                }
+            }
+            crate::model::ExtraControlKind::Slider { min, max, .. } => val.clamp(*min, *max),
+            crate::model::ExtraControlKind::Action => continue,
+        };
+        hw.extra_values.insert(spec.key.clone(), sanitized);
+    }
+}
+
+pub fn load_write_only_hw_cache() -> std::collections::HashMap<String, WriteOnlyHwSnapshot> {
+    const MAX_BYTES: u64 = 512 * 1024;
+    let path = app_data_dir().join("write_only_hw_cache.json");
+    let Some(text) = read_text_file_bounded(&path.to_string_lossy(), MAX_BYTES).ok() else {
+        return std::collections::HashMap::new();
+    };
+    serde_json::from_str::<std::collections::HashMap<String, WriteOnlyHwSnapshot>>(&text)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(k, _)| !k.trim().is_empty())
+        .take(128)
+        .collect()
+}
+
+pub fn save_write_only_hw_cache(
+    cache: &std::collections::HashMap<String, WriteOnlyHwSnapshot>,
+) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(cache).map_err(|e| e.to_string())?;
+    write_bytes_atomic_volatile(
+        &app_data_dir().join("write_only_hw_cache.json"),
+        json.as_bytes(),
+    )
+}
+
 pub struct HeadphonesLoadOutcome {
     pub headphones: Vec<HeadphonePreset>,
     pub warning: Option<String>,
@@ -849,121 +992,13 @@ pub fn save_profiles(profiles: &[SceneProfile]) -> Result<(), String> {
     write_atomic(&path, &json)
 }
 
-/// Parses all valid filter lines from an AutoEQ / squig.link `.txt` file without
-/// truncating to a target device's band count (up to 64 bands), enabling smart
-/// curve refitting onto lower-band hardware.
-pub fn parse_autoeq_txt_all(text: &str) -> Result<AutoEqImportResult, String> {
-    let mut preamp_db: f32 = 0.0;
-    let mut parsed_bands: Vec<PeqBand> = Vec::new();
-    let mut truncated = false;
-
-    for raw_line in text.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        let lower = line.to_ascii_lowercase();
-        if lower.starts_with("preamp:") {
-            let rest = line[7..].trim();
-            if let Some(num_tok) = rest.split_whitespace().next() {
-                if let Ok(v) = num_tok.replace(',', ".").parse::<f32>() {
-                    if v.is_finite() {
-                        preamp_db = v.clamp(-30.0, 30.0);
-                    }
-                }
-            }
-            continue;
-        }
-        if lower.starts_with("filter") {
-            let Some((_, after_colon)) = line.split_once(':') else {
-                continue;
-            };
-            let tokens: Vec<&str> = after_colon.split_whitespace().collect();
-            if tokens.len() < 4 {
-                continue;
-            }
-            let enabled = match tokens[0].to_ascii_uppercase().as_str() {
-                "ON" => true,
-                "OFF" => false,
-                _ => continue,
-            };
-            let filter_type = match tokens[1].to_ascii_uppercase().as_str() {
-                "PK" | "PEQ" | "PEAKING" => FilterType::PK,
-                "LS" | "LSC" | "LSQ" | "LOWSHELF" => FilterType::LSQ,
-                "HS" | "HSC" | "HSQ" | "HIGHSHELF" => FilterType::HSQ,
-                "LP" | "LPQ" | "LOWPASS" => FilterType::LP,
-                "HP" | "HPQ" | "HIGHPASS" => FilterType::HP,
-                _ => continue,
-            };
-            let mut freq: Option<f32> = None;
-            let mut gain: f32 = 0.0;
-            let mut q: f32 = 0.71;
-            let mut i = 2;
-            while i < tokens.len() {
-                let key = tokens[i].to_ascii_uppercase();
-                if key == "FC" && i + 1 < tokens.len() {
-                    if let Ok(v) = tokens[i + 1].replace(',', ".").parse::<f32>() {
-                        if v.is_finite() {
-                            freq = Some(v.clamp(20.0, 20000.0));
-                        }
-                    }
-                    i += 2;
-                } else if key == "GAIN" && i + 1 < tokens.len() {
-                    if let Ok(v) = tokens[i + 1].replace(',', ".").parse::<f32>() {
-                        if v.is_finite() {
-                            gain = v.clamp(-24.0, 24.0);
-                        }
-                    }
-                    i += 2;
-                } else if key == "Q" && i + 1 < tokens.len() {
-                    if let Ok(v) = tokens[i + 1].replace(',', ".").parse::<f32>() {
-                        if v.is_finite() {
-                            q = v.clamp(0.1, 64.0);
-                        }
-                    }
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-            }
-            if let Some(f) = freq {
-                if parsed_bands.len() >= 64 {
-                    truncated = true;
-                    continue;
-                }
-                let idx = parsed_bands.len() as u8;
-                parsed_bands.push(PeqBand {
-                    index: idx,
-                    enabled,
-                    filter_type,
-                    freq: f,
-                    gain: if matches!(filter_type, FilterType::LP | FilterType::HP) {
-                        0.0
-                    } else {
-                        gain
-                    },
-                    q,
-                });
-            }
-        }
-    }
-
-    if parsed_bands.is_empty() {
-        return Err("No valid AutoEQ filter lines found".to_string());
-    }
-    Ok(AutoEqImportResult {
-        preamp_db,
-        bands: parsed_bands,
-        truncated,
-    })
-}
-
-/// Parses standard AutoEQ / squig.link `.txt` parametric EQ files.
-pub fn parse_autoeq_txt(
+fn parse_autoeq_txt_inner(
     text: &str,
     max_bands: usize,
     gain_min: f32,
     gain_max: f32,
+    q_max: f32,
+    pad_to_max: bool,
 ) -> Result<AutoEqImportResult, String> {
     let mut preamp_db: f32 = 0.0;
     let mut parsed_bands: Vec<PeqBand> = Vec::new();
@@ -1034,7 +1069,7 @@ pub fn parse_autoeq_txt(
                 } else if key == "Q" && i + 1 < tokens.len() {
                     if let Ok(v) = tokens[i + 1].replace(',', ".").parse::<f32>() {
                         if v.is_finite() {
-                            q = v.clamp(0.1, 16.0);
+                            q = v.clamp(0.1, q_max);
                         }
                     }
                     i += 2;
@@ -1069,13 +1104,15 @@ pub fn parse_autoeq_txt(
         return Err("No valid AutoEQ filter lines found".to_string());
     }
 
-    // Pad remaining hardware slots with flat disabled bands using unique frequencies
-    while parsed_bands.len() < max_bands {
-        let idx = parsed_bands.len();
-        parsed_bands.push(default_peq_band(
-            idx as u8,
-            default_band_freq(idx, max_bands),
-        ));
+    if pad_to_max {
+        // Pad remaining hardware slots with flat disabled bands using unique frequencies
+        while parsed_bands.len() < max_bands {
+            let idx = parsed_bands.len();
+            parsed_bands.push(default_peq_band(
+                idx as u8,
+                default_band_freq(idx, max_bands),
+            ));
+        }
     }
 
     Ok(AutoEqImportResult {
@@ -1083,6 +1120,23 @@ pub fn parse_autoeq_txt(
         bands: parsed_bands,
         truncated,
     })
+}
+
+/// Parses all valid filter lines from an AutoEQ / squig.link `.txt` file without
+/// truncating to a target device's band count (up to 64 bands), enabling smart
+/// curve refitting onto lower-band hardware.
+pub fn parse_autoeq_txt_all(text: &str) -> Result<AutoEqImportResult, String> {
+    parse_autoeq_txt_inner(text, 64, -24.0, 24.0, 64.0, false)
+}
+
+/// Parses standard AutoEQ / squig.link `.txt` parametric EQ files.
+pub fn parse_autoeq_txt(
+    text: &str,
+    max_bands: usize,
+    gain_min: f32,
+    gain_max: f32,
+) -> Result<AutoEqImportResult, String> {
+    parse_autoeq_txt_inner(text, max_bands, gain_min, gain_max, 16.0, true)
 }
 
 pub fn export_autoeq_txt(preamp_db: f32, bands: &[PeqBand]) -> String {
@@ -1895,5 +1949,27 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
             portable
         ));
         assert!(!autostart_value_matches_exe("", installed));
+    }
+
+    #[test]
+    fn deduplicate_headphone_ids_handles_max_length_duplicates_without_looping() {
+        let long_id = "a".repeat(96);
+        let mk = |name: &str| HeadphonePreset {
+            id: long_id.clone(),
+            name: name.to_string(),
+            form_factor: "iem".to_string(),
+            preamp_db: 0.0,
+            bands: Vec::new(),
+            dual_channel_peq: false,
+            bands_right: Vec::new(),
+            source_label: None,
+            safe_volume_limit_percent: None,
+            recommended_gain_mode: None,
+        };
+        let mut list = vec![mk("One"), mk("Two"), mk("Three")];
+        deduplicate_headphone_ids(&mut list);
+        let unique: std::collections::HashSet<&str> = list.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(unique.len(), 3);
+        assert!(list.iter().all(|h| h.id.chars().count() <= 96));
     }
 }

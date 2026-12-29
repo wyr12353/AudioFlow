@@ -335,6 +335,72 @@
           "verification": "protocol_only"
         }
       ]
+    },
+    {
+      "id": "yunji.you-got-me",
+      "brand": "YUNJI",
+      "name": "YUNJI You Got Me",
+      "aliases": ["You Got Me", "云姬 一见倾心"],
+      "category": "usb_dongle",
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "libusb_ep0",
+          "transport": "libusb_ep0",
+          "driver_id": "yunji_xuanrun",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x2FC6"], "pids": ["0xF0FB"] }
+          ],
+          "sources": ["crates/audioflow-core/src/drivers/yunji_xuanrun.rs#XuanRunModel::match_device"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "yunji.43198-pro",
+      "brand": "YUNJI",
+      "name": "YUNJI 43198 Pro",
+      "aliases": ["YUNJI43198PRO", "云姬 43198 Pro"],
+      "category": "usb_dongle",
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "libusb_ep0",
+          "transport": "libusb_ep0",
+          "driver_id": "yunji_xuanrun",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x2FC6"], "pids": ["0xF0FC"] }
+          ],
+          "sources": ["crates/audioflow-core/src/drivers/yunji_xuanrun.rs#XuanRunModel::match_device"],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "yunji.43198-ultra",
+      "brand": "YUNJI",
+      "name": "YUNJI 43198 Ultra",
+      "aliases": ["YUNJI43198ULTRA", "云姬 43198 Ultra"],
+      "category": "usb_dongle",
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "libusb_ep0",
+          "transport": "libusb_ep0",
+          "driver_id": "yunji_xuanrun",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x2FC6"], "pids": ["0xF0FD"] }
+          ],
+          "sources": ["crates/audioflow-core/src/drivers/yunji_xuanrun.rs#XuanRunModel::match_device"],
+          "verification": "protocol_only"
+        }
+      ]
     }
   ]
 }

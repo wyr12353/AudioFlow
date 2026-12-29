@@ -142,6 +142,7 @@ pub(super) fn collect_appearance_groups(
         } else {
             pal.border_subtle
         };
+        let hover_ring = pal.text_secondary;
         let accent_key = key.to_string();
         accent_row = accent_row.child(
             div()
@@ -152,6 +153,13 @@ pub(super) fn collect_appearance_groups(
                 .rounded(px(RADIUS_PILL))
                 .border_2()
                 .border_color(ring_color)
+                .hover(move |st| {
+                    if active {
+                        st
+                    } else {
+                        st.border_color(hover_ring)
+                    }
+                })
                 .p(px(2.0))
                 .flex()
                 .items_center()
@@ -396,7 +404,7 @@ pub(super) fn collect_appearance_groups(
                             .flex_1()
                             .min_w(px(200.0))
                             .text_size(px(FONT_CAPTION))
-                            .line_height(px(18.0))
+                            .line_height(px(LINE_CAPTION))
                             .text_color(pal.text_secondary)
                             .child(theme_img_desc),
                     )
@@ -567,6 +575,23 @@ pub(super) fn collect_appearance_groups(
     }
 
     let mut g_dash = FilteredGroup::new();
+    g_dash.push_row(
+        query,
+        t(lang, "dashHeroTitleBackdropLabel"),
+        Some(t(lang, "dashHeroTitleBackdropDesc")),
+        "dashboard hero title backdrop plate glass blur immersive 护底 标题 背景 模糊 毛玻璃 沉浸",
+        switch_ctrl(
+            "set-dash-title-backdrop",
+            s.dashboard_hero_title_backdrop,
+            &app.anim,
+            pal,
+            |this, v, w, cx| {
+                this.update_settings_with(|c| c.dashboard_hero_title_backdrop = v, w, cx);
+            },
+            cx,
+        ),
+        pal,
+    );
     g_dash.push_row(
         query,
         t(lang, "dashShowFormatLabel"),

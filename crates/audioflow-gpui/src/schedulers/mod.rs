@@ -464,9 +464,16 @@ pub fn rollback_staged_settings(
         return false;
     }
     *settings = previous;
-    state
+    let new_rev = state
         .settings_revision
-        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+        + 1;
+    state
+        .settings_saved_revision
+        .store(new_rev, std::sync::atomic::Ordering::Release);
+    state
+        .events
+        .emit(audioflow_core::events::CoreEvent::TrayMenuChanged);
     true
 }
 

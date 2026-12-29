@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, TryRecvError};
-use std::time::Duration;
 
 use gpui_kit::*;
+
+use crate::platform::async_wake::async_channel;
 
 static DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
 
@@ -22,6 +22,26 @@ impl Drop for DialogGuard {
     fn drop(&mut self) {
         DIALOG_OPEN.store(false, Ordering::Release);
     }
+}
+
+fn spawn_dialog_thread(
+    dialog: rfd::FileDialog,
+    show: fn(rfd::FileDialog) -> Option<PathBuf>,
+) -> Option<crate::platform::async_wake::AsyncReceiver<Option<PathBuf>>> {
+    let guard = DialogGuard::acquire()?;
+    let (tx, rx) = async_channel();
+    if std::thread::Builder::new()
+        .name("audioflow-file-dialog".into())
+        .spawn(move || {
+            let result = show(dialog);
+            drop(guard);
+            tx.send(result);
+        })
+        .is_err()
+    {
+        return None;
+    }
+    Some(rx)
 }
 
 /// Runs a native file picker off the GPUI thread. Native Windows dialogs pump
@@ -44,32 +64,11 @@ pub fn pick_file_in_window<T, F>(
     T: 'static,
     F: FnOnce(&mut T, PathBuf, &mut Window, &mut Context<T>) + 'static,
 {
-    let Some(guard) = DialogGuard::acquire() else {
+    let Some(rx) = spawn_dialog_thread(dialog, rfd::FileDialog::pick_file) else {
         return;
     };
-    let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("audioflow-file-dialog".into())
-        .spawn(move || {
-            let result = dialog.pick_file();
-            drop(guard);
-            let _ = tx.send(result);
-        })
-        .ok();
-
     cx.spawn_in(window, async move |this, cx| {
-        let result = loop {
-            match rx.try_recv() {
-                Ok(result) => break result,
-                Err(TryRecvError::Disconnected) => break None,
-                Err(TryRecvError::Empty) => {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(25))
-                        .await;
-                }
-            }
-        };
-        if let Some(path) = result {
+        if let Some(Some(path)) = rx.recv().await {
             let _ = this.update_in(cx, |this, window, cx| on_pick(this, path, window, cx));
         }
     })
@@ -93,32 +92,11 @@ fn run_dialog<T, F>(
     T: 'static,
     F: FnOnce(&mut T, PathBuf, &mut Context<T>) + 'static,
 {
-    let Some(guard) = DialogGuard::acquire() else {
+    let Some(rx) = spawn_dialog_thread(dialog, show) else {
         return;
     };
-    let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("audioflow-file-dialog".into())
-        .spawn(move || {
-            let result = show(dialog);
-            drop(guard);
-            let _ = tx.send(result);
-        })
-        .ok();
-
     cx.spawn(async move |this, cx| {
-        let result = loop {
-            match rx.try_recv() {
-                Ok(result) => break result,
-                Err(TryRecvError::Disconnected) => break None,
-                Err(TryRecvError::Empty) => {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(25))
-                        .await;
-                }
-            }
-        };
-        if let Some(path) = result {
+        if let Some(Some(path)) = rx.recv().await {
             let _ = this.update(cx, |this, cx| on_result(this, path, cx));
         }
     })

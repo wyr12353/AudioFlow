@@ -107,13 +107,13 @@ fn snake_to_pascal(snake: &str) -> String {
 pub fn extra_control_label_key(key: &str) -> String {
     match key {
         "kt_adc_gain" | "ttgk_adc_gain" => "extraDigitalAdcGain".to_string(),
-        "dx1_mute" | "d900_mute" => "extraHardwareMute".to_string(),
+        "dx1_mute" | "d900_mute" | "fiio_hw_mute" => "extraHardwareMute".to_string(),
         "restore_factory" => "factoryResetBtn".to_string(),
         other => format!("extra{}", snake_to_pascal(other)),
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkModeLabels {
     /// Locale keys resolved by the UI for the active language (`ab` = ClassAB slot, `h` = ClassH slot).
@@ -132,7 +132,7 @@ impl WorkModeLabels {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtraControlOption {
     pub value: i32,
@@ -178,7 +178,7 @@ pub fn opt_i18n(value: i32, label_key: &str, label_en: &str) -> ExtraControlOpti
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ExtraControlKind {
     Toggle,
@@ -195,7 +195,7 @@ pub enum ExtraControlKind {
     Action,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtraControlSpec {
     pub key: String,
@@ -264,7 +264,7 @@ impl ExtraControlSpec {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DriverCapabilities {
     pub driver_id: String,
@@ -1193,6 +1193,8 @@ pub struct AppSettings {
     pub dashboard_show_mic_gain: bool,
     #[serde(default = "default_true")]
     pub dashboard_show_peq: bool,
+    #[serde(default)]
+    pub dashboard_hero_title_backdrop: bool,
 
     // General & Tray
     #[serde(default = "default_true")]
@@ -1292,6 +1294,7 @@ impl Default for AppSettings {
             dashboard_show_balance: true,
             dashboard_show_mic_gain: true,
             dashboard_show_peq: true,
+            dashboard_hero_title_backdrop: false,
             close_to_tray: true,
             autostart: false,
             start_to_tray: false,

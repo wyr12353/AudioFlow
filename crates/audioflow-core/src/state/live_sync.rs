@@ -185,12 +185,26 @@ impl AppState {
                 Err(std::sync::TryLockError::WouldBlock) => continue,
                 Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             };
+            // Re-check after acquiring `_device_guard` so a RAM preview write that
+            // ran between our pre-check and locking cannot be read back as committed.
+            let is_peq_preview_active = || {
+                let is_sel = lock_unpoison(&self.selected_endpoint).as_deref()
+                    == Some(endpoint_id.as_str());
+                (is_sel && self.peq_edit_dirty.load(Ordering::Acquire))
+                    || self.peq_epochs.has_live_preview(&endpoint_id)
+            };
+            if full_due && is_peq_preview_active() {
+                full_due = false;
+            }
             if full_due {
                 let Ok(mut actual) = resolved.driver.read_state(&resolved.hid_path, &resolved.caps)
                 else {
                     self.record_live_sync_failure(&endpoint_id, now);
                     continue;
                 };
+                if is_peq_preview_active() {
+                    continue;
+                }
                 let update_res = {
                     let mut devices = lock_unpoison(&self.devices);
                     devices

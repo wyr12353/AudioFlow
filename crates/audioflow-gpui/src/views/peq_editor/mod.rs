@@ -365,15 +365,22 @@ pub fn render(
                         .child(t(lang, "peqTitle")),
                 )
                 .when(caps.has_peq_toggle, |el| {
-                    el.child(animated_toggle_switch(
-                        "peq-master-toggle",
-                        en,
-                        &app.anim,
-                        pal,
-                        cx.listener(move |this, next, _, cx| {
-                            this.toggle_peq_enabled(*next, cx);
-                        }),
-                    ))
+                    let peq_busy =
+                        app.peq_saving || app.switching_slot || app.peq_toggling_enabled;
+                    el.child(if peq_busy {
+                        animated_toggle_switch_visual("peq-master-toggle", en, &app.anim, pal)
+                            .opacity(0.5)
+                    } else {
+                        animated_toggle_switch(
+                            "peq-master-toggle",
+                            en,
+                            &app.anim,
+                            pal,
+                            cx.listener(move |this, next, _, cx| {
+                                this.toggle_peq_enabled(*next, cx);
+                            }),
+                        )
+                    })
                     .child(
                         div()
                             .text_size(px(FONT_SUB))

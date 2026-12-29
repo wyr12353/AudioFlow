@@ -16,7 +16,8 @@ use crate::backdrop_blur;
 use crate::i18n::t;
 use crate::theme::{
     AppPalette, CONTROL_HEIGHT, FONT_CAPTION, FONT_CARD_TITLE, FONT_HERO, FONT_MICRO, FONT_MONO,
-    FONT_SECTION, FONT_SUB, LINE_CAPTION, LINE_HERO, RADIUS_CONTROL, RADIUS_INNER, RADIUS_MINI,
+    FONT_SECTION, FONT_SUB, LINE_CAPTION, LINE_HERO, RADIUS_CARD, RADIUS_CONTROL, RADIUS_INNER,
+    RADIUS_MINI,
 };
 use crate::views::dashboard_controls::{
     build_amp_control_items, build_balance_slider, build_dac_filter_segmented,
@@ -28,7 +29,8 @@ use crate::views::widgets::{
     animated_pill_segmented, animated_toggle_switch, animated_toggle_switch_visual, card_box,
     danger_btn, danger_btn_opts, device_vector_artwork_canvas, format_audio_format,
     format_control_option_label, format_dac_filter_desc, format_gain_mode, format_profile_summary,
-    frosted_pill, frosted_pill_with_icon, glass_btn, glass_btn_opts, glass_pill_btn_opts,
+    frosted_pill, frosted_pill_with_icon, frosted_surface_box, glass_btn, glass_btn_opts,
+    glass_pill_btn_opts,
     immersive_backdrop_canvas, immersive_glass_box_blurred, interactive_slider,
     interactive_slider_full, interactive_slider_opts, lucide_icon, pill, soft_eq_status_badge,
     text_tooltip,
@@ -379,6 +381,15 @@ pub fn render(
         bounds: Rc::clone(&backdrop_bounds),
         blurred: None,
     });
+    let show_title_backdrop = app.settings.dashboard_hero_title_backdrop;
+    // When the whole title+badges block already sits on a real-time frosted plate,
+    // render the inner badges as crisp translucent chips instead of nesting a second
+    // GPU backdrop blur pass on top of the plate.
+    let badge_backdrop = if show_title_backdrop {
+        None
+    } else {
+        pill_backdrop.clone()
+    };
 
     let mut badges = div().flex().flex_wrap().items_center().gap(px(8.0));
     if is_hw {
@@ -389,7 +400,7 @@ pub fn render(
                 pal.accent_soft,
                 pal.accent,
                 pal,
-                pill_backdrop.clone(),
+                badge_backdrop.clone(),
             ));
         }
     } else if is_soft {
@@ -410,7 +421,7 @@ pub fn render(
             bg,
             fg,
             pal,
-            pill_backdrop.clone(),
+            badge_backdrop.clone(),
         ));
     } else {
         badges = badges.child(frosted_pill(
@@ -418,7 +429,7 @@ pub fn render(
             pal.badge_neutral_bg(),
             pal.text_secondary,
             pal,
-            pill_backdrop.clone(),
+            badge_backdrop.clone(),
         ));
     }
 
@@ -429,13 +440,13 @@ pub fn render(
             pal.ok_soft,
             pal.ok,
             pal,
-            pill_backdrop.clone(),
+            badge_backdrop.clone(),
         ));
     } else {
         let ep_def = ep_id.clone();
         let def_busy = app.default_device_saving;
         badges = badges.child(
-            glass_pill_btn_opts("imm-set-default", def_busy, pal, pill_backdrop.clone())
+            glass_pill_btn_opts("imm-set-default", def_busy, pal, badge_backdrop.clone())
                 .h(px(26.0))
                 .px(px(10.0))
                 .flex()
@@ -462,7 +473,7 @@ pub fn render(
             pal.accent_soft,
             pal.accent,
             pal,
-            pill_backdrop.clone(),
+            badge_backdrop.clone(),
         ));
     }
 
@@ -517,11 +528,28 @@ pub fn render(
     );
 
     let left_h_measure = Rc::clone(&left_h_cell);
-    let sticky_title_block = div()
+    let title_el = div()
+        .id("imm-device-title")
+        .min_w(px(0.0))
+        .max_w_full()
+        .text_size(px(FONT_HERO))
+        .line_height(px(LINE_HERO))
+        .font_weight(FontWeight::BOLD)
+        .text_color(pal.text_primary)
+        .truncate()
+        .when(display_name.chars().count() > 22, |el| {
+            el.tooltip(text_tooltip(display_name.clone()))
+        })
+        .child(display_name);
+
+    let sticky_title_shell = div()
         .absolute()
         .top(px(left_sticky_y))
         .left(px(side_padding))
-        .w(px(max_left_w))
+        .when(!show_title_backdrop, |el| el.w(px(max_left_w)))
+        .when(show_title_backdrop, |el| {
+            el.max_w(px(max_left_w)).items_start()
+        })
         .pt(px(24.0))
         .flex()
         .flex_col()
@@ -540,21 +568,23 @@ pub fn render(
                 )
                 .size_full(),
             ),
+        );
+    let sticky_title_block = if show_title_backdrop {
+        sticky_title_shell.child(
+            frosted_surface_box(pal, RADIUS_CARD, pal.glass_btn_bg, pal.glass_btn_border)
+                .min_w(px(0.0))
+                .max_w_full()
+                .px(px(16.0))
+                .py(px(12.0))
+                .flex()
+                .flex_col()
+                .gap(px(9.0))
+                .child(title_el)
+                .child(badges),
         )
-        .child(
-            div()
-                .id("imm-device-title")
-                .text_size(px(FONT_HERO))
-                .line_height(px(LINE_HERO))
-                .font_weight(FontWeight::BOLD)
-                .text_color(pal.text_primary)
-                .truncate()
-                .when(display_name.chars().count() > 22, |el| {
-                    el.tooltip(text_tooltip(display_name.clone()))
-                })
-                .child(display_name),
-        )
-        .child(badges);
+    } else {
+        sticky_title_shell.child(title_el).child(badges)
+    };
 
     let right_sz_measure = Rc::clone(&right_size_cell);
     let sticky_preset_actions = div()
@@ -899,6 +929,7 @@ pub fn render(
         if app.settings.dashboard_show_amp {
             for item in build_amp_control_items(app, &dev, caps, hw, true, pal, cx) {
                 let label_el = div()
+                    .min_w(px(0.0))
                     .text_size(px(FONT_SUB))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.text_secondary)
@@ -1017,6 +1048,7 @@ pub fn render(
                     .gap(px(3.0))
                     .child(
                         div()
+                            .min_w(px(0.0))
                             .text_size(px(FONT_SUB))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_secondary)
@@ -1025,6 +1057,7 @@ pub fn render(
                     )
                     .child(
                         div()
+                            .min_w(px(0.0))
                             .text_size(px(FONT_CAPTION))
                             .text_color(pal.text_muted)
                             .truncate()

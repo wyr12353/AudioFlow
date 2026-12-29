@@ -180,14 +180,18 @@ pub fn build_bands_for_device(
         } else {
             FilterType::PK
         };
-        out.push(PeqBand {
+        let mut band = PeqBand {
             index: idx as u8,
             enabled: true,
             filter_type,
             freq: src.freq.clamp(20.0, 20_000.0),
             gain: src.gain.clamp(gain_min, gain_max),
             q: src.q.clamp(0.1, q_max),
-        });
+        };
+        if let Some(c) = caps {
+            c.normalize_band_limits(idx, &mut band);
+        }
+        out.push(band);
     }
 
     while out.len() < target_len {
@@ -195,6 +199,9 @@ pub fn build_bands_for_device(
         // Padding bands are inert placeholders, not part of the preset.
         let mut band = default_peq_band(idx as u8, default_band_freq(idx, target_len));
         band.enabled = false;
+        if let Some(c) = caps {
+            c.normalize_band_limits(idx, &mut band);
+        }
         out.push(band);
     }
 

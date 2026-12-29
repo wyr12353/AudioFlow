@@ -3,13 +3,13 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::app::{AudioFlowApp, PopoverSlot};
-use crate::i18n::t;
+use crate::i18n::{t, t_fmt};
 use crate::theme::{
     AppPalette, CONTROL_HEIGHT, FONT_BODY, FONT_MICRO, FONT_MONO, FONT_SUB, LINE_BODY,
     LINE_CAPTION, RADIUS_MINI,
 };
 use crate::views::dashboard_immersive::device_meta_line;
-use crate::views::widgets::{frosted_popover_box, lucide_icon};
+use crate::views::widgets::{frosted_popover_box, lucide_icon, text_tooltip};
 
 pub fn render(
     app: &AudioFlowApp,
@@ -34,6 +34,21 @@ pub fn render(
     let alias_key = device.device_key.clone();
     let alias_name = device.name.clone();
     let hide_key = device.device_key.clone();
+    let support_link = audioflow_core::device_db::official_support_link_for_device(
+        device.vid.or_else(|| device.usb_pnp.as_ref().map(|p| p.vid)),
+        device.pid.or_else(|| device.usb_pnp.as_ref().map(|p| p.pid)),
+        &device.name,
+        None,
+        device
+            .usb_pnp
+            .as_ref()
+            .and_then(|p| p.product.as_deref()),
+        device
+            .capabilities
+            .as_ref()
+            .filter(|c| !c.is_software_eq)
+            .map(|c| c.driver_id.as_str()),
+    );
     let is_selected = app.selected_endpoint_id.as_deref() == Some(device.endpoint_id.as_str());
     let is_default = device.is_default;
     let hover_bg = pal.subtle_hover_bg();
@@ -100,6 +115,7 @@ pub fn render(
                 .gap(px(3.0))
                 .child(
                     div()
+                        .min_w(px(0.0))
                         .text_size(px(FONT_BODY))
                         .line_height(px(LINE_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -176,6 +192,30 @@ pub fn render(
                 this.open_device_alias_modal(alias_key.clone(), alias_name.clone(), window, cx);
             })),
         )
+        .when_some(support_link, |el, link| {
+            let tip = t_fmt(lang, "officialSupportTooltip", &[("{brand}", link.brand)]);
+            el.child(
+                menu_item(
+                    "device-menu-support",
+                    t(lang, "deviceMenuOfficialSupport"),
+                    false,
+                    false,
+                    false,
+                    pal,
+                )
+                .child(lucide_icon(IconName::ExternalLink, 13.0, pal.text_muted))
+                .tooltip(text_tooltip(tip))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.any_popover_open() {
+                        return;
+                    }
+                    this.close_all_popovers(cx);
+                    if let Err(e) = audioflow_core::updater::open_allowed_url(link.url) {
+                        this.notify(e, true, cx);
+                    }
+                })),
+            )
+        })
         .child(
             menu_item(
                 "device-menu-hide",
@@ -204,7 +244,7 @@ pub fn render(
                 .child(
                     frosted_popover_box(pal)
                         .id("device-context-menu-layer")
-                        .w(px(184.0))
+                        .w(px(200.0))
                         .occlude()
                         .when(animation < 0.999, |el| el.opacity(animation))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {

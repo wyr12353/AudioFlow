@@ -17,6 +17,7 @@
           "driver_id": "fiio",
           "peq_bands": 10,
           "match_rules": [
+            { "vids": ["0x2972"], "pids": ["0x0093"] },
             { "vids": ["0x2972", "0x0A12"], "product_any": ["ka17"] }
           ],
           "sources": ["crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec"],
@@ -1023,6 +1024,109 @@
           ],
           "sources": [
             "crates/audioflow-core/src/drivers/fiio.rs#match_fiio_spec",
+            "FiiO_USB_DAC_driver_V6.16.0#fiio_usbaudio.inf"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.ka5",
+      "brand": "FiiO",
+      "name": "FiiO KA5",
+      "aliases": ["KA5"],
+      "category": "usb_dongle",
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "libusb_ep0",
+          "transport": "libusb_ep0",
+          "driver_id": "fiio_ka5",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x2972"], "pids": ["0x0055"] }
+          ],
+          "sources": [
+            "crates/audioflow-core/src/drivers/fiio_legacy.rs#FiioKa5Driver::probe"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.ka13",
+      "brand": "FiiO",
+      "name": "FiiO KA13",
+      "aliases": ["KA13"],
+      "category": "usb_dongle",
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio_xmos_legacy",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x2972"], "pids": ["0x0061", "0x0062"] },
+            { "vids": ["0x2972"], "product_any": ["ka13"] }
+          ],
+          "sources": [
+            "crates/audioflow-core/src/drivers/fiio_legacy.rs#FiioXmosLegacyDriver::probe",
+            "FiiO_USB_DAC_driver_V6.16.0#fiio_usbaudio.inf"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.ka11",
+      "brand": "FiiO",
+      "name": "FiiO KA11",
+      "aliases": ["KA11"],
+      "category": "usb_dongle",
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio_xmos_legacy",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x2972"], "pids": ["0x0080"] },
+            { "vids": ["0x2972"], "pids": ["0x0081"], "product_any": ["ka11"] },
+            { "vids": ["0x2972"], "product_any": ["ka11"] }
+          ],
+          "sources": [
+            "crates/audioflow-core/src/drivers/fiio_legacy.rs#FiioXmosLegacyDriver::probe",
+            "FiiO_USB_DAC_driver_V6.16.0#fiio_usbaudio.inf"
+          ],
+          "verification": "protocol_only"
+        }
+      ]
+    },
+    {
+      "id": "fiio.q11",
+      "brand": "FiiO",
+      "name": "FiiO Q11",
+      "aliases": ["Q11"],
+      "category": "portable_dac_amp",
+      "art_kind": "dongle",
+      "status": "runtime",
+      "variants": [
+        {
+          "id": "usb",
+          "transport": "usb_hid",
+          "driver_id": "fiio_xmos_legacy",
+          "peq_bands": 0,
+          "match_rules": [
+            { "vids": ["0x2972"], "pids": ["0x0078"] },
+            { "vids": ["0x2972"], "product_any": ["q11"] }
+          ],
+          "sources": [
+            "crates/audioflow-core/src/drivers/fiio_legacy.rs#FiioXmosLegacyDriver::probe",
             "FiiO_USB_DAC_driver_V6.16.0#fiio_usbaudio.inf"
           ],
           "verification": "protocol_only"

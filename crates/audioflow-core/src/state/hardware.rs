@@ -203,6 +203,14 @@ impl AppState {
     ) -> Result<SoftDspExtras, String> {
         let (_topology, endpoint_lock) = self.device_io.begin_endpoint(endpoint_id);
         let _endpoint_guard = lock_unpoison(&endpoint_lock);
+        self.set_soft_dsp_extras_locked(endpoint_id, extras)
+    }
+
+    fn set_soft_dsp_extras_locked(
+        &self,
+        endpoint_id: &str,
+        extras: SoftDspExtras,
+    ) -> Result<SoftDspExtras, String> {
         if !self.is_soft_eq_endpoint(endpoint_id) {
             return Err("Soft DSP enhancements require AudioFlow DSP on this endpoint".to_string());
         }
@@ -273,6 +281,8 @@ impl AppState {
         endpoint_id: &str,
         wav_path: &std::path::Path,
     ) -> Result<(SoftDspExtras, audioflow_dsp::convolver::WavIrInfo), String> {
+        let (_topology, endpoint_lock) = self.device_io.begin_endpoint(endpoint_id);
+        let _endpoint_guard = lock_unpoison(&endpoint_lock);
         if !self.is_soft_eq_endpoint(endpoint_id) {
             return Err("Soft DSP enhancements require AudioFlow DSP on this endpoint".to_string());
         }
@@ -281,12 +291,14 @@ impl AppState {
         extras.convolver_ir_name = Some(display_name);
         extras.convolver_ir_hash = hash;
         extras.convolver_enabled = true;
-        let saved = self.set_soft_dsp_extras(endpoint_id, extras)?;
+        let saved = self.set_soft_dsp_extras_locked(endpoint_id, extras)?;
         Ok((saved, info))
     }
 
     /// Clears the loaded WAV impulse response and disables the convolver on `endpoint_id`.
     pub fn clear_convolver_ir(&self, endpoint_id: &str) -> Result<SoftDspExtras, String> {
+        let (_topology, endpoint_lock) = self.device_io.begin_endpoint(endpoint_id);
+        let _endpoint_guard = lock_unpoison(&endpoint_lock);
         if !self.is_soft_eq_endpoint(endpoint_id) {
             return Err("Soft DSP enhancements require AudioFlow DSP on this endpoint".to_string());
         }
@@ -295,7 +307,7 @@ impl AppState {
         extras.convolver_enabled = false;
         extras.convolver_ir_name = None;
         extras.convolver_ir_hash = 0;
-        self.set_soft_dsp_extras(endpoint_id, extras)
+        self.set_soft_dsp_extras_locked(endpoint_id, extras)
     }
 
     pub fn apply_soft_eq_live(
@@ -532,28 +544,29 @@ impl AppState {
             }
         };
 
+        let force_write = resolved.caps.write_only;
         let mut needs_reload = false;
         let write_res: Result<(), String> = (|| {
             if let Some(gm) = patch.gain_mode {
-                if next.gain_mode != Some(gm) {
+                if force_write || next.gain_mode != Some(gm) {
                     resolved.driver.set_gain_mode(&resolved.hid_path, gm)?;
                     next.gain_mode = Some(gm);
                 }
             }
             if let Some(wm) = patch.dac_work_mode {
-                if next.dac_work_mode != Some(wm) {
+                if force_write || next.dac_work_mode != Some(wm) {
                     resolved.driver.set_dac_work_mode(&resolved.hid_path, wm)?;
                     next.dac_work_mode = Some(wm);
                 }
             }
             if let Some(df) = patch.dac_filter {
-                if next.dac_filter != Some(df) {
+                if force_write || next.dac_filter != Some(df) {
                     resolved.driver.set_dac_filter(&resolved.hid_path, df)?;
                     next.dac_filter = Some(df);
                 }
             }
             if let Some(bal) = patch.dac_balance {
-                if next.dac_balance != Some(bal) {
+                if force_write || next.dac_balance != Some(bal) {
                     resolved.driver.set_dac_balance(&resolved.hid_path, bal)?;
                     next.dac_balance = Some(bal);
                 }
@@ -562,25 +575,25 @@ impl AppState {
                 let same = next
                     .mic_gain_db
                     .is_some_and(|v| (v - mg).abs() < 0.05);
-                if !same {
+                if force_write || !same {
                     resolved.driver.set_mic_gain(&resolved.hid_path, mg)?;
                     next.mic_gain_db = Some(mg);
                 }
             }
             if let Some(led) = patch.led_enabled {
-                if next.led_enabled != Some(led) {
+                if force_write || next.led_enabled != Some(led) {
                     resolved.driver.set_led_enabled(&resolved.hid_path, led)?;
                     next.led_enabled = Some(led);
                 }
             }
             if let Some(dre) = patch.dre_enabled {
-                if next.dre_enabled != Some(dre) {
+                if force_write || next.dre_enabled != Some(dre) {
                     resolved.driver.set_dre_enabled(&resolved.hid_path, dre)?;
                     next.dre_enabled = Some(dre);
                 }
             }
             if let Some(depop) = patch.depop_enabled {
-                if next.depop_enabled != Some(depop) {
+                if force_write || next.depop_enabled != Some(depop) {
                     resolved
                         .driver
                         .set_depop_enabled(&resolved.hid_path, depop)?;
@@ -588,7 +601,7 @@ impl AppState {
                 }
             }
             for (k, &v) in &patch.extra_values {
-                if next.extra_values.get(k) != Some(&v) {
+                if force_write || next.extra_values.get(k) != Some(&v) {
                     resolved.driver.set_extra_control(&resolved.hid_path, k, v)?;
                     next.extra_values.insert(k.clone(), v);
                     if resolved
@@ -603,15 +616,21 @@ impl AppState {
             }
             Ok(())
         })();
+        let mut refreshed_caps = None;
         if write_res.is_ok() && needs_reload {
+            let mut next_caps = resolved.caps.clone();
             if let Ok(mut reloaded) = resolved
                 .driver
-                .read_state(&resolved.hid_path, &resolved.caps)
+                .read_state(&resolved.hid_path, &next_caps)
             {
+                resolved
+                    .driver
+                    .refresh_capabilities(&resolved.hid_path, &mut next_caps);
                 if resolved.caps.peq_uses_soft_eq {
                     soft_eq::merge_soft_eq_into_hardware_state(&mut reloaded, &next);
                 }
                 next = reloaded;
+                refreshed_caps = Some(next_caps);
             }
         } else if write_res.is_err() && !resolved.caps.write_only {
             // Reconcile cache with actual hardware truth on partial write failure so UI/cache/device never diverge
@@ -626,8 +645,30 @@ impl AppState {
             }
         }
 
-        // Persist the reconciled state into the device cache
-        self.mutate_device(endpoint_id, |d| d.hardware = Some(next.clone()));
+        // Persist the reconciled state (and any dynamic capability updates, e.g. 60/120 volume steps)
+        let mut write_only_device_key: Option<String> = None;
+        self.mutate_device(endpoint_id, |d| {
+            d.hardware = Some(next.clone());
+            if let Some(caps) = refreshed_caps.clone() {
+                d.capabilities = Some(caps);
+            }
+            if write_res.is_ok() && force_write && !d.device_key.trim().is_empty() {
+                write_only_device_key = Some(d.device_key.clone());
+            }
+        });
+        if let Some(device_key) = write_only_device_key {
+            let snap = crate::storage::write_only_snapshot_from_hw(&next);
+            let mut cache = lock_unpoison(&self.write_only_hw_cache);
+            if !cache.contains_key(&device_key) && cache.len() >= 128 {
+                if let Some(oldest_key) = cache.keys().next().cloned() {
+                    cache.remove(&oldest_key);
+                }
+            }
+            cache.insert(device_key, snap);
+            if !cfg!(test) {
+                let _ = crate::storage::save_write_only_hw_cache(&cache);
+            }
+        }
         write_res.map(|()| next)
     }
 
@@ -780,10 +821,10 @@ impl AppState {
                         .unwrap_or_default();
                 }
             });
-        }
-        self.peq_epochs.mark_live_preview(endpoint_id);
-        if update_cached_state {
+            self.peq_epochs.take_live_preview(endpoint_id);
             self.mark_manual_device_change(endpoint_id);
+        } else {
+            self.peq_epochs.mark_live_preview(endpoint_id);
         }
         Ok(true)
     }
@@ -888,6 +929,9 @@ impl AppState {
         {
             self.reconcile_failed_hardware_write(endpoint_id, &resolved);
             return Err(error);
+        }
+        if !enabled {
+            self.peq_epochs.take_live_preview(endpoint_id);
         }
         self.mutate_device(endpoint_id, |d| {
             if let Some(hw) = d.hardware.as_mut() {

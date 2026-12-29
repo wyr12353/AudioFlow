@@ -344,13 +344,23 @@ impl AppState {
             settings
                 .active_headphone_ids
                 .insert(device_key, hp.id.clone());
-            let _ = storage::save_settings(&settings);
             let rev = self
                 .settings_revision
                 .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
                 + 1;
-            self.settings_saved_revision
-                .store(rev, std::sync::atomic::Ordering::Release);
+            match storage::save_settings(&settings) {
+                Ok(()) => {
+                    self.settings_saved_revision
+                        .store(rev, std::sync::atomic::Ordering::Release);
+                }
+                Err(error) => {
+                    crate::logger::record(
+                        "WARN",
+                        "storage",
+                        &format!("Failed to persist active headphone binding: {error}"),
+                    );
+                }
+            }
         }
 
         self.mark_manual_device_change(endpoint_id);
@@ -505,8 +515,28 @@ impl AppState {
                 validate_peq_parameters(hardware.global_gain_db, &hardware.bands_right)?;
             }
         }
+        let target_endpoint_id = {
+            let devs = lock_unpoison(&self.devices);
+            let dev = if let Some(k) = key_hint {
+                devs.iter()
+                    .find(|d| d.device_key == k)
+                    .ok_or_else(|| "Target device is not connected".to_string())?
+            } else {
+                let sel = lock_unpoison(&self.selected_endpoint);
+                sel.as_deref()
+                    .and_then(|id| devs.iter().find(|d| d.endpoint_id == id))
+                    .or_else(|| devs.first())
+                    .ok_or_else(|| "No connected audio device".to_string())?
+            };
+            dev.endpoint_id.clone()
+        };
+        // Serialize against volume/PEQ/format operations on the target endpoint
+        // and against topology swaps, without blocking other endpoints.
+        let (_topology_guard, endpoint_lock) =
+            self.device_io.begin_endpoint(&target_endpoint_id);
+        let _endpoint_guard = lock_unpoison(&endpoint_lock);
+
         let (
-            target_endpoint_id,
             target_device_key,
             prev_format,
             prev_volume,
@@ -515,17 +545,16 @@ impl AppState {
             is_hw_dac,
         ) = {
             let devs = lock_unpoison(&self.devices);
-            let dev = key_hint
-                .and_then(|k| devs.iter().find(|d| d.device_key == k))
-                .or_else(|| {
-                    let sel = lock_unpoison(&self.selected_endpoint);
-                    sel.as_deref()
-                        .and_then(|id| devs.iter().find(|d| d.endpoint_id == id))
-                })
-                .or_else(|| devs.first())
-                .ok_or_else(|| "No connected audio device".to_string())?;
+            let dev = devs
+                .iter()
+                .find(|d| d.endpoint_id == target_endpoint_id)
+                .ok_or_else(|| "Target device disconnected before apply".to_string())?;
+            if let Some(k) = key_hint {
+                if dev.device_key != k {
+                    return Err("Target device is not connected".to_string());
+                }
+            }
             (
-                dev.endpoint_id.clone(),
                 dev.device_key.clone(),
                 dev.current_format,
                 dev.volume,
@@ -534,11 +563,6 @@ impl AppState {
                 dev.is_hardware_dac(),
             )
         };
-        // Serialize against volume/PEQ/format operations on the target endpoint
-        // and against topology swaps, without blocking other endpoints.
-        let (_topology_guard, endpoint_lock) =
-            self.device_io.begin_endpoint(&target_endpoint_id);
-        let _endpoint_guard = lock_unpoison(&endpoint_lock);
 
         // Compute effective target system volume (respecting headphone/global safe volume limit)
         let hp_cap = self.active_headphone_safe_cap(&target_device_key);

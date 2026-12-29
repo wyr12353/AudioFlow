@@ -388,11 +388,6 @@ pub fn update_staging_dir() -> PathBuf {
     std::env::temp_dir().join("AudioFlow").join("updates")
 }
 
-fn canonical_release_url(url: &str) -> Option<&str> {
-    let repo_base = format!("{GITHUB_REPO_URL}/");
-    url.starts_with(&repo_base).then_some(url)
-}
-
 fn source_label(url: &str) -> String {
     if url.starts_with(&format!("{GITHUB_REPO_URL}/")) {
         return "GitHub".to_string();
@@ -406,7 +401,6 @@ fn source_label(url: &str) -> String {
 pub fn is_trusted_release_url(url: &str) -> bool {
     url.starts_with(&format!("{GITHUB_REPO_URL}/"))
         || url.starts_with("https://objects.githubusercontent.com/")
-        || canonical_release_url(url).is_some()
 }
 
 pub fn parse_sha256sums_entry(text: &str, asset_name: &str) -> Option<String> {
@@ -606,7 +600,8 @@ pub fn launch_update_installer(
 pub fn open_allowed_url(url: &str) -> Result<(), String> {
     let allowed = url == GITHUB_REPO_URL
         || url.starts_with(&format!("{GITHUB_REPO_URL}/"))
-        || url.starts_with("https://tanchjim.com/");
+        || url.starts_with("https://tanchjim.com/")
+        || crate::device_db::is_official_brand_support_url(url);
     if !allowed {
         return Err("Blocked opening untrusted URL".to_string());
     }
@@ -991,10 +986,21 @@ mod win_net {
         if_none_match: Option<&str>,
         timeouts: Option<RequestTimeouts>,
     ) -> Result<HttpTextResponse, String> {
+        if accept
+            .bytes()
+            .any(|b| b == b'\r' || b == b'\n' || b.is_ascii_control())
+        {
+            return Err("Invalid HTTP Accept header".to_string());
+        }
         let mut raw_headers = format!("Accept: {accept}\r\n");
         if let Some(etag) = if_none_match {
-            if !etag.trim().is_empty() {
-                raw_headers.push_str(&format!("If-None-Match: {}\r\n", etag.trim()));
+            let trimmed = etag.trim();
+            if !trimmed.is_empty()
+                && !trimmed
+                    .bytes()
+                    .any(|b| b == b'\r' || b == b'\n' || b.is_ascii_control())
+            {
+                raw_headers.push_str(&format!("If-None-Match: {trimmed}\r\n"));
             }
         }
 

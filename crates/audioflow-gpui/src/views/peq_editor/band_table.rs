@@ -649,11 +649,18 @@ pub(super) fn render_band_table(
                                         }
                                     }
                                     if let Some(mut next) = this.active_peq_bands_cloned() {
+                                        let caps = this
+                                            .active_device()
+                                            .and_then(|d| d.capabilities.as_ref())
+                                            .cloned();
                                         if let Some(band) = next.get_mut(idx) {
                                             band.enabled = true;
                                             band.filter_type = FilterType::PK;
                                             band.gain = 0.0;
                                             band.q = 1.0;
+                                            if let Some(c) = caps.as_ref() {
+                                                c.normalize_band_limits(idx, band);
+                                            }
                                             this.update_peq_bands(next, None, true, cx);
                                         }
                                     }
@@ -696,11 +703,21 @@ pub(super) fn render_band_table(
                                             })
                                         {
                                             let orig_index = next[empty_idx].index;
+                                            let caps = this
+                                                .active_device()
+                                                .and_then(|d| d.capabilities.as_ref())
+                                                .cloned();
                                             next[empty_idx] = PeqBand {
                                                 index: orig_index,
                                                 enabled: true,
                                                 ..src
                                             };
+                                            if let Some(c) = caps.as_ref() {
+                                                c.normalize_band_limits(
+                                                    empty_idx,
+                                                    &mut next[empty_idx],
+                                                );
+                                            }
                                             this.selected_band_idx = empty_idx;
                                             this.update_peq_bands(next, None, true, cx);
                                             this.notify(

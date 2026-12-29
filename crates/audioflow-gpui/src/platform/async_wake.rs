@@ -11,6 +11,7 @@ use std::task::{Context, Poll, Waker};
 struct QueueState<T> {
     items: VecDeque<T>,
     waker: Option<Waker>,
+    senders: usize,
     closed: bool,
 }
 
@@ -20,8 +21,36 @@ pub struct AsyncSender<T> {
 
 impl<T> Clone for AsyncSender<T> {
     fn clone(&self) -> Self {
+        {
+            let mut state = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.senders = state.senders.saturating_add(1);
+        }
         Self {
             inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+impl<T> Drop for AsyncSender<T> {
+    fn drop(&mut self) {
+        let waker = {
+            let mut state = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.senders = state.senders.saturating_sub(1);
+            if state.senders == 0 {
+                state.closed = true;
+                state.waker.take()
+            } else {
+                None
+            }
+        };
+        if let Some(waker) = waker {
+            waker.wake();
         }
     }
 }
@@ -104,6 +133,7 @@ pub fn async_channel<T>() -> (AsyncSender<T>, AsyncReceiver<T>) {
     let inner = Arc::new(Mutex::new(QueueState {
         items: VecDeque::new(),
         waker: None,
+        senders: 1,
         closed: false,
     }));
     (
@@ -197,6 +227,9 @@ mod tests {
         assert_eq!(Pin::new(&mut fut).poll(&mut cx), Poll::Ready(Some(10)));
         assert_eq!(rx.try_recv(), Some(20));
         assert_eq!(rx.try_recv(), None);
+        drop(tx);
+        let mut closed_fut = rx.recv();
+        assert_eq!(Pin::new(&mut closed_fut).poll(&mut cx), Poll::Ready(None));
     }
 
     #[test]

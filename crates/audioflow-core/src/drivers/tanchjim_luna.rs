@@ -436,6 +436,12 @@ pub(crate) mod win_libusb0 {
                 raw_product.as_deref(),
             ) {
                 (m.default_manufacturer(), m.display_model())
+            } else if let Some(name) =
+                crate::drivers::yunji_xuanrun::match_xuanrun_model(vid, pid)
+            {
+                ("YUNJI", name)
+            } else if crate::drivers::fiio_legacy::match_ka5(vid, pid) {
+                ("FiiO", "FiiO KA5")
             } else {
                 continue;
             };

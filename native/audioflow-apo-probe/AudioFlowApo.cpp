@@ -1152,9 +1152,6 @@ private:
                     (freshGrMdb >= heldGrMdb || now >= grHoldUntil)) {
                     heldGrMdb = freshGrMdb;
                     grHoldUntil = now + std::chrono::milliseconds(1500);
-                } else if (freshGrMdb > heldGrMdb) {
-                    heldGrMdb = freshGrMdb;
-                    grHoldUntil = now + std::chrono::milliseconds(1500);
                 } else if (now >= grHoldUntil) {
                     heldGrMdb = freshGrMdb;
                 }

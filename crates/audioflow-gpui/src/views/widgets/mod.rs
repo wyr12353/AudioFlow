@@ -499,6 +499,7 @@ pub fn image_library_default_tile(
                 } else {
                     pal.text_primary
                 })
+                .min_w(px(0.0))
                 .truncate()
                 .child(label),
         )
@@ -554,6 +555,7 @@ pub fn image_library_photo_tile(
                 .text_size(px(FONT_MICRO))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(0xffffff))
+                .min_w(px(0.0))
                 .truncate()
                 .child(caption.into()),
         )

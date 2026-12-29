@@ -420,7 +420,7 @@ pub fn render_share_card_png(opts: &ShareCardOptions) -> Result<Vec<u8>, String>
                 &mut pixmap,
                 font_system,
                 swash_cache,
-                &(b.index + 1).to_string(),
+                &(u16::from(b.index) + 1).to_string(),
                 cx,
                 cy - 7.5,
                 12.0,
@@ -504,7 +504,7 @@ pub fn render_share_card_png(opts: &ShareCardOptions) -> Result<Vec<u8>, String>
             &mut pixmap,
             font_system,
             swash_cache,
-            &format!("{:02}", b.index + 1),
+            &format!("{:02}", u16::from(b.index) + 1),
             cx + 18.0,
             ry + 10.0,
             15.5,
@@ -595,6 +595,7 @@ pub fn render_share_card_png(opts: &ShareCardOptions) -> Result<Vec<u8>, String>
         muted,
         HAlign::Right,
     );
+    drop(engine_guard);
 
     // Encode RGBA un-premultiplied PNG
     let mut out = Vec::new();

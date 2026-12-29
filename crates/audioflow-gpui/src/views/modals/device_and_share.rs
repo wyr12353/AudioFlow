@@ -255,6 +255,7 @@ pub(super) fn render_edit_device_alias(
                 )
                 .child(
                     div()
+                        .min_w(px(0.0))
                         .px(px(12.0))
                         .py(px(8.0))
                         .rounded(px(RADIUS_CONTROL))

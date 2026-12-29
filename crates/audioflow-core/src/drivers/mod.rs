@@ -2,6 +2,7 @@ pub mod airoha;
 pub mod ble_io;
 pub mod ble_peq;
 pub mod fiio;
+pub mod fiio_legacy;
 pub mod fosi;
 pub mod hiby;
 pub mod ibasso;
@@ -20,6 +21,7 @@ pub mod tanchjim_luna;
 pub mod topping;
 pub mod usb_serial;
 pub mod walkplay;
+pub mod yunji_xuanrun;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -185,7 +187,11 @@ pub struct DriverRegistry {
 
 /// Returns true for standard OS input HID collections that must never be claimed as vendor DAC
 /// control pipes:
-/// - Generic Desktop (`0x0001`: keyboard, mouse, joystick, system power)
+/// - Generic Desktop (`0x0001`) standard input usages (mouse `0x02`, joystick `0x04`, gamepad
+///   `0x05`, keyboard `0x06`, keypad `0x07`, system power `0x80`, etc.). Note: FiiO KA17 exposes
+///   its 32-byte bidirectional HID control interface (`MI_04&COL01`, Report ID `0x01`) on
+///   `usage_page = 0x0001, usage = 0x0000` (Undefined), so `usage == 0x0000` with an `>= 8B`
+///   output/feature report is allowed through to driver probing.
 /// - Pure Consumer Control (`0x000C`) media/volume keys with no >=8B vendor output/feature pipe.
 ///
 /// Note: Many TTGK / WalkPlay / Moondrop / KT02H20 USB DACs (including EPZ TP35 Pro, Tanchjim
@@ -194,7 +200,9 @@ pub struct DriverRegistry {
 /// collections have `output_report_len >= 8` (64 bytes) and must NOT be rejected.
 pub fn is_standard_input_hid(hid: &HidDeviceInfo) -> bool {
     match hid.usage_page {
-        0x0001 => true,
+        0x0001 => {
+            hid.usage != 0x0000 || (hid.output_report_len < 8 && hid.feature_report_len < 8)
+        }
         0x000C => hid.output_report_len < 8 && hid.feature_report_len < 8,
         _ => false,
     }
@@ -213,6 +221,7 @@ impl DriverRegistry {
             drivers: vec![
                 // USB HID drivers
                 Arc::new(fiio::FiioDriver::new()),
+                Arc::new(fiio_legacy::FiioXmosLegacyDriver::new()),
                 Arc::new(moondrop::MoondropDriver::new()),
                 Arc::new(ktmicro::KtMicroDriver::new()),
                 Arc::new(topping::ToppingDriver::new()),
@@ -250,6 +259,8 @@ impl DriverRegistry {
                 // libusb0 EP0 filter drivers (Vendor Control Transfer via bundled WHQL-signed libusb-win32)
                 Arc::new(tanchjim_luna::TanchjimLunaDriver::new()),
                 Arc::new(shanling_agen::ShanlingAGenDriver::new()),
+                Arc::new(yunji_xuanrun::YunjiXuanRunDriver::new()),
+                Arc::new(fiio_legacy::FiioKa5Driver::new()),
             ],
             device_locks: Mutex::new(HashMap::new()),
         }
@@ -1590,6 +1601,33 @@ mod registry_tests {
         ua100.transport = TransportKind::LibUsb0;
         let (d, _) = reg.match_device(&ua100).unwrap();
         assert_eq!(d.id(), "shanling_agen");
+
+        // Yunji XuanRun passive libusb0 (43198 Pro / Ultra / You Got Me) on shared VID 0x2FC6
+        let mut yj_pro = mock_hid(0x2FC6, 0xF0FC, "YUNJI43198PRO", &[], &[], 0);
+        yj_pro.transport = TransportKind::LibUsb0;
+        let (d, c) = reg.match_device(&yj_pro).unwrap();
+        assert_eq!(d.id(), "yunji_xuanrun");
+        assert_eq!(c.peq_bands, 0);
+        assert_eq!(c.balance_max, Some(18));
+        assert!(c.has_dac_filter && c.has_gain_mode && c.has_led_switch && c.has_depop_switch);
+        assert!(!c.has_dac_work_mode && !c.has_dre_switch);
+
+        // FiiO KA5 passive libusb0 EP0 (0x2972:0x0055) + KA13/KA11/Q11 XMOS 16B HID (0-PEQ + Soft EQ)
+        let mut ka5 = mock_hid(0x2972, 0x0055, "FiiO KA5", &[], &[], 0);
+        ka5.transport = TransportKind::LibUsb0;
+        let (d, c) = reg.match_device(&ka5).unwrap();
+        assert_eq!(d.id(), "fiio_ka5");
+        assert_eq!(c.peq_bands, 0);
+        assert!(!c.write_only);
+        assert!(c.has_gain_mode && c.has_dac_filter && c.has_dac_work_mode);
+
+        let mut ka13 = mock_hid(0x2972, 0x0062, "FiiO KA13", &[0], &[0], 17);
+        ka13.usage_page = 0xFF00;
+        let (d, c) = reg.match_device(&ka13).unwrap();
+        assert_eq!(d.id(), "fiio_xmos_legacy");
+        assert_eq!(c.peq_bands, 0);
+        assert!(c.write_only);
+        assert!(c.has_dac_filter);
 
         // iBasso Family A (DC04 Ultra 0x0661:0x0883) -> WalkPlay IBASSO_SCHEME (10 bands, global gain)
         let (d, c) = reg

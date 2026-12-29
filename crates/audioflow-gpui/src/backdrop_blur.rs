@@ -294,10 +294,10 @@ fn prepared_photo(path: &Path) -> PreparedLookup {
         let entry = state.entries.remove(pos);
         state.entries.push(entry);
     }
-    match &state.entries.last().unwrap().1 {
-        PreparedPhoto::Ready(bytes) => PreparedLookup::Ready(Arc::clone(bytes)),
-        PreparedPhoto::Pending => PreparedLookup::Pending,
-        PreparedPhoto::Failed => PreparedLookup::Failed,
+    match state.entries.last().map(|(_, entry)| entry) {
+        Some(PreparedPhoto::Ready(bytes)) => PreparedLookup::Ready(Arc::clone(bytes)),
+        Some(PreparedPhoto::Pending) | None => PreparedLookup::Pending,
+        Some(PreparedPhoto::Failed) => PreparedLookup::Failed,
     }
 }
 
@@ -317,9 +317,9 @@ pub fn thumbnail_render_image(path: &Path) -> Option<Arc<RenderImage>> {
         let entry = state.entries.remove(pos);
         state.entries.push(entry);
     }
-    match &state.entries.last().unwrap().1 {
-        PreparedPhoto::Ready(img) => Some(Arc::clone(img)),
-        PreparedPhoto::Pending | PreparedPhoto::Failed => None,
+    match state.entries.last().map(|(_, entry)| entry) {
+        Some(PreparedPhoto::Ready(img)) => Some(Arc::clone(img)),
+        Some(PreparedPhoto::Pending | PreparedPhoto::Failed) | None => None,
     }
 }
 

@@ -236,11 +236,22 @@ impl AppState {
                 }
             };
 
+            let mut hardware = hardware;
             let device_key = match (&vid, &pid, &serial) {
                 (Some(v), Some(p), Some(s)) if !s.is_empty() => format!("{v:04x}:{p:04x}:{s}"),
                 (Some(v), Some(p), _) => format!("{v:04x}:{p:04x}"),
                 _ => ep.id.clone(),
             };
+            if let (Some(ref caps), Some(ref mut hw)) = (&capabilities, &mut hardware) {
+                if caps.write_only {
+                    if let Some(snap) = lock_unpoison(&self.write_only_hw_cache)
+                        .get(&device_key)
+                        .cloned()
+                    {
+                        crate::storage::apply_write_only_snapshot(hw, caps, &snap);
+                    }
+                }
+            }
 
             let (art_kind, catalog_name) = if let Some(idx) = matched_idx {
                 let (h, drv, _) = &matched_hids[idx];
@@ -339,6 +350,7 @@ impl AppState {
                 *sel = unified.first().map(|d| d.endpoint_id.clone());
             }
         }
+        drop(_topology_change);
 
         // Sync live Windows endpoint volumes into Dynamic Equal-Loudness snapshots
         // (startup `publish_store` runs before endpoints are enumerated, and hotplug
@@ -382,6 +394,9 @@ fn merge_concurrent_device_updates(
         }
         if cur.hardware != init.hardware {
             dev.hardware = cur.hardware.clone();
+        }
+        if cur.capabilities != init.capabilities {
+            dev.capabilities = cur.capabilities.clone();
         }
         if cur.soft_eq_status != init.soft_eq_status {
             dev.soft_eq_status = cur.soft_eq_status;

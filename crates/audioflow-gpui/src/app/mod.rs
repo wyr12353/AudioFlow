@@ -152,6 +152,7 @@ pub struct AudioFlowApp {
     pub anim: AnimState,
     pub hero_backdrop_view: Entity<dashboard_immersive::HeroBackdropView>,
     pub hero_backdrop_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub expanded_secondary_extras: HashSet<String>,
 
     // PEQ working state
     pub committed_hw: Option<HardwareState>,
@@ -705,6 +706,7 @@ impl AudioFlowApp {
             anim: AnimState::new(),
             hero_backdrop_view,
             hero_backdrop_bounds,
+            expanded_secondary_extras: HashSet::new(),
             committed_hw: initial_hw.clone(),
             draft_hw: initial_hw.clone(),
             selected_band_idx: 0,

@@ -186,6 +186,10 @@ mod win_impl {
                 return None;
             }
             let mem_dc = CreateCompatibleDC(Some(screen_dc));
+            if mem_dc.0.is_null() {
+                ReleaseDC(None, screen_dc);
+                return None;
+            }
             let bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -459,7 +463,14 @@ mod win_impl {
         }
         unsafe {
             let screen_dc = GetDC(None);
+            if screen_dc.0.is_null() {
+                return;
+            }
             let mem_dc = CreateCompatibleDC(Some(screen_dc));
+            if mem_dc.0.is_null() {
+                ReleaseDC(None, screen_dc);
+                return;
+            }
             let old_obj = SelectObject(mem_dc, hud.dib.into());
 
             let pt_src = POINT { x: 0, y: 0 };
@@ -559,9 +570,11 @@ mod win_impl {
             captured_backdrop
         };
         let Some(bitmap) = render_hud_bitmap_with_backdrop(&options, backdrop.as_ref()) else {
+            hide_active_hud(hwnd);
             return;
         };
         let Some(dib) = create_dib_from_bitmap(&bitmap) else {
+            hide_active_hud(hwnd);
             return;
         };
 
@@ -725,6 +738,12 @@ mod win_impl {
     pub fn spawn(state: Arc<AppState>) {
         let (tx, rx) = mpsc::channel::<HudMessage>();
         let (hwnd_tx, hwnd_rx) = mpsc::channel::<isize>();
+        let sub = state.events.subscribe_matching(|ev| {
+            matches!(
+                ev,
+                CoreEvent::HudNotice { .. } | CoreEvent::ProcessProfileSwitched(_)
+            )
+        });
 
         std::thread::spawn(move || unsafe {
             HUD_RX.with(|cell| *cell.borrow_mut() = Some(rx));
@@ -785,12 +804,6 @@ mod win_impl {
                 return;
             }
             let hwnd = HWND(raw_hwnd as *mut c_void);
-            let sub = state.events.subscribe_matching(|ev| {
-                matches!(
-                    ev,
-                    CoreEvent::HudNotice { .. } | CoreEvent::ProcessProfileSwitched(_)
-                )
-            });
             while let Ok(ev) = sub.recv() {
                 let cfg = lock_unpoison(&state.settings).clone();
                 if !cfg.hud_enabled {

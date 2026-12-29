@@ -479,6 +479,13 @@ pub(super) fn render_autoeq_modal(
                                 .id("aeq-smart-refit-paste")
                                 .cursor_pointer()
                                 .flex_shrink_0()
+                                .px(px(6.0))
+                                .py(px(3.0))
+                                .rounded(px(RADIUS_MINI))
+                                .hover({
+                                    let h = pal.subtle_hover_bg();
+                                    move |s| s.bg(h)
+                                })
                                 .flex()
                                 .items_center()
                                 .gap(px(6.0))

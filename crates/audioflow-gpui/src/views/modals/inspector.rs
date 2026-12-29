@@ -31,6 +31,20 @@ pub(super) fn render_device_inspector_modal(
     } else {
         for (idx, rep) in app.inspector_reports.iter().enumerate() {
             let md_text = diagnostics::format_device_request_markdown(rep);
+            let parsed_vp = rep.vid_pid.as_deref().and_then(|s| {
+                let (v, p) = s.split_once(':')?;
+                Some((u16::from_str_radix(v, 16).ok()?, u16::from_str_radix(p, 16).ok()?))
+            });
+            let support_link = audioflow_core::device_db::official_support_link_for_device(
+                parsed_vp.map(|(v, _)| v),
+                parsed_vp.map(|(_, p)| p),
+                &rep.device_name,
+                rep.interfaces
+                    .first()
+                    .and_then(|i| i.manufacturer.as_deref()),
+                rep.interfaces.first().and_then(|i| i.product.as_deref()),
+                rep.matched_driver.as_deref(),
+            );
             let mut card = div()
                 .p(px(12.0))
                 .rounded(px(RADIUS_INNER))
@@ -95,16 +109,50 @@ pub(super) fn render_device_inspector_modal(
                                 ),
                         )
                         .child(
-                            action_btn(
-                                SharedString::from(format!("insp-copy-{idx}")),
-                                t(lang, "inspectorCopyMdBtn"),
-                                false,
-                                pal,
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(md_text.clone()));
-                                this.notify(t(this.lang(), "copied"), false, cx);
-                            })),
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .when_some(support_link, |el, link| {
+                                    let tip = crate::i18n::t_fmt(
+                                        lang,
+                                        "officialSupportTooltip",
+                                        &[("{brand}", link.brand)],
+                                    );
+                                    el.child(
+                                        action_btn_with_icon_opts(
+                                            SharedString::from(format!("insp-support-{idx}")),
+                                            IconName::ExternalLink,
+                                            t(lang, "deviceMenuOfficialSupport"),
+                                            false,
+                                            false,
+                                            pal,
+                                        )
+                                        .tooltip(crate::views::widgets::text_tooltip(tip))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Err(e) =
+                                                audioflow_core::updater::open_allowed_url(link.url)
+                                            {
+                                                this.notify(e, true, cx);
+                                            }
+                                        })),
+                                    )
+                                })
+                                .child(
+                                    action_btn(
+                                        SharedString::from(format!("insp-copy-{idx}")),
+                                        t(lang, "inspectorCopyMdBtn"),
+                                        false,
+                                        pal,
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            md_text.clone(),
+                                        ));
+                                        this.notify(t(this.lang(), "copied"), false, cx);
+                                    })),
+                                ),
                         ),
                 );
 

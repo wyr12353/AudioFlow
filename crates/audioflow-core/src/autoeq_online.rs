@@ -111,12 +111,18 @@ pub fn parse_autoeq_index_md(md: &str) -> Vec<AutoEqIndexEntry> {
 /// Build the raw GitHub path for a profile's `ParametricEQ.txt`.
 pub fn build_parametric_eq_path(rel_path: &str) -> Result<String, String> {
     let clean = rel_path.trim().trim_matches('/');
+    let lower = clean.to_ascii_lowercase();
     if clean.is_empty()
         || clean.contains("..")
         || clean.contains('\\')
-        || clean
-            .bytes()
-            .any(|b| matches!(b, b'?' | b'#') || b.is_ascii_control() || b == b'\r' || b == b'\n')
+        || lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || clean.bytes().any(|b| {
+            matches!(b, b'?' | b'#')
+                || b.is_ascii_control()
+                || b.is_ascii_whitespace()
+        })
     {
         return Err("Invalid AutoEQ profile path".to_string());
     }
@@ -132,7 +138,10 @@ pub fn build_parametric_eq_path(rel_path: &str) -> Result<String, String> {
 
 pub fn load_cached_index() -> AutoEqIndexCache {
     let path = index_cache_path();
-    fs::read_to_string(path)
+    let Some(path_str) = path.to_str() else {
+        return AutoEqIndexCache::default();
+    };
+    storage::read_text_file_bounded(path_str, 16 * 1024 * 1024)
         .ok()
         .and_then(|raw| serde_json::from_str::<AutoEqIndexCache>(&raw).ok())
         .unwrap_or_default()
@@ -169,12 +178,15 @@ pub fn sync_index(
         ));
     }
 
+    let etag_for_request = (!cache.entries.is_empty())
+        .then_some(cache.etag.as_deref())
+        .flatten();
     let resp = match updater::https_get_text_with_etag(
         AUTOEQ_HOST,
         AUTOEQ_INDEX_PATH,
         "text/plain",
         app_version,
-        cache.etag.as_deref(),
+        etag_for_request,
     ) {
         Ok(r) => r,
         Err(err) => {

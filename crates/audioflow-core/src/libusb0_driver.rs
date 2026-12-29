@@ -17,9 +17,14 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::drivers::fiio_legacy::{match_ka5, match_ka5_name, FIIO_VID, PID_KA5};
 use crate::drivers::shanling_agen::AGenModel;
 use crate::drivers::tanchjim_luna::{
     match_luna_model, PID_LUNA, PID_LUNA_AT, PID_SPACE, TANCHJIM_COMTRUE_VID,
+};
+use crate::drivers::yunji_xuanrun::{
+    match_xuanrun_model, XuanRunModel, PID_43198_PRO, PID_43198_ULTRA, PID_YOU_GOT_ME,
+    YUNJI_XUANRUN_VID,
 };
 use crate::model::{UnifiedDevice, UsbPnpIdentity};
 
@@ -82,6 +87,12 @@ const ALLOWED_VID_PIDS: &[(u16, u16)] = &[
     SHANLING_SHARED_VID_PID, // UA1s (shared XMOS PID; product name is verified before install)
     (0x26B6, 0x60C0), // ONIX Alpha XI1
     (0x2FC6, 0xF0C0), // EarFun UA100
+    // Yunji XuanRun (ComTrue CT7601)
+    (YUNJI_XUANRUN_VID, PID_YOU_GOT_ME),  // YUNJI You Got Me
+    (YUNJI_XUANRUN_VID, PID_43198_PRO),   // YUNJI 43198 Pro
+    (YUNJI_XUANRUN_VID, PID_43198_ULTRA), // YUNJI 43198 Ultra
+    // FiiO ComTrue EP0 (KA5)
+    (FIIO_VID, PID_KA5),
 ];
 
 pub fn is_allowed_vid_pid(vid: u16, pid: u16) -> bool {
@@ -120,6 +131,22 @@ fn match_ep0_candidate_by_ids(
             pid,
             display_name: agen.display_model(),
             brand: agen.default_manufacturer(),
+        });
+    }
+    if let Some(model_name) = match_xuanrun_model(vid, pid) {
+        return Some(Ep0LibUsb0Candidate {
+            vid,
+            pid,
+            display_name: model_name,
+            brand: "YUNJI",
+        });
+    }
+    if match_ka5(vid, pid) {
+        return Some(Ep0LibUsb0Candidate {
+            vid,
+            pid,
+            display_name: "FiiO KA5",
+            brand: "FiiO",
         });
     }
     None
@@ -167,6 +194,25 @@ fn match_ep0_candidate_by_name(name: &str) -> Option<Ep0LibUsb0Candidate> {
         });
     }
 
+    if let Some(xr) = XuanRunModel::match_device_name(name) {
+        let (vid, pid) = xr.vid_pid();
+        return Some(Ep0LibUsb0Candidate {
+            vid,
+            pid,
+            display_name: xr.display_model(),
+            brand: "YUNJI",
+        });
+    }
+
+    if match_ka5_name(name) {
+        return Some(Ep0LibUsb0Candidate {
+            vid: FIIO_VID,
+            pid: PID_KA5,
+            display_name: "FiiO KA5",
+            brand: "FiiO",
+        });
+    }
+
     None
 }
 
@@ -208,10 +254,13 @@ pub fn needs_libusb0_guide(dev: &UnifiedDevice) -> Option<Ep0LibUsb0Candidate> {
 }
 
 /// Returns `Some(candidate)` when `dev` is currently driven by one of our `libusb0` EP0 drivers
-/// (`tanchjim_luna` or `shanling_agen`), enabling one-click filter uninstallation.
+/// (`tanchjim_luna`, `shanling_agen`, `yunji_xuanrun`, or `fiio_ka5`), enabling one-click filter uninstallation.
 pub fn active_libusb0_device(dev: &UnifiedDevice) -> Option<Ep0LibUsb0Candidate> {
     let drv_id = dev.capabilities.as_ref().map(|c| c.driver_id.as_str())?;
-    if drv_id != "tanchjim_luna" && drv_id != "shanling_agen" {
+    if !matches!(
+        drv_id,
+        "tanchjim_luna" | "shanling_agen" | "yunji_xuanrun" | "fiio_ka5"
+    ) {
         return None;
     }
     ep0_candidate_for_device(dev)
@@ -1228,6 +1277,7 @@ mod win_impl {
             &format!("uninstall start vid={vid:04X} pid={pid:04X}"),
         );
         let targets = target_nodes(vid, pid, container_id)?;
+        verify_shared_pid_product(vid, pid, &targets, container_id)?;
         let stage = stage_dir()?;
         let _guard = TempDirGuard(stage.clone());
         let exe_stage = stage.join("install-filter.exe");
@@ -1405,6 +1455,24 @@ mod tests {
         assert_eq!((onix.vid, onix.pid, onix.brand), (0x26B6, 0x60C0, "ONIX"));
         let earfun = match_ep0_candidate(None, None, "EarFun UA100").unwrap();
         assert_eq!((earfun.vid, earfun.pid, earfun.brand), (0x2FC6, 0xF0C0, "EarFun"));
+        assert!(is_allowed_vid_pid(0x2FC6, 0xF0FB));
+        assert!(is_allowed_vid_pid(0x2FC6, 0xF0FC));
+        assert!(is_allowed_vid_pid(0x2FC6, 0xF0FD));
+        let yj_pro = match_ep0_candidate(Some(0x2FC6), Some(0xF0FC), "YUNJI43198PRO").unwrap();
+        assert_eq!(
+            (yj_pro.vid, yj_pro.pid, yj_pro.brand, yj_pro.display_name),
+            (0x2FC6, 0xF0FC, "YUNJI", "YUNJI 43198 Pro")
+        );
+        let yj_pro_name = match_ep0_candidate(None, None, "YUNJI 43198 Pro").unwrap();
+        assert_eq!((yj_pro_name.vid, yj_pro_name.pid), (0x2FC6, 0xF0FC));
+        assert!(is_allowed_vid_pid(0x2972, 0x0055));
+        let ka5 = match_ep0_candidate(Some(0x2972), Some(0x0055), "FiiO KA5").unwrap();
+        assert_eq!(
+            (ka5.vid, ka5.pid, ka5.brand, ka5.display_name),
+            (0x2972, 0x0055, "FiiO", "FiiO KA5")
+        );
+        let ka5_name = match_ep0_candidate(None, None, "FiiO KA5").unwrap();
+        assert_eq!((ka5_name.vid, ka5_name.pid), (0x2972, 0x0055));
 
         // Shared 301F PID must never be matched without a UA1s product identity.
         assert!(match_ep0_candidate(Some(0x20B1), Some(0x301F), "Shanling EH50").is_none());

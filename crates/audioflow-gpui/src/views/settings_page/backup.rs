@@ -247,6 +247,7 @@ fn render_headphones_manager(
                             )
                             .child(
                                 div()
+                                    .min_w(px(0.0))
                                     .text_size(px(FONT_CAPTION))
                                     .text_color(pal.text_muted)
                                     .truncate()
@@ -419,6 +420,7 @@ fn render_profiles_manager(
                             .when(!summary.is_empty(), |el| {
                                 el.child(
                                     div()
+                                        .min_w(px(0.0))
                                         .text_size(px(FONT_CAPTION))
                                         .text_color(pal.text_muted)
                                         .truncate()

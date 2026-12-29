@@ -141,7 +141,7 @@ mod win_impl {
     use std::time::Duration;
 
     use audioflow_core::events::{CoreEvent, HudNoticeKind};
-    use audioflow_core::model::{effective_system_volume, GainMode, HotkeyBinding};
+    use audioflow_core::model::{GainMode, HotkeyBinding};
     use audioflow_core::{lock_unpoison, logger, AppState};
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -465,6 +465,12 @@ mod win_impl {
                     .and_then(|id| devs.iter().find(|d| d.endpoint_id == id))
                     .filter(|d| d.capabilities.as_ref().is_some_and(|c| c.has_gain_mode))
                     .or_else(|| {
+                        devs.iter().find(|d| {
+                            d.is_default
+                                && d.capabilities.as_ref().is_some_and(|c| c.has_gain_mode)
+                        })
+                    })
+                    .or_else(|| {
                         devs.iter()
                             .find(|d| d.capabilities.as_ref().is_some_and(|c| c.has_gain_mode))
                     });
@@ -591,9 +597,9 @@ mod win_impl {
         }
         let step = (settings_snap.volume_step_percent.clamp(1, 10) as f32) / 100.0;
         let raw = (dev.volume + step * steps as f32).clamp(0.0, 1.0);
-        let next_vol = effective_system_volume(raw, dev.is_hardware_dac(), &settings_snap);
+        // `set_endpoint_audio_state` enforces both global and active-headphone safe volume caps.
         if let Ok((vol, muted)) =
-            state.set_endpoint_audio_state(&dev.endpoint_id, next_vol, false)
+            state.set_endpoint_audio_state(&dev.endpoint_id, raw, false)
         {
             state.events.emit(CoreEvent::VolumeChanged {
                 endpoint_id: dev.endpoint_id.clone(),
@@ -656,6 +662,9 @@ mod win_impl {
 
     pub fn spawn(state: Arc<AppState>, shell_tx: mpsc::Sender<ShellCommand>) {
         let (hwnd_tx, hwnd_rx) = mpsc::channel::<isize>();
+        let sub = state
+            .events
+            .subscribe_matching(|ev| matches!(ev, CoreEvent::HotkeysConfigChanged));
         let rt_state = Arc::clone(&state);
         let dispatch = Arc::new(HotkeyDispatch::default());
         let volume_state = Arc::clone(&state);
@@ -733,9 +742,6 @@ mod win_impl {
                 return;
             }
             let hwnd = HWND(raw_hwnd as *mut c_void);
-            let sub = state
-                .events
-                .subscribe_matching(|ev| matches!(ev, CoreEvent::HotkeysConfigChanged));
             while let Ok(_ev) = sub.recv() {
                 unsafe {
                     let _ = PostMessageW(Some(hwnd), WM_RELOAD_HOTKEYS, WPARAM(0), LPARAM(0));

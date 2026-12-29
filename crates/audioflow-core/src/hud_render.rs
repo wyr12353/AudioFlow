@@ -513,8 +513,6 @@ fn render_hud_bitmap_inner(
     let card_y = pad;
 
     let card = round_rect_path(card_x, card_y, card_w, card_h, card_r)?;
-    let mut mask = Pixmap::new(width, height)?;
-    fill_path(&mut mask, &card, Color::from_rgba8(255, 255, 255, 255));
 
     let tint = if opts.dark {
         (18, 20, 25)
@@ -524,6 +522,8 @@ fn render_hud_bitmap_inner(
     if let Some(backdrop) = backdrop.filter(|b| {
         b.width > 0 && b.height > 0 && b.bgra.len() >= (b.width as usize * b.height as usize * 4)
     }) {
+        let mut mask = Pixmap::new(width, height)?;
+        fill_path(&mut mask, &card, Color::from_rgba8(255, 255, 255, 255));
         paint_frosted_capsule(&mut pixmap, &mask, backdrop, scale, opts.dark, tint);
     } else {
         let (r, g, b, a) = if opts.dark {

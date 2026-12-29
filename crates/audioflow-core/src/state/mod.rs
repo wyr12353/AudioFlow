@@ -226,6 +226,7 @@ pub struct AppState {
     pub profiles: Mutex<Vec<SceneProfile>>,
     pub headphones: Mutex<Vec<HeadphonePreset>>,
     pub soft_eq_store: Mutex<HashMap<String, soft_eq::SoftEqEntry>>,
+    pub(super) write_only_hw_cache: Mutex<HashMap<String, storage::WriteOnlyHwSnapshot>>,
     pub(super) live_soft_eq_previews: Mutex<HashMap<String, soft_eq::SoftEqEntry>>,
     pub soft_eq_installing: AtomicBool,
     pub soft_eq_activating: AtomicBool,
@@ -263,6 +264,7 @@ impl AppState {
             .chain(headphones_load.warning)
             .collect::<Vec<_>>();
         let (soft_eq_store, soft_eq_warning) = soft_eq::load_store_with_recovery();
+        let write_only_hw_cache = storage::load_write_only_hw_cache();
         startup_notices.extend(soft_eq_warning);
         // Legacy host cleanup can wait on a process handle; keep it off the
         // startup path so a stale host cannot delay the first frame.
@@ -286,6 +288,7 @@ impl AppState {
             profiles: Mutex::new(profiles),
             headphones: Mutex::new(headphones),
             soft_eq_store: Mutex::new(soft_eq_store),
+            write_only_hw_cache: Mutex::new(write_only_hw_cache),
             live_soft_eq_previews: Mutex::new(HashMap::new()),
             soft_eq_installing: AtomicBool::new(false),
             soft_eq_activating: AtomicBool::new(false),
@@ -486,5 +489,415 @@ mod tests {
         assert!(!tracker.is_ram_write_current("EP-A", e2, g2));
         // Other endpoints remain untouched
         assert!(tracker.is_ram_write_current("EP-B", eb, gb));
+    }
+
+    fn bare_test_app_state(device: UnifiedDevice) -> AppState {
+        AppState {
+            registry: DriverRegistry::new(),
+            refresh_lock: Mutex::new(()),
+            device_io: DeviceIoCoordinator::default(),
+            devices: Mutex::new(vec![device]),
+            selected_endpoint: Mutex::new(None),
+            settings: Mutex::new(AppSettings::default()),
+            settings_write_lock: Mutex::new(()),
+            settings_revision: AtomicU64::new(0),
+            settings_saved_revision: AtomicU64::new(0),
+            profiles: Mutex::new(Vec::new()),
+            headphones: Mutex::new(Vec::new()),
+            soft_eq_store: Mutex::new(HashMap::new()),
+            write_only_hw_cache: Mutex::new(HashMap::new()),
+            live_soft_eq_previews: Mutex::new(HashMap::new()),
+            soft_eq_installing: AtomicBool::new(false),
+            soft_eq_activating: AtomicBool::new(false),
+            latest_update: Mutex::new(None),
+            update_channel_revision: AtomicU64::new(0),
+            app_updating: AtomicBool::new(false),
+            autoeq_index: Mutex::new(Vec::new()),
+            peq_epochs: PeqEpochTracker::default(),
+            live_sync_state: Mutex::new(HashMap::new()),
+            live_sync_window_visible: AtomicBool::new(true),
+            live_sync_wake: (Mutex::new(()), Condvar::new()),
+            process_switch: Mutex::new(crate::process_watcher::ProcessAutoSwitchState::default()),
+            start_minimized: false,
+            single_instance_active: false,
+            tray_available: AtomicBool::new(false),
+            startup_scan_complete: AtomicBool::new(true),
+            peq_edit_dirty: AtomicBool::new(false),
+            startup_notices: Mutex::new(Vec::new()),
+            hotkey_conflicts: Mutex::new(HashMap::new()),
+            events: Arc::new(EventHub::new()),
+        }
+    }
+
+    struct MockWriteOnlyDriver {
+        filter_writes: std::sync::atomic::AtomicUsize,
+        gain_writes: std::sync::atomic::AtomicUsize,
+        extra_writes: std::sync::atomic::AtomicUsize,
+    }
+
+    impl MockWriteOnlyDriver {
+        fn new() -> Self {
+            Self {
+                filter_writes: std::sync::atomic::AtomicUsize::new(0),
+                gain_writes: std::sync::atomic::AtomicUsize::new(0),
+                extra_writes: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl DacDriver for MockWriteOnlyDriver {
+        fn id(&self) -> &'static str {
+            "mock_write_only"
+        }
+        fn display_name(&self) -> &'static str {
+            "Mock Write-Only"
+        }
+        fn probe(&self, _hid: &crate::drivers::HidDeviceInfo) -> Option<DriverCapabilities> {
+            None
+        }
+        fn read_state(
+            &self,
+            _path: &str,
+            _caps: &DriverCapabilities,
+        ) -> Result<HardwareState, String> {
+            Ok(HardwareState::default())
+        }
+        fn apply_peq_ram(
+            &self,
+            _path: &str,
+            _slot: u8,
+            _g: f32,
+            _b: &[PeqBand],
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        fn commit_peq_flash(&self, _path: &str, _slot: u8, _en: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn set_peq_enabled(&self, _path: &str, _slot: u8, _en: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn set_dac_filter(
+            &self,
+            _path: &str,
+            _filter: crate::model::DacFilter,
+        ) -> Result<(), String> {
+            self.filter_writes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+        fn set_gain_mode(
+            &self,
+            _path: &str,
+            _mode: crate::model::GainMode,
+        ) -> Result<(), String> {
+            self.gain_writes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+        fn set_extra_control(&self, _path: &str, _key: &str, _val: i32) -> Result<(), String> {
+            self.extra_writes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    struct MockDynamicStepsDriver {
+        steps_120: AtomicBool,
+    }
+
+    impl DacDriver for MockDynamicStepsDriver {
+        fn id(&self) -> &'static str {
+            "mock_dynamic_steps"
+        }
+        fn display_name(&self) -> &'static str {
+            "Mock Dynamic Steps"
+        }
+        fn probe(&self, _hid: &crate::drivers::HidDeviceInfo) -> Option<DriverCapabilities> {
+            None
+        }
+        fn refresh_capabilities(&self, _path: &str, caps: &mut DriverCapabilities) {
+            let max_v = if self.steps_120.load(std::sync::atomic::Ordering::SeqCst) {
+                120
+            } else {
+                60
+            };
+            for c in &mut caps.extra_controls {
+                if c.key == "hw_volume" {
+                    if let crate::model::ExtraControlKind::Slider { max, .. } = &mut c.kind {
+                        *max = max_v;
+                    }
+                }
+            }
+        }
+        fn read_state(
+            &self,
+            _path: &str,
+            _caps: &DriverCapabilities,
+        ) -> Result<HardwareState, String> {
+            let is_120 = self.steps_120.load(std::sync::atomic::Ordering::SeqCst);
+            Ok(HardwareState {
+                extra_values: [
+                    ("fiio_vol_steps".to_string(), i32::from(is_120)),
+                    ("hw_volume".to_string(), if is_120 { 85 } else { 42 }),
+                ]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            })
+        }
+        fn apply_peq_ram(
+            &self,
+            _path: &str,
+            _slot: u8,
+            _g: f32,
+            _b: &[PeqBand],
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        fn commit_peq_flash(&self, _path: &str, _slot: u8, _en: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn set_peq_enabled(&self, _path: &str, _slot: u8, _en: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn set_extra_control(&self, _path: &str, key: &str, val: i32) -> Result<(), String> {
+            if key == "fiio_vol_steps" {
+                self.steps_120
+                    .store(val != 0, std::sync::atomic::Ordering::SeqCst);
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn write_only_patch_forces_equal_value_writes_and_persists_snapshot() {
+        use crate::model::{opt_lit, DacFilter, ExtraControlSpec, GainMode, HardwareControlsPatch};
+        let caps = DriverCapabilities {
+            driver_id: "mock_write_only".to_string(),
+            driver_name: "Mock Write-Only".to_string(),
+            has_gain_mode: true,
+            has_dac_filter: true,
+            dac_filters: vec![DacFilter::FastLL, DacFilter::SlowLL],
+            extra_controls: vec![
+                ExtraControlSpec::select("fiio_indicator", &[opt_lit(0, "On"), opt_lit(1, "Off")]),
+                ExtraControlSpec::hw_volume(0, 50, 1, 1.0, ""),
+            ],
+            write_only: true,
+            ..Default::default()
+        };
+        let initial_hw = HardwareState {
+            gain_mode: Some(GainMode::Low),
+            dac_filter: Some(DacFilter::FastLL),
+            extra_values: [
+                ("fiio_indicator".to_string(), 0),
+                ("hw_volume".to_string(), 25),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        let dev = UnifiedDevice {
+            device_key: "2972:0061".to_string(),
+            endpoint_id: "ep-ka13".to_string(),
+            name: "FiiO KA13".to_string(),
+            is_default: true,
+            volume: 1.0,
+            muted: false,
+            volume_known: true,
+            current_format: None,
+            supported_formats: Vec::new(),
+            vid: Some(0x2972),
+            pid: Some(0x0061),
+            manufacturer: None,
+            product: None,
+            serial: None,
+            hid_path: Some("hid://ka13".to_string()),
+            capabilities: Some(caps.clone()),
+            hardware: Some(initial_hw),
+            soft_eq_status: None,
+            art_kind: crate::model::DeviceArtworkKind::Dongle,
+            legacy_image_name: None,
+            usb_pnp: None,
+            container_id: None,
+        };
+        let state = bare_test_app_state(dev);
+        let drv = Arc::new(MockWriteOnlyDriver::new());
+        let resolved = ResolvedDriver {
+            driver: drv.clone(),
+            hid_path: "hid://ka13".to_string(),
+            caps: caps.clone(),
+            peq_slot: 0,
+        };
+
+        // Clicking values that ALREADY equal the guessed initial defaults MUST still write!
+        let patch = HardwareControlsPatch {
+            gain_mode: Some(GainMode::Low),
+            dac_filter: Some(DacFilter::FastLL),
+            extra_values: [("fiio_indicator".to_string(), 0)].into_iter().collect(),
+            ..Default::default()
+        };
+        state
+            .apply_patch_locked("ep-ka13", &resolved, &patch)
+            .expect("write-only patch should succeed");
+        assert_eq!(drv.gain_writes.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            drv.filter_writes.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            drv.extra_writes.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+
+        // Updating to a new state persists into write_only_hw_cache and restores cleanly on overlay
+        let patch2 = HardwareControlsPatch {
+            dac_filter: Some(DacFilter::SlowLL),
+            extra_values: [
+                ("fiio_indicator".to_string(), 1),
+                ("hw_volume".to_string(), 40),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        state
+            .apply_patch_locked("ep-ka13", &resolved, &patch2)
+            .unwrap();
+        let snap = lock_unpoison(&state.write_only_hw_cache)
+            .get("2972:0061")
+            .cloned()
+            .expect("write-only snapshot should be cached by device_key");
+        let mut fresh_hw = HardwareState {
+            gain_mode: Some(GainMode::Low),
+            dac_filter: Some(DacFilter::FastLL),
+            extra_values: [
+                ("fiio_indicator".to_string(), 0),
+                ("hw_volume".to_string(), 25),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        storage::apply_write_only_snapshot(&mut fresh_hw, &caps, &snap);
+        assert_eq!(fresh_hw.dac_filter, Some(DacFilter::SlowLL));
+        assert_eq!(fresh_hw.extra_values.get("fiio_indicator"), Some(&1));
+        assert_eq!(fresh_hw.extra_values.get("hw_volume"), Some(&40));
+    }
+
+    #[test]
+    fn reloading_extra_control_refreshes_capabilities_in_device_cache() {
+        use crate::model::{opt_lit, ExtraControlKind, ExtraControlSpec, HardwareControlsPatch};
+        let caps = DriverCapabilities {
+            driver_id: "mock_dynamic_steps".to_string(),
+            driver_name: "Mock Dynamic Steps".to_string(),
+            extra_controls: vec![
+                ExtraControlSpec::hw_volume(0, 60, 1, 1.0, ""),
+                ExtraControlSpec::select_reloading(
+                    "fiio_vol_steps",
+                    &[opt_lit(0, "60"), opt_lit(1, "120")],
+                ),
+            ],
+            ..Default::default()
+        };
+        let initial_hw = HardwareState {
+            extra_values: [
+                ("fiio_vol_steps".to_string(), 0),
+                ("hw_volume".to_string(), 42),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        let dev = UnifiedDevice {
+            device_key: "2972:0093".to_string(),
+            endpoint_id: "ep-ka17".to_string(),
+            name: "FiiO KA17".to_string(),
+            is_default: true,
+            volume: 1.0,
+            muted: false,
+            volume_known: true,
+            current_format: None,
+            supported_formats: Vec::new(),
+            vid: Some(0x2972),
+            pid: Some(0x0093),
+            manufacturer: None,
+            product: None,
+            serial: None,
+            hid_path: Some("hid://ka17".to_string()),
+            capabilities: Some(caps.clone()),
+            hardware: Some(initial_hw),
+            soft_eq_status: None,
+            art_kind: crate::model::DeviceArtworkKind::Dongle,
+            legacy_image_name: None,
+            usb_pnp: None,
+            container_id: None,
+        };
+        let state = bare_test_app_state(dev);
+        let drv = Arc::new(MockDynamicStepsDriver {
+            steps_120: AtomicBool::new(false),
+        });
+        let resolved = ResolvedDriver {
+            driver: drv,
+            hid_path: "hid://ka17".to_string(),
+            caps,
+            peq_slot: 0,
+        };
+
+        let patch = HardwareControlsPatch {
+            extra_values: [("fiio_vol_steps".to_string(), 1)].into_iter().collect(),
+            ..Default::default()
+        };
+        let updated_hw = state
+            .apply_patch_locked("ep-ka17", &resolved, &patch)
+            .expect("reloading patch should succeed");
+        assert_eq!(updated_hw.extra_values.get("hw_volume"), Some(&85));
+
+        let cached_caps = lock_unpoison(&state.devices)[0]
+            .capabilities
+            .clone()
+            .expect("capabilities should stay present");
+        let vol_spec = cached_caps
+            .extra_controls
+            .iter()
+            .find(|c| c.key == "hw_volume")
+            .unwrap();
+        assert!(matches!(
+            vol_spec.kind,
+            ExtraControlKind::Slider { min: 0, max: 120, .. }
+        ));
+    }
+
+    #[test]
+    fn explicit_snapshot_key_hint_never_falls_back_to_unrelated_device() {
+        let dev = UnifiedDevice {
+            endpoint_id: "ep-other".to_string(),
+            device_key: "other:0001".to_string(),
+            name: "Other DAC".to_string(),
+            is_default: true,
+            volume: 0.5,
+            muted: false,
+            volume_known: true,
+            current_format: None,
+            supported_formats: Vec::new(),
+            vid: None,
+            pid: None,
+            manufacturer: None,
+            product: None,
+            serial: None,
+            hid_path: None,
+            capabilities: None,
+            hardware: None,
+            soft_eq_status: None,
+            art_kind: crate::model::DeviceArtworkKind::Dongle,
+            legacy_image_name: None,
+            usb_pnp: None,
+            container_id: None,
+        };
+        let state = bare_test_app_state(dev);
+        let err = state
+            .apply_snapshot_internal_with_flash(Some("disconnected:9999"), None, Some(0.25), None, false)
+            .expect_err("explicit missing key_hint must error instead of mutating another device");
+        assert!(err.contains("not connected"), "unexpected error: {err}");
     }
 }
