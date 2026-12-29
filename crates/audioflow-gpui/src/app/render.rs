@@ -13,19 +13,23 @@ impl AudioFlowApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let body = match page {
-            ActivePage::Settings => settings_page::render(self, pal, window, cx),
-            ActivePage::Peq => peq_editor::render(self, pal, window, cx),
+        let (sidebar_el, body) = match page {
+            ActivePage::Settings => {
+                let (sb, main) = settings_page::render_split(self, pal, window, cx);
+                (Some(sb), main)
+            }
+            ActivePage::Peq => (None, peq_editor::render(self, pal, window, cx)),
             ActivePage::Device => {
-                if self.settings.dashboard_layout == "bento" {
+                let main = if self.settings.dashboard_layout == "bento" {
                     dashboard_bento::render(self, pal, window, cx)
                 } else {
                     dashboard_immersive::render(self, pal, window, cx)
-                }
+                };
+                (Some(sidebar::render(self, pal, is_outgoing, window, cx)), main)
             }
         };
 
-        let show_sidebar = page == ActivePage::Device;
+        let show_sidebar = sidebar_el.is_some();
         let corner_r = crate::theme::RADIUS_WORKSPACE_CORNER;
         let chrome_bg = pal.bg_chrome;
         let workspace_corner_fillet = (show_sidebar
@@ -68,7 +72,7 @@ impl AudioFlowApp {
                 el.border_l_1().rounded_tl(px(corner_r))
             });
 
-        let (dev_offset_y, dev_opacity) = if show_sidebar && allow_device_slide {
+        let (dev_offset_y, dev_opacity) = if page == ActivePage::Device && allow_device_slide {
             self.anim.sample_content_slide("device-switch")
         } else {
             (0.0, 1.0)
@@ -95,9 +99,7 @@ impl AudioFlowApp {
             .flex()
             .size_full()
             .overflow_hidden()
-            .when(show_sidebar, |el| {
-                el.child(sidebar::render(self, pal, is_outgoing, window, cx))
-            })
+            .when_some(sidebar_el, |el, sb| el.child(sb))
             .child(
                 div()
                     .flex_1()
@@ -298,7 +300,7 @@ impl Render for AudioFlowApp {
         } else {
             self.splash_transition_layers(reduce_motion)
         };
-        let show_sidebar = self.active_page == ActivePage::Device;
+        let show_sidebar = matches!(self.active_page, ActivePage::Device | ActivePage::Settings);
         let corner_r = crate::theme::RADIUS_WORKSPACE_CORNER;
         let splash_corner_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
 

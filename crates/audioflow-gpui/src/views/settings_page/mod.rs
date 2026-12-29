@@ -31,12 +31,12 @@ use crate::views::widgets::{
     pill, progress_bar, refresh_icon_canvas,
 };
 
-pub fn render(
+pub fn render_split(
     app: &AudioFlowApp,
     pal: &AppPalette,
     window: &mut Window,
     cx: &mut Context<AudioFlowApp>,
-) -> AnyElement {
+) -> (AnyElement, AnyElement) {
     let lang = app.lang();
     let viewport_w = f32::from(window.viewport_size().width);
     let compact = viewport_w < 1020.0;
@@ -231,9 +231,7 @@ pub fn render(
         .h_full()
         .flex_shrink_0()
         .bg(pal.bg_chrome)
-        .border_r_1()
-        .border_color(pal.border_subtle)
-        .pt(px(14.0))
+        .pt(px(12.0))
         .pb(px(16.0))
         .px(px(12.0))
         .flex()
@@ -401,9 +399,7 @@ pub fn render(
     };
 
     let settings_main = div()
-        .flex_1()
-        .min_w(px(0.0))
-        .h_full()
+        .size_full()
         .bg(pal.workspace_bg)
         .overflow_hidden()
         .child(
@@ -416,11 +412,8 @@ pub fn render(
                 .scrollbar_right(px(2.0)),
         );
 
-    div()
-        .size_full()
-        .flex()
-        .overflow_hidden()
-        .child(settings_sidebar)
-        .child(settings_main)
-        .into_any_element()
+    (
+        settings_sidebar.into_any_element(),
+        settings_main.into_any_element(),
+    )
 }
