@@ -689,13 +689,13 @@ impl Render for AudioFlowApp {
             let (icon_opacity, icon_scale) = self.splash_logo_state(reduce_motion);
             let icon_size = 108.0 * icon_scale;
             let icon_radius = 26.0 * icon_scale;
+            let icon_shadows = splash_logo_shadows(pal.dark, icon_scale);
             let icon = backdrop_blur::app_icon_image(cx).map(|icon_img| {
                 div()
                     .w(px(icon_size))
                     .h(px(icon_size))
                     .rounded(px(icon_radius))
-                    .overflow_hidden()
-                    .shadow_lg()
+                    .shadow(icon_shadows)
                     .child(
                         canvas(
                             |bounds, _, _| bounds,
@@ -743,6 +743,32 @@ impl Render for AudioFlowApp {
 }
 
 pub(super) const SPLASH_LOGO_ANIMATION_MS: u64 = 720;
+
+fn splash_logo_shadows(dark: bool, scale: f32) -> Vec<gpui_kit::BoxShadow> {
+    if dark {
+        vec![
+            gpui_kit::BoxShadow::new(px(0.0), px(18.0 * scale), rgba(0x000000b3).into())
+                .blur_radius(px(44.0 * scale))
+                .spread_radius(px(-4.0 * scale)),
+            gpui_kit::BoxShadow::new(px(0.0), px(8.0 * scale), rgba(0x00000080).into())
+                .blur_radius(px(18.0 * scale))
+                .spread_radius(px(-2.0 * scale)),
+            gpui_kit::BoxShadow::new(px(0.0), px(2.0 * scale), rgba(0x00000066).into())
+                .blur_radius(px(6.0 * scale)),
+        ]
+    } else {
+        vec![
+            gpui_kit::BoxShadow::new(px(0.0), px(18.0 * scale), rgba(0x0f172a47).into())
+                .blur_radius(px(42.0 * scale))
+                .spread_radius(px(-6.0 * scale)),
+            gpui_kit::BoxShadow::new(px(0.0), px(8.0 * scale), rgba(0x0f172a33).into())
+                .blur_radius(px(18.0 * scale))
+                .spread_radius(px(-3.0 * scale)),
+            gpui_kit::BoxShadow::new(px(0.0), px(2.0 * scale), rgba(0x0f172a21).into())
+                .blur_radius(px(6.0 * scale)),
+        ]
+    }
+}
 pub(super) const SPLASH_MAX_WAIT_MS: u64 = 4_000;
 pub(super) const SPLASH_LOGO_FADE_MS: u64 = 140;
 pub(super) const SPLASH_BACKDROP_FADE_MS: u64 = 220;

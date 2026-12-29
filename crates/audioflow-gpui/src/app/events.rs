@@ -450,6 +450,7 @@ impl AudioFlowApp {
             };
             if !status.engine_installed
                 || !status.endpoint_enabled
+                || status.enhancements_disabled
                 || status.pending_verification
                 || !status.eq_enabled
                 || status.runtime_active

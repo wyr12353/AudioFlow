@@ -530,6 +530,29 @@ pub fn engine_status() -> SoftEqEngineStatus {
     }
 }
 
+/// Small clock-skew/rounding tolerance (seconds) when comparing an APO
+/// `Heartbeat` Unix timestamp against the derived Windows boot timestamp
+/// (`now - GetTickCount64() / 1000`). Prevents false negatives from 1-second
+/// boundary rounding while still rejecting heartbeats from a previous boot.
+const BOOT_HEARTBEAT_JITTER_SECS: u64 = 5;
+
+#[cfg(windows)]
+fn system_uptime_secs() -> u64 {
+    unsafe { windows::Win32::System::SystemInformation::GetTickCount64() / 1000 }
+}
+
+#[cfg(any(windows, test))]
+fn heartbeat_valid_for_boot(heartbeat: Option<u64>, now_unix_secs: u64, uptime_secs: u64) -> bool {
+    let Some(at) = heartbeat else {
+        return false;
+    };
+    if at == 0 {
+        return false;
+    }
+    let boot_unix_secs = now_unix_secs.saturating_sub(uptime_secs);
+    at >= boot_unix_secs.saturating_sub(BOOT_HEARTBEAT_JITTER_SECS)
+}
+
 pub fn endpoint_status(endpoint_id: &str, engine_installed: bool) -> SoftEqDeviceStatus {
     let Some(guid) = soft_eq::extract_endpoint_guid(endpoint_id) else {
         return SoftEqDeviceStatus {
@@ -582,18 +605,28 @@ pub fn endpoint_status(endpoint_id: &str, engine_installed: bool) -> SoftEqDevic
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_secs())
             .unwrap_or(0);
-        // EngineReady is sticky; require a fresh heartbeat AND matching protocol
-        // version so an outdated APO DLL (which silently rejects newer snapshots)
-        // is surfaced as needing repair instead of appearing active.
+        // Windows Audio Engine (`audiodg.exe`) unlocks the APO and stops its
+        // control thread whenever no stream is actively playing on the endpoint,
+        // so `Heartbeat` stops refreshing while idle. Treat the endpoint as
+        // active once the matching-protocol APO has locked cleanly at least once
+        // since Windows booted (cleared on bind/repair/restore), and keep the
+        // short `HEARTBEAT_STALE_SECS` gate for live telemetry (`LimiterGrMdb`)
+        // and install-time activation probing.
+        let heartbeat_since_boot = heartbeat_valid_for_boot(heartbeat, now, system_uptime_secs());
         let heartbeat_fresh = heartbeat
             .is_some_and(|at| now.saturating_sub(at) <= audioflow_apo_protocol::HEARTBEAT_STALE_SECS);
         let protocol_version =
             registry_dword(runtime_key, &format!("Endpoint.{compact}.ProtocolVersion"));
         let protocol_matches = protocol_version == Some(PROTOCOL_VERSION);
-        let runtime_active = endpoint_enabled && engine_ready && heartbeat_fresh && protocol_matches;
+        let runtime_active = engine_installed
+            && endpoint_enabled
+            && !enhancements_disabled
+            && engine_ready
+            && heartbeat_since_boot
+            && protocol_matches;
         let child_apo_ok = registry_dword(runtime_key, &format!("Endpoint.{compact}.ChildOk"))
             .map(|value| value != 0);
-        let limiter_gr_mdb = if runtime_active {
+        let limiter_gr_mdb = if runtime_active && heartbeat_fresh {
             registry_dword(runtime_key, &format!("Endpoint.{compact}.LimiterGrMdb")).unwrap_or(0)
         } else {
             0
@@ -1388,6 +1421,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn heartbeat_boot_session_stays_active_when_idle_and_resets_after_reboot() {
+        let boot = 1_798_577_661_u64;
+        let now = boot + 7_200; // 2 hours after boot
+        // Heartbeat written 10 minutes ago (well beyond HEARTBEAT_STALE_SECS = 15)
+        // must remain valid while the endpoint is idle in the same boot session.
+        assert!(heartbeat_valid_for_boot(Some(now - 600), now, 7_200));
+        // Exact boot timestamp and minor rounding jitter stay valid.
+        assert!(heartbeat_valid_for_boot(Some(boot), now, 7_200));
+        assert!(heartbeat_valid_for_boot(
+            Some(boot - BOOT_HEARTBEAT_JITTER_SECS),
+            now,
+            7_200
+        ));
+        // Heartbeat from a previous boot before the reboot is rejected.
+        assert!(!heartbeat_valid_for_boot(
+            Some(boot - BOOT_HEARTBEAT_JITTER_SECS - 1),
+            now,
+            7_200
+        ));
+        assert!(!heartbeat_valid_for_boot(Some(boot - 3_600), now, 7_200));
+        assert!(!heartbeat_valid_for_boot(Some(0), now, 7_200));
+        assert!(!heartbeat_valid_for_boot(None, now, 7_200));
     }
 
     #[test]
