@@ -4,29 +4,49 @@ All notable changes to AudioFlow are documented here. / 本项目的重要变更
 
 ## [Unreleased]
 
-## [0.8.4] - 2026-12-29
+## [0.8.4] - 2026-12-30
 
-### 🎧 新增硬件驱动与机型（设备库 185→195 型号、31→32 品牌）
+### 🎧 新增硬件驱动、机型与控制台深度适配（设备库 185→202 型号、31→33 品牌）
 
 - **双木三林 SMSL（新品牌）**：新增 `smsl` USB HID 驱动，支持 **SU-3** / **D150**（`20B1:0016–0018` 或品牌门控的 `152A:889B`），最高 32 段浮点 PEQ（`8 / 16 / 24 / 32` 动态档位 `0xB3`/`0xB4`，8 段档位下编辑器仍开放完整 32 段网格，启用高段保存时自动切档并经 ACK 校验），按 `0x91` 动态生成用户槽位，`0x92` Flash 保存（8s 超时与状态校验）与 `0x9D` 开关 ACK 校验，禁用段使用 `type=0` 并保留频段增益/频点/Q 与带宽。
+- **云姬 YUNJI（新品牌）**：新增 `yunji_xuanrun` 驱动，支持 **43198 Pro / 43198 Ultra / You Got Me**（基于内置 WHQL 签名 `libusb0` 过滤驱动一键安装），提供 60 级硬件音量、DAC 滤波、高低增益、声道平衡、LED 指示灯与防爆音控制，并可搭配 AudioFlow DSP 软 EQ。
+- **飞傲 FiiO 扩展与全量硬件控制台接入**：
+  - 新增 **DM15 / DM15 R2R** 双通道支持（HID `2972:0153/0154/0163/0164` 10 段 PEQ + 名称门控串口 `1A86:55D3`）；
+  - 新增无 PEQ 旧代小尾巴驱动 `fiio_legacy`，覆盖 **KA5**（`C7 A5` EP0）及 **KA13 / KA11 / Q11**（XMOS 16B HID）硬件控制 + AudioFlow 软 EQ 混合模式；
+  - 深度补全 **KA17 / KA15 / BTR17 / QX13 / JA11 / Melody / Tiny / Retro Nano** 等机型的扩展硬件控制台选项（屏幕亮度/旋转/主题/自动息屏、UAC 版本、同轴 S/PDIF、最大音量限制、音量阶数、按键模式、麦克风检测、设备语言等），主页控制台自动归组展示「设备与屏幕设置」。
 - **弗西 Fosi Audio 扩展**：新增 **ZH1 / ZH3 / C1 / C3** 支持并强化 **DS3**（固件 ≥ 1.4.15 自定义槽动态 32 段、`0xA6` 固件与 `0x91` 模式数读取、RBJ Q / 架式补偿）；C1 / C3 采用 10 段 FPS PEQ（`0xB9` / `0xC6` 直写即时生效，切模式 `0xB7` 经 `0xB8` 回读确认、模块开关 `0xB5` 经 `0xB6` 验证）。
 - **拓品 Topping 扩展**：新增 **D900**（10 段 PEQ、10 个 Profile 槽位、`Q ≤ 15`、输出模式/电平/相位/静音）与 **DX1 II** 硬件控制（8 档 DAC 滤波 `0x7300`、输出/输入/Line Out 路由、亮度、自动待机、硬件静音等）。
 - **艾巴索 iBasso 扩展**：新增 Family B **DC07 Ultra**（DAC x4/x6 模式、三态 DRE、HPF、S/PDIF、±10 平衡，排除 UAC1）与 Family A **D18（Crotalus）**（10 段 PEQ、独立 DAC 增益 + 三档耳放增益、±10 平衡、录音开关）。
-- **飞傲 FiiO DM15 / DM15 R2R**：支持 HID（`2972:0153/0154/0163/0164`，10 段 PEQ，`160–169` / 禁用 240）与串口（`1A86:55D3` 名称门控）双通道。
 
-### 🛡️ 协议层与设备安全修复
+### ✨ 全新自绘更新体验、动效体系与界面精修
+
+- **自绘静默更新安装窗口（隐藏 Inno Setup）与下载进度卡片重构**：
+  - 设置页「更新与关于」下载进度区重做为全宽规范卡片，展示版本演进胶囊（`v旧 → v新`）、实时等宽下载量与平滑网速（`MB / MB · MB/s`）、GPU 绘制 7px 流光胶囊进度条、三步进度条（下载 → 校验 → 安装）以及取消下载 / 重试 / 关闭按钮；
+  - 新增 `--self-update-ui` 独立自绘 GPUI 安装窗口，自动继承当前主题、强调色、Mica/Mica Alt/Acrylic 材质与语言，暂存独立 `audioflow-updater.exe` 避免被安装脚本误杀并解除主程序占用，经 PE + SHA-256 双重校验后通过 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-` 完全静默驱动 Inno Setup，安装完成后自动拉起新版（失败时提供语义化诊断、重试与传统安装向导回退）。
+- **全应用过渡动效体系升级**（全部遵循系统“减少动态效果”设置，静止零空转开销）：
+  - **页面与子页切换**：主页面 / PEQ / 设置之间采用干净无重叠的快速淡出淡入过渡；设置分组与设备切换保留方向感平滑位移动效；修复切回主页时左上角内圆角闪烁直角的问题，并将设置页侧栏与标题栏转折统一为主页面同款 D3D11 内圆角；
+  - **悬浮与提示气泡**：在 vendored GPUI 中新增全局悬浮进/出平滑插值（背景、描边、文字、透明度、阴影及 `MouseExitEvent`）与 Tooltip 渐显滑入动效，统一毛玻璃提示样式；
+  - **输入框焦点与平滑光标**：全应用所有单行输入框与多行文本域统一接入焦点蓝边出现/消失过渡动画，并替换为唯一一根常亮中性灰光标，基于临界阻尼弹簧实现跟手无过冲的平滑平移；
+  - **复选框与主题强调色**：所有复选框（场景预设、AutoEQ、耳机库、硬件校验、PEQ 频段开关等）新增底色/边框渐变与 GPU 矢量勾号描边收放动画；设置页切换主题强调色时，全界面所有控件（开关、滑块、侧栏、按钮、复选框、焦点描边、PEQ 曲线与色点外圈）同步做 `280ms` 平滑跨色渐变。
+- **实用细节增强**：
+  - 侧边栏设备右键菜单新增「官方驱动与固件」直达入口（覆盖 18 个已知音频品牌官网白名单，仅在需要 ASIO/DSD 或固件升级时作为轻量辅助）；
+  - 设置 → 外观新增「设备名称护底」开关（默认关闭），开启后在主页左上角设备名称与标签后方添加同材质毛玻璃护底，提升浅色/复杂背景图下的可读性；
+  - 优化 PEQ 返回主页响应速度：`AudioMeterEngine::stop()` 改为非阻塞分离退出、`TestToneEngine::stop()` 空闲短路，消除从 PEQ 切回主页时的卡顿延迟。
+
+### 🛡️ 协议层、设备安全与全栈审查修复
 
 - **只写设备二次确认链路恢复**：修复 `write_only` 机型（EarFun、Edifier、miniDSP、WalkPlay BLE）因能力标志矛盾而隐藏保存按钮、拖动即直写硬件的问题；现在实时预览统一检查 `!write_only`，编辑保留在草稿，确认后通过 `ConfirmWriteOnlyCommit` 一次性写入。
-- **Fosi 协议可靠性**：禁用段编码改为 `FT_BYPASS` 并在回读时保持 `enabled=false` 与原频段参数；所有 Feature Report 查询按命令字/槽位/段号匹配轮询（自动跳过残留 ACK），`0x9D` 严格校验状态与回显使能，ZH3 `0x92` 保存校验状态字节；写段循环不再用合成默认段覆盖未传入的高位段。
-- **Topping Profile 读取防错位**：握手等待 `0x1206` 时暂存所有 `0x1106` 上传帧，按真实 profile 序号（而非到达顺序）组装曲线；未收齐目标活动槽曲线时拒绝报告，绝不拿其它 Profile 顶替导致下次保存覆盖。
-- **其它驱动保真修复**：WalkPlay 回读不再把固件中的 LP/HP 静默改报为 PK（并修正文档 Scheme 滤波器表）；iBasso Family C 滤波映射按官方 `standard` 顺序修正（SlowPC/SlowLL 不再写反）；Moondrop Plain4b（Echo-BP）前级滑块范围修正为 `-80..0 dB`，Moondrop 名称匹配与 `device-db` 归一化口径统一；`HidChannel` 每次 I/O 使用独立事件避免并发读写交叉唤醒，Feature Report 读取遵循描述符实际长度。
-- **全量代码审查二次加固**：Topping 上传组装器对帧号回退（上一块末帧与下一块首帧连续丢失）重开序号块，防止拼接跨块杂交曲线并避免后续 Profile 序号前移；Fosi 通过 `refresh_capabilities` 将 `0x91` 动态自定义槽范围与当前段数（DS3 32 段）同步到界面能力，避免列出不可切槽位或配置重拟合把 32 段截断为 8 段；SMSL 轮询遇真实 HID I/O 错误（如拔线）立即返回而非忙转空转至超时；分段滤波类型/频率/Q 约束统一收口到 `normalize_band_limits` 并覆盖 Profile 重拟合路径（仅约束显式配置分段能力的设备，保持其它机型固件回读 LP/HP 保真），RME 固定槽位段类型禁用按频率重排。
+- **Fosi / Topping / SMSL / WalkPlay / iBasso / Moondrop 协议保真与加固**：
+  - Fosi 禁用段编码改为 `FT_BYPASS` 保留原参数，Feature Report 轮询按命令/槽位/段号精确匹配并经 `refresh_capabilities` 同步动态 32 段与槽位范围；
+  - Topping 上传组装器按真实 Profile 序号归位并在帧号回退时重开序号块，杜绝跨块杂交曲线与槽位错位；
+  - SMSL 轮询遇真实 HID I/O 错误立即返回；WalkPlay 回读保真 LP/HP；iBasso Family C 滤波按官方 `standard` 顺序修正；Moondrop Echo-BP 前级范围修正为 `-80..0 dB`；`HidChannel` 使用独立事件避免并发读写交叉唤醒。
+- **全栈代码审查修复**：修复超长重复耳机 ID 潜在死循环、绑定预设回退与 TOCTOU 竞态、`apply_peq_ram_dual` 实时同步竞争、全局热键耳机安全音量上限、托盘残留幽灵图标、更新取消后迟到进度事件竞态、模态框焦点陷阱、PEQ 频段重置/复制未遵循分段上下限归一化及 PEQ 忙碌态总开关防并发点击等 30+ 处边界缺陷。
 
-### ✨ RME 分段能力建模、文案与本地化
+### 🌍 RME 分段能力建模、文案与 8 语种本地化
 
-- **驱动自定义控件、工作模式、下拉选项与槽位标签全面接入 8 语言**：移除 `ExtraControlSpec`（`label_zh`/`label_en`）、`WorkModeLabels`（`ab_zh`/`ab_en`/`h_zh`/`h_en`）与诊断页 `DriverBrandInfo`（`brands_zh`/`brands_en`）的中英双字段，下拉选项文案与 PEQ 槽位标签（`Custom {n}` / `User {n}` / `Profile {n}`）统一通过 `label_key` 由界面在 8 种语言 JSON 中解析（8 份语言文件各新增 101 条词条，总计 **753** 键对齐；保留纯协议代号如 `F1`/`4V` 直显），设备列表刷新提示亦迁入 JSON 模板并移除硬编码 `match lang`。新增基于全目录变体真实 `probe()` 的 i18n key 覆盖测试，确保驱动产出的所有界面键在 8 种语言中完整存在。
-- **RME ADI-2 分段滤波器与范围**：按上游协议声明 Band 1（`PK/LSQ/HP/LP`）、Band 5（`PK/HSQ/LP`）、Band 2–4（固定 `PK`）、Bass/Treble 固定搁架，分段限制 Q 范围（Band 1–5 `0.5–9.9`、Bass/Treble `0.5–1.5`）与频率范围（Bass `20–150 Hz`、Treble `3–10 kHz`），UI 下拉菜单与数值/滚轮/图表编辑统一按段限制。
-- **文案与主题动效一致性**：软 DSP 段数说明统一为代码实际的 **1–32 段可调（默认 10 段）**；AutoEQ 数量口径统一为 `8,850+`；修正英文 README 菜单名、安装器语言文件数量表述与 FiiO 保存码/槽位表；深/浅色主题切换采用前向圆形展开并在不透明遮罩后同步 DWM 深色调属性，消除标题栏与 Mica/Acrylic 闪烁；重导出开发者设备表 `docs/AudioFlow_支持设备列表.xlsx`。
+- **8 语种全量词条对齐（797 键）**：驱动自定义控件、工作模式、下拉选项、PEQ 槽位标签、设备列表刷新提示、官方驱动入口、设备名称护底及自绘更新窗口全部通过键位在 8 种语言 JSON 中解析（总计 **797** 键 100% 对齐），并新增全目录 `probe()` 与源码引用双回归测试确保零缺键。
+- **RME ADI-2 分段滤波器与范围**：按上游协议精细建模 Band 1 / Band 5 / Band 2–4 / Bass & Treble 的滤波类型、Q 值与频率上限，统一约束表格、下拉、滚轮、图表与预设重拟合路径。
+- **文案一致性与依赖更新**：软 DSP 段数说明统一为 **1–32 段可调（默认 10 段）**，AutoEQ 数量口径统一为 `8,850+`，重导出 `docs/AudioFlow_支持设备列表.xlsx`；升级 `gpui-kit` 至 `1.1.0`、`tray-icon` 至 `0.29.0`。
 
 ### 📦 发行包与校验
 
@@ -36,27 +56,41 @@ All notable changes to AudioFlow are documented here. / 本项目的重要变更
 - **Windows ARM64 便携版**：`AudioFlow_0.8.4_arm64.zip`
 - **SHA-256 校验文件**：`SHA256SUMS.txt`
 
-### 🎧 New Hardware Drivers & Models (English)
+### 🎧 New Hardware Drivers, Models & Console Controls (English)
 
-- **SMSL (New Brand)**: Added the `smsl` USB HID driver for **SU-3** / **D150**, with up to 32-band PEQ (`8 / 16 / 24 / 32` dynamic tiers via `0xB3`/`0xB4`; the editor exposes a full 32-band grid even on 8-band tiers and verifies `0xB3` tier-switch ACKs on save), dynamic `0x91` user slots, verified `0x92` flash saves (8 s timeout + status byte) and `0x9D` toggle ACKs, and `type=0` band bypass preserving gain/frequency/Q.
-- **Fosi Audio Expansion**: Added **ZH1 / ZH3 / C1 / C3** and strengthened **DS3** (firmware-gated 32-band custom slots, `0xA6`/`0x91` readback, RBJ/shelf compensation). C1/C3 use 10-band FPS PEQ (`0xB9`/`0xC6` instant writes; mode switches confirmed via `0xB8` readback and module switches via `0xB6` verification).
-- **Topping Expansion**: Added **D900** (10-band PEQ, 10 profiles, `Q ≤ 15`, output mode/level/polarity/mute) and **DX1 II** hardware controls (8-mode DAC filter, output/input/line-out routing, brightness, standby, mute).
-- **iBasso Expansion**: Added Family B **DC07 Ultra** (DAC x4/x6 mode, 3-state DRE, HPF, S/PDIF, ±10 balance; UAC1 excluded) and Family A **D18 (Crotalus)** (10-band PEQ, DAC gain + 3-level amp gain, ±10 balance, mic switch).
-- **FiiO DM15 / DM15 R2R**: Added HID (`2972:0153/0154/0163/0164`) and serial (`1A86:55D3` with brand gating) support. The built-in catalog grows to **195 named models across 32 brands**.
+- **SMSL (New Brand)**: Added the `smsl` USB HID driver for **SU-3** / **D150**, with up to 32-band PEQ (`8 / 16 / 24 / 32` dynamic tiers via `0xB3`/`0xB4`; full 32-band grid exposed with ACK-verified tier switching on save), dynamic `0x91` user slots, verified `0x92` flash saves and `0x9D` toggle ACKs, and `type=0` band bypass preserving parameters.
+- **YUNJI (New Brand)**: Added the `yunji_xuanrun` driver for **43198 Pro / 43198 Ultra / You Got Me** (via bundled WHQL-signed `libusb0` filter driver), supporting 60-step hardware volume, DAC filters, gain, channel balance, LED, and de-pop controls alongside AudioFlow Soft EQ.
+- **FiiO Expansion & Deep Hardware Console Controls**:
+  - Added **DM15 / DM15 R2R** dual-transport support (HID 10-band PEQ + brand-gated serial `1A86:55D3`);
+  - Added `fiio_legacy` driver for non-PEQ dongles **KA5** (`C7 A5` EP0) and **KA13 / KA11 / Q11** (XMOS 16B HID) with hybrid AudioFlow Soft EQ;
+  - Expanded console controls across **KA17 / KA15 / BTR17 / QX13 / JA11 / Melody / Tiny / Retro Nano** (screen brightness/rotation/theme/timeout, UAC version, S/PDIF coaxial, max volume limit, volume steps, HID key mode, mic detection, language), grouped cleanly under "Device & Display Settings".
+- **Fosi Audio, Topping & iBasso Expansion**: Added **Fosi ZH1 / ZH3 / C1 / C3** and enhanced **DS3** (firmware-gated 32-band custom slots); added **Topping D900** and **DX1 II** hardware controls; added **iBasso DC07 Ultra** and **D18 (Crotalus)**. The built-in catalog grows to **202 named models across 33 brands**.
 
-### 🛡️ Protocol & Device Safety Fixes (English)
+### ✨ Custom Self-Update Window, Motion System & UI Polish (English)
 
-- **Write-Only Save Confirmation Restored**: Fixed contradictory capability flags on write-only devices (EarFun, Edifier, miniDSP, WalkPlay BLE) that hid the Save button and wrote to hardware on every slider drag. Live preview now always checks `!write_only`; edits stay in the draft until confirmed through the `ConfirmWriteOnlyCommit` modal.
-- **Fosi Reliability**: Disabled bands now encode `FT_BYPASS` and decode with `enabled=false` preserving parameters; Feature Report queries poll until matching command/slot/index (skipping stale ACKs); `0x9D` strictly validates status and echoed state; ZH3 `0x92` validates its status byte; partial curves never overwrite higher bands with synthesized defaults.
-- **Topping Profile Alignment**: Stash `0x1106` upload frames received during handshake and assemble profiles by true ordinal instead of arrival order; refuse to report a mismatched slot if the live profile's curve was not captured rather than substituting Profile 0.
-- **Cross-Driver Fidelity & Transport**: WalkPlay readback preserves firmware LP/HP filter types (Scheme filter docs corrected); iBasso Family C filters follow the official `standard` order; Moondrop Echo-BP preamp range is `-80..0 dB` and Moondrop name matching is normalized like `device-db`; `HidChannel` uses a dedicated event per overlapped I/O and exact descriptor Feature report lengths.
-- **Second-pass Code Review Hardening**: Topping upload assembler re-opens a block on non-increasing frame indices (missing tail + missing next start) to prevent hybrid cross-profile curves and ordinal shifts; Fosi now implements `refresh_capabilities` to expose dynamic `0x91` custom slots and the active 32-band count so UI slots never contradict slot switching and profile refits never truncate 32 bands to 8; SMSL polling propagates real HID I/O errors immediately instead of busy-spinning until timeout; per-band filter/freq/Q constraints are unified in `normalize_band_limits` and applied to profile refits only for drivers with explicit per-band overrides (preserving firmware readback fidelity elsewhere), with frequency sorting disabled on fixed-slot RME bands.
+- **Custom-Drawn Silent Installer Window & Redesigned Update Progress Card**:
+  - Redesigned Settings -> Updates download progress into a full-width card with `vCurrent -> vTarget` badge, live byte count and EMA speed (`MB / MB · MB/s`), GPU-painted 7px animated progress bar, 3-step stepper (Download -> Verify -> Install), and Cancel / Retry / Dismiss controls;
+  - Added standalone `--self-update-ui` GPUI installer window matching the user's theme, accent, Mica/Mica Alt/Acrylic backdrop, and locale; stages `audioflow-updater.exe` so Inno Setup runs completely hidden (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-`) after PE + SHA-256 verification, auto-relaunches the updated app, and provides Retry + Classic Installer fallback on error.
+- **App-Wide Motion & Interaction System** (all honoring OS `reduce_motion` with zero idle CPU usage):
+  - **Page & Sub-Page Transitions**: Crisp non-overlapping fade-through transitions across Device / PEQ / Settings and directional sub-page slides; eliminated top-left concave corner square flash during transitions and unified Settings sidebar-titlebar corner geometry with the main page;
+  - **Hover & Tooltip Transitions**: Added smooth hover-in/hover-out style interpolation (`bg`, `border`, `text`, `opacity`, `shadow`, plus `MouseExitEvent`) and tooltip fade/glide animations in vendored GPUI;
+  - **Animated Inputs & Gliding Caret**: Added smooth focus-border fade-in/out across every text input and textarea, plus a single steady neutral-gray caret gliding via a critically-damped spring;
+  - **Checkboxes & Accent Color Cross-Fade**: Added GPU-stroked checkmark draw-in/out and fill transitions to all checkboxes, and a smooth `280ms` global accent color cross-fade across all controls when changing accent presets in Settings -> Appearance.
+- **Quality-of-Life & Responsiveness**:
+  - Added whitelisted "Official Drivers & Firmware" links for 18 known audio brands in the sidebar device context menu;
+  - Added an optional "Device Title Backdrop" toggle in Settings -> Appearance (off by default) for frosted legibility over bright/busy custom photos;
+  - Made `AudioMeterEngine::stop()` non-blocking and short-circuited idle `TestToneEngine::stop()` to eliminate lag when navigating back from the PEQ editor.
 
-### ✨ RME Per-Band Modeling, Localization & Theme Transitions (English)
+### 🛡️ Protocol Reliability, Safety & Full-Stack Audit Fixes (English)
 
-- **Driver Extra Controls, Work Modes, Options & Slots Localized Across All 8 Languages**: Replaced bilingual hardcoded fields on `ExtraControlSpec`, `WorkModeLabels`, and diagnostics `DriverBrandInfo` with locale keys (`label_key` / `brands_key`); select-option labels and PEQ slot labels (`Custom {n}` / `User {n}` / `Profile {n}`) now resolve through the active UI locale instead of falling back to Simplified Chinese or English. Added 101 translated keys to each of the 8 locale files (**753** keys total; pure codes like `F1`/`4V` remain literal), moved the device-refresh toast template into JSON, and added a catalog-wide real-`probe()` regression test verifying every emitted label key exists in all 8 locales.
-- **RME Per-Band Capabilities**: Enforced per-band filter menus, Q ranges (`0.5–9.9` on Bands 1–5, `0.5–1.5` on Bass/Treble), and frequency limits (`20–150 Hz` Bass, `3–10 kHz` Treble) across dropdowns, inline edit, wheel, and graph editing.
-- **Copy Consistency & Theme Ripple**: Soft DSP band range unified to **1–32 adjustable bands (10 default)**; AutoEQ labels unified to `8,850+`; fixed English README menu/installer strings and FiiO save-command/slot tables; theme toggles now run a forward-only circular reveal and defer the DWM dark-mode attribute flip behind the opaque snapshot cover; regenerated `docs/AudioFlow_支持设备列表.xlsx`.
+- **Write-Only Save Confirmation Restored**: Fixed contradictory capability flags on write-only devices (EarFun, Edifier, miniDSP, WalkPlay BLE) so edits stay in draft until confirmed via `ConfirmWriteOnlyCommit`.
+- **Cross-Driver Hardening**: Preserved Fosi disabled band params via `FT_BYPASS` and synced dynamic 32-band/slot capabilities via `refresh_capabilities`; fixed Topping profile upload ordinal alignment and non-increasing frame-index resets; propagated immediate SMSL HID I/O errors; preserved WalkPlay LP/HP readback; fixed iBasso Family C filter order, Moondrop Echo-BP preamp range (`-80..0 dB`), and per-I/O overlapped events in `HidChannel`.
+- **Full-Stack Audit Fixes**: Resolved 30+ edge-case bugs including duplicate 96-char headphone ID loop, bound profile fallback/TOCTOU, `apply_peq_ram_dual` live-sync contention, global hotkey headphone safe cap, tray ghost icon, late `UpdateProgress` race after download cancellation, modal focus trap, PEQ band reset/copy limit normalization, and PEQ busy-state toggle guards.
+
+### 🌍 RME Per-Band Modeling, Localization & Dependencies (English)
+
+- **All 8 Locales Synchronized (797 Keys)**: Localized all driver extra controls, work modes, select options, PEQ slot labels, device-refresh toasts, official support links, title backdrop toggle, and self-updater UI across all 8 locale files (**797** keys in parity), backed by catalog-wide `probe()` and source-reference regression tests.
+- **RME ADI-2 Per-Band Modeling & Copy Consistency**: Enforced per-band filter types, Q ranges, and frequency limits across all editing paths; unified Soft DSP copy (**1–32 adjustable bands, 10 default**) and AutoEQ count (`8,850+`); regenerated `docs/AudioFlow_支持设备列表.xlsx`; updated `gpui-kit` to `1.1.0` and `tray-icon` to `0.29.0`.
 
 ## [0.8.3] - 2026-12-28
 
