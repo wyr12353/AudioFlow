@@ -74,6 +74,7 @@ pub struct AudioFlowApp {
     modal_restore_focus_pending: bool,
     pub(crate) root_focus_pending: bool,
     pub(crate) reveal_window_pending: bool,
+    hide_trim_seq: u64,
     allow_quit: Arc<AtomicBool>,
     pub devices: Vec<UnifiedDevice>,
     pub selected_endpoint_id: Option<String>,
@@ -567,8 +568,16 @@ impl AudioFlowApp {
             cx.observe_window_visibility(window, |this, visibility, window, cx| {
                 let visible = visibility.is_visible();
                 this.window_visible = visible;
+                this.hide_trim_seq = this.hide_trim_seq.wrapping_add(1);
+                let seq = this.hide_trim_seq;
                 this.state.set_live_sync_window_visible(visible);
                 if visible {
+                    // Synchronously warm the active device's custom hero photo
+                    // before the first restored frame paints so tray/minimize
+                    // memory trims never flash the fallback backdrop.
+                    if let Some(img_path) = this.active_device_image_path() {
+                        backdrop_blur::ensure_photo_loaded_sync(&img_path);
+                    }
                     this.apo_poll_wake.notify();
                     this.audio_meter.set_rta_enabled(this.rta_enabled);
                     this.sync_audio_meter_for_active(cx);
@@ -582,33 +591,49 @@ impl AudioFlowApp {
                 } else {
                     this.audio_meter.stop();
                     this.clear_meter_views(cx);
-                    for img in backdrop_blur::release_background_caches() {
-                        let _ = window.drop_image(img);
-                    }
-                    for img in this.anim.take_retired_theme_images() {
-                        let _ = window.drop_image(img);
-                    }
-                    if let Some(img) = this.share_preview_img.take() {
-                        let _ = window.drop_image(img);
-                    }
-                    if let Some(img) = this.share_prev_preview_img.take() {
-                        let _ = window.drop_image(img);
-                    }
-                    if !this.autoeq_syncing && !matches!(this.active_modal, ActiveModal::AutoEq(_))
-                    {
-                        let mut idx = lock_unpoison(&this.state.autoeq_index);
-                        idx.clear();
-                        idx.shrink_to_fit();
-                        this.autoeq_results.clear();
-                        this.autoeq_results.shrink_to_fit();
-                    }
-                    dwm::trim_process_working_set();
-                    cx.spawn(async move |this, cx| {
+                    // Wait briefly before dropping GPU textures so quick minimize/
+                    // restore bounces stay instant while real tray-hide/minimize
+                    // still releases the full memory & VRAM footprint.
+                    cx.spawn_in(window, async move |this, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(1500))
+                            .await;
+                        let trimmed = this.update_in(cx, |this, window, _cx| {
+                            if this.window_visible || this.hide_trim_seq != seq {
+                                return false;
+                            }
+                            for img in backdrop_blur::release_background_caches() {
+                                let _ = window.drop_image(img);
+                            }
+                            for img in this.anim.take_retired_theme_images() {
+                                let _ = window.drop_image(img);
+                            }
+                            if let Some(img) = this.share_preview_img.take() {
+                                let _ = window.drop_image(img);
+                            }
+                            if let Some(img) = this.share_prev_preview_img.take() {
+                                let _ = window.drop_image(img);
+                            }
+                            if !this.autoeq_syncing
+                                && !matches!(this.active_modal, ActiveModal::AutoEq(_))
+                            {
+                                let mut idx = lock_unpoison(&this.state.autoeq_index);
+                                idx.clear();
+                                idx.shrink_to_fit();
+                                this.autoeq_results.clear();
+                                this.autoeq_results.shrink_to_fit();
+                            }
+                            dwm::trim_process_working_set();
+                            true
+                        });
+                        if !matches!(trimmed, Ok(true)) {
+                            return;
+                        }
                         cx.background_executor()
                             .timer(Duration::from_millis(600))
                             .await;
                         let _ = this.update(cx, |this, _| {
-                            if !this.window_visible {
+                            if !this.window_visible && this.hide_trim_seq == seq {
                                 dwm::trim_process_working_set();
                             }
                         });
@@ -657,6 +682,7 @@ impl AudioFlowApp {
             modal_restore_focus_pending: false,
             root_focus_pending: false,
             reveal_window_pending: false,
+            hide_trim_seq: 0,
             format_menu_open: false,
             profiles_menu_open: false,
             preset_popover_tab: PresetPopoverTab::Scenes,

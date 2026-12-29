@@ -15,9 +15,9 @@ const FOCUS_IN_MS: f32 = 165.0;
 const FOCUS_OUT_MS: f32 = 205.0;
 const FOCUS_MIN_MS: f32 = 36.0;
 
-/// Critically-damped spring (`zeta ≈ 1.0`, zero overshoot, ~85 ms snappy glide)
+/// Critically-damped spring (`zeta ≈ 1.0`, zero overshoot, ~68 ms crisp glide)
 /// that preserves velocity across rapid keystrokes and arrow-key holds.
-const CARET_SPRING: SpringConfig = SpringConfig::new(2100.0, 91.65, 1.0);
+const CARET_SPRING: SpringConfig = SpringConfig::new(3100.0, 111.35, 1.0);
 const CARET_SETTLE_EPS: f32 = 0.1;
 const CARET_WIDTH_PX: f32 = 1.6;
 

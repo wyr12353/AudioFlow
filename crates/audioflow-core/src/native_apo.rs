@@ -1368,6 +1368,29 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_manager_script_never_uses_destructive_new_item_force_on_registry_keys() {
+        let script = include_str!("../../../native/audioflow-apo-probe/endpoint-manager.ps1");
+        assert!(
+            script.contains("function Ensure-RegistryKey"),
+            "endpoint-manager.ps1 must define Ensure-RegistryKey"
+        );
+        for line in script.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('#') {
+                continue;
+            }
+            if trimmed.contains("New-Item ")
+                && !trimmed.contains("-ItemType Directory")
+                && trimmed.contains("-Force")
+            {
+                panic!(
+                    "Destructive `New-Item -Force` on registry key found in endpoint-manager.ps1: {trimmed}"
+                );
+            }
+        }
+    }
+
+    #[test]
     #[cfg(windows)]
     fn protected_apo_dir_prefix_matching_is_case_insensitive_and_bounded() {
         let valid = protected_apo_dir()

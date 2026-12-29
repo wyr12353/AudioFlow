@@ -4,6 +4,30 @@ All notable changes to AudioFlow are documented here. / 本项目的重要变更
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-30
+
+### 🐛 关键热修复与体验优化
+
+- **修复 Windows 10 22H2 安装 AudioFlow DSP（软 APO）失败**：`endpoint-manager.ps1` 此前对 `HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio` 及备份目录调用了 `New-Item -Force`（PowerShell 注册表提供程序会尝试先删除整棵子项树再重建，在 Win10 22H2 上触发 `ArgumentException: 该子项不存在，因此无法删除子项目录树`，且在多设备安装时会误删其他设备的备份键）。现已改为幂等的 `.NET RegistryKey.CreateSubKey`（`Ensure-RegistryKey`）并直接通过 `Set-RegistryValueExact` 写入 `DisableProtectedAudioDG`，并补充回归测试防止此类破坏性写法回流。
+- **修复飞傲 FiiO KA17（`2972:0093`）真机未枚举原生 HID 控制通道的问题**：统一底层 Windows HID 枚举过滤（`win_hid::enumerate_filtered`）与驱动探测层的 `is_standard_input_hid_caps` 口径，保留键鼠屏蔽的同时不再误杀 KA17 的 `usage_page=0x0001 / usage=0x0000 (33B)` 控制集合，使其可正常直连原生 10 段硬件 PEQ 与完整控制台。
+- **修复最小化/隐藏托盘后恢复窗口时自定义主图短暂闪烁**：新增 `ensure_photo_loaded_sync` 在托盘、热键及任务栏恢复的首帧绘制前同步预热当前设备的自定义主图，并为最小化/隐藏时的显存与内存释放增加 `1.5s` 宽限期，兼顾常驻后台的低内存占用与恢复窗口零闪烁。
+- **输入框光标平移速度精调**：将临界阻尼弹簧参数由 `(2100.0, 91.65)` 进一步收紧至 `(3100.0, 111.35)`（约 `68ms` 无过冲利落收尾），打字与方向键移动更加跟手。
+
+### 📦 发行包与校验
+
+- **Windows x64 安装包**：`AudioFlow_0.8.5_x64-setup.exe`
+- **Windows x64 便携版**：`AudioFlow_0.8.5_x64.zip`
+- **Windows ARM64 安装包**：`AudioFlow_0.8.5_arm64-setup.exe`
+- **Windows ARM64 便携版**：`AudioFlow_0.8.5_arm64.zip`
+- **SHA-256 校验文件**：`SHA256SUMS.txt`
+
+### 🐛 Critical Hotfixes & Polish (English)
+
+- **Fixed AudioFlow DSP (Soft APO) Install Failure on Windows 10 22H2**: Replaced destructive `New-Item -Force` calls on registry paths in `endpoint-manager.ps1` (which invoked `DeleteSubKeyTree` on `HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Audio` and `$BackupRoot`, failing with `ArgumentException` on Win10 22H2 and risking wiping sibling endpoint backups) with an idempotent `.NET RegistryKey.CreateSubKey` helper (`Ensure-RegistryKey`) and `Set-RegistryValueExact`, backed by a regression test.
+- **Fixed FiiO KA17 (`2972:0093`) Real-Hardware HID Enumeration**: Unified `win_hid::enumerate_filtered` with `is_standard_input_hid_caps` so standard mice/keyboards remain skipped while KA17's `usage_page=0x0001 / usage=0x0000 (33B)` vendor control collection passes through to `FiioDriver::probe()` for native 10-band PEQ and full hardware controls.
+- **Eliminated Custom Hero Photo Flash on Minimize/Tray Restore**: Added `ensure_photo_loaded_sync` to warm the active device's custom hero photo before the first restored frame paints across tray, hotkey, and taskbar restore paths, plus a `1.5s` grace period before releasing background caches so quick minimize/restore bounces are instantaneous while long tray hides retain the full memory/VRAM savings.
+- **Crisper Input Caret Glide**: Tightened the critically-damped caret spring to `(3100.0, 111.35)` (~68 ms settle, zero overshoot) for snappier typing and navigation feel.
+
 ## [0.8.4] - 2026-12-30
 
 ### 🎧 新增硬件驱动、机型与控制台深度适配（设备库 185→202 型号、31→33 品牌）

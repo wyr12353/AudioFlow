@@ -149,6 +149,9 @@ impl Render for AudioFlowApp {
 
         if self.reveal_window_pending {
             self.reveal_window_pending = false;
+            if let Some(img_path) = self.active_device_image_path() {
+                backdrop_blur::ensure_photo_loaded_sync(&img_path);
+            }
             if let Some(hwnd) = dwm::window_hwnd_raw(window) {
                 dwm::show_and_focus_window(hwnd);
             }

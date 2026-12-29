@@ -533,6 +533,54 @@ pub fn bento_spotlight_texture(dark: bool, cx: &App) -> Option<Arc<RenderImage>>
     })
 }
 
+/// Synchronously ensures `path` is decoded in the hero photo preload slot before
+/// a hidden/minimized window paints its first restored frame, preventing a brief
+/// flash of the fallback atmosphere/default backdrop after tray-hide memory trims.
+pub fn ensure_photo_loaded_sync(path: &Path) -> bool {
+    {
+        let mut state = photo_preload_state()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(pos) = state.entries.iter().position(|(p, _)| p.as_path() == path) {
+            if matches!(state.entries[pos].1, PreparedPhoto::Ready(_)) {
+                if pos + 1 < state.entries.len() {
+                    let entry = state.entries.remove(pos);
+                    state.entries.push(entry);
+                }
+                return true;
+            }
+        }
+    }
+    let prepared =
+        decode_bounded_render_image(path, PHOTO_PRELOAD_MAX_WIDTH, PHOTO_PRELOAD_MAX_HEIGHT);
+    let ready = prepared.is_some();
+    {
+        let mut state = photo_preload_state()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let next = match prepared {
+            Some(render) => PreparedPhoto::Ready(render),
+            None => PreparedPhoto::Failed,
+        };
+        if let Some(pos) = state.entries.iter().position(|(p, _)| p.as_path() == path) {
+            let old = std::mem::replace(&mut state.entries[pos].1, next);
+            retire_prepared(old);
+            if pos + 1 < state.entries.len() {
+                let entry = state.entries.remove(pos);
+                state.entries.push(entry);
+            }
+        } else {
+            if state.entries.len() >= PHOTO_PRELOAD_CACHE_CAP {
+                let (_, evicted) = state.entries.remove(0);
+                retire_prepared(evicted);
+            }
+            state.entries.push((path.to_path_buf(), next));
+        }
+    }
+    PHOTO_PRELOAD_GENERATION.fetch_add(1, Ordering::Release);
+    ready
+}
+
 /// Returns the worker-decoded custom photo `RenderImage` (cached in the preload slot).
 pub fn photo_render_image(path: &Path, _cx: &App) -> Option<Arc<RenderImage>> {
     match prepared_photo(path) {

@@ -369,7 +369,7 @@ fn main() {
                         })
                     })
                 });
-                let Ok((win_handle, _view)) = open_task.await else {
+                let Ok((win_handle, view)) = open_task.await else {
                     return;
                 };
 
@@ -396,6 +396,10 @@ fn main() {
                         match cmd {
                             ShellCommand::ShowMainWindow => {
                                 let _ = cx.update_window(win_handle, |_, window, cx| {
+                                    if let Some(img_path) = view.read(cx).active_device_image_path()
+                                    {
+                                        backdrop_blur::ensure_photo_loaded_sync(&img_path);
+                                    }
                                     if let Some(hwnd) = dwm::window_hwnd_raw(window) {
                                         dwm::show_and_focus_window(hwnd);
                                     }
@@ -409,6 +413,11 @@ fn main() {
                                         if dwm::is_window_visible(hwnd) {
                                             dwm::hide_window(hwnd);
                                         } else {
+                                            if let Some(img_path) =
+                                                view.read(cx).active_device_image_path()
+                                            {
+                                                backdrop_blur::ensure_photo_loaded_sync(&img_path);
+                                            }
                                             dwm::show_and_focus_window(hwnd);
                                             cx.activate(true);
                                             window.activate_window();

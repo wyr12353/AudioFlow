@@ -174,6 +174,27 @@ function Get-RegistryValueState {
     }
 }
 
+function Ensure-RegistryKey {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Path
+    )
+
+    if (Test-Path -LiteralPath $Path) {
+        return
+    }
+    # Never use `New-Item -Path <regkey> -Force` on registry paths: PowerShell's
+    # registry provider deletes the existing subkey tree before recreating it,
+    # which fails on protected Windows keys (e.g. CurrentVersion\Audio on Win10
+    # 22H2) and wipes sibling subkeys under $BackupRoot.
+    $subKeyPath = $Path -replace '^HKLM:\\', ''
+    $created = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($subKeyPath)
+    if ($null -eq $created) {
+        throw "Failed to create registry key $Path"
+    }
+    $created.Close()
+}
+
 function Enable-ProtectedAudioDgCompatibility {
     $state = Get-RegistryValueState -Path $ProtectedAudioDgKey `
         -Name "DisableProtectedAudioDG"
@@ -181,7 +202,7 @@ function Enable-ProtectedAudioDgCompatibility {
         return $false
     }
     if (-not (Test-Path -LiteralPath $ProtectedAudioDgBackup)) {
-        New-Item -Path $ProtectedAudioDgBackup -Force | Out-Null
+        Ensure-RegistryKey -Path $ProtectedAudioDgBackup
         # Write the original value first and "OriginalPresent" last: the latter
         # is the completion marker, so a crash between the writes cannot look
         # like a complete backup without its value.
@@ -194,10 +215,9 @@ function Enable-ProtectedAudioDgCompatibility {
             -Name "OriginalPresent" -PropertyType DWord `
             -Value $(if ($state.Exists) { 1 } else { 0 }) -Force | Out-Null
     }
-    New-Item -Path $ProtectedAudioDgKey -Force | Out-Null
-    New-ItemProperty -LiteralPath $ProtectedAudioDgKey `
-        -Name "DisableProtectedAudioDG" -PropertyType DWord -Value 1 `
-        -Force | Out-Null
+    Ensure-RegistryKey -Path $ProtectedAudioDgKey
+    Set-RegistryValueExact -Path $ProtectedAudioDgKey `
+        -Name "DisableProtectedAudioDG" -Value 1 -Kind DWord
     Write-Warning "AudioFlow DSP needs DisableProtectedAudioDG=1 while its APO is unsigned; the original value is backed up and restored on Restore/Uninstall."
     return $true
 }
@@ -219,7 +239,7 @@ function Restore-ProtectedAudioDgCompatibility {
             Write-Warning "ProtectedAudioDg backup is missing its original value; keeping it and leaving the current DisableProtectedAudioDG value unchanged. Inspect $ProtectedAudioDgBackup before removing it manually."
             return $false
         }
-        New-Item -Path $ProtectedAudioDgKey -Force | Out-Null
+        Ensure-RegistryKey -Path $ProtectedAudioDgKey
         Set-RegistryValueExact -Path $ProtectedAudioDgKey `
             -Name "DisableProtectedAudioDG" -Value ([int]$original.Value) `
             -Kind DWord
@@ -342,12 +362,8 @@ function Invoke-RegServer {
 
 function Initialize-Diagnostics {
     $stateRoot = "HKLM:\SOFTWARE\AudioFlow\ApoProbe"
-    if (-not (Test-Path -LiteralPath $stateRoot)) {
-        New-Item -Path $stateRoot | Out-Null
-    }
-    if (-not (Test-Path -LiteralPath $RuntimeDiagnosticsKey)) {
-        New-Item -Path $RuntimeDiagnosticsKey | Out-Null
-    }
+    Ensure-RegistryKey -Path $stateRoot
+    Ensure-RegistryKey -Path $RuntimeDiagnosticsKey
     $localService = [Security.Principal.SecurityIdentifier]::new("S-1-5-19")
     $aclRights = [Security.AccessControl.RegistryRights]::ReadPermissions -bor
         [Security.AccessControl.RegistryRights]::ChangePermissions
@@ -694,8 +710,8 @@ function Bind-Endpoint {
         0
     }
 
-    New-Item -Path $BackupRoot -Force | Out-Null
-    New-Item -Path $BackupPath -Force | Out-Null
+    Ensure-RegistryKey -Path $BackupRoot
+    Ensure-RegistryKey -Path $BackupPath
     New-ItemProperty -LiteralPath $BackupPath -Name "ManagedVersion" `
         -PropertyType DWord -Value 2 -Force | Out-Null
     New-ItemProperty -LiteralPath $BackupPath -Name "InstallMode" `

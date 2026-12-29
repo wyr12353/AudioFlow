@@ -198,14 +198,26 @@ pub struct DriverRegistry {
 /// SPACE PRO, etc.) expose a SINGLE HID collection on `usage_page = 0x000C` that carries their
 /// 64-byte bidirectional vendor reports (`Report ID 0x4B`) alongside inline media buttons. Those
 /// collections have `output_report_len >= 8` (64 bytes) and must NOT be rejected.
-pub fn is_standard_input_hid(hid: &HidDeviceInfo) -> bool {
-    match hid.usage_page {
-        0x0001 => {
-            hid.usage != 0x0000 || (hid.output_report_len < 8 && hid.feature_report_len < 8)
-        }
-        0x000C => hid.output_report_len < 8 && hid.feature_report_len < 8,
+pub(crate) fn is_standard_input_hid_caps(
+    usage_page: u16,
+    usage: u16,
+    output_report_len: u16,
+    feature_report_len: u16,
+) -> bool {
+    match usage_page {
+        0x0001 => usage != 0x0000 || (output_report_len < 8 && feature_report_len < 8),
+        0x000C => output_report_len < 8 && feature_report_len < 8,
         _ => false,
     }
+}
+
+pub fn is_standard_input_hid(hid: &HidDeviceInfo) -> bool {
+    is_standard_input_hid_caps(
+        hid.usage_page,
+        hid.usage,
+        hid.output_report_len,
+        hid.feature_report_len,
+    )
 }
 
 impl DriverRegistry {
@@ -925,11 +937,10 @@ pub mod win_hid {
 
                 let _ = CloseHandle(handle);
 
-                // Skip Generic Desktop (keyboard/mouse) and pure input-only Consumer media keys
-                // before issuing any USB EP0 string descriptor queries.
-                if usage_page == 0x0001
-                    || (usage_page == 0x000C && output_len < 8 && feature_len < 8)
-                {
+                // Skip Generic Desktop standard inputs (keyboard/mouse) and pure input-only
+                // Consumer media keys before issuing USB EP0 string descriptor queries,
+                // while keeping vendor-report collections (e.g. FiiO KA17 0x0001/0x0000 33B).
+                if super::is_standard_input_hid_caps(usage_page, usage, output_len, feature_len) {
                     continue;
                 }
 
