@@ -2,6 +2,48 @@ use super::helpers::*;
 use super::*;
 use crate::theme::{FONT_SUB, RADIUS_CARD, RADIUS_INNER, RADIUS_PILL};
 
+fn update_channel_control(
+    app: &AudioFlowApp,
+    s: &audioflow_core::model::AppSettings,
+    lang: &str,
+    pal: &AppPalette,
+    cx: &mut Context<AudioFlowApp>,
+) -> AnyElement {
+    let is_updating = app
+        .state
+        .app_updating
+        .load(std::sync::atomic::Ordering::Acquire);
+    let chan_label = if s.update_channel == "prerelease" {
+        t(lang, "aboutChannelBeta")
+    } else {
+        t(lang, "aboutChannelStable")
+    };
+    if is_updating {
+        disabled_choice_display(chan_label, 200.0, pal)
+    } else {
+        settings_dropdown(
+            "set-dd-channel",
+            vec![
+                ("stable", t(lang, "aboutChannelStable")),
+                ("beta", t(lang, "aboutChannelBeta")),
+            ],
+            if s.update_channel == "prerelease" {
+                1
+            } else {
+                0
+            },
+            200.0,
+            app,
+            pal,
+            |this, idx, window, cx| {
+                let val = if idx == 1 { "prerelease" } else { "stable" };
+                this.set_update_channel(val, window, cx);
+            },
+            cx,
+        )
+    }
+}
+
 pub(super) fn collect_update_groups(
     app: &AudioFlowApp,
     s: &audioflow_core::model::AppSettings,
@@ -11,26 +53,7 @@ pub(super) fn collect_update_groups(
     cx: &mut Context<AudioFlowApp>,
 ) -> Vec<AnyElement> {
     let mut groups = Vec::new();
-    let chan_ctrl = settings_dropdown(
-        "set-dd-channel",
-        vec![
-            ("stable", t(lang, "aboutChannelStable")),
-            ("beta", t(lang, "aboutChannelBeta")),
-        ],
-        if s.update_channel == "prerelease" {
-            1
-        } else {
-            0
-        },
-        200.0,
-        app,
-        pal,
-        |this, idx, window, cx| {
-            let val = if idx == 1 { "prerelease" } else { "stable" };
-            this.set_update_channel(val, window, cx);
-        },
-        cx,
-    );
+    let chan_ctrl = update_channel_control(app, s, lang, pal, cx);
     let mut g_upd = FilteredGroup::new();
     g_upd.push_row(
         query,
@@ -38,7 +61,7 @@ pub(super) fn collect_update_groups(
         Some(t(lang, "aboutAutoCheckDesc")),
         "update check auto version github 更新 检查 版本",
         switch_ctrl(
-            "set-upd-auto-search",
+            "set-upd-auto",
             s.auto_check_updates,
             &app.anim,
             pal,
@@ -75,35 +98,7 @@ pub(super) fn render_updates(
         .state
         .app_updating
         .load(std::sync::atomic::Ordering::Acquire);
-    let chan_label = if s.update_channel == "prerelease" {
-        t(lang, "aboutChannelBeta")
-    } else {
-        t(lang, "aboutChannelStable")
-    };
-    let chan_ctrl = if is_updating {
-        disabled_choice_display(chan_label, 200.0, pal)
-    } else {
-        settings_dropdown(
-            "set-dd-channel",
-            vec![
-                ("stable", t(lang, "aboutChannelStable")),
-                ("beta", t(lang, "aboutChannelBeta")),
-            ],
-            if s.update_channel == "prerelease" {
-                1
-            } else {
-                0
-            },
-            200.0,
-            app,
-            pal,
-            |this, idx, window, cx| {
-                let val = if idx == 1 { "prerelease" } else { "stable" };
-                this.set_update_channel(val, window, cx);
-            },
-            cx,
-        )
-    };
+    let chan_ctrl = update_channel_control(app, s, lang, pal, cx);
 
     let about_icon = backdrop_blur::app_icon_image(cx).map(|icon_img| {
         div()

@@ -12,7 +12,7 @@ use gpui_kit::*;
 use crate::app::{ActivePage, AudioFlowApp, PeqViewMode};
 use crate::theme::{FONT_MONO, FONT_NANO, RADIUS_PILL};
 use crate::views::peq_editor::graph::{GRAPH_PAD_B, GRAPH_PAD_L, GRAPH_PAD_R, GRAPH_PAD_T};
-use crate::views::widgets::pill;
+use crate::views::widgets::{pill, text_tooltip};
 
 pub struct PeqMeterBarView {
     parent: WeakEntity<AudioFlowApp>,
@@ -143,10 +143,16 @@ impl Render for PeqMeterBarView {
                 )
             })
             .when(clipped, |el| {
+                let hover_bg = pal.danger.opacity(0.28);
+                let active_bg = pal.danger.opacity(0.38);
                 el.child(
                     div()
                         .id("peq-clip-reset")
                         .cursor_pointer()
+                        .rounded(px(crate::theme::RADIUS_PILL))
+                        .hover(move |s| s.bg(hover_bg))
+                        .active(move |s| s.bg(active_bg))
+                        .tooltip(text_tooltip("CLIP"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(app) = parent_weak.upgrade() {
                                 app.update(cx, |app, _| {

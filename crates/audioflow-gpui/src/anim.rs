@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 use audioflow_core::model::DacFilter;
 use gpui_kit::{Hsla, RenderImage, SpringConfig, SpringState};
 
+use crate::app::ActivePage;
+
 /// Physical spring presets built on official GPUI 0.3.0 `SpringConfig`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpringPreset {
@@ -229,6 +231,97 @@ struct RefreshSpin {
 }
 
 const REFRESH_TURN_SECS: f32 = 0.72;
+pub const PAGE_TRANSITION_MS: u64 = 240;
+const PAGE_IN_OFFSET_PX: f32 = 28.0;
+const PAGE_OUT_OFFSET_PX: f32 = 16.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageTransitionDir {
+    /// Drilling forward into a secondary page (e.g. Device -> PEQ / Settings).
+    Forward,
+    /// Returning back toward the main page (e.g. PEQ / Settings -> Device).
+    Backward,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PageTransitionSample {
+    pub out_offset_x: f32,
+    pub out_opacity: f32,
+    pub in_offset_x: f32,
+    pub in_opacity: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PageTransition {
+    pub from: ActivePage,
+    pub to: ActivePage,
+    pub dir: PageTransitionDir,
+    pub started: Instant,
+    pub duration: Duration,
+}
+
+impl PageTransition {
+    pub fn raw_progress(&self, now: Instant) -> f32 {
+        let dur = self.duration.as_secs_f32();
+        if dur <= 0.0 {
+            return 1.0;
+        }
+        (now.saturating_duration_since(self.started).as_secs_f32() / dur).clamp(0.0, 1.0)
+    }
+
+    pub fn is_active(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.started) < self.duration
+    }
+
+    pub fn sample(&self, now: Instant) -> PageTransitionSample {
+        let raw_t = self.raw_progress(now);
+        let motion = ease_out(raw_t);
+        let sign = match self.dir {
+            PageTransitionDir::Forward => 1.0,
+            PageTransitionDir::Backward => -1.0,
+        };
+        let in_offset_x = sign * PAGE_IN_OFFSET_PX * (1.0 - motion);
+        let out_offset_x = -sign * PAGE_OUT_OFFSET_PX * motion;
+        let in_opacity = ease_out((raw_t / 0.72).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+        let out_opacity = (1.0 - css_ease(((raw_t - 0.12) / 0.78).clamp(0.0, 1.0))).clamp(0.0, 1.0);
+        PageTransitionSample {
+            out_offset_x,
+            out_opacity,
+            in_offset_x,
+            in_opacity,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ContentSlide {
+    offset_start: f32,
+    started: Instant,
+    duration: Duration,
+    last_frame: u64,
+}
+
+impl ContentSlide {
+    fn is_active(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.started) < self.duration
+    }
+
+    fn sample(&self, now: Instant) -> (f32, f32) {
+        let dur = self.duration.as_secs_f32();
+        if dur <= 0.0 {
+            return (0.0, 1.0);
+        }
+        let raw_t =
+            (now.saturating_duration_since(self.started).as_secs_f32() / dur).clamp(0.0, 1.0);
+        if raw_t >= 1.0 {
+            return (0.0, 1.0);
+        }
+        let motion = ease_out(raw_t);
+        let offset = self.offset_start * (1.0 - motion);
+        let opacity = ease_out((raw_t / 0.82).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+        (offset, opacity)
+    }
+}
 
 /// Interior-mutable 60fps animation registry stored on `AudioFlowApp`.
 /// Views read interpolated values via `sample(...)` during render; if any animation
@@ -244,6 +337,8 @@ pub struct AnimState {
     theme_ripple: RefCell<Option<ThemeRipple>>,
     retired_theme_images: RefCell<Vec<Arc<RenderImage>>>,
     refresh_spins: RefCell<HashMap<String, RefreshSpin>>,
+    page_transition: RefCell<Option<PageTransition>>,
+    content_slides: RefCell<HashMap<String, ContentSlide>>,
 }
 
 impl Default for AnimState {
@@ -264,6 +359,8 @@ impl AnimState {
             theme_ripple: RefCell::new(None),
             retired_theme_images: RefCell::new(Vec::new()),
             refresh_spins: RefCell::new(HashMap::new()),
+            page_transition: RefCell::new(None),
+            content_slides: RefCell::new(HashMap::new()),
         }
     }
 
@@ -284,6 +381,9 @@ impl AnimState {
             self.refresh_spins.borrow_mut().retain(|_, sp| {
                 next_frame.saturating_sub(sp.last_frame) < 256
                     || sp.stop_at.is_none_or(|stop| now < stop)
+            });
+            self.content_slides.borrow_mut().retain(|_, cs| {
+                next_frame.saturating_sub(cs.last_frame) < 256 || cs.is_active(now)
             });
         }
     }
@@ -600,6 +700,107 @@ impl AnimState {
         std::mem::take(&mut *self.retired_theme_images.borrow_mut())
     }
 
+    /// Starts a dual-layer cross-transition between two top-level `ActivePage`s.
+    /// If navigating directly back to the outgoing page mid-flight, reverses smoothly
+    /// from the current progress so rapid toggles stay physically continuous.
+    pub fn trigger_page_transition(
+        &self,
+        from: ActivePage,
+        to: ActivePage,
+        dir: PageTransitionDir,
+        duration_ms: u64,
+    ) {
+        if from == to || self.reduce_motion.get() || duration_ms == 0 {
+            *self.page_transition.borrow_mut() = None;
+            return;
+        }
+        let now = Instant::now();
+        let duration = Duration::from_millis(duration_ms);
+        let mut slot = self.page_transition.borrow_mut();
+        let started = if let Some(prev) = *slot {
+            if prev.is_active(now) && prev.from == to && prev.to == from {
+                let prev_t = prev.raw_progress(now);
+                let rev_elapsed = duration.mul_f32((1.0 - prev_t).clamp(0.0, 1.0));
+                now.checked_sub(rev_elapsed).unwrap_or(now)
+            } else {
+                now
+            }
+        } else {
+            now
+        };
+        *slot = Some(PageTransition {
+            from,
+            to,
+            dir,
+            started,
+            duration,
+        });
+    }
+
+    pub fn cancel_page_transition(&self) {
+        *self.page_transition.borrow_mut() = None;
+    }
+
+    /// Returns the active top-level page transition and its current frame sample,
+    /// automatically clearing the track once completed or when reduced motion is active.
+    pub fn active_page_transition(&self) -> Option<(PageTransition, PageTransitionSample)> {
+        if self.reduce_motion.get() {
+            *self.page_transition.borrow_mut() = None;
+            return None;
+        }
+        let now = self.frame_now.get();
+        let mut slot = self.page_transition.borrow_mut();
+        match *slot {
+            Some(tr) if tr.is_active(now) => Some((tr, tr.sample(now))),
+            Some(_) => {
+                *slot = None;
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// Starts a one-shot directional slide + fade entrance animation for sub-pages
+    /// (e.g. settings sections or device dashboard switches).
+    pub fn trigger_content_slide(&self, key: &str, offset_start: f32, duration_ms: u64) {
+        if self.reduce_motion.get() || duration_ms == 0 {
+            self.content_slides.borrow_mut().remove(key);
+            return;
+        }
+        self.content_slides.borrow_mut().insert(
+            key.to_string(),
+            ContentSlide {
+                offset_start,
+                started: Instant::now(),
+                duration: Duration::from_millis(duration_ms),
+                last_frame: self.frame_id.get(),
+            },
+        );
+    }
+
+    pub fn cancel_content_slide(&self, key: &str) {
+        self.content_slides.borrow_mut().remove(key);
+    }
+
+    /// Samples a content slide's `(offset_px, opacity)` for the current frame.
+    pub fn sample_content_slide(&self, key: &str) -> (f32, f32) {
+        if self.reduce_motion.get() {
+            self.content_slides.borrow_mut().remove(key);
+            return (0.0, 1.0);
+        }
+        let now = self.frame_now.get();
+        let frame = self.frame_id.get();
+        let mut map = self.content_slides.borrow_mut();
+        if let Some(slide) = map.get_mut(key) {
+            if slide.is_active(now) {
+                slide.last_frame = frame;
+                return slide.sample(now);
+            }
+            map.remove(key);
+        }
+        (0.0, 1.0)
+    }
+
     pub fn trigger_refresh_spin(&self, key: &str) {
         if self.reduce_motion.get() {
             return;
@@ -608,14 +809,14 @@ impl AnimState {
         let frame = self.frame_id.get();
         let mut map = self.refresh_spins.borrow_mut();
         match map.get_mut(key) {
-            Some(cur) => {
+            Some(cur) if cur.stop_at.is_none_or(|stop| now < stop) => {
                 let elapsed = now.saturating_duration_since(cur.started).as_secs_f32();
                 let next_turn = (elapsed / REFRESH_TURN_SECS).floor() + 1.0;
                 cur.stop_at =
                     Some(cur.started + Duration::from_secs_f32(next_turn * REFRESH_TURN_SECS));
                 cur.last_frame = frame;
             }
-            None => {
+            _ => {
                 map.insert(
                     key.to_string(),
                     RefreshSpin {
@@ -712,6 +913,21 @@ impl AnimState {
             .borrow()
             .values()
             .any(|s| s.last_frame == frame && s.stop_at.is_none_or(|stop| now < stop))
+        {
+            return true;
+        }
+        if self
+            .page_transition
+            .borrow()
+            .is_some_and(|tr| tr.is_active(now))
+        {
+            return true;
+        }
+        if self
+            .content_slides
+            .borrow()
+            .values()
+            .any(|cs| cs.last_frame == frame && cs.is_active(now))
         {
             return true;
         }
@@ -827,5 +1043,100 @@ mod tests {
         anim.set_reduce_motion(true);
         assert!(!anim.retarget_theme_ripple(1.0, accent));
         assert!(anim.active_theme_ripple().is_none());
+    }
+
+    #[test]
+    fn page_transition_animates_reverses_and_respects_reduce_motion() {
+        let anim = AnimState::new();
+        anim.begin_frame();
+
+        anim.trigger_page_transition(
+            ActivePage::Device,
+            ActivePage::Settings,
+            PageTransitionDir::Forward,
+            240,
+        );
+        let (tr, sample) = anim
+            .active_page_transition()
+            .expect("page transition should be active");
+        assert_eq!(tr.from, ActivePage::Device);
+        assert_eq!(tr.to, ActivePage::Settings);
+        assert!(sample.in_offset_x >= 0.0 && sample.in_offset_x <= PAGE_IN_OFFSET_PX);
+        assert!(sample.out_offset_x <= 0.0 && sample.out_offset_x >= -PAGE_OUT_OFFSET_PX);
+        assert!(anim.has_active());
+
+        // Mid-flight reversal swaps from/to and stays active smoothly.
+        anim.trigger_page_transition(
+            ActivePage::Settings,
+            ActivePage::Device,
+            PageTransitionDir::Backward,
+            240,
+        );
+        let (rev, rev_sample) = anim
+            .active_page_transition()
+            .expect("reversed transition should be active");
+        assert_eq!(rev.from, ActivePage::Settings);
+        assert_eq!(rev.to, ActivePage::Device);
+        assert!(rev_sample.in_offset_x <= 0.0);
+        assert!(rev_sample.out_offset_x >= 0.0);
+
+        // Reduced motion immediately cancels active page transitions.
+        anim.set_reduce_motion(true);
+        assert!(anim.active_page_transition().is_none());
+        anim.trigger_page_transition(
+            ActivePage::Device,
+            ActivePage::Peq,
+            PageTransitionDir::Forward,
+            240,
+        );
+        assert!(anim.active_page_transition().is_none());
+    }
+
+    #[test]
+    fn page_transition_keeps_combined_opacity_coverage_high() {
+        let started = Instant::now();
+        let tr = PageTransition {
+            from: ActivePage::Device,
+            to: ActivePage::Peq,
+            dir: PageTransitionDir::Forward,
+            started,
+            duration: Duration::from_millis(240),
+        };
+        for step in 0..=24 {
+            let now = started + Duration::from_millis(step * 10);
+            let s = tr.sample(now);
+            let coverage = 1.0 - (1.0 - s.out_opacity) * (1.0 - s.in_opacity);
+            assert!(
+                coverage >= 0.90,
+                "opacity dip at {}ms: out={} in={} cov={}",
+                step * 10,
+                s.out_opacity,
+                s.in_opacity,
+                coverage
+            );
+        }
+    }
+
+    #[test]
+    fn content_slide_samples_and_stops_when_unmounted() {
+        let anim = AnimState::new();
+        anim.begin_frame();
+        assert_eq!(anim.sample_content_slide("settings-section"), (0.0, 1.0));
+        assert!(!anim.has_active());
+
+        anim.trigger_content_slide("settings-section", 14.0, 180);
+        let (offset, opacity) = anim.sample_content_slide("settings-section");
+        assert!((0.0..=14.0).contains(&offset));
+        assert!((0.0..=1.0).contains(&opacity));
+        assert!(anim.has_active());
+
+        // Advancing to a frame where the view does not sample immediately stops requesting frames.
+        anim.begin_frame();
+        assert!(!anim.has_active());
+
+        // Reduced motion snaps to settled state.
+        anim.set_reduce_motion(true);
+        anim.trigger_content_slide("settings-section", 14.0, 180);
+        assert_eq!(anim.sample_content_slide("settings-section"), (0.0, 1.0));
     }
 }

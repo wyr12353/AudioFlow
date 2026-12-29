@@ -24,13 +24,14 @@ use crate::views::dashboard_controls::{
     render_empty_device_state, render_photo_action_buttons,
 };
 use crate::views::widgets::{
-    action_btn, anchored_popover_shell, animated_pill_segmented, animated_toggle_switch,
-    animated_toggle_switch_visual, card_box, danger_btn, device_vector_artwork_canvas,
-    format_audio_format, format_control_option_label, format_dac_filter_desc, format_gain_mode,
-    format_profile_summary, frosted_pill, frosted_pill_with_icon, glass_btn, glass_pill_btn,
+    action_btn, action_btn_opts, action_btn_with_icon_opts, anchored_popover_shell,
+    animated_pill_segmented, animated_toggle_switch, animated_toggle_switch_visual, card_box,
+    danger_btn, danger_btn_opts, device_vector_artwork_canvas, format_audio_format,
+    format_control_option_label, format_dac_filter_desc, format_gain_mode, format_profile_summary,
+    frosted_pill, frosted_pill_with_icon, glass_btn, glass_btn_opts, glass_pill_btn_opts,
     immersive_backdrop_canvas, immersive_glass_box_blurred, interactive_slider,
-    interactive_slider_full, interactive_slider_with_ticks, lucide_icon, pill,
-    soft_eq_status_badge, text_tooltip,
+    interactive_slider_full, interactive_slider_opts, lucide_icon, pill, soft_eq_status_badge,
+    text_tooltip,
 };
 
 pub use cards::{
@@ -251,7 +252,7 @@ impl Render for HeroBackdropView {
         .max(320.0);
         let compact_width = workspace_w < 780.0;
         let layout = immersive_layout_for_viewport(f32::from(viewport.height));
-        let photo_aspect = f32::from(viewport.width).max(1.0) / layout.photo_layer_height.max(1.0);
+        let photo_aspect = workspace_w.max(1.0) / layout.photo_layer_height.max(1.0);
         let backdrop_tex =
             backdrop_blur::immersive_textures(pal.dark, active_img.as_deref(), photo_aspect, cx);
         let sharp_backdrop = backdrop_tex.as_ref().map(|t| t.sharp.clone());
@@ -341,7 +342,7 @@ pub fn render(
 ) -> AnyElement {
     let lang = app.lang();
     let Some(dev) = app.active_device().cloned() else {
-        return render_empty_device_state("empty-refresh", lang, pal, cx);
+        return render_empty_device_state("empty-refresh", app.busy, lang, pal, cx);
     };
 
     let viewport = window.viewport_size();
@@ -360,7 +361,7 @@ pub fn render(
 
     // 1. Full-bleed Atmospheric Hero (opaque internal atmosphere inside solid workspace)
     let active_img = app.active_device_image_path();
-    let photo_aspect = f32::from(viewport.width).max(1.0) / layout.photo_layer_height.max(1.0);
+    let photo_aspect = workspace_w.max(1.0) / layout.photo_layer_height.max(1.0);
     let backdrop_tex =
         backdrop_blur::immersive_textures(pal.dark, active_img.as_deref(), photo_aspect, cx);
     let blur_tracks_photo = backdrop_tex.as_ref().is_some_and(|t| t.is_custom_photo);
@@ -412,14 +413,9 @@ pub fn render(
             pill_backdrop.clone(),
         ));
     } else {
-        let sys_bg: Hsla = if pal.dark {
-            rgba(0xffffff1a).into()
-        } else {
-            rgba(0xffffff85).into()
-        };
         badges = badges.child(frosted_pill(
             t(lang, "systemAudio"),
-            sys_bg,
+            pal.badge_neutral_bg(),
             pal.text_secondary,
             pal,
             pill_backdrop.clone(),
@@ -439,7 +435,7 @@ pub fn render(
         let ep_def = ep_id.clone();
         let def_busy = app.default_device_saving;
         badges = badges.child(
-            glass_pill_btn("imm-set-default", pal, pill_backdrop.clone())
+            glass_pill_btn_opts("imm-set-default", def_busy, pal, pill_backdrop.clone())
                 .h(px(26.0))
                 .px(px(10.0))
                 .flex()
@@ -455,7 +451,6 @@ pub fn render(
                         this.set_default_device(ep_def.clone(), cx);
                     }))
                 })
-                .when(def_busy, |el| el.cursor_default().opacity(0.55))
                 .child(lucide_icon(IconName::Zap, 12.0, pal.text_secondary))
                 .child(t(lang, "setAsDefault")),
         );
@@ -500,9 +495,9 @@ pub fn render(
     let card_top = layout.hero_height - layout.body_overlap;
     let left_sticky_y = sticky_header_offset_y(scrolled_y, card_top, left_h_cell.get());
     let right_sticky_y = sticky_header_offset_y(scrolled_y, card_top, right_h);
-    let max_left_w =
-        (workspace_w.min(1440.0) - side_padding * 2.0 - right_w - 16.0).clamp(120.0, 760.0);
-    let presets_btn_max_w = (workspace_w * 0.34).clamp(112.0, 260.0);
+    let available_left_w = (workspace_w.min(1440.0) - side_padding * 2.0 - right_w - 16.0).max(80.0);
+    let max_left_w = available_left_w.min(760.0);
+    let presets_btn_max_w = (workspace_w * 0.30).clamp(108.0, 260.0);
 
     // Smoothly fade out bottom-right photo hover actions once scrolled so the
     // right preset buttons can glide all the way down cleanly above the cards.
@@ -534,10 +529,11 @@ pub fn render(
         .child(
             div().absolute().inset_0().child(
                 canvas(
-                    move |bounds, _, _| {
+                    move |bounds, window, _| {
                         let h = f32::from(bounds.size.height);
-                        if h > 1.0 {
+                        if h > 1.0 && (h - left_h_measure.get()).abs() > 1.0 {
                             left_h_measure.set(h);
+                            window.request_animation_frame_clean();
                         }
                     },
                     |_, _, _, _| {},
@@ -572,11 +568,14 @@ pub fn render(
         .child(
             div().absolute().inset_0().child(
                 canvas(
-                    move |bounds, _, _| {
+                    move |bounds, window, _| {
                         let w = f32::from(bounds.size.width);
                         let h = f32::from(bounds.size.height);
-                        if w > 1.0 && h > 1.0 {
+                        let (prev_w, prev_h) = right_sz_measure.get();
+                        if w > 1.0 && h > 1.0 && ((w - prev_w).abs() > 1.0 || (h - prev_h).abs() > 1.0)
+                        {
                             right_sz_measure.set((w, h));
+                            window.request_animation_frame_clean();
                         }
                     },
                     |_, _, _, _| {},
@@ -588,11 +587,12 @@ pub fn render(
             div()
                 .relative()
                 .child(
-                    glass_btn(
+                    glass_btn_opts(
                         "imm-presets-btn",
                         Some(preset_trigger_icon),
                         preset_trigger_label,
                         true,
+                        app.profiles_menu_open,
                         pal,
                         pill_backdrop.clone(),
                     )
@@ -991,7 +991,13 @@ pub fn render(
                     .grid_cols(cols)
                     .gap(px(16.0))
                     .pt(px(16.0))
-                    .pb(px(16.0));
+                    .pb(px(
+                        if show_filter || show_bal || show_mic || has_extras {
+                            16.0
+                        } else {
+                            2.0
+                        },
+                    ));
                 for item in toggle_cols {
                     toggle_grid = toggle_grid.child(item);
                 }
@@ -1035,7 +1041,12 @@ pub fn render(
                     div().grid().grid_cols(3).gap(px(18.0)).items_center()
                 };
                 hw_card = hw_card.child(
-                    row.py(px(14.0))
+                    row.pt(px(14.0))
+                        .pb(px(if show_bal || show_mic || has_extras {
+                            14.0
+                        } else {
+                            2.0
+                        }))
                         .when(has_prev_section, |el| {
                             el.border_t_1().border_color(pal.border_subtle)
                         })
@@ -1092,6 +1103,8 @@ pub fn render(
                         div()
                             .id("imm-bal-center")
                             .cursor_pointer()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .h(px(30.0))
                             .min_w(px(68.0))
                             .px(px(6.0))
@@ -1100,6 +1113,11 @@ pub fn render(
                                 let h = pal.subtle_hover_bg();
                                 move |s| s.bg(h)
                             })
+                            .active({
+                                let a = pal.subtle_active_bg();
+                                move |s| s.bg(a)
+                            })
+                            .tooltip(text_tooltip(t(lang, "balanceCenter")))
                             .flex()
                             .items_center()
                             .justify_end()
@@ -1127,7 +1145,8 @@ pub fn render(
                     div().grid().grid_cols(3).gap(px(18.0)).items_center()
                 };
                 hw_card = hw_card.child(
-                    row.py(px(14.0))
+                    row.pt(px(14.0))
+                        .pb(px(if show_mic || has_extras { 14.0 } else { 2.0 }))
                         .when(has_prev_section, |el| {
                             el.border_t_1().border_color(pal.border_subtle)
                         })
@@ -1165,6 +1184,8 @@ pub fn render(
                         div()
                             .id("imm-mic-reset")
                             .cursor_pointer()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
                             .h(px(30.0))
                             .min_w(px(68.0))
                             .px(px(6.0))
@@ -1173,6 +1194,11 @@ pub fn render(
                                 let h = pal.subtle_hover_bg();
                                 move |s| s.bg(h)
                             })
+                            .active({
+                                let a = pal.subtle_active_bg();
+                                move |s| s.bg(a)
+                            })
+                            .tooltip(text_tooltip("0.0 dB"))
                             .flex()
                             .items_center()
                             .justify_end()

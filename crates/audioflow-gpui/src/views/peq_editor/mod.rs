@@ -30,10 +30,10 @@ use crate::theme::{
 };
 use crate::views::dashboard_immersive::{device_meta_line, device_scheme_badge};
 use crate::views::widgets::{
-    action_btn, anchored_popover_shell, animated_pill_segmented, animated_toggle_switch, card_box,
-    check_box, format_control_option_label, frosted_popover_box, interactive_slider_opts,
-    lucide_icon, pill, pill_with_icon, segmented_container, segmented_option, soft_eq_status_badge,
-    text_tooltip,
+    action_btn, action_btn_with_icon, anchored_popover_shell, animated_pill_segmented,
+    animated_toggle_switch, animated_toggle_switch_visual, card_box, check_box,
+    format_control_option_label, frosted_popover_box, interactive_slider_opts, lucide_icon, pill,
+    pill_with_icon, segmented_container, segmented_option, soft_eq_status_badge, text_tooltip,
 };
 
 fn filter_label(ft: FilterType) -> &'static str {
@@ -46,23 +46,36 @@ fn filter_label(ft: FilterType) -> &'static str {
     }
 }
 
+pub fn builtin_target_presets(lang: &str) -> [(&'static str, SharedString); 8] {
+    [
+        ("none", t(lang, "targetNone")),
+        ("harman_ie_2019", t(lang, "targetHarmanIe")),
+        ("harman_oe_2018", t(lang, "targetHarmanOe")),
+        ("ief_neutral_2023", t(lang, "targetIefNeutral")),
+        ("jm1_5128", SharedString::new_static("JM-1 (5128 Meta)")),
+        ("bk5128_df", SharedString::new_static("B&K 5128 DF")),
+        (
+            "ief_pref_2025",
+            SharedString::new_static("IEF Preference 2025"),
+        ),
+        ("flat", t(lang, "targetFlat")),
+    ]
+}
+
 fn target_preset_label(app: &AudioFlowApp, id: &str, lang: &str) -> SharedString {
     if let Some(saved_id) = id.strip_prefix("saved:") {
         if let Some(saved) = app.custom_targets.iter().find(|t| t.id == saved_id) {
             return SharedString::from(saved.name.clone());
         }
     }
-    match id {
-        "harman_ie_2019" => t(lang, "targetHarmanIe"),
-        "harman_oe_2018" => t(lang, "targetHarmanOe"),
-        "ief_neutral_2023" => t(lang, "targetIefNeutral"),
-        "jm1_5128" => SharedString::new_static("JM-1 (5128 Meta)"),
-        "bk5128_df" => SharedString::new_static("B&K 5128 DF"),
-        "ief_pref_2025" => SharedString::new_static("IEF Preference 2025"),
-        "flat" => t(lang, "targetFlat"),
-        "custom" => t(lang, "targetCustomLoaded"),
-        _ => t(lang, "targetNone"),
+    if id == "custom" {
+        return t(lang, "targetCustomLoaded");
     }
+    builtin_target_presets(lang)
+        .into_iter()
+        .find(|(pid, _)| *pid == id)
+        .map(|(_, lbl)| lbl)
+        .unwrap_or_else(|| t(lang, "targetNone"))
 }
 
 fn toolbar_ghost_btn(
@@ -70,6 +83,7 @@ fn toolbar_ghost_btn(
     icon: Option<IconName>,
     label: Option<SharedString>,
     active: bool,
+    disabled: bool,
     pal: &AppPalette,
 ) -> Stateful<Div> {
     let icon_only = label.is_none();
@@ -79,6 +93,11 @@ fn toolbar_ghost_btn(
     } else {
         pal.bg_elevated_hover
     };
+    let active_bg = if active {
+        pal.accent.opacity(0.84)
+    } else {
+        pal.bg_surface_hover
+    };
     let border_hover = pal.border_strong;
     let fg = if active {
         pal.accent_contrast
@@ -87,12 +106,17 @@ fn toolbar_ghost_btn(
     };
     div()
         .id(id)
-        .cursor_pointer()
-        .h(px(36.0))
+        .h(px(CONTROL_HEIGHT))
         .px(px(if icon_only { 9.0 } else { 13.0 }))
+        .flex_shrink_0()
         .rounded(px(RADIUS_CONTROL))
         .bg(bg)
-        .hover(move |s| s.bg(hover).border_color(border_hover))
+        .when(!disabled, |el| {
+            el.cursor_pointer()
+                .hover(move |s| s.bg(hover).border_color(border_hover))
+                .active(move |s| s.bg(active_bg))
+        })
+        .when(disabled, |el| el.cursor_default().opacity(0.42))
         .border_1()
         .border_color(if active {
             transparent_black()
@@ -105,6 +129,7 @@ fn toolbar_ghost_btn(
         .gap(px(6.0))
         .text_size(px(FONT_SUB))
         .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
         .text_color(fg)
         .when_some(icon, |el, ic| el.child(lucide_icon(ic, 14.0, fg)))
         .when_some(label, |el, txt| el.child(txt))
@@ -231,32 +256,16 @@ pub fn render(
                 .items_center()
                 .gap(px(14.0))
                 .child(
-                    div()
-                        .id("peq-back")
-                        .cursor_pointer()
-                        .flex_shrink_0()
-                        .h(px(36.0))
-                        .px(px(13.0))
-                        .rounded(px(RADIUS_CONTROL))
-                        .bg(pal.bg_elevated)
-                        .hover({
-                            let h = pal.bg_elevated_hover;
-                            let b = pal.border_strong;
-                            move |s| s.bg(h).border_color(b)
-                        })
-                        .border_1()
-                        .border_color(pal.border_subtle)
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .text_size(px(FONT_SUB))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(pal.text_primary)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.navigate_to(ActivePage::Device, cx);
-                        }))
-                        .child(lucide_icon(IconName::ArrowLeft, 14.0, pal.text_secondary))
-                        .child(t(lang, "settingsBack")),
+                    action_btn_with_icon(
+                        "peq-back",
+                        IconName::ArrowLeft,
+                        t(lang, "settingsBack"),
+                        false,
+                        pal,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.navigate_to(ActivePage::Device, cx);
+                    })),
                 )
                 .child(
                     div()
@@ -382,9 +391,8 @@ pub fn render(
                 .gap(px(8.0))
                 .child({
                     let can_undo = !peq_locked && !app.undo_stack.is_empty();
-                    toolbar_ghost_btn("peq-undo", Some(IconName::Undo2), None, false, pal)
+                    toolbar_ghost_btn("peq-undo", Some(IconName::Undo2), None, false, !can_undo, pal)
                         .tooltip(text_tooltip(format!("{} (Ctrl+Z)", t(lang, "undoBtn"))))
-                        .when(!can_undo, |el| el.opacity(0.4).cursor_default())
                         .when(can_undo, |el| {
                             el.on_click(cx.listener(|this, _, _, cx| {
                                 this.peq_undo(cx);
@@ -393,9 +401,8 @@ pub fn render(
                 })
                 .child({
                     let can_redo = !peq_locked && !app.redo_stack.is_empty();
-                    toolbar_ghost_btn("peq-redo", Some(IconName::Redo2), None, false, pal)
+                    toolbar_ghost_btn("peq-redo", Some(IconName::Redo2), None, false, !can_redo, pal)
                         .tooltip(text_tooltip(format!("{} (Ctrl+Y)", t(lang, "redoBtn"))))
-                        .when(!can_redo, |el| el.opacity(0.4).cursor_default())
                         .when(can_redo, |el| {
                             el.on_click(cx.listener(|this, _, _, cx| {
                                 this.peq_redo(cx);
@@ -407,7 +414,6 @@ pub fn render(
                         use audioflow_core::eq_presets::{EqPresetCategory, BUILTIN_EQ_PRESETS};
 
                         let p_anim = app.popover_progress.clamp(0.0, 1.0);
-                        let slide_y = (1.0 - p_anim) * -6.0;
                         let max_list_h = (vp_h - 112.0).clamp(160.0, 336.0);
                         let mut list = div()
                             .max_h(px(max_list_h))
@@ -450,14 +456,18 @@ pub fn render(
                                         .flex_col()
                                         .gap(px(2.0))
                                         .hover({
-                                            let h = pal.bg_elevated;
+                                            let h = pal.subtle_hover_bg();
                                             move |s| s.bg(h)
+                                        })
+                                        .active({
+                                            let a = pal.subtle_active_bg();
+                                            move |s| s.bg(a)
                                         })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if !this.any_popover_open() {
                                                 return;
                                             }
-                                            this.eq_preset_menu_open = false;
+                                            this.close_all_popovers(cx);
                                             this.apply_builtin_eq_preset(pid, cx);
                                         }))
                                         .child(
@@ -477,31 +487,19 @@ pub fn render(
                             }
                         }
 
-                        Some(
-                            deferred(
-                                anchored()
-                                    .anchor(Anchor::TopLeft)
-                                    .offset(point(px(0.0), px(6.0 + slide_y)))
-                                    .snap_to_window_with_margin(Edges::all(px(12.0)))
-                                    .child(
-                                        frosted_popover_box(pal)
-                                            .w(px(268.0))
-                                            .pl(px(6.0))
-                                            .py(px(6.0))
-                                            .pr(px(2.0))
-                                            .occlude()
-                                            .when(p_anim < 0.999, |el| el.opacity(p_anim))
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation();
-                                            })
-                                            .on_scroll(|_, _, cx| {
-                                                cx.stop_propagation();
-                                            })
-                                            .child(list),
-                                    ),
-                            )
-                            .with_priority(2),
-                        )
+                        Some(anchored_popover_shell(
+                            pal,
+                            Anchor::TopLeft,
+                            0.0,
+                            p_anim,
+                            !app.eq_preset_menu_open,
+                            div()
+                                .w(px(268.0))
+                                .pl(px(6.0))
+                                .py(px(6.0))
+                                .pr(px(2.0))
+                                .child(list),
+                        ))
                     } else {
                         None
                     };
@@ -515,6 +513,7 @@ pub fn render(
                                 Some(IconName::Sparkles),
                                 Some(t(lang, "eqPresetsBtn")),
                                 app.eq_preset_menu_open,
+                                peq_locked,
                                 pal,
                             )
                             .child(lucide_icon(
@@ -526,7 +525,6 @@ pub fn render(
                                     pal.text_secondary
                                 },
                             ))
-                            .when(peq_locked, |el| el.opacity(0.4).cursor_default())
                             .when(!peq_locked, |el| {
                                 el.on_click(cx.listener(|this, _, _, cx| {
                                     let opening = !this.eq_preset_menu_open;
@@ -541,7 +539,7 @@ pub fn render(
                         })
                 })
                 .child(
-                    toolbar_ghost_btn("peq-copy-clip", Some(IconName::Copy), None, false, pal)
+                    toolbar_ghost_btn("peq-copy-clip", Some(IconName::Copy), None, false, false, pal)
                         .tooltip(text_tooltip(format!(
                             "{} (Ctrl+C)",
                             t(lang, "copyAutoEqQuick")
@@ -561,13 +559,13 @@ pub fn render(
                         Some(IconName::Clipboard),
                         None,
                         false,
+                        paste_disabled,
                         pal,
                     )
                     .tooltip(text_tooltip(format!(
                         "{} (Ctrl+V)",
                         t(lang, "pasteAutoEqQuick")
                     )))
-                    .when(paste_disabled, |el| el.opacity(0.4).cursor_default())
                     .when(!paste_disabled, |el| {
                         el.on_click(cx.listener(|this, _, _, cx| {
                             this.paste_peq_from_clipboard(cx);
@@ -579,6 +577,7 @@ pub fn render(
                         "peq-save-hp",
                         Some(IconName::Headphones),
                         Some(t(lang, "saveToHpLibBtn")),
+                        false,
                         false,
                         pal,
                     )
@@ -592,9 +591,9 @@ pub fn render(
                         Some(IconName::Download),
                         Some(t(lang, "importAutoEq")),
                         false,
+                        peq_locked,
                         pal,
                     )
-                    .when(peq_locked, |el| el.opacity(0.4).cursor_default())
                     .when(!peq_locked, |el| {
                         el.on_click(cx.listener(|this, _, window, cx| {
                             this.open_autoeq_modal(AutoEqModalMode::Import, window, cx);
@@ -607,6 +606,7 @@ pub fn render(
                         Some(IconName::Upload),
                         Some(t(lang, "exportAutoEq")),
                         false,
+                        false,
                         pal,
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -618,6 +618,7 @@ pub fn render(
                         "peq-share-png",
                         Some(IconName::ImageDown),
                         Some(share_lbl),
+                        false,
                         false,
                         pal,
                     )
@@ -634,8 +635,7 @@ pub fn render(
                     } else {
                         t(lang, "enableAllBands")
                     };
-                    toolbar_ghost_btn("peq-toggle-all", None, Some(label), false, pal)
-                        .when(peq_locked, |el| el.opacity(0.4).cursor_default())
+                    toolbar_ghost_btn("peq-toggle-all", None, Some(label), false, peq_locked, pal)
                         .when(!peq_locked, |el| {
                             el.on_click(cx.listener(move |this, _, _, cx| {
                                 this.set_all_peq_bands_enabled(!all_enabled, cx);
@@ -643,8 +643,7 @@ pub fn render(
                         })
                 })
                 .child(
-                    toolbar_ghost_btn("peq-flat", None, Some(t(lang, "flat")), false, pal)
-                        .when(peq_locked, |el| el.opacity(0.4).cursor_default())
+                    toolbar_ghost_btn("peq-flat", None, Some(t(lang, "flat")), false, peq_locked, pal)
                         .when(!peq_locked, |el| {
                             el.on_click(cx.listener(|this, _, _, cx| {
                                 this.peq_flat(cx);
@@ -658,9 +657,9 @@ pub fn render(
                         Some(IconName::RotateCcw),
                         Some(t(lang, "revert")),
                         false,
+                        !can_revert,
                         pal,
                     )
-                    .when(!can_revert, |el| el.opacity(0.4).cursor_default())
                     .when(can_revert, |el| {
                         el.on_click(cx.listener(|this, _, _, cx| {
                             this.peq_revert(cx);
@@ -840,10 +839,15 @@ pub fn render(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .text_size(px(FONT_CAPTION))
+                .text_size(px(FONT_SUB))
                 .text_color(pal.warn)
                 .child(lucide_icon(IconName::CircleAlert, 14.0, pal.warn))
-                .child(div().flex_1().child(t(lang, "softEqEnhancementsWarn")))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(t(lang, "softEqEnhancementsWarn")),
+                )
                 .child(
                     subtle_tool_btn(
                         "peq-open-sound-settings",
@@ -931,15 +935,19 @@ pub fn render(
                         })
                         .child(format!("{:.1} dB", draft.global_gain_db)),
                 )
-                .child(animated_toggle_switch(
-                    "peq-auto-preamp",
-                    app.auto_preamp,
-                    &app.anim,
-                    pal,
-                    cx.listener(|this, next, _, cx| {
-                        this.toggle_auto_preamp(*next, cx);
-                    }),
-                ))
+                .child(if peq_locked {
+                    animated_toggle_switch_visual("peq-auto-preamp", app.auto_preamp, &app.anim, pal)
+                } else {
+                    animated_toggle_switch(
+                        "peq-auto-preamp",
+                        app.auto_preamp,
+                        &app.anim,
+                        pal,
+                        cx.listener(|this, next, _, cx| {
+                            this.toggle_auto_preamp(*next, cx);
+                        }),
+                    )
+                })
                 .child(
                     div()
                         .text_size(px(FONT_SUB))
@@ -1056,17 +1064,21 @@ pub fn render(
                         }),
                     ),
                 )
-                .child(animated_toggle_switch(
-                    "ab-loudness",
-                    app.loudness_match,
-                    &app.anim,
-                    pal,
-                    cx.listener(|this, next, _, cx| {
-                        this.loudness_match = *next;
-                        this.schedule_live_ram_preview(cx);
-                        cx.notify();
-                    }),
-                ))
+                .child(if peq_locked {
+                    animated_toggle_switch_visual("ab-loudness", app.loudness_match, &app.anim, pal)
+                } else {
+                    animated_toggle_switch(
+                        "ab-loudness",
+                        app.loudness_match,
+                        &app.anim,
+                        pal,
+                        cx.listener(|this, next, _, cx| {
+                            this.loudness_match = *next;
+                            this.schedule_live_ram_preview(cx);
+                            cx.notify();
+                        }),
+                    )
+                })
                 .child(
                     div()
                         .text_size(px(FONT_CAPTION))
@@ -1222,20 +1234,12 @@ pub fn render(
                 .child({
                     let target_popover = if app.rendered_popover == Some(PopoverSlot::Target) {
                         let p_anim = app.popover_progress.clamp(0.0, 1.0);
-                        let presets = [
-                            ("none", t(lang, "targetNone")),
-                            ("harman_ie_2019", t(lang, "targetHarmanIe")),
-                            ("harman_oe_2018", t(lang, "targetHarmanOe")),
-                            ("ief_neutral_2023", t(lang, "targetIefNeutral")),
-                            ("jm1_5128", SharedString::new_static("JM-1 (5128 Meta)")),
-                            ("bk5128_df", SharedString::new_static("B&K 5128 DF")),
-                            (
-                                "ief_pref_2025",
-                                SharedString::new_static("IEF Preference 2025"),
-                            ),
-                            ("flat", t(lang, "targetFlat")),
-                        ];
-                        let mut list = div().flex().flex_col().gap(px(2.0));
+                        let presets = builtin_target_presets(lang);
+                        let mut list = div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .pr(px(8.0));
                         for (pid, lbl) in presets {
                             let active = app.target_preset_id == pid;
                             let pid_s = pid.to_string();
@@ -1243,7 +1247,9 @@ pub fn render(
                                 div()
                                     .id(SharedString::from(format!("tgt-opt-{pid}")))
                                     .cursor_pointer()
+                                    .flex_shrink_0()
                                     .h(px(CONTROL_HEIGHT))
+                                    .min_h(px(CONTROL_HEIGHT))
                                     .px(px(10.0))
                                     .rounded(px(RADIUS_MINI))
                                     .flex()
@@ -1263,6 +1269,10 @@ pub fn render(
                                         };
                                         move |s| s.bg(h)
                                     })
+                                    .active({
+                                        let a = pal.subtle_active_bg();
+                                        move |s| if active { s } else { s.bg(a) }
+                                    })
                                     .text_size(px(FONT_SUB))
                                     .font_weight(if active {
                                         FontWeight::SEMIBOLD
@@ -1274,10 +1284,10 @@ pub fn render(
                                         if !this.any_popover_open() {
                                             return;
                                         }
-                                        this.target_menu_open = false;
+                                        this.close_all_popovers(cx);
                                         this.select_target_preset(pid_s.clone(), cx);
                                     }))
-                                    .child(lbl)
+                                    .child(div().flex_1().min_w(px(0.0)).truncate().child(lbl))
                                     .when(active, |el| {
                                         el.child(lucide_icon(IconName::Check, 13.0, pal.accent))
                                     }),
@@ -1287,11 +1297,15 @@ pub fn render(
                             let pid_s = format!("saved:{}", saved.id);
                             let active = app.target_preset_id == pid_s;
                             let del_id = saved.id.clone();
+                            let del_hover = pal.danger_soft;
+                            let del_active = pal.danger.opacity(0.22);
                             list = list.child(
                                 div()
                                     .id(SharedString::from(format!("tgt-saved-{}", saved.id)))
                                     .cursor_pointer()
+                                    .flex_shrink_0()
                                     .h(px(CONTROL_HEIGHT))
+                                    .min_h(px(CONTROL_HEIGHT))
                                     .px(px(10.0))
                                     .rounded(px(RADIUS_MINI))
                                     .flex()
@@ -1311,13 +1325,17 @@ pub fn render(
                                         };
                                         move |s| s.bg(h)
                                     })
+                                    .active({
+                                        let a = pal.subtle_active_bg();
+                                        move |s| if active { s } else { s.bg(a) }
+                                    })
                                     .text_size(px(FONT_SUB))
                                     .text_color(if active { pal.accent } else { pal.text_primary })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if !this.any_popover_open() {
                                             return;
                                         }
-                                        this.target_menu_open = false;
+                                        this.close_all_popovers(cx);
                                         this.select_target_preset(pid_s.clone(), cx);
                                     }))
                                     .child(
@@ -1331,8 +1349,12 @@ pub fn render(
                                         div()
                                             .id(SharedString::from(format!("tgt-del-{}", saved.id)))
                                             .cursor_pointer()
+                                            .flex_shrink_0()
                                             .p(px(3.0))
                                             .rounded(px(RADIUS_CHECK))
+                                            .hover(move |s| s.bg(del_hover))
+                                            .active(move |s| s.bg(del_active))
+                                            .tooltip(text_tooltip(t(lang, "delete")))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 cx.stop_propagation();
                                                 this.delete_custom_target(del_id.clone(), cx);
@@ -1346,10 +1368,14 @@ pub fn render(
                             Anchor::TopLeft,
                             0.0,
                             p_anim,
-                            div().w(px(214.0)).p(px(5.0)).child(
+                            !app.target_menu_open,
+                            div().w(px(222.0)).pl(px(5.0)).py(px(5.0)).pr(px(2.0)).child(
                                 list.id("peq-target-pop-list")
                                     .max_h(px((vp_h - 140.0).clamp(160.0, 320.0)))
-                                    .overflow_y_smooth_scrollbar(),
+                                    .overflow_y_smooth_scrollbar()
+                                    .scrollbar_compact()
+                                    .scrollbar_inset_y(px(3.0))
+                                    .scrollbar_right(px(0.0)),
                             ),
                         ))
                     } else {
@@ -1363,7 +1389,9 @@ pub fn render(
                             div()
                                 .id("peq-target-dropdown")
                                 .cursor_pointer()
+                                .flex_shrink_0()
                                 .h(px(32.0))
+                                .max_w(px(220.0))
                                 .px(px(10.0))
                                 .rounded(px(RADIUS_CONTROL))
                                 .bg(pal.bg_elevated)
@@ -1387,6 +1415,7 @@ pub fn render(
                                 .gap(px(8.0))
                                 .text_size(px(FONT_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
+                                .whitespace_nowrap()
                                 .text_color(pal.text_primary)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let opening = !this.target_menu_open;
@@ -1394,7 +1423,12 @@ pub fn render(
                                     this.target_menu_open = opening;
                                     cx.notify();
                                 }))
-                                .child(target_preset_label(app, &app.target_preset_id, lang))
+                                .child(
+                                    div()
+                                        .min_w(px(0.0))
+                                        .truncate()
+                                        .child(target_preset_label(app, &app.target_preset_id, lang)),
+                                )
                                 .child(lucide_icon(
                                     IconName::ChevronDown,
                                     12.0,

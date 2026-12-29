@@ -1420,6 +1420,7 @@ impl AudioFlowApp {
         if self.target_preset_id == format!("saved:{id}") {
             self.target_preset_id = "none".into();
             self.overlay = None;
+            self.peq_view_mode = PeqViewMode::Response;
         }
         if let Err(e) = storage::save_custom_targets(&self.custom_targets) {
             self.notify(e, true, cx);

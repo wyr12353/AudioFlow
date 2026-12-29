@@ -219,7 +219,7 @@ pub(super) fn collect_tray_groups(
             } else {
                 t(lang, "hotkeyUnbound")
             };
-            let mut ctrl = div().flex().items_center().gap(px(6.0));
+            let mut ctrl = div().flex().flex_wrap().items_center().gap(px(6.0));
             if conflict {
                 ctrl = ctrl.child(pill(
                     t(lang, "hotkeyConflictBadge"),
@@ -328,7 +328,7 @@ pub(super) fn collect_tray_groups(
                             .emit(audioflow_core::events::CoreEvent::HudNotice {
                                 title: "AudioFlow HUD".to_string(),
                                 subtitle: t(lang, "hudTestSample").to_string(),
-                                badge: Some("PEQ ON".to_string()),
+                                badge: Some(t(lang, "peqOn").to_string()),
                                 kind: audioflow_core::events::HudNoticeKind::PeqOn,
                                 is_auto: false,
                             });
@@ -338,9 +338,7 @@ pub(super) fn collect_tray_groups(
         } else {
             (
                 disabled_choice_display(pos_label, 180.0, pal),
-                action_btn("set-hud-test", t(lang, "hudTestBtn"), false, pal)
-                    .opacity(0.45)
-                    .cursor_default()
+                action_btn_opts("set-hud-test", t(lang, "hudTestBtn"), false, true, pal)
                     .into_any_element(),
             )
         };
@@ -391,6 +389,7 @@ pub(super) fn collect_tray_groups(
             "hud position top bottom 悬浮 位置",
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(8.0))
                 .child(pos_ctrl)

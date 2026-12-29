@@ -60,7 +60,7 @@ pub(super) fn render_diagnostics(
                     .child(
                         div()
                             .w(px(156.0))
-                            .min_w(px(0.0))
+                            .flex_shrink_0()
                             .overflow_hidden()
                             .truncate()
                             .child(t(lang, "diagColDriver")),
@@ -68,7 +68,7 @@ pub(super) fn render_diagnostics(
                     .child(
                         div()
                             .w(px(86.0))
-                            .min_w(px(0.0))
+                            .flex_shrink_0()
                             .overflow_hidden()
                             .truncate()
                             .child(t(lang, "diagColIds")),
@@ -76,7 +76,7 @@ pub(super) fn render_diagnostics(
                     .child(
                         div()
                             .w(px(48.0))
-                            .min_w(px(0.0))
+                            .flex_shrink_0()
                             .overflow_hidden()
                             .truncate()
                             .child(t(lang, "diagColFw")),
@@ -84,7 +84,7 @@ pub(super) fn render_diagnostics(
                     .child(
                         div()
                             .w(px(116.0))
-                            .min_w(px(0.0))
+                            .flex_shrink_0()
                             .overflow_hidden()
                             .truncate()
                             .text_right()
@@ -145,32 +145,35 @@ pub(super) fn render_diagnostics(
                     .child(
                         div()
                             .w(px(156.0))
-                            .min_w(px(0.0))
+                            .flex_shrink_0()
                             .overflow_hidden()
                             .flex()
                             .items_center()
-                            .child(pill(
-                                drv_str,
-                                if is_hw {
-                                    pal.accent_soft
-                                } else if is_soft {
-                                    pal.soft_eq_soft
-                                } else {
-                                    pal.bg_elevated
-                                },
-                                if is_hw {
-                                    pal.accent
-                                } else if is_soft {
-                                    pal.soft_eq
-                                } else {
-                                    pal.text_muted
-                                },
-                            )),
+                            .child(
+                                pill(
+                                    drv_str,
+                                    if is_hw {
+                                        pal.accent_soft
+                                    } else if is_soft {
+                                        pal.soft_eq_soft
+                                    } else {
+                                        pal.bg_elevated
+                                    },
+                                    if is_hw {
+                                        pal.accent
+                                    } else if is_soft {
+                                        pal.soft_eq
+                                    } else {
+                                        pal.text_muted
+                                    },
+                                )
+                                .max_w_full(),
+                            ),
                     )
                     .child(
                         div()
                             .w(px(86.0))
-                            .min_w(px(0.0))
+                            .flex_shrink_0()
                             .overflow_hidden()
                             .truncate()
                             .font_family(FONT_MONO)
@@ -181,7 +184,7 @@ pub(super) fn render_diagnostics(
                     .child(
                         div()
                             .w(px(48.0))
-                            .min_w(px(0.0))
+                            .flex_shrink_0()
                             .overflow_hidden()
                             .font_family(FONT_MONO)
                             .text_size(px(FONT_CAPTION))
@@ -192,7 +195,7 @@ pub(super) fn render_diagnostics(
                     .child(
                         div()
                             .w(px(116.0))
-                            .min_w(px(0.0))
+                            .flex_shrink_0()
                             .overflow_hidden()
                             .truncate()
                             .text_right()

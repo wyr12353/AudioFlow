@@ -2,20 +2,22 @@ use super::*;
 use crate::theme::{RADIUS_MINI};
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn settings_dropdown<T: Into<SharedString>>(
+pub(super) fn settings_dropdown_opts<T: Into<SharedString>>(
     menu_id: &'static str,
     options: Vec<(T, SharedString)>,
-    active_idx: usize,
+    active_idx: Option<usize>,
+    fallback_label: Option<SharedString>,
     width: f32,
+    popover_width: f32,
     app: &AudioFlowApp,
     pal: &AppPalette,
     on_select: impl Fn(&mut AudioFlowApp, usize, &mut Window, &mut Context<AudioFlowApp>) + 'static,
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
     let is_open = app.settings_menu_open == Some(menu_id);
-    let active_label = options
-        .get(active_idx)
-        .map(|(_, l)| l.clone())
+    let active_label = active_idx
+        .and_then(|idx| options.get(idx).map(|(_, l)| l.clone()))
+        .or(fallback_label)
         .unwrap_or_default();
     let on_select = std::rc::Rc::new(on_select);
 
@@ -35,11 +37,11 @@ pub(super) fn settings_dropdown<T: Into<SharedString>>(
 
         for (idx, (opt_id, label)) in options.into_iter().enumerate() {
             let opt_id = opt_id.into();
-            let active = idx == active_idx;
+            let active = active_idx == Some(idx);
             let cb = std::rc::Rc::clone(&on_select);
             list = list.child(
                 settings_popover_option(
-                    SharedString::from(format!("{menu_id}-{opt_id}")),
+                    SharedString::from(format!("{menu_id}-{idx}-{opt_id}")),
                     label,
                     active,
                     pal,
@@ -48,7 +50,7 @@ pub(super) fn settings_dropdown<T: Into<SharedString>>(
                     if !this.any_popover_open() {
                         return;
                     }
-                    this.settings_menu_open = None;
+                    this.close_all_popovers(cx);
                     cb(this, idx, window, cx);
                 })),
             );
@@ -66,8 +68,9 @@ pub(super) fn settings_dropdown<T: Into<SharedString>>(
                     Anchor::TopRight,
                     0.0,
                     p_anim,
+                    !is_open,
                     div()
-                        .w(px(width.max(200.0)))
+                        .w(px(popover_width.max(200.0)))
                         .pl(px(6.0))
                         .py(px(6.0))
                         .pr(px(3.0))
@@ -93,6 +96,31 @@ pub(super) fn settings_dropdown<T: Into<SharedString>>(
         ))
         .when_some(popover, |el, p| el.child(p))
         .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn settings_dropdown<T: Into<SharedString>>(
+    menu_id: &'static str,
+    options: Vec<(T, SharedString)>,
+    active_idx: usize,
+    width: f32,
+    app: &AudioFlowApp,
+    pal: &AppPalette,
+    on_select: impl Fn(&mut AudioFlowApp, usize, &mut Window, &mut Context<AudioFlowApp>) + 'static,
+    cx: &mut Context<AudioFlowApp>,
+) -> AnyElement {
+    settings_dropdown_opts(
+        menu_id,
+        options,
+        Some(active_idx),
+        None,
+        width,
+        width,
+        app,
+        pal,
+        on_select,
+        cx,
+    )
 }
 
 pub(super) fn setting_group_box(

@@ -143,18 +143,29 @@ impl AudioFlowApp {
             } else {
                 window.focus_next_in_group(super::MODAL_TAB_GROUP, cx);
             }
+            cx.stop_propagation();
             return;
         }
 
         // While the settings search box is focused, let the text input own its
-        // keys, except Escape which clears the query or returns focus to the window.
+        // keys, except Escape which still respects open modals/popovers first
+        // before clearing the query or returning focus to the window.
         if self.active_page == ActivePage::Settings
             && window.focused(cx).is_some_and(|focused| {
                 focused == self.settings_search_input.read(cx).focus_handle(cx)
             })
         {
             if key == "escape" {
-                if !self.settings_query.is_empty() {
+                if !matches!(self.active_modal, ActiveModal::None) {
+                    if self.profile_overwrite_menu_open {
+                        self.profile_overwrite_menu_open = false;
+                    } else {
+                        self.close_modal(cx);
+                    }
+                    cx.notify();
+                } else if self.any_popover_open() {
+                    self.close_all_popovers(cx);
+                } else if !self.settings_query.is_empty() {
                     self.settings_search_input
                         .update(cx, |s, cx| s.set_value("", window, cx));
                     self.set_settings_query(String::new(), cx);

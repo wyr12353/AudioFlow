@@ -78,11 +78,15 @@ pub(super) fn render_profile_modal(
         }
     }
 
+    let row_hover = pal.subtle_hover_bg();
     let check_row = |id: &'static str, checked: bool, label: SharedString| {
         div()
             .id(id)
             .cursor_pointer()
-            .min_h(px(36.0))
+            .min_h(px(crate::theme::CONTROL_HEIGHT))
+            .px(px(6.0))
+            .rounded(px(RADIUS_MINI))
+            .hover(move |s| s.bg(row_hover))
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -93,6 +97,8 @@ pub(super) fn render_profile_modal(
             ))
             .child(
                 div()
+                    .flex_1()
+                    .min_w(px(0.0))
                     .text_size(px(FONT_BODY))
                     .text_color(pal.text_primary)
                     .child(label),
@@ -100,6 +106,8 @@ pub(super) fn render_profile_modal(
     };
 
     let mut proc_tags = div().flex().flex_wrap().gap(px(6.0));
+    let chip_hover = pal.accent.opacity(0.26);
+    let chip_active = pal.accent.opacity(0.36);
     for proc_name in &app.profile_processes {
         let rm = proc_name.clone();
         proc_tags = proc_tags.child(
@@ -111,6 +119,8 @@ pub(super) fn render_profile_modal(
                 .pr(px(6.0))
                 .rounded(px(RADIUS_PILL))
                 .bg(pal.accent_soft)
+                .hover(move |s| s.bg(chip_hover))
+                .active(move |s| s.bg(chip_active))
                 .text_color(pal.accent)
                 .text_size(px(FONT_MICRO))
                 .font_weight(FontWeight::MEDIUM)
@@ -150,10 +160,14 @@ pub(super) fn render_profile_modal(
         );
     }
 
+    let has_pickable_procs = app
+        .running_processes
+        .iter()
+        .any(|exe| !app.profile_processes.contains(exe));
     let mut body_col = div()
         .w_full()
-        .px(px(22.0))
-        .py(px(18.0))
+        .px(px(SPACE_5))
+        .py(px(SPACE_4))
         .flex()
         .flex_col()
         .gap(px(14.0));
@@ -431,19 +445,13 @@ pub(super) fn render_profile_modal(
                                 .child(t(lang, "triggerProcessesLabel")),
                         )
                         .child(
-                            div()
-                                .id("prof-refresh-procs")
-                                .cursor_pointer()
-                                .p(px(4.0))
-                                .rounded(px(RADIUS_CHECK))
-                                .hover({
-                                    let h = pal.bg_elevated;
-                                    move |s| s.bg(h)
-                                })
+                            icon_btn("prof-refresh-procs", IconName::RefreshCw, 13.0, pal)
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .tooltip(crate::views::widgets::text_tooltip(t(lang, "refresh")))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.refresh_running_processes(cx);
-                                }))
-                                .child(lucide_icon(IconName::RefreshCw, 13.0, pal.text_secondary)),
+                                })),
                         ),
                 )
                 .when(!app.profile_processes.is_empty(), |el| el.child(proc_tags))
@@ -452,7 +460,12 @@ pub(super) fn render_profile_modal(
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(div().flex_1().child(Input::new(&app.profile_proc_input)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .child(Input::new(&app.profile_proc_input)),
+                        )
                         .child(
                             action_btn("prof-add-proc", t(lang, "triggerProcessAdd"), false, pal)
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -460,20 +473,15 @@ pub(super) fn render_profile_modal(
                                 })),
                         ),
                 )
-                .when(
-                    app.running_processes
-                        .iter()
-                        .any(|exe| !app.profile_processes.contains(exe)),
-                    |el| {
-                        el.child(
-                            div()
-                                .text_size(px(FONT_MICRO))
-                                .text_color(pal.text_muted)
-                                .child(t(lang, "triggerProcessPickRunning")),
-                        )
-                    },
-                )
-                .child(running_row)
+                .when(has_pickable_procs, |el| {
+                    el.child(
+                        div()
+                            .text_size(px(FONT_MICRO))
+                            .text_color(pal.text_muted)
+                            .child(t(lang, "triggerProcessPickRunning")),
+                    )
+                    .child(running_row)
+                })
                 .child(
                     check_row(
                         "prof-fg-only",
@@ -498,16 +506,19 @@ pub(super) fn render_profile_modal(
             };
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(px(10.0))
                 .p(px(10.0))
                 .rounded(px(RADIUS_CONTROL))
-                .bg(pal.bg_recessed)
+                .bg(pal.bg_canvas)
                 .border_1()
                 .border_color(pal.border_subtle)
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(120.0))
                         .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text_secondary)

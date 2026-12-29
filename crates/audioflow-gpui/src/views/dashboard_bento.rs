@@ -41,7 +41,7 @@ pub fn render(
     let stacked_hero = workspace_w < 820.0;
     let narrow_extras = workspace_w < 660.0;
     let Some(dev) = app.active_device().cloned() else {
-        return render_empty_device_state("bento-empty-refresh", lang, pal, cx);
+        return render_empty_device_state("bento-empty-refresh", app.busy, lang, pal, cx);
     };
 
     let ep_id = dev.endpoint_id.clone();
@@ -528,6 +528,7 @@ pub fn render(
                     div()
                         .id("bento-mute-btn")
                         .cursor_pointer()
+                        .flex_shrink_0()
                         .w(px(30.0))
                         .h(px(30.0))
                         .rounded(px(RADIUS_MINI))
@@ -611,6 +612,8 @@ pub fn render(
                                 div()
                                     .id("bento-bal-reset")
                                     .cursor_pointer()
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .min_w(px(64.0))
                                     .px(px(6.0))
                                     .py(px(2.0))
@@ -619,6 +622,11 @@ pub fn render(
                                         let h = pal.subtle_hover_bg();
                                         move |s| s.bg(h)
                                     })
+                                    .active({
+                                        let a = pal.subtle_active_bg();
+                                        move |s| s.bg(a)
+                                    })
+                                    .tooltip(text_tooltip(t(lang, "balanceCenter")))
                                     .text_right()
                                     .font_family(FONT_MONO)
                                     .text_size(px(FONT_CAPTION))
@@ -690,14 +698,19 @@ pub fn render(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(0.0))
                         .flex()
                         .items_center()
                         .gap(px(8.0))
                         .child(lucide_icon(IconName::Volume2, 17.0, pal.text_primary))
                         .child(
                             div()
+                                .min_w(px(0.0))
+                                .truncate()
                                 .text_size(px(FONT_SECTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_primary)
@@ -1075,6 +1088,8 @@ pub fn render(
                                     div()
                                         .id("bento-mic-reset")
                                         .cursor_pointer()
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
                                         .min_w(px(64.0))
                                         .px(px(6.0))
                                         .py(px(2.0))
@@ -1083,6 +1098,11 @@ pub fn render(
                                             let h = pal.subtle_hover_bg();
                                             move |s| s.bg(h)
                                         })
+                                        .active({
+                                            let a = pal.subtle_active_bg();
+                                            move |s| s.bg(a)
+                                        })
+                                        .tooltip(text_tooltip("0.0 dB"))
                                         .text_right()
                                         .font_family(FONT_MONO)
                                         .text_size(px(FONT_CAPTION))

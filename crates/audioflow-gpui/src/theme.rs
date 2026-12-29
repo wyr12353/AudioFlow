@@ -90,79 +90,67 @@ pub const ACCENT_PRESETS: &[(&str, u32)] = &[
     ("slate", 0x64748b),
 ];
 
-pub fn accent_tokens(accent_name: &str, dark: bool) -> (Hsla, Hsla, Hsla, Hsla) {
+pub fn accent_tokens(accent_name: &str, dark: bool) -> (Hsla, Hsla, Hsla) {
     match (accent_name, dark) {
         ("emerald", true) => (
             rgb(0x10b981).into(),
             rgb(0x34d399).into(),
             rgba(0x10b9812e).into(),
-            rgba(0xffffff16).into(),
         ),
         ("emerald", false) => (
             rgb(0x047857).into(),
             rgb(0x065f46).into(),
             rgba(0x0478571c).into(),
-            rgba(0x0478571e).into(),
         ),
         ("amber", true) => (
             rgb(0xf59e0b).into(),
             rgb(0xfbbf24).into(),
             rgba(0xf59e0b2e).into(),
-            rgba(0xffffff16).into(),
         ),
         ("amber", false) => (
             rgb(0xb45309).into(),
             rgb(0x92400e).into(),
             rgba(0xb453091c).into(),
-            rgba(0xb453091e).into(),
         ),
         ("rose", true) => (
             rgb(0xe11d48).into(),
             rgb(0xf43f5e).into(),
             rgba(0xe11d4830).into(),
-            rgba(0xffffff16).into(),
         ),
         ("rose", false) => (
             rgb(0xbe123c).into(),
             rgb(0x9f1239).into(),
             rgba(0xbe123c1c).into(),
-            rgba(0xbe123c1e).into(),
         ),
         ("violet", true) => (
             rgb(0x7c3aed).into(),
             rgb(0x8b5cf6).into(),
             rgba(0x8b5cf62e).into(),
-            rgba(0xffffff16).into(),
         ),
         ("violet", false) => (
             rgb(0x6d28d9).into(),
             rgb(0x5b21b6).into(),
             rgba(0x6d28d91c).into(),
-            rgba(0x6d28d91e).into(),
         ),
         ("slate", true) => (
             rgb(0x94a3b8).into(),
             rgb(0xcbd5e1).into(),
             rgba(0x94a3b82e).into(),
-            rgba(0xffffff16).into(),
         ),
         ("slate", false) => (
             rgb(0x475569).into(),
             rgb(0x334155).into(),
             rgba(0x4755691c).into(),
-            rgba(0x4755691e).into(),
         ),
         (_, true) => (
             rgb(0x2f74f0).into(),
             rgb(0x4485ff).into(),
             rgba(0x3b82f62e).into(),
-            rgba(0xffffff16).into(),
         ),
         (_, false) => (
             rgb(0x2563eb).into(),
             rgb(0x1d4ed8).into(),
             rgba(0x2563eb1c).into(),
-            rgba(0x2563eb1e).into(),
         ),
     }
 }
@@ -210,7 +198,7 @@ impl AppPalette {
             "dark" => true,
             _ => storage::is_windows_dark_theme(),
         };
-        let (accent, accent_hover, accent_soft, active_rail) = accent_tokens(accent_color, dark);
+        let (accent, accent_hover, accent_soft) = accent_tokens(accent_color, dark);
         let accent_contrast = contrast_on_color(accent);
         // Only expose transparent chrome when the OS backdrop is actually active;
         // if DWM/transparency is unavailable, fall back cleanly to solid chrome.
@@ -245,7 +233,7 @@ impl AppPalette {
                 bg_recessed: rgb(0x121417).into(),
                 bg_elevated: rgb(0x272b33).into(),
                 bg_elevated_hover: rgb(0x303540).into(),
-                bg_active_rail: active_rail,
+                bg_active_rail: rgba(0xffffff16).into(),
                 // Internal frosted glass card tokens (blurs internal Hero backdrop / photo)
                 glass_surface,
                 glass_border: rgba(0xffffff22).into(),

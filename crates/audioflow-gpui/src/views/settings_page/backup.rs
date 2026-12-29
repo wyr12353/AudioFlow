@@ -61,31 +61,23 @@ pub(super) fn collect_backup_groups(
             },
         ))
     };
-    let import_btn = if app.data_operation_busy {
-        action_btn("bk-import", t(lang, "backupImportingBtn"), false, pal)
-            .opacity(0.45)
-            .cursor_default()
-    } else {
-        action_btn("bk-import", t(lang, "importBackupBtn"), false, pal).on_click(cx.listener(
-            |_this, _, _, cx| {
-                let dialog = rfd::FileDialog::new().add_filter("JSON Backup", &["json"]);
-                file_dialog::pick_file(cx, dialog, |this, p, cx| {
-                    this.open_modal(ActiveModal::ConfirmImportBackup { path: p }, cx);
-                });
-            },
-        ))
-    };
-    let reset_btn = if app.data_operation_busy {
-        danger_btn("bk-reset", t(lang, "resetSettingsBtn"), pal)
-            .opacity(0.45)
-            .cursor_default()
-    } else {
-        danger_btn("bk-reset", t(lang, "resetSettingsBtn"), pal).on_click(cx.listener(
-            |this, _, _, cx| {
-                this.open_modal(ActiveModal::ConfirmResetSettings, cx);
-            },
-        ))
-    };
+    let import_btn =
+        action_btn_opts("bk-import", t(lang, "importBackupBtn"), false, app.data_operation_busy, pal)
+            .when(!app.data_operation_busy, |el| {
+                el.on_click(cx.listener(|_this, _, _, cx| {
+                    let dialog = rfd::FileDialog::new().add_filter("JSON Backup", &["json"]);
+                    file_dialog::pick_file(cx, dialog, |this, p, cx| {
+                        this.open_modal(ActiveModal::ConfirmImportBackup { path: p }, cx);
+                    });
+                }))
+            });
+    let reset_btn =
+        danger_btn_opts("bk-reset", t(lang, "resetSettingsBtn"), app.data_operation_busy, pal)
+            .when(!app.data_operation_busy, |el| {
+                el.on_click(cx.listener(|this, _, _, cx| {
+                    this.open_modal(ActiveModal::ConfirmResetSettings, cx);
+                }))
+            });
 
     if !query.is_empty()
         && setting_matches(
@@ -346,7 +338,7 @@ fn render_profiles_manager(
         );
     } else {
         let total_profiles = app.profiles.len();
-        let profiles_locked = app.data_operation_busy;
+        let profiles_locked = app.data_operation_busy || app.profile_io_busy;
         for (p_idx, p) in app.profiles.iter().enumerate() {
             let p_edit = p.clone();
             let pid_del = p.id.clone();
@@ -394,6 +386,8 @@ fn render_profiles_manager(
                                     .gap(px(6.0))
                                     .child(
                                         div()
+                                            .min_w(px(0.0))
+                                            .truncate()
                                             .text_size(px(FONT_BODY))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(pal.text_primary)

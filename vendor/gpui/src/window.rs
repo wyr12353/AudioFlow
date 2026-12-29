@@ -989,6 +989,98 @@ pub(crate) struct TooltipRequest {
     tooltip: AnyTooltip,
 }
 
+const TOOLTIP_FADE_IN_MS: f32 = 140.0;
+const TOOLTIP_FADE_OUT_MS: f32 = 120.0;
+const TOOLTIP_GLIDE_PX: f32 = 4.0;
+
+struct TooltipFadeState {
+    view: AnyView,
+    origin: Point<Pixels>,
+    showing: bool,
+    from: f32,
+    to: f32,
+    started: gpui_scheduler::Instant,
+    duration: Duration,
+}
+
+impl TooltipFadeState {
+    fn ease_out_cubic(t: f32) -> f32 {
+        let inv = 1.0 - t.clamp(0.0, 1.0);
+        1.0 - inv * inv * inv
+    }
+
+    fn entering(view: AnyView, origin: Point<Pixels>, now: gpui_scheduler::Instant) -> Self {
+        Self {
+            view,
+            origin,
+            showing: true,
+            from: 0.0,
+            to: 1.0,
+            started: now,
+            duration: Duration::from_secs_f32(TOOLTIP_FADE_IN_MS / 1000.0),
+        }
+    }
+
+    fn settled(view: AnyView, origin: Point<Pixels>, now: gpui_scheduler::Instant) -> Self {
+        Self {
+            view,
+            origin,
+            showing: true,
+            from: 1.0,
+            to: 1.0,
+            started: now,
+            duration: Duration::ZERO,
+        }
+    }
+
+    fn value_at(&self, now: gpui_scheduler::Instant) -> f32 {
+        let dur = self.duration.as_secs_f32();
+        if dur <= 0.0 {
+            return self.to;
+        }
+        let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
+        if elapsed >= dur {
+            return self.to;
+        }
+        let eased = Self::ease_out_cubic(elapsed / dur);
+        self.from + (self.to - self.from) * eased
+    }
+
+    fn retarget(&mut self, showing: bool, now: gpui_scheduler::Instant) {
+        let current = self.value_at(now);
+        let target = if showing { 1.0 } else { 0.0 };
+        let dist = (target - current).abs().clamp(0.0, 1.0);
+        self.showing = showing;
+        self.from = current;
+        self.to = target;
+        self.started = now;
+        if dist <= 1e-4 {
+            self.duration = Duration::ZERO;
+        } else {
+            let base_ms = if showing {
+                TOOLTIP_FADE_IN_MS
+            } else {
+                TOOLTIP_FADE_OUT_MS
+            };
+            let dur_ms = (base_ms * dist).max(24.0);
+            self.duration = Duration::from_secs_f32(dur_ms / 1000.0);
+        }
+    }
+
+    fn sample(&mut self, now: gpui_scheduler::Instant) -> (f32, bool) {
+        let val = self.value_at(now);
+        let animating =
+            !self.duration.is_zero() && now.saturating_duration_since(self.started) < self.duration;
+        if !animating {
+            self.from = self.to;
+            self.duration = Duration::ZERO;
+            (self.to, false)
+        } else {
+            (val, true)
+        }
+    }
+}
+
 /// The ids of the elements being drawn, root first, with the hash of every
 /// prefix alongside: a [`GlobalElementId`] for the current element is then
 /// the ids cloned out and the hash on top of the stack, without walking the
@@ -1556,6 +1648,7 @@ pub struct Window {
     next_native_view_id: u64,
     pub(crate) next_tooltip_id: TooltipId,
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
+    tooltip_fade: Option<TooltipFadeState>,
     pub(crate) next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
     pub(crate) dirty_views: FxHashSet<EntityId>,
     focus_listeners: SingleSubscriberSet<AnyWindowFocusListener>,
@@ -2761,6 +2854,7 @@ impl Window {
             next_native_view_id: 0,
             next_tooltip_id: TooltipId::default(),
             tooltip_bounds: None,
+            tooltip_fade: None,
             dirty_views: FxHashSet::default(),
             focus_listeners: SingleSubscriberSet::new(),
             focus_lost_listeners: SingleSubscriberSet::new(),
@@ -4545,6 +4639,7 @@ impl Window {
         let mut active_drag_element = None;
         let mut tooltip_element = None;
         if let Some(prompt) = self.prompt.take() {
+            self.tooltip_fade = None;
             let mut element = prompt.view.any_view().into_any_element();
             let prompt_layout_id = element.request_layout(self, cx);
             self.layout_engine
@@ -4555,6 +4650,7 @@ impl Window {
             prompt_element = Some(element);
             self.prompt = Some(prompt);
         } else if let Some(active_drag) = cx.active_drag.take() {
+            self.tooltip_fade = None;
             let mut element = active_drag.view.clone().into_any_element();
             let offset = self.mouse_position() - active_drag.cursor_offset;
             element.prepaint_as_root(offset, AvailableSpace::min_size(), self, cx);
@@ -4581,8 +4677,14 @@ impl Window {
             prompt_element.paint(self, cx);
         } else if let Some(mut drag_element) = active_drag_element {
             drag_element.paint(self, cx);
-        } else if let Some(mut tooltip_element) = tooltip_element {
-            tooltip_element.paint(self, cx);
+        } else if let Some((mut tooltip_element, tooltip_opacity)) = tooltip_element {
+            if tooltip_opacity < 0.999 {
+                self.with_element_opacity(Some(tooltip_opacity), |window| {
+                    tooltip_element.paint(window, cx);
+                });
+            } else {
+                tooltip_element.paint(self, cx);
+            }
         }
 
         #[cfg(any(feature = "inspector", debug_assertions))]
@@ -4624,7 +4726,10 @@ impl Window {
         }
     }
 
-    fn prepaint_tooltip(&mut self, cx: &mut App) -> Option<AnyElement> {
+    fn prepaint_tooltip(&mut self, cx: &mut App) -> Option<(AnyElement, f32)> {
+        let now = cx.background_executor().now();
+        let reduce_motion = cx.reduce_motion();
+
         // Use indexing instead of iteration to avoid borrowing self for the duration of the loop.
         for tooltip_request_index in (0..self.next_frame.tooltip_requests.len()).rev() {
             let Some(Some(tooltip_request)) = self
@@ -4680,7 +4785,40 @@ impl Window {
                 continue;
             }
 
-            self.with_absolute_element_offset(tooltip_bounds.origin, |window| {
+            let (progress, animating) = if reduce_motion {
+                self.tooltip_fade = Some(TooltipFadeState::settled(
+                    tooltip_request.tooltip.view.clone(),
+                    tooltip_bounds.origin,
+                    now,
+                ));
+                (1.0, false)
+            } else {
+                let fade = match self.tooltip_fade.as_mut() {
+                    Some(prev)
+                        if prev.view.entity_id() == tooltip_request.tooltip.view.entity_id() =>
+                    {
+                        prev.origin = tooltip_bounds.origin;
+                        if !prev.showing {
+                            prev.retarget(true, now);
+                        }
+                        prev
+                    }
+                    _ => self.tooltip_fade.insert(TooltipFadeState::entering(
+                        tooltip_request.tooltip.view.clone(),
+                        tooltip_bounds.origin,
+                        now,
+                    )),
+                };
+                fade.sample(now)
+            };
+
+            if animating {
+                self.request_animation_frame_clean();
+            }
+
+            let glide_y = px((1.0 - progress) * TOOLTIP_GLIDE_PX);
+            let paint_origin = point(tooltip_bounds.origin.x, tooltip_bounds.origin.y + glide_y);
+            self.with_absolute_element_offset(paint_origin, |window| {
                 element.prepaint(window, cx)
             });
 
@@ -4688,9 +4826,33 @@ impl Window {
                 id: tooltip_request.id,
                 bounds: tooltip_bounds,
             });
-            return Some(element);
+            return Some((element, progress));
         }
-        None
+
+        if reduce_motion {
+            self.tooltip_fade = None;
+            return None;
+        }
+
+        let mut fade = self.tooltip_fade.take()?;
+        if fade.showing {
+            fade.retarget(false, now);
+        }
+        let (progress, animating) = fade.sample(now);
+        if progress <= 0.005 && !animating {
+            return None;
+        }
+
+        let mut element = fade.view.clone().into_any_element();
+        let _ = element.layout_as_root(AvailableSpace::min_size(), self, cx);
+        let glide_y = px((1.0 - progress) * TOOLTIP_GLIDE_PX);
+        let paint_origin = point(fade.origin.x, fade.origin.y + glide_y);
+        self.with_absolute_element_offset(paint_origin, |window| element.prepaint(window, cx));
+        if animating {
+            self.request_animation_frame_clean();
+        }
+        self.tooltip_fade = Some(fade);
+        Some((element, progress))
     }
 
     fn prepaint_deferred_draws(&mut self, cx: &mut App) {

@@ -16,16 +16,18 @@
 //! constructed by combining these two systems into an all-in-one element.
 
 use crate::{
-    Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, BackGestureEvent, Bounds, ClickEvent,
-    DispatchPhase, Display, Element, ElementId, Entity, EntityId, ExternalDragPayload,
-    ExternalDragPayloadSource, FileDropEvent, FocusHandle, Global, GlobalElementId, Hitbox,
-    HitboxBehavior, HitboxId, InspectorElementId, IsZero, KeyContext, KeyDownEvent, KeyUpEvent,
-    KeyboardButton, KeyboardClickEvent, LayoutId, LongPressEvent, ModifiersChangedEvent,
+    Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, BackGestureEvent, Background,
+    BackgroundTag, Bounds, BoxShadow, ClickEvent, DispatchPhase, Display, Element, ElementId,
+    Entity, EntityId, ExternalDragPayload, ExternalDragPayloadSource, FileDropEvent, Fill,
+    FocusHandle, Global, GlobalElementId, Hitbox, HitboxBehavior, HitboxId, Hsla,
+    InspectorElementId, IsZero, KeyContext, KeyDownEvent, KeyUpEvent, KeyboardButton,
+    KeyboardClickEvent, LayoutId, LinearColorStop, LongPressEvent, ModifiersChangedEvent,
     MouseButton, MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
     MousePressureEvent, MouseUpEvent, OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels,
-    Point, Render, ScrollEvent, SharedString, Size, Style, StyleRefinement, Styled, Task,
+    Point, Render, Rgba, ScrollEvent, SharedString, Size, Style, StyleRefinement, Styled, Task,
     TooltipId, TouchPhase, Visibility, Window, WindowControlArea, point, px, size,
 };
+use gpui_scheduler::Instant;
 use gpui_util::{ResultExt, collections::FxHashMap};
 use refineable::Refineable;
 use smallvec::SmallVec;
@@ -51,6 +53,8 @@ type StackSafe<T> = T;
 const DRAG_THRESHOLD: f64 = 2.;
 const DEFAULT_TOOLTIP_SHOW_DELAY: Duration = Duration::from_millis(500);
 const HOVERABLE_TOOLTIP_HIDE_DELAY: Duration = Duration::from_millis(500);
+const HOVER_IN_DURATION_MS: f32 = 135.0;
+const HOVER_OUT_DURATION_MS: f32 = 175.0;
 
 /// The styling information for a given group.
 pub struct GroupStyle {
@@ -2976,18 +2980,39 @@ impl Interactivity {
             });
             let current_view = window.current_view();
 
-            window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
-                let hovered = hitbox.is_hovered(window);
-                let was_hovered = hover_state
-                    .as_ref()
-                    .is_some_and(|state| state.borrow().element);
-                if phase == DispatchPhase::Capture && hovered != was_hovered {
-                    if let Some(hover_state) = &hover_state {
-                        hover_state.borrow_mut().element = hovered;
-                        cx.notify(current_view);
+            window.on_mouse_event({
+                let hover_state = hover_state.clone();
+                move |_: &MouseMoveEvent, phase, window, cx| {
+                    let hovered = !window.last_input_was_touch() && hitbox.is_hovered(window);
+                    if phase == DispatchPhase::Capture {
+                        if let Some(hover_state) = &hover_state {
+                            let now = cx.background_executor().now();
+                            if hover_state.borrow_mut().set_element_hovered(
+                                hovered,
+                                now,
+                                cx.reduce_motion(),
+                            ) {
+                                cx.notify(current_view);
+                            }
+                        }
                     }
                 }
             });
+
+            if let Some(hover_state) = hover_state {
+                window.on_mouse_event(move |_: &MouseExitEvent, phase, _window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let now = cx.background_executor().now();
+                        if hover_state.borrow_mut().set_element_hovered(
+                            false,
+                            now,
+                            cx.reduce_motion(),
+                        ) {
+                            cx.notify(current_view);
+                        }
+                    }
+                });
+            }
         }
 
         if let Some(group_hover) = self.group_hover_style.as_ref() {
@@ -2998,18 +3023,40 @@ impl Interactivity {
                     .cloned();
                 let current_view = window.current_view();
 
-                window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
-                    let group_hovered = group_hitbox_id.is_hovered(window);
-                    let was_group_hovered = hover_state
-                        .as_ref()
-                        .is_some_and(|state| state.borrow().group);
-                    if phase == DispatchPhase::Capture && group_hovered != was_group_hovered {
-                        if let Some(hover_state) = &hover_state {
-                            hover_state.borrow_mut().group = group_hovered;
-                            cx.notify(current_view);
+                window.on_mouse_event({
+                    let hover_state = hover_state.clone();
+                    move |_: &MouseMoveEvent, phase, window, cx| {
+                        let group_hovered =
+                            !window.last_input_was_touch() && group_hitbox_id.is_hovered(window);
+                        if phase == DispatchPhase::Capture {
+                            if let Some(hover_state) = &hover_state {
+                                let now = cx.background_executor().now();
+                                if hover_state.borrow_mut().set_group_hovered(
+                                    group_hovered,
+                                    now,
+                                    cx.reduce_motion(),
+                                ) {
+                                    cx.notify(current_view);
+                                }
+                            }
                         }
                     }
                 });
+
+                if let Some(hover_state) = hover_state {
+                    window.on_mouse_event(move |_: &MouseExitEvent, phase, _window, cx| {
+                        if phase == DispatchPhase::Capture {
+                            let now = cx.background_executor().now();
+                            if hover_state.borrow_mut().set_group_hovered(
+                                false,
+                                now,
+                                cx.reduce_motion(),
+                            ) {
+                                cx.notify(current_view);
+                            }
+                        }
+                    });
+                }
             }
         }
 
@@ -3530,7 +3577,7 @@ impl Interactivity {
     fn compute_style_internal(
         &self,
         hitbox: Option<&Hitbox>,
-        element_state: Option<&mut InteractiveElementState>,
+        mut element_state: Option<&mut InteractiveElementState>,
         window: &mut Window,
         cx: &mut App,
     ) -> Style {
@@ -3559,6 +3606,12 @@ impl Interactivity {
         }
 
         if !cx.has_active_drag() {
+            let now = cx.background_executor().now();
+            let reduce_motion = cx.reduce_motion();
+            let is_paint = hitbox.is_some();
+            let inherited_text_color = window.text_style().color;
+            let mut request_hover_frame = false;
+
             if let Some(group_hover) = self.group_hover_style.as_ref() {
                 let is_group_hovered =
                     if let Some(group_hitbox_id) = GroupHitboxes::get(&group_hover.group, cx) {
@@ -3574,8 +3627,33 @@ impl Interactivity {
                         false
                     };
 
-                if is_group_hovered {
-                    style.refine(&group_hover.style);
+                let (t, animating) = if let Some(element_state) = element_state.as_deref_mut() {
+                    let hover_state = element_state.hover_state.get_or_insert_with(Default::default);
+                    let mut state = hover_state.borrow_mut();
+                    if is_paint {
+                        state.set_group_hovered(is_group_hovered, now, reduce_motion);
+                        state.sample_group(now, reduce_motion)
+                    } else {
+                        let val = if reduce_motion {
+                            if is_group_hovered { 1.0 } else { 0.0 }
+                        } else {
+                            state.group_value_at(now)
+                        };
+                        (val, false)
+                    }
+                } else {
+                    (if is_group_hovered { 1.0 } else { 0.0 }, false)
+                };
+
+                let has_visual_delta = apply_hover_refinement(
+                    &mut style,
+                    &group_hover.style,
+                    t,
+                    is_group_hovered,
+                    inherited_text_color,
+                );
+                if animating && has_visual_delta {
+                    request_hover_frame = true;
                 }
             }
 
@@ -3593,9 +3671,38 @@ impl Interactivity {
                     false
                 };
 
-                if is_hovered {
-                    style.refine(hover_style);
+                let (t, animating) = if let Some(element_state) = element_state.as_deref_mut() {
+                    let hover_state = element_state.hover_state.get_or_insert_with(Default::default);
+                    let mut state = hover_state.borrow_mut();
+                    if is_paint {
+                        state.set_element_hovered(is_hovered, now, reduce_motion);
+                        state.sample_element(now, reduce_motion)
+                    } else {
+                        let val = if reduce_motion {
+                            if is_hovered { 1.0 } else { 0.0 }
+                        } else {
+                            state.element_value_at(now)
+                        };
+                        (val, false)
+                    }
+                } else {
+                    (if is_hovered { 1.0 } else { 0.0 }, false)
+                };
+
+                let has_visual_delta = apply_hover_refinement(
+                    &mut style,
+                    hover_style,
+                    t,
+                    is_hovered,
+                    inherited_text_color,
+                );
+                if animating && has_visual_delta {
+                    request_hover_frame = true;
                 }
+            }
+
+            if request_hover_frame {
+                window.request_animation_frame();
             }
         }
 
@@ -3769,14 +3876,386 @@ impl ElementClickedState {
     }
 }
 
-/// Whether or not the element or a group that contains it is hovered.
-#[derive(Copy, Clone, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Default, Debug)]
+struct HoverTrack {
+    from: f32,
+    to: f32,
+    started: Option<Instant>,
+    duration: Duration,
+}
+
+impl HoverTrack {
+    fn ease_out_cubic(t: f32) -> f32 {
+        let inv = 1.0 - t.clamp(0.0, 1.0);
+        1.0 - inv * inv * inv
+    }
+
+    fn is_animating(&self, now: Instant) -> bool {
+        self.started
+            .is_some_and(|started| now.saturating_duration_since(started) < self.duration)
+    }
+
+    fn value_at(&self, now: Instant) -> f32 {
+        let Some(started) = self.started else {
+            return self.to;
+        };
+        let dur = self.duration.as_secs_f32();
+        if dur <= 0.0 {
+            return self.to;
+        }
+        let elapsed = now.saturating_duration_since(started).as_secs_f32();
+        if elapsed >= dur {
+            return self.to;
+        }
+        let eased = Self::ease_out_cubic(elapsed / dur);
+        self.from + (self.to - self.from) * eased
+    }
+
+    fn retarget(&mut self, hovered: bool, now: Instant, reduce_motion: bool) {
+        let target = if hovered { 1.0 } else { 0.0 };
+        if reduce_motion {
+            self.from = target;
+            self.to = target;
+            self.started = None;
+            self.duration = Duration::ZERO;
+            return;
+        }
+        let current = self.value_at(now);
+        let dist = (target - current).abs().clamp(0.0, 1.0);
+        if dist <= 1e-4 {
+            self.from = target;
+            self.to = target;
+            self.started = None;
+            self.duration = Duration::ZERO;
+            return;
+        }
+        let base_ms = if hovered {
+            HOVER_IN_DURATION_MS
+        } else {
+            HOVER_OUT_DURATION_MS
+        };
+        let duration_ms = (base_ms * dist).max(32.0);
+        self.from = current;
+        self.to = target;
+        self.started = Some(now);
+        self.duration = Duration::from_secs_f32(duration_ms / 1000.0);
+    }
+
+    fn sample(&mut self, now: Instant, reduce_motion: bool) -> (f32, bool) {
+        if reduce_motion {
+            self.from = self.to;
+            self.started = None;
+            self.duration = Duration::ZERO;
+            return (self.to, false);
+        }
+        let val = self.value_at(now);
+        if self.is_animating(now) {
+            (val, true)
+        } else {
+            self.from = self.to;
+            self.started = None;
+            self.duration = Duration::ZERO;
+            (self.to, false)
+        }
+    }
+}
+
+/// Whether or not the element or a group that contains it is hovered,
+/// along with smooth enter/exit transition tracks.
+#[derive(Copy, Clone, Default)]
 pub struct ElementHoverState {
     /// True if this element's group is hovered, false otherwise
     pub group: bool,
 
     /// True if this element is hovered, false otherwise
     pub element: bool,
+
+    group_track: HoverTrack,
+    element_track: HoverTrack,
+}
+
+impl ElementHoverState {
+    fn set_element_hovered(&mut self, hovered: bool, now: Instant, reduce_motion: bool) -> bool {
+        if self.element == hovered {
+            if reduce_motion && self.element_track.is_animating(now) {
+                self.element_track.retarget(hovered, now, true);
+            }
+            return false;
+        }
+        self.element = hovered;
+        self.element_track.retarget(hovered, now, reduce_motion);
+        true
+    }
+
+    fn set_group_hovered(&mut self, hovered: bool, now: Instant, reduce_motion: bool) -> bool {
+        if self.group == hovered {
+            if reduce_motion && self.group_track.is_animating(now) {
+                self.group_track.retarget(hovered, now, true);
+            }
+            return false;
+        }
+        self.group = hovered;
+        self.group_track.retarget(hovered, now, reduce_motion);
+        true
+    }
+
+    fn element_value_at(&self, now: Instant) -> f32 {
+        self.element_track.value_at(now)
+    }
+
+    fn group_value_at(&self, now: Instant) -> f32 {
+        self.group_track.value_at(now)
+    }
+
+    fn sample_element(&mut self, now: Instant, reduce_motion: bool) -> (f32, bool) {
+        self.element_track.sample(now, reduce_motion)
+    }
+
+    fn sample_group(&mut self, now: Instant, reduce_motion: bool) -> (f32, bool) {
+        self.group_track.sample(now, reduce_motion)
+    }
+}
+
+fn lerp_hsla_premul(from: Hsla, to: Hsla, t: f32) -> Hsla {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return from;
+    }
+    if t >= 1.0 {
+        return to;
+    }
+    let a = from.to_rgb();
+    let b = to.to_rgb();
+    let alpha = a.a + (b.a - a.a) * t;
+    if alpha <= 1e-5 {
+        return Hsla::transparent_black();
+    }
+    let r = (a.r * a.a + (b.r * b.a - a.r * a.a) * t) / alpha;
+    let g = (a.g * a.a + (b.g * b.a - a.g * a.a) * t) / alpha;
+    let bl = (a.b * a.a + (b.b * b.a - a.b * a.a) * t) / alpha;
+    Rgba {
+        r: r.clamp(0.0, 1.0),
+        g: g.clamp(0.0, 1.0),
+        b: bl.clamp(0.0, 1.0),
+        a: alpha.clamp(0.0, 1.0),
+    }
+    .into()
+}
+
+fn lerp_background(base: Option<Background>, target: Background, t: f32) -> (Background, bool) {
+    match (base, target.tag) {
+        (None, BackgroundTag::Solid) => {
+            if target.solid.a <= 1e-5 {
+                (target, false)
+            } else {
+                let color = lerp_hsla_premul(Hsla::transparent_black(), target.solid, t);
+                let mut out = target;
+                out.solid = color;
+                (out, true)
+            }
+        }
+        (Some(base_bg), BackgroundTag::Solid) if base_bg.tag == BackgroundTag::Solid => {
+            if base_bg.solid == target.solid {
+                (target, false)
+            } else {
+                let color = lerp_hsla_premul(base_bg.solid, target.solid, t);
+                let mut out = target;
+                out.solid = color;
+                (out, true)
+            }
+        }
+        (None, BackgroundTag::LinearGradient) => {
+            let mut out = target;
+            for stop in &mut out.colors {
+                stop.color = lerp_hsla_premul(Hsla::transparent_black(), stop.color, t);
+            }
+            (out, true)
+        }
+        (Some(base_bg), BackgroundTag::LinearGradient)
+            if base_bg.tag == BackgroundTag::LinearGradient =>
+        {
+            if base_bg == target {
+                (target, false)
+            } else {
+                let mut out = target;
+                out.gradient_angle_or_pattern_height = base_bg.gradient_angle_or_pattern_height
+                    + (target.gradient_angle_or_pattern_height
+                        - base_bg.gradient_angle_or_pattern_height)
+                        * t;
+                for i in 0..2 {
+                    out.colors[i] = LinearColorStop {
+                        color: lerp_hsla_premul(base_bg.colors[i].color, target.colors[i].color, t),
+                        percentage: base_bg.colors[i].percentage
+                            + (target.colors[i].percentage - base_bg.colors[i].percentage) * t,
+                    };
+                }
+                (out, true)
+            }
+        }
+        (Some(base_bg), _) => {
+            if base_bg == target {
+                (target, false)
+            } else if t >= 0.5 {
+                (target, true)
+            } else {
+                (base_bg, true)
+            }
+        }
+        (None, _) => (target, false),
+    }
+}
+
+fn lerp_box_shadows(base: &[BoxShadow], target: &[BoxShadow], t: f32) -> Vec<BoxShadow> {
+    let len = base.len().max(target.len());
+    let mut out = Vec::with_capacity(len);
+    for i in 0..len {
+        match (base.get(i), target.get(i)) {
+            (Some(a), Some(b)) => out.push(BoxShadow {
+                color: lerp_hsla_premul(a.color, b.color, t),
+                offset: point(
+                    a.offset.x + (b.offset.x - a.offset.x) * t,
+                    a.offset.y + (b.offset.y - a.offset.y) * t,
+                ),
+                blur_radius: a.blur_radius + (b.blur_radius - a.blur_radius) * t,
+                spread_radius: a.spread_radius + (b.spread_radius - a.spread_radius) * t,
+                inset: if t >= 0.5 { b.inset } else { a.inset },
+            }),
+            (None, Some(b)) => out.push(BoxShadow {
+                color: lerp_hsla_premul(Hsla::transparent_black(), b.color, t),
+                ..*b
+            }),
+            (Some(a), None) => out.push(BoxShadow {
+                color: lerp_hsla_premul(a.color, Hsla::transparent_black(), t),
+                ..*a
+            }),
+            (None, None) => {}
+        }
+    }
+    out
+}
+
+/// Applies `hover_style` onto `style`, smoothly interpolating visual highlight properties
+/// (`background`, `border_color`, `text.color`, `opacity`, `box_shadow`) at `t` in `[0, 1]`
+/// while keeping non-visual layout/visibility refinements instant on `is_hovered`.
+///
+/// Returns `true` if `hover_style` introduces at least one visual highlight change.
+fn apply_hover_refinement(
+    style: &mut Style,
+    hover_style: &StyleRefinement,
+    t: f32,
+    is_hovered: bool,
+    inherited_text_color: Hsla,
+) -> bool {
+    let t = t.clamp(0.0, 1.0);
+    let base_bg = style.background.as_ref().and_then(Fill::color);
+    let base_border = style.border_color;
+    let base_text_color = style.text.color;
+    let base_opacity = style.opacity;
+    let base_shadows = if hover_style.box_shadow.is_some() {
+        Some(style.box_shadow.clone())
+    } else {
+        None
+    };
+
+    let mut has_visual_delta = false;
+
+    if let Some(Fill::Color(target_bg)) = hover_style.background.as_ref() {
+        let (_, changed) = lerp_background(base_bg, *target_bg, t);
+        has_visual_delta |= changed;
+    }
+    if let Some(target_border) = hover_style.border_color {
+        let from_border = base_border.unwrap_or_else(Hsla::transparent_black);
+        if from_border != target_border {
+            has_visual_delta = true;
+        }
+    }
+    if let Some(target_text_color) = hover_style.text.color {
+        let from_text = base_text_color.unwrap_or(inherited_text_color);
+        if from_text != target_text_color {
+            has_visual_delta = true;
+        }
+    }
+    if let Some(target_opacity) = hover_style.opacity {
+        let from_opacity = base_opacity.unwrap_or(1.0);
+        if (from_opacity - target_opacity).abs() > 1e-4 {
+            has_visual_delta = true;
+        }
+    }
+    if let Some(target_shadows) = hover_style.box_shadow.as_ref() {
+        if base_shadows.as_deref() != Some(target_shadows.as_slice()) {
+            has_visual_delta = true;
+        }
+    }
+
+    if is_hovered {
+        style.refine(hover_style);
+    }
+
+    if t <= 1e-4 {
+        if is_hovered {
+            if hover_style.background.is_some() {
+                style.background = base_bg.map(Fill::Color);
+            }
+            if hover_style.border_color.is_some() {
+                style.border_color = base_border;
+            }
+            if hover_style.text.color.is_some() {
+                style.text.color = base_text_color;
+            }
+            if hover_style.opacity.is_some() {
+                style.opacity = base_opacity;
+            }
+            if let Some(prev_shadows) = base_shadows {
+                style.box_shadow = prev_shadows;
+            }
+        }
+        return has_visual_delta;
+    }
+
+    if t >= 1.0 - 1e-4 {
+        if !is_hovered {
+            if let Some(bg) = hover_style.background.as_ref() {
+                style.background = Some(bg.clone());
+            }
+            if let Some(border) = hover_style.border_color {
+                style.border_color = Some(border);
+            }
+            if let Some(color) = hover_style.text.color {
+                style.text.color = Some(color);
+            }
+            if let Some(opacity) = hover_style.opacity {
+                style.opacity = Some(opacity);
+            }
+            if let Some(shadows) = hover_style.box_shadow.as_ref() {
+                style.box_shadow = shadows.clone();
+            }
+        }
+        return has_visual_delta;
+    }
+
+    if let Some(Fill::Color(target_bg)) = hover_style.background.as_ref() {
+        let (blended, _) = lerp_background(base_bg, *target_bg, t);
+        style.background = Some(Fill::Color(blended));
+    }
+    if let Some(target_border) = hover_style.border_color {
+        let from_border = base_border.unwrap_or_else(Hsla::transparent_black);
+        style.border_color = Some(lerp_hsla_premul(from_border, target_border, t));
+    }
+    if let Some(target_text_color) = hover_style.text.color {
+        let from_text = base_text_color.unwrap_or(inherited_text_color);
+        style.text.color = Some(lerp_hsla_premul(from_text, target_text_color, t));
+    }
+    if let Some(target_opacity) = hover_style.opacity {
+        let from_opacity = base_opacity.unwrap_or(1.0);
+        style.opacity = Some(from_opacity + (target_opacity - from_opacity) * t);
+    }
+    if let (Some(prev_shadows), Some(target_shadows)) =
+        (base_shadows.as_deref(), hover_style.box_shadow.as_ref())
+    {
+        style.box_shadow = lerp_box_shadows(prev_shadows, target_shadows, t);
+    }
+
+    has_visual_delta
 }
 
 pub(crate) enum ActiveTooltip {
@@ -6015,5 +6494,69 @@ mod tests {
         assert_eq!(bounds("cell-0").origin.x, px(0.));
         assert_eq!(bounds("cell-1").origin.x, px(100.));
         assert_eq!(bounds("cell-2").origin.x, px(300.));
+    }
+
+    #[test]
+    fn hover_track_animates_in_out_reverses_and_respects_reduce_motion() {
+        let mut state = ElementHoverState::default();
+        let t0 = Instant::now();
+
+        assert!(state.set_element_hovered(true, t0, false));
+        let (v0, anim0) = state.sample_element(t0, false);
+        assert!(anim0);
+        assert!(v0.abs() < 1e-4);
+
+        let t_mid = t0 + Duration::from_millis(60);
+        let (v_mid, anim_mid) = state.sample_element(t_mid, false);
+        assert!(anim_mid);
+        assert!(v_mid > 0.2 && v_mid < 0.99);
+
+        // Reverse mid-flight (mouse leaves before hover-in finishes).
+        assert!(state.set_element_hovered(false, t_mid, false));
+        let (v_rev_start, anim_rev) = state.sample_element(t_mid, false);
+        assert!(anim_rev);
+        assert!((v_rev_start - v_mid).abs() < 1e-4);
+
+        let (v_done, anim_done) =
+            state.sample_element(t_mid + Duration::from_millis(300), false);
+        assert!(!anim_done);
+        assert!(v_done.abs() < 1e-4);
+
+        // Reduced motion snaps immediately without animating.
+        assert!(state.set_element_hovered(true, t0, true));
+        let (v_rm, anim_rm) = state.sample_element(t0, true);
+        assert!(!anim_rm);
+        assert!((v_rm - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn hover_refinement_interpolates_transparent_to_color_without_dark_fringe() {
+        let red: Hsla = crate::rgb(0xe81123).into();
+        let white: Hsla = crate::rgb(0xffffff).into();
+        let mut style = Style::default();
+        let mut hover = StyleRefinement::default();
+        hover.background = Some(Fill::Color(red.into()));
+        hover.text.color = Some(white);
+
+        let has_delta =
+            apply_hover_refinement(&mut style, &hover, 0.5, true, crate::rgb(0x000000).into());
+        assert!(has_delta);
+        let bg = style.background.unwrap().color().unwrap().solid.to_rgb();
+        let red_rgb = red.to_rgb();
+        // Premultiplied interpolation preserves pure red hue at 50% alpha (no black fringe).
+        assert!((bg.r - red_rgb.r).abs() < 0.02);
+        assert!((bg.g - red_rgb.g).abs() < 0.02);
+        assert!((bg.b - red_rgb.b).abs() < 0.02);
+        assert!((bg.a - 0.5).abs() < 0.02);
+
+        // No-op empty hover refinement reports no visual delta.
+        let mut plain = Style::default();
+        assert!(!apply_hover_refinement(
+            &mut plain,
+            &StyleRefinement::default(),
+            0.5,
+            true,
+            white,
+        ));
     }
 }

@@ -10,7 +10,7 @@ use crate::app::{ActiveModal, ActivePage, AudioFlowApp};
 use crate::i18n::t;
 use crate::theme::{AppPalette, FONT_BODY, FONT_CAPTION, FONT_MICRO, FONT_MONO};
 use crate::views::widgets::{
-    action_btn, animated_pill_segmented, format_dac_filter_short, format_gain_mode,
+    action_btn_opts, animated_pill_segmented, format_dac_filter_short, format_gain_mode,
     format_work_mode, glass_pill_btn, interactive_slider, interactive_slider_with_ticks,
     lucide_icon, peq_mini_curve_canvas_ext, text_tooltip, BlurBackdrop,
 };
@@ -18,6 +18,7 @@ use crate::views::widgets::{
 /// Shared empty state shown in both Bento and Immersive dashboards when no audio device is available.
 pub(crate) fn render_empty_device_state(
     btn_id: &'static str,
+    busy: bool,
     lang: &str,
     pal: &AppPalette,
     cx: &mut Context<AudioFlowApp>,
@@ -37,11 +38,11 @@ pub(crate) fn render_empty_device_state(
                 .child(t(lang, "noDevices")),
         )
         .child(
-            action_btn(btn_id, t(lang, "refresh"), true, pal).on_click(cx.listener(
-                |this, _, _, cx| {
+            action_btn_opts(btn_id, t(lang, "refresh"), true, busy, pal).when(!busy, |el| {
+                el.on_click(cx.listener(|this, _, _, cx| {
                     this.refresh_devices(cx);
-                },
-            )),
+                }))
+            }),
         )
         .into_any_element()
 }
@@ -312,6 +313,10 @@ pub(crate) fn build_peq_preview_surface(
             let b = pal.accent.opacity(0.55);
             move |s| s.border_color(b)
         })
+        .active({
+            let b = pal.accent;
+            move |s| s.border_color(b)
+        })
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -383,6 +388,14 @@ pub(crate) fn build_amp_control_items(
 ) -> Vec<AmpControlItem> {
     let lang = app.lang();
     let pfx = if glass { "imm" } else { "bento" };
+    // Use one uniform segmented width across all rows in the Bento "Power & Amp" card
+    // so every pill shares the exact same left & right edges.
+    let uniform_bento_seg_w = if caps.has_gain_mode && caps.has_medium_gain && hw.gain_mode.is_some()
+    {
+        236.0
+    } else {
+        212.0
+    };
     let mut items = Vec::with_capacity(5);
 
     if caps.has_gain_mode {
@@ -392,7 +405,6 @@ pub(crate) fn build_amp_control_items(
             } else {
                 vec![GainMode::Low, GainMode::High]
             };
-            let bento_seg_w = if modes.len() == 3 { 236.0 } else { 188.0 };
             let active_idx = modes.iter().position(|&m| m == cur).unwrap_or(0);
             let labels: Vec<(String, SharedString)> = modes
                 .iter()
@@ -437,7 +449,10 @@ pub(crate) fn build_amp_control_items(
                 control: if glass {
                     track.into_any_element()
                 } else {
-                    track.w(px(bento_seg_w)).max_w_full().into_any_element()
+                    track
+                        .w(px(uniform_bento_seg_w))
+                        .max_w_full()
+                        .into_any_element()
                 },
             });
         }
@@ -492,7 +507,10 @@ pub(crate) fn build_amp_control_items(
                 control: if glass {
                     track.into_any_element()
                 } else {
-                    track.w(px(188.0)).max_w_full().into_any_element()
+                    track
+                        .w(px(uniform_bento_seg_w))
+                        .max_w_full()
+                        .into_any_element()
                 },
             });
         }
@@ -616,7 +634,10 @@ pub(crate) fn build_amp_control_items(
             control: if glass {
                 track.into_any_element()
             } else {
-                track.w(px(224.0)).max_w_full().into_any_element()
+                track
+                    .w(px(uniform_bento_seg_w))
+                    .max_w_full()
+                    .into_any_element()
             },
         });
     }

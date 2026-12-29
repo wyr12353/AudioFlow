@@ -306,7 +306,17 @@ where
         let has_controller = self.controller.is_some();
         let initial_y = self.initial_scroll_y;
         let (scroll_handle, smooth_state) = match self.controller {
-            Some(controller) => (controller.handle, controller.state),
+            Some(controller) => {
+                if initial_y > 0.0 {
+                    let initialized = window
+                        .use_keyed_state((self.id.clone(), "smooth-ctrl-init"), cx, |_, _| {
+                            controller.handle.set_offset(point(px(0.0), px(-initial_y)));
+                            true
+                        });
+                    let _ = initialized.read(cx);
+                }
+                (controller.handle, controller.state)
+            }
             None => (
                 window
                     .use_keyed_state(self.id.clone(), cx, |_, _| {

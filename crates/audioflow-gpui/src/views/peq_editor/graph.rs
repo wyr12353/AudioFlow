@@ -15,6 +15,7 @@ struct PeqDragTracker {
     history_recorded: bool,
     last_x: f32,
     last_y: f32,
+    accum_gain: f32,
 }
 
 thread_local! {
@@ -175,7 +176,7 @@ pub(super) fn render_peq_canvas(
                 }
             };
 
-            if view_mode == PeqViewMode::Deviation {
+            if view_mode == PeqViewMode::Deviation && dev_stats.is_some() {
                 if let Some(ds) = &dev_stats {
                     let tol_top = fy(1.0);
                     let tol_bot = fy(-1.0);
@@ -439,7 +440,9 @@ pub(super) fn render_peq_canvas(
         .relative()
         .w_full()
         .h(px(canvas_h))
-        .cursor_crosshair()
+        .when(view_mode == PeqViewMode::Response, |el| {
+            el.cursor_crosshair()
+        })
         .on_scroll(move |ev, _, cx| {
             // Only intercept wheel events when actively adjusting Q on the Response graph;
             // let page scroll pass through when PEQ is locked, busy, or in Deviation view.
@@ -613,7 +616,7 @@ pub(super) fn render_peq_canvas(
                 });
             }
         })
-        .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
+        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
             if view_mode != PeqViewMode::Response {
                 return;
             }
@@ -647,6 +650,9 @@ pub(super) fn render_peq_canvas(
                         if this.peq_saving || this.switching_slot || this.peq_toggling_enabled {
                             return;
                         }
+                        if this.editing_band_cell.is_some() {
+                            this.commit_band_cell_edit(false, window, cx);
+                        }
                         this.selected_band_idx = idx;
                         this.dragging_band_idx = None;
                         if let Some(mut next) = this.active_peq_bands_cloned() {
@@ -667,6 +673,13 @@ pub(super) fn render_peq_canvas(
                         if this.peq_saving || this.switching_slot || this.peq_toggling_enabled {
                             return;
                         }
+                        if this.editing_band_cell.is_some() {
+                            this.commit_band_cell_edit(false, window, cx);
+                        }
+                        let start_gain = this
+                            .active_peq_bands_cloned()
+                            .and_then(|bands| bands.get(idx).map(|b| b.gain))
+                            .unwrap_or(0.0);
                         this.selected_band_idx = idx;
                         this.dragging_band_idx = Some(idx);
                         PEQ_DRAG_TRACKER.with(|slot| {
@@ -675,6 +688,7 @@ pub(super) fn render_peq_canvas(
                                 history_recorded: false,
                                 last_x: mx,
                                 last_y: my,
+                                accum_gain: start_gain,
                             });
                         });
                         cx.notify();
@@ -771,6 +785,7 @@ pub(super) fn render_peq_canvas(
             tr.last_x = mx;
             tr.last_y = my;
 
+            let mut drag_still_active = false;
             let _ = entity_drag.update(cx, |this, cx| {
                 let Some(idx) = this.dragging_band_idx else {
                     return;
@@ -785,6 +800,7 @@ pub(super) fn render_peq_canvas(
                     cx.notify();
                     return;
                 }
+                drag_still_active = true;
                 if let Some(mut next) = this.active_peq_bands_cloned() {
                     if let Some(band) = next.get_mut(idx) {
                         let prev_freq = band.freq;
@@ -792,13 +808,15 @@ pub(super) fn render_peq_canvas(
                         let prev_en = band.enabled;
                         band.enabled = true;
                         if fine {
-                            // True relative delta scaling (0.2x) under Shift fine-drag
+                            // True relative delta scaling (0.2x) with fractional gain
+                            // accumulation so slow vertical drags never stall on 0.1 dB rounding.
                             let cur_nx = freq_to_norm_x(band.freq as f64);
                             let next_nx = (cur_nx + (dx / w) as f64 * 0.2).clamp(0.0, 1.0);
                             band.freq = norm_x_to_freq(next_nx) as f32;
                             if !matches!(band.filter_type, FilterType::LP | FilterType::HP) {
                                 let delta_db = -(dy / h) * (2.0 * db_range) * 0.2;
-                                band.gain = (((band.gain + delta_db) * 10.0).round() / 10.0)
+                                tr.accum_gain = (tr.accum_gain + delta_db).clamp(gain_min, gain_max);
+                                band.gain = ((tr.accum_gain * 10.0).round() / 10.0)
                                     .clamp(gain_min, gain_max);
                             }
                         } else {
@@ -806,8 +824,10 @@ pub(super) fn render_peq_canvas(
                             let ny = ((my - y0) / h).clamp(0.0, 1.0);
                             band.freq = norm_x_to_freq(nx) as f32;
                             if !matches!(band.filter_type, FilterType::LP | FilterType::HP) {
-                                band.gain = (((db_range - ny * 2.0 * db_range) * 10.0).round()
-                                    / 10.0)
+                                let raw_gain =
+                                    (db_range - ny * 2.0 * db_range).clamp(gain_min, gain_max);
+                                tr.accum_gain = raw_gain;
+                                band.gain = ((raw_gain * 10.0).round() / 10.0)
                                     .clamp(gain_min, gain_max);
                             }
                         }
@@ -824,7 +844,11 @@ pub(super) fn render_peq_canvas(
                     }
                 }
             });
-            PEQ_DRAG_TRACKER.with(|slot| *slot.borrow_mut() = Some(tr));
+            if drag_still_active {
+                PEQ_DRAG_TRACKER.with(|slot| *slot.borrow_mut() = Some(tr));
+            } else {
+                PEQ_DRAG_TRACKER.with(|slot| *slot.borrow_mut() = None);
+            }
         })
         .on_mouse_up(MouseButton::Left, move |_, _, cx| {
             PEQ_DRAG_TRACKER.with(|slot| *slot.borrow_mut() = None);

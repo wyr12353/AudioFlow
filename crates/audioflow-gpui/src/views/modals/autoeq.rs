@@ -30,21 +30,25 @@ pub(super) fn render_autoeq_modal(
             .child(
                 div()
                     .h(px(export_h))
-                    .px(px(14.0))
-                    .py(px(12.0))
                     .rounded(px(RADIUS_INNER))
                     .bg(pal.bg_canvas)
                     .border_1()
                     .border_color(pal.border_subtle)
-                    .font_family(FONT_MONO)
-                    .text_size(px(FONT_CAPTION))
-                    .text_color(pal.text_primary)
-                    .child(export_txt)
-                    .overflow_y_smooth_scrollbar()
-                    .id("autoeq-export-scroll")
-                    .scrollbar_compact()
-                    .scrollbar_inset_y(px(6.0))
-                    .scrollbar_right(px(2.0)),
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .px(px(14.0))
+                            .py(px(12.0))
+                            .font_family(FONT_MONO)
+                            .text_size(px(FONT_CAPTION))
+                            .text_color(pal.text_primary)
+                            .child(export_txt)
+                            .overflow_y_smooth_scrollbar()
+                            .id("autoeq-export-scroll")
+                            .scrollbar_compact()
+                            .scrollbar_inset_y(px(6.0))
+                            .scrollbar_right(px(2.0)),
+                    ),
             )
             .into_any_element();
 
@@ -187,8 +191,10 @@ pub(super) fn render_autoeq_modal(
                         t(lang, "autoEqTabOnline"),
                         app.autoeq_tab == AutoEqImportTab::Online,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.autoeq_tab = AutoEqImportTab::Online;
+                        this.autoeq_search_input
+                            .update(cx, |input, cx| input.focus(window, cx));
                         cx.notify();
                     })),
                 )
@@ -199,8 +205,9 @@ pub(super) fn render_autoeq_modal(
                         t(lang, "autoEqTabPaste"),
                         app.autoeq_tab == AutoEqImportTab::Paste,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.autoeq_tab = AutoEqImportTab::Paste;
+                        this.modal_focus.focus(window, cx);
                         cx.notify();
                     })),
                 )
@@ -211,8 +218,9 @@ pub(super) fn render_autoeq_modal(
                         t(lang, "autoEqTabFit"),
                         app.autoeq_tab == AutoEqImportTab::Fit,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.autoeq_tab = AutoEqImportTab::Fit;
+                        this.modal_focus.focus(window, cx);
                         cx.notify();
                     })),
                 ),
@@ -278,6 +286,7 @@ pub(super) fn render_autoeq_modal(
                                             .text_color(pal.text_muted)
                                             .child(
                                                 div()
+                                                    .flex_shrink_0()
                                                     .px(px(7.0))
                                                     .py(px(2.0))
                                                     .rounded(px(RADIUS_PILL))
@@ -287,7 +296,13 @@ pub(super) fn render_autoeq_modal(
                                                     .text_color(pal.text_secondary)
                                                     .child(item.form_factor.clone()),
                                             )
-                                            .child(item.source.clone()),
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w(px(0.0))
+                                                    .truncate()
+                                                    .child(item.source.clone()),
+                                            ),
                                     ),
                             )
                             .child({
@@ -299,13 +314,13 @@ pub(super) fn render_autoeq_modal(
                                 } else {
                                     t(lang, "autoEqApply")
                                 };
-                                action_btn(
+                                action_btn_opts(
                                     SharedString::from(format!("aeq-apply-{i}")),
                                     btn_label,
                                     true,
+                                    any_applying,
                                     pal,
                                 )
-                                .when(any_applying, |el| el.opacity(0.6).cursor_default())
                                 .when(!any_applying, |el| {
                                     el.on_click(cx.listener(move |this, _, _, cx| {
                                         this.apply_online_autoeq(entry.clone(), cx);
@@ -335,9 +350,14 @@ pub(super) fn render_autoeq_modal(
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(div().flex_1().child(Input::new(&app.autoeq_search_input)))
                         .child(
-                            action_btn(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .child(Input::new(&app.autoeq_search_input)),
+                        )
+                        .child(
+                            action_btn_opts(
                                 "aeq-sync-btn",
                                 if app.autoeq_syncing {
                                     t(lang, "autoEqSyncing")
@@ -345,9 +365,9 @@ pub(super) fn render_autoeq_modal(
                                     t(lang, "autoEqSyncBtn")
                                 },
                                 false,
+                                app.autoeq_syncing,
                                 pal,
                             )
-                            .when(app.autoeq_syncing, |el| el.opacity(0.6).cursor_default())
                             .when(!app.autoeq_syncing, |el| {
                                 el.on_click(cx.listener(|this, _, _, cx| {
                                     this.sync_autoeq_online(true, cx);
@@ -363,6 +383,9 @@ pub(super) fn render_autoeq_modal(
                         .gap(px(10.0))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
                                 .text_size(px(FONT_CAPTION))
                                 .text_color(pal.text_muted)
                                 .child(cache_text),
@@ -371,6 +394,14 @@ pub(super) fn render_autoeq_modal(
                             div()
                                 .id("aeq-smart-refit-online")
                                 .cursor_pointer()
+                                .flex_shrink_0()
+                                .px(px(6.0))
+                                .py(px(3.0))
+                                .rounded(px(RADIUS_MINI))
+                                .hover({
+                                    let h = pal.subtle_hover_bg();
+                                    move |s| s.bg(h)
+                                })
                                 .flex()
                                 .items_center()
                                 .gap(px(6.0))

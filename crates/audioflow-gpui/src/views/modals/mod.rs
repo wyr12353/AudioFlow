@@ -18,6 +18,7 @@ use audioflow_core::diagnostics::{
 use audioflow_core::model::{DacWorkMode, FilterType, GainMode};
 use audioflow_core::storage;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::FocusTrapElement;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -28,14 +29,15 @@ use crate::i18n::t;
 use crate::platform::file_dialog;
 use crate::theme::{
     AppPalette, FONT_BODY, FONT_CAPTION, FONT_MICRO, FONT_MONO, FONT_SECTION, FONT_SUB,
-    LINE_SECTION, RADIUS_CARD, RADIUS_CHECK, RADIUS_CONTROL, RADIUS_INNER, RADIUS_MINI,
-    RADIUS_PILL, SPACE_3, SPACE_4, SPACE_5,
+    LINE_SECTION, RADIUS_CARD, RADIUS_CONTROL, RADIUS_INNER, RADIUS_MINI, RADIUS_PILL, SPACE_3,
+    SPACE_4, SPACE_5,
 };
 use crate::views::widgets::{
-    action_btn, action_btn_frame, animated_pill_segmented, animated_toggle_switch, check_box,
-    danger_btn, format_audio_format, format_dac_filter_short, format_gain_mode,
-    frosted_surface_box, icon_btn, image_library_default_tile, image_library_photo_tile,
-    interactive_slider, lucide_icon, pill, segmented_container, segmented_option,
+    action_btn, action_btn_opts, action_btn_with_icon_opts, animated_pill_segmented,
+    animated_toggle_switch, check_box, danger_btn, format_audio_format, format_dac_filter_short,
+    format_gain_mode, frosted_surface_box, icon_btn, image_library_default_tile,
+    image_library_photo_tile, interactive_slider, lucide_icon, pill, segmented_container,
+    segmented_option,
 };
 
 pub(super) fn modal_frame(
@@ -106,7 +108,8 @@ pub(super) fn modal_frame(
                             cx.stop_propagation();
                         }),
                 )
-            }),
+            })
+            .focus_trap("modal-focus-trap", &app.modal_focus),
     )
     .with_priority(10)
     .into_any_element()
@@ -145,8 +148,8 @@ pub(super) fn modal_shell(
         .flex_col()
         .child(
             div()
-                .px(px(20.0))
-                .py(px(16.0))
+                .px(px(SPACE_5))
+                .py(px(SPACE_4))
                 .rounded_t(px(RADIUS_CARD - 1.0))
                 .bg(header_bg)
                 .border_b_1()
@@ -154,8 +157,11 @@ pub(super) fn modal_shell(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(10.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(0.0))
                         .flex()
                         .items_center()
                         .gap(px(10.0))
@@ -173,6 +179,8 @@ pub(super) fn modal_shell(
                         )
                         .child(
                             div()
+                                .min_w(px(0.0))
+                                .truncate()
                                 .text_size(px(FONT_SECTION))
                                 .line_height(px(LINE_SECTION))
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -228,6 +236,8 @@ pub(super) fn compact_dialog_shell(
     };
 
     let header_left = div()
+        .flex_1()
+        .min_w(px(0.0))
         .flex()
         .items_center()
         .gap(px(10.0))
@@ -245,6 +255,8 @@ pub(super) fn compact_dialog_shell(
         )
         .child(
             div()
+                .min_w(px(0.0))
+                .truncate()
                 .text_size(px(FONT_SECTION))
                 .line_height(px(LINE_SECTION))
                 .font_weight(FontWeight::SEMIBOLD)

@@ -170,7 +170,11 @@ pub(super) fn collect_appearance_groups(
                         .items_center()
                         .justify_center()
                         .when(active, |el| {
-                            el.child(lucide_icon(IconName::Check, 12.0, pal.accent_contrast))
+                            el.child(lucide_icon(
+                                IconName::Check,
+                                12.0,
+                                crate::theme::contrast_on_color(swatch_color),
+                            ))
                         }),
                 ),
         );
@@ -229,14 +233,15 @@ pub(super) fn collect_appearance_groups(
         Some(&theme_img_desc),
         "theme image wallpaper background photo gallery custom switch 主题图片 自定义 壁纸 背景 照片 快捷切换",
     ) {
+        let mut seen_target_keys = std::collections::HashSet::new();
         let target_pairs = app
             .visible_devices()
             .into_iter()
-            .map(|dev| {
-                (
-                    audioflow_core::device_images::stable_device_image_key(dev),
-                    app.device_display_name(dev),
-                )
+            .filter_map(|dev| {
+                let key = audioflow_core::device_images::stable_device_image_key(dev);
+                seen_target_keys
+                    .insert(key.clone())
+                    .then(|| (key, app.device_display_name(dev)))
             })
             .collect::<Vec<_>>();
         let target_keys = target_pairs

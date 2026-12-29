@@ -9,7 +9,7 @@ use crate::i18n::t;
 use crate::theme::{
     AppPalette, FONT_BODY, FONT_CAPTION, FONT_MICRO, FONT_SUB, LINE_BODY, RADIUS_INNER, RADIUS_PILL,
 };
-use crate::views::widgets::{frosted_text_tooltip, lucide_icon, refresh_icon_canvas};
+use crate::views::widgets::{lucide_icon, refresh_icon_canvas, text_tooltip};
 
 pub const SIDEBAR_COLLAPSED_W: f32 = 58.0;
 pub const SIDEBAR_EXPANDED_W: f32 = 248.0;
@@ -28,9 +28,11 @@ pub fn target_sidebar_width(collapsed: bool, viewport_width: f32) -> f32 {
 pub fn render(
     app: &AudioFlowApp,
     pal: &AppPalette,
+    is_exiting: bool,
     window: &mut Window,
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
+    let treat_as_device_page = is_exiting || app.active_page != ActivePage::Settings;
     let lang = app.lang();
     let collapsed = app.sidebar_collapsed;
     let viewport_w = f32::from(window.viewport_size().width);
@@ -82,7 +84,7 @@ pub fn render(
             let ep_menu = ep_id.clone();
             let display_name = app.device_display_name(dev);
             let active = app.selected_endpoint_id.as_deref() == Some(dev.endpoint_id.as_str())
-                && app.active_page != ActivePage::Settings;
+                && treat_as_device_page;
             let is_hw = dev.is_hardware_dac();
             let is_soft = dev.is_software_eq();
             let show_sys = !is_hw && !is_soft && app.settings.show_system_audio_badge;
@@ -143,7 +145,7 @@ pub fn render(
                 .hover(move |s| s.bg(row_hover))
                 .active(move |s| s.bg(active_press))
                 .when(needs_tooltip, |el| {
-                    el.tooltip(frosted_text_tooltip(display_name.clone(), pal))
+                    el.tooltip(text_tooltip(display_name.clone()))
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.select_device(ep_id.clone(), cx);
@@ -337,7 +339,7 @@ pub fn render(
     } else {
         lucide_icon(IconName::RefreshCw, 18.0, refresh_icon_color)
     };
-    let settings_active = app.active_page == ActivePage::Settings;
+    let settings_active = !is_exiting && app.active_page == ActivePage::Settings;
     let settings_icon = lucide_icon(
         IconName::Settings,
         18.0,
@@ -348,7 +350,7 @@ pub fn render(
         },
     );
 
-    let active_dev_idx = if app.active_page != ActivePage::Settings {
+    let active_dev_idx = if treat_as_device_page {
         visible
             .iter()
             .position(|d| app.selected_endpoint_id.as_deref() == Some(d.endpoint_id.as_str()))
@@ -418,14 +420,11 @@ pub fn render(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .tooltip(frosted_text_tooltip(
-                            if collapsed {
-                                t(lang, "expandSidebar")
-                            } else {
-                                t(lang, "collapseSidebar")
-                            },
-                            pal,
-                        ))
+                        .tooltip(text_tooltip(if collapsed {
+                            t(lang, "expandSidebar")
+                        } else {
+                            t(lang, "collapseSidebar")
+                        }))
                         .on_click(cx.listener(|this, _, window, cx| {
                             let next = !this.sidebar_collapsed;
                             this.sidebar_collapsed = next;
@@ -475,7 +474,7 @@ pub fn render(
                         false,
                     )
                     .when(collapsed, |el| {
-                        el.tooltip(frosted_text_tooltip(t(lang, "refresh"), pal))
+                        el.tooltip(text_tooltip(t(lang, "refresh")))
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         if !this.busy {
@@ -493,7 +492,7 @@ pub fn render(
                         has_update,
                     )
                     .when(collapsed, |el| {
-                        el.tooltip(frosted_text_tooltip(t(lang, "settings"), pal))
+                        el.tooltip(text_tooltip(t(lang, "settings")))
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.navigate_to(ActivePage::Settings, cx);

@@ -3,8 +3,8 @@ use crate::theme::{
     FONT_BODY, FONT_SECTION, LINE_BODY, LINE_CAPTION, LINE_SECTION, RADIUS_INNER, SPACE_3, SPACE_4,
 };
 use crate::views::widgets::{
-    action_btn_with_icon, format_control_option_label, format_extra_control_label,
-    refresh_icon_canvas, soft_eq_progress_label,
+    format_control_option_label, format_extra_control_label, refresh_icon_canvas,
+    soft_eq_progress_label,
 };
 
 pub fn render_luna_guide_card(
@@ -100,7 +100,7 @@ pub fn render_luna_guide_card(
                     .items_center()
                     .gap(px(10.0))
                     .child(
-                        action_btn(
+                        action_btn_opts(
                             "libusb0-builtin-install",
                             if busy {
                                 t(lang, "libusb0InstallingBtn")
@@ -108,9 +108,9 @@ pub fn render_luna_guide_card(
                                 t(lang, "libusb0InstallBtn")
                             },
                             true,
+                            busy,
                             pal,
                         )
-                        .when(busy, |el| el.opacity(0.6).cursor_default())
                         .when(!busy, |el| {
                             el.on_click(cx.listener(move |this, _, _, cx| {
                                 this.install_builtin_libusb0_driver(
@@ -124,14 +124,14 @@ pub fn render_luna_guide_card(
                     )
                     .child({
                         let recheck_busy = app.busy || busy;
-                        action_btn_with_icon(
+                        action_btn_with_icon_opts(
                             "luna-recheck",
                             IconName::RefreshCw,
                             t(lang, "softEqRecheckBtn"),
                             false,
+                            recheck_busy,
                             pal,
                         )
-                        .when(recheck_busy, |el| el.opacity(0.55).cursor_default())
                         .when(!recheck_busy, |el| {
                             el.on_click(cx.listener(|this, _, _, cx| {
                                 this.refresh_devices(cx);
@@ -165,11 +165,8 @@ pub fn render_soft_eq_card(
 
     let (status_label, status_bg, status_fg) = soft_eq_status_badge(lang, status, pal);
     let status_badge = pill(status_label, status_bg, status_fg)
-        .h(px(22.0))
-        .px(px(9.0))
         .border_1()
-        .border_color(pal.border_subtle)
-        .flex_shrink_0();
+        .border_color(pal.border_subtle);
 
     let mut card = container.flex().flex_col().gap(px(SPACE_3)).child(
         div()
@@ -315,14 +312,14 @@ pub fn render_soft_eq_card(
         }
         let recheck_busy = app.busy || app.libusb0_busy;
         primary_actions = primary_actions.child(
-            action_btn_with_icon(
+            action_btn_with_icon_opts(
                 "recheck-soft-eq",
                 IconName::RefreshCw,
                 t(lang, "softEqRecheckBtn"),
                 false,
+                recheck_busy,
                 pal,
             )
-            .when(recheck_busy, |el| el.opacity(0.55).cursor_default())
             .when(!recheck_busy, |el| {
                 el.on_click(cx.listener(|this, _, _, cx| {
                     this.refresh_devices(cx);
@@ -387,7 +384,7 @@ pub fn render_extra_controls_immersive(
             row_count += 1;
             let entity = cx.entity().downgrade();
             let endpoint_id = dev.endpoint_id.clone();
-            let device_name = dev.name.clone();
+            let device_name = app.device_display_name(dev);
             let action_busy = app.hw_saving || app.peq_saving;
             rows = rows.child(
                 div()
@@ -401,12 +398,12 @@ pub fn render_extra_controls_immersive(
                         el.border_t_1().border_color(pal.border_subtle)
                     })
                     .child(
-                        danger_btn(
+                        danger_btn_opts(
                             SharedString::from(format!("extra-action-{}", spec.key)),
                             label,
+                            action_busy,
                             pal,
                         )
-                        .when(action_busy, |el| el.opacity(0.5).cursor_default())
                         .when(!action_busy, |el| {
                             el.on_click(move |_, _, cx| {
                                 let _ = entity.update(cx, |this, cx| {
@@ -483,7 +480,13 @@ pub fn render_extra_controls_immersive(
                             el.border_t_1().border_color(pal.border_subtle)
                         })
                         .child(label_el)
-                        .child(div().when(!narrow, |el| el.col_span(2)).child(seg)),
+                        .child(
+                            div()
+                                .when(!narrow, |el| el.col_span(2))
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .child(seg),
+                        ),
                 );
             }
             ExtraControlKind::Select { options } => {
@@ -527,7 +530,13 @@ pub fn render_extra_controls_immersive(
                             el.border_t_1().border_color(pal.border_subtle)
                         })
                         .child(label_el)
-                        .child(div().when(!narrow, |el| el.col_span(2)).child(seg)),
+                        .child(
+                            div()
+                                .when(!narrow, |el| el.col_span(2))
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .child(seg),
+                        ),
                 );
             }
             ExtraControlKind::Slider {
@@ -753,15 +762,27 @@ pub fn render_soft_dsp_extras_card(
                         .flex()
                         .items_center()
                         .gap(px(10.0))
-                        .child(animated_toggle_switch(
-                            "soft-dsp-limiter",
-                            extras.limiter_enabled,
-                            &app.anim,
-                            pal,
-                            cx.listener(move |this, next_on, _, cx| {
-                                this.mutate_soft_dsp_extras(|e| e.limiter_enabled = *next_on, cx);
-                            }),
-                        ))
+                        .child(if dsp_busy {
+                            animated_toggle_switch_visual(
+                                "soft-dsp-limiter",
+                                extras.limiter_enabled,
+                                &app.anim,
+                                pal,
+                            )
+                        } else {
+                            animated_toggle_switch(
+                                "soft-dsp-limiter",
+                                extras.limiter_enabled,
+                                &app.anim,
+                                pal,
+                                cx.listener(move |this, next_on, _, cx| {
+                                    this.mutate_soft_dsp_extras(
+                                        |e| e.limiter_enabled = *next_on,
+                                        cx,
+                                    );
+                                }),
+                            )
+                        })
                         .child(
                             div()
                                 .flex_1()
@@ -791,15 +812,27 @@ pub fn render_soft_dsp_extras_card(
                         .flex()
                         .items_center()
                         .gap(px(10.0))
-                        .child(animated_toggle_switch(
-                            "soft-dsp-loudness",
-                            extras.loudness_enabled,
-                            &app.anim,
-                            pal,
-                            cx.listener(move |this, next_on, _, cx| {
-                                this.mutate_soft_dsp_extras(|e| e.loudness_enabled = *next_on, cx);
-                            }),
-                        ))
+                        .child(if dsp_busy {
+                            animated_toggle_switch_visual(
+                                "soft-dsp-loudness",
+                                extras.loudness_enabled,
+                                &app.anim,
+                                pal,
+                            )
+                        } else {
+                            animated_toggle_switch(
+                                "soft-dsp-loudness",
+                                extras.loudness_enabled,
+                                &app.anim,
+                                pal,
+                                cx.listener(move |this, next_on, _, cx| {
+                                    this.mutate_soft_dsp_extras(
+                                        |e| e.loudness_enabled = *next_on,
+                                        cx,
+                                    );
+                                }),
+                            )
+                        })
                         .child(
                             div()
                                 .flex_1()
@@ -839,9 +872,13 @@ pub fn render_soft_dsp_extras_card(
                 )
                 .child(
                     div()
+                        .relative()
                         .when(!narrow, |el| el.col_span(2))
                         .min_w(px(0.0))
-                        .child(cf_seg.w_full()),
+                        .child(cf_seg.w_full())
+                        .when(dsp_busy, |el| {
+                            el.child(div().absolute().inset_0().cursor_default().occlude())
+                        }),
                 ),
         )
         // Row 3: Channel Mode
@@ -861,9 +898,13 @@ pub fn render_soft_dsp_extras_card(
                 )
                 .child(
                     div()
+                        .relative()
                         .when(!narrow, |el| el.col_span(2))
                         .min_w(px(0.0))
-                        .child(ch_seg.w_full()),
+                        .child(ch_seg.w_full())
+                        .when(dsp_busy, |el| {
+                            el.child(div().absolute().inset_0().cursor_default().occlude())
+                        }),
                 ),
         )
         // Row 4: Soft L/R Balance (attenuation-only)
@@ -917,12 +958,15 @@ pub fn render_soft_dsp_extras_card(
                     div()
                         .when(!narrow, |el| el.col_span(2))
                         .min_w(px(0.0))
-                        .child(interactive_slider_with_ticks(
+                        .child(interactive_slider_opts(
                             "soft-dsp-bal-slider",
                             extras.balance_db,
                             -12.0,
                             12.0,
                             0.5,
+                            None,
+                            true,
+                            dsp_busy,
                             pal,
                             move |v, _, cx| {
                                 let _ = ent_bal.update(cx, |this, cx| {
@@ -975,13 +1019,15 @@ pub fn render_soft_dsp_extras_card(
                         div()
                             .when(!narrow, |el| el.col_span(2))
                             .min_w(px(0.0))
-                            .child(interactive_slider(
+                            .child(interactive_slider_opts(
                                 "soft-dsp-loud-strength",
                                 extras.loudness_strength,
                                 0.0,
                                 1.0,
                                 0.05,
                                 None,
+                                false,
+                                dsp_busy,
                                 pal,
                                 move |v, _, cx| {
                                     let _ = ent_loud_str.update(cx, |this, cx| {
@@ -1029,13 +1075,15 @@ pub fn render_soft_dsp_extras_card(
                         div()
                             .when(!narrow, |el| el.col_span(2))
                             .min_w(px(0.0))
-                            .child(interactive_slider(
+                            .child(interactive_slider_opts(
                                 "soft-dsp-loud-ref",
                                 extras.loudness_ref_volume,
                                 0.20,
                                 1.0,
                                 0.05,
                                 None,
+                                false,
+                                dsp_busy,
                                 pal,
                                 move |v, _, cx| {
                                     let _ = ent_loud_ref.update(cx, |this, cx| {
@@ -1078,7 +1126,7 @@ pub fn render_soft_dsp_extras_card(
     let load_btn_active = if is_glass {
         pal.subtle_active_bg()
     } else {
-        pal.border_subtle
+        pal.bg_surface_hover
     };
     let clear_hover = load_btn_hover;
     let clear_active = load_btn_active;
@@ -1101,23 +1149,35 @@ pub fn render_soft_dsp_extras_card(
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .child(animated_toggle_switch(
-                        "soft-dsp-convolver",
-                        extras.convolver_enabled && has_ir,
-                        &app.anim,
-                        pal,
-                        cx.listener(move |this, next_on, _, cx| {
-                            let cur_has_ir = this
-                                .draft_hw
-                                .as_ref()
-                                .is_some_and(|h| h.soft_dsp_extras.convolver_ir_hash != 0);
-                            if *next_on && !cur_has_ir {
-                                this.pick_convolver_ir(cx);
-                                return;
-                            }
-                            this.mutate_soft_dsp_extras(|e| e.convolver_enabled = *next_on, cx);
-                        }),
-                    ))
+                    .child(if dsp_busy {
+                        animated_toggle_switch_visual(
+                            "soft-dsp-convolver",
+                            extras.convolver_enabled && has_ir,
+                            &app.anim,
+                            pal,
+                        )
+                    } else {
+                        animated_toggle_switch(
+                            "soft-dsp-convolver",
+                            extras.convolver_enabled && has_ir,
+                            &app.anim,
+                            pal,
+                            cx.listener(move |this, next_on, _, cx| {
+                                let cur_has_ir = this
+                                    .draft_hw
+                                    .as_ref()
+                                    .is_some_and(|h| h.soft_dsp_extras.convolver_ir_hash != 0);
+                                if *next_on && !cur_has_ir {
+                                    this.pick_convolver_ir(cx);
+                                    return;
+                                }
+                                this.mutate_soft_dsp_extras(
+                                    |e| e.convolver_enabled = *next_on,
+                                    cx,
+                                );
+                            }),
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -1149,11 +1209,12 @@ pub fn render_soft_dsp_extras_card(
                     .gap(px(8.0))
                     .child(
                         div()
+                            .id("soft-dsp-convolver-file")
                             .flex_1()
                             .min_w(px(0.0))
                             .h(px(32.0))
                             .px(px(10.0))
-                            .rounded(px(RADIUS_INNER))
+                            .rounded(px(RADIUS_MINI))
                             .bg(recessed_bg)
                             .border_1()
                             .border_color(if has_ir && extras.convolver_enabled {
@@ -1161,6 +1222,7 @@ pub fn render_soft_dsp_extras_card(
                             } else {
                                 pal.border_subtle
                             })
+                            .when(has_ir, |el| el.tooltip(text_tooltip(ir_display.clone())))
                             .flex()
                             .items_center()
                             .child(
@@ -1182,7 +1244,8 @@ pub fn render_soft_dsp_extras_card(
                             .h(px(32.0))
                             .px(px(12.0))
                             .flex_shrink_0()
-                            .rounded(px(RADIUS_INNER))
+                            .whitespace_nowrap()
+                            .rounded(px(RADIUS_MINI))
                             .bg(load_btn_bg)
                             .border_1()
                             .border_color(pal.border_subtle)
@@ -1210,7 +1273,7 @@ pub fn render_soft_dsp_extras_card(
                                 .w(px(32.0))
                                 .h(px(32.0))
                                 .flex_shrink_0()
-                                .rounded(px(RADIUS_INNER))
+                                .rounded(px(RADIUS_MINI))
                                 .bg(load_btn_bg)
                                 .border_1()
                                 .border_color(pal.border_subtle)
@@ -1276,13 +1339,15 @@ pub fn render_soft_dsp_extras_card(
                         div()
                             .when(!narrow, |el| el.col_span(2))
                             .min_w(px(0.0))
-                            .child(interactive_slider(
+                            .child(interactive_slider_opts(
                                 "soft-dsp-convolver-mix",
                                 extras.convolver_mix,
                                 0.0,
                                 1.0,
                                 0.05,
                                 None,
+                                false,
+                                dsp_busy,
                                 pal,
                                 move |v, _, cx| {
                                     let _ = ent_conv_mix.update(cx, |this, cx| {
@@ -1349,12 +1414,15 @@ pub fn render_soft_dsp_extras_card(
                         div()
                             .when(!narrow, |el| el.col_span(2))
                             .min_w(px(0.0))
-                            .child(interactive_slider_with_ticks(
+                            .child(interactive_slider_opts(
                                 "soft-dsp-convolver-gain",
                                 extras.convolver_gain_db,
                                 -24.0,
                                 24.0,
                                 0.5,
+                                None,
+                                true,
+                                dsp_busy,
                                 pal,
                                 move |v, _, cx| {
                                     let _ = ent_conv_gain.update(cx, |this, cx| {

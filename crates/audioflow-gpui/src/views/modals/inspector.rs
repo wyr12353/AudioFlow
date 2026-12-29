@@ -463,7 +463,7 @@ pub(super) fn render_hardware_verify_modal(
         .items_center()
         .justify_between()
         .child(
-            action_btn(
+            action_btn_opts(
                 "ver-rerun",
                 if app.verify_busy {
                     t(lang, "verifyRunning")
@@ -471,9 +471,9 @@ pub(super) fn render_hardware_verify_modal(
                     t(lang, "verifyRerunBtn")
                 },
                 false,
+                app.verify_busy,
                 pal,
             )
-            .when(app.verify_busy, |el| el.opacity(0.6).cursor_default())
             .when(!app.verify_busy, |el| {
                 el.on_click(cx.listener(move |this, _, _, cx| {
                     this.run_hardware_verify(ep_rerun.clone(), cx);
@@ -485,6 +485,13 @@ pub(super) fn render_hardware_verify_modal(
                 .flex()
                 .items_center()
                 .gap(px(10.0))
+                .child(
+                    action_btn("ver-close", t(lang, "close"), false, pal).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.close_modal(cx);
+                        },
+                    )),
+                )
                 .when_some(copy_md, |el, md| {
                     el.child(
                         action_btn("ver-copy-md", t(lang, "verifyCopyMdBtn"), true, pal).on_click(
@@ -494,14 +501,7 @@ pub(super) fn render_hardware_verify_modal(
                             }),
                         ),
                     )
-                })
-                .child(
-                    action_btn("ver-close", t(lang, "close"), false, pal).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.close_modal(cx);
-                        },
-                    )),
-                ),
+                }),
         )
         .into_any_element();
 

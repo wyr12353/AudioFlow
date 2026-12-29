@@ -118,7 +118,6 @@ pub(super) fn collect_audio_groups(
         pal,
     );
     if s.auto_fallback_on_dac_unplug && show_fallback {
-        let is_open = app.settings_menu_open == Some("set-dd-fallback-dev");
         let cur_label: SharedString = s
             .fallback_output_device_key
             .as_deref()
@@ -130,88 +129,52 @@ pub(super) fn collect_audio_groups(
             })
             .or_else(|| s.fallback_output_device_name.clone().map(SharedString::from))
             .unwrap_or_else(|| t(lang, "fallbackDeviceUnset"));
-        let fallback_available = s.fallback_output_device_key.as_deref().is_some_and(|key| {
+        let fallback_active_idx = s.fallback_output_device_key.as_deref().and_then(|key| {
             app.devices
                 .iter()
-                .any(|device| device.device_key == key || device.endpoint_id == key)
+                .position(|device| device.device_key == key || device.endpoint_id == key)
         });
-        let popover = if app.rendered_popover == Some(PopoverSlot::Settings("set-dd-fallback-dev"))
-        {
-            let p_anim = app.popover_progress.clamp(0.0, 1.0);
-            let mut list = div()
-                .max_h(px(240.0))
-                .pr(px(8.0))
-                .overflow_y_smooth_scrollbar()
-                .id("set-dd-fb-scroll")
-                .scrollbar_compact()
-                .scrollbar_inset_y(px(3.0))
-                .scrollbar_right(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(px(4.0));
-            for dev in &app.devices {
-                let dk = dev.device_key.clone();
-                let dname = dev.name.clone();
-                let active = s.fallback_output_device_key.as_deref() == Some(dk.as_str())
-                    || s.fallback_output_device_key.as_deref() == Some(dev.endpoint_id.as_str());
-                list = list.child(
-                    settings_popover_option(
-                        SharedString::from(format!("set-fb-opt-{}", dev.endpoint_id)),
-                        app.device_display_name(dev),
-                        active,
-                        pal,
-                    )
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.settings_menu_open = None;
-                        let k = dk.clone();
-                        let n = dname.clone();
-                        this.update_settings_with(
-                            |c| {
-                                c.fallback_output_device_key = Some(k);
-                                c.fallback_output_device_name = Some(n);
-                            },
-                            w,
-                            cx,
-                        );
-                    })),
-                );
-            }
-            Some(
-                div()
-                    .absolute()
-                    .top(px(36.0))
-                    .right_0()
-                    .w(px(0.0))
-                    .h(px(0.0))
-                    .child(anchored_popover_shell(
-                        pal,
-                        Anchor::TopRight,
-                        0.0,
-                        p_anim,
-                        div()
-                            .w(px(260.0))
-                            .pl(px(6.0))
-                            .py(px(6.0))
-                            .pr(px(3.0))
-                            .child(list),
-                    )),
-            )
-        } else {
-            None
-        };
-        let trigger = div()
-            .relative()
-            .flex_shrink_0()
-            .child(settings_select_trigger(
-                "set-dd-fallback-dev",
-                cur_label,
-                240.0,
-                is_open,
-                pal,
-                cx,
-            ))
-            .when_some(popover, |e, p| e.child(p))
-            .into_any_element();
+        let fallback_available = fallback_active_idx.is_some();
+        let fb_devices: Vec<(String, String)> = app
+            .devices
+            .iter()
+            .map(|d| (d.device_key.clone(), d.name.clone()))
+            .collect();
+        let fb_options: Vec<(String, SharedString)> = app
+            .devices
+            .iter()
+            .map(|d| {
+                (
+                    d.endpoint_id.clone(),
+                    SharedString::from(app.device_display_name(d)),
+                )
+            })
+            .collect();
+        let trigger = settings_dropdown_opts(
+            "set-dd-fallback-dev",
+            fb_options,
+            fallback_active_idx,
+            Some(cur_label),
+            240.0,
+            260.0,
+            app,
+            pal,
+            move |this, idx, w, cx| {
+                if let Some((dk, dname)) = fb_devices.get(idx) {
+                    let k = dk.clone();
+                    let n = dname.clone();
+                    this.update_settings_with(
+                        |c| {
+                            c.fallback_output_device_key = Some(k);
+                            c.fallback_output_device_name = Some(n);
+                        },
+                        w,
+                        cx,
+                    );
+                }
+            },
+            cx,
+        );
         g_plug.push_hint(
             query,
             t(lang, "fallbackDeviceLabel"),
@@ -286,10 +249,11 @@ pub(super) fn collect_audio_groups(
         }
         ctrl = ctrl
             .child(
-                action_btn(
+                action_btn_opts(
                     SharedString::from(format!("dev-alias-{idx}")),
                     t(lang, "deviceRenameBtn"),
                     false,
+                    app.data_operation_busy,
                     pal,
                 )
                 .when(!app.data_operation_busy, |button| {
@@ -301,11 +265,10 @@ pub(super) fn collect_audio_groups(
                             cx,
                         );
                     }))
-                })
-                .when(app.data_operation_busy, |button| button.opacity(0.35)),
+                }),
             )
             .child(
-                action_btn(
+                action_btn_opts(
                     SharedString::from(format!("dev-hide-{idx}")),
                     if is_hidden {
                         t(lang, "deviceShowBtn")
@@ -313,14 +276,14 @@ pub(super) fn collect_audio_groups(
                         t(lang, "deviceHideBtn")
                     },
                     is_hidden,
+                    app.data_operation_busy,
                     pal,
                 )
                 .when(!app.data_operation_busy, |button| {
                     button.on_click(cx.listener(move |this, _, window, cx| {
                         this.toggle_device_hidden(dk_hide.clone(), window, cx);
                     }))
-                })
-                .when(app.data_operation_busy, |button| button.opacity(0.35)),
+                }),
             );
         let kw = format!(
             "device alias rename hide show visibility {} {} 设备 别名 重命名 隐藏 显示 管理",
@@ -355,18 +318,18 @@ pub(super) fn collect_audio_groups(
                 pal.text_muted,
             ))
             .child(
-                action_btn(
+                action_btn_opts(
                     SharedString::from(format!("dev-unhide-offline-{idx}")),
                     t(lang, "deviceShowBtn"),
                     true,
+                    app.data_operation_busy,
                     pal,
                 )
                 .when(!app.data_operation_busy, |button| {
                     button.on_click(cx.listener(move |this, _, window, cx| {
                         this.toggle_device_hidden(dk_unhide.clone(), window, cx);
                     }))
-                })
-                .when(app.data_operation_busy, |button| button.opacity(0.35)),
+                }),
             );
         let kw = format!(
             "device alias hidden offline show restore {} {} 设备 隐藏 离线 恢复 显示",
@@ -385,107 +348,38 @@ pub(super) fn collect_audio_groups(
         groups.push(el);
     }
 
-    let mut target_options: Vec<(String, SharedString)> = vec![
-        ("none".into(), t(lang, "targetNone")),
-        (
-            "harman_ie_2019".into(),
-            t(lang, "targetHarmanIe"),
-        ),
-        (
-            "harman_oe_2018".into(),
-            t(lang, "targetHarmanOe"),
-        ),
-        (
-            "ief_neutral_2023".into(),
-            t(lang, "targetIefNeutral"),
-        ),
-        ("jm1_5128".into(), SharedString::from("JM-1 (5128 Meta)")),
-        ("bk5128_df".into(), SharedString::from("B&K 5128 DF")),
-        (
-            "ief_pref_2025".into(),
-            SharedString::from("IEF Preference 2025"),
-        ),
-        ("flat".into(), t(lang, "targetFlat")),
-    ];
+    let mut target_options: Vec<(String, SharedString)> =
+        crate::views::peq_editor::builtin_target_presets(lang)
+            .into_iter()
+            .map(|(id, lbl)| (id.to_string(), lbl))
+            .collect();
     for ct in &app.custom_targets {
         target_options.push((
             format!("saved:{}", ct.id),
             SharedString::from(ct.name.clone()),
         ));
     }
-    let cur_target_label = target_options
+    let target_ids: Vec<String> = target_options.iter().map(|(id, _)| id.clone()).collect();
+    let target_active_idx = target_ids
         .iter()
-        .find(|(id, _)| id == &s.peq_default_target_preset)
-        .map(|(_, l)| l.clone())
-        .unwrap_or_else(|| t(lang, "targetNone"));
-    let is_target_open = app.settings_menu_open == Some("set-dd-peq-target");
-    let target_popover = if app.rendered_popover == Some(PopoverSlot::Settings("set-dd-peq-target"))
-    {
-        let p_anim = app.popover_progress.clamp(0.0, 1.0);
-        let mut list = div()
-            .max_h(px(268.0))
-            .pr(px(8.0))
-            .overflow_y_smooth_scrollbar()
-            .id("set-dd-peq-target-scroll")
-            .scrollbar_compact()
-            .scrollbar_inset_y(px(3.0))
-            .scrollbar_right(px(0.0))
-            .flex()
-            .flex_col()
-            .gap(px(4.0));
-        for (idx, (opt_id, label)) in target_options.iter().enumerate() {
-            let active = opt_id == &s.peq_default_target_preset;
-            let val = opt_id.clone();
-            list = list.child(
-                settings_popover_option(
-                    SharedString::from(format!("set-peq-target-opt-{idx}")),
-                    label.clone(),
-                    active,
-                    pal,
-                )
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    this.settings_menu_open = None;
-                    let v = val.clone();
-                    this.update_settings_with(|c| c.peq_default_target_preset = v, w, cx);
-                })),
-            );
-        }
-        Some(
-            div()
-                .absolute()
-                .top(px(CONTROL_HEIGHT))
-                .right_0()
-                .w(px(0.0))
-                .h(px(0.0))
-                .child(anchored_popover_shell(
-                    pal,
-                    Anchor::TopRight,
-                    0.0,
-                    p_anim,
-                    div()
-                        .w(px(230.0))
-                        .pl(px(6.0))
-                        .py(px(6.0))
-                        .pr(px(3.0))
-                        .child(list),
-                )),
-        )
-    } else {
-        None
-    };
-    let target_ctrl = div()
-        .relative()
-        .flex_shrink_0()
-        .child(settings_select_trigger(
-            "set-dd-peq-target",
-            cur_target_label,
-            210.0,
-            is_target_open,
-            pal,
-            cx,
-        ))
-        .when_some(target_popover, |e, p| e.child(p))
-        .into_any_element();
+        .position(|id| id == &s.peq_default_target_preset);
+    let target_ctrl = settings_dropdown_opts(
+        "set-dd-peq-target",
+        target_options,
+        target_active_idx,
+        Some(t(lang, "targetNone")),
+        210.0,
+        230.0,
+        app,
+        pal,
+        move |this, idx, w, cx| {
+            if let Some(val) = target_ids.get(idx) {
+                let v = val.clone();
+                this.update_settings_with(|c| c.peq_default_target_preset = v, w, cx);
+            }
+        },
+        cx,
+    );
 
     let mut g_peq = FilteredGroup::new();
     g_peq.push_row(
@@ -562,7 +456,6 @@ pub(super) fn collect_audio_groups(
             &app.anim,
             pal,
             |this, v, w, cx| {
-                this.auto_preamp = v;
                 this.update_settings_with(|c| c.auto_preamp_default = v, w, cx);
             },
             cx,
@@ -614,6 +507,7 @@ pub(super) fn collect_audio_groups(
                 .border_1()
                 .border_color(pal.border_subtle)
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(px(16.0))
@@ -627,6 +521,7 @@ pub(super) fn collect_audio_groups(
                 .child(
                     div()
                         .flex_1()
+                        .min_w(px(180.0))
                         .max_w(px(300.0))
                         .flex()
                         .items_center()
@@ -651,6 +546,7 @@ pub(super) fn collect_audio_groups(
                         )))
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .w(px(52.0))
                                 .text_right()
                                 .font_family(FONT_MONO)
@@ -808,13 +704,14 @@ pub(super) fn collect_audio_groups(
                 }),
             );
         }
+        let soft_display_name = app.device_display_name(dev);
         g_soft.push_row(
             query,
-            dev.name.clone(),
+            soft_display_name.clone(),
             None,
             &format!(
-                "audioflow dsp soft eq device 设备 软 均衡器 {}",
-                dev.name
+                "audioflow dsp soft eq device 设备 软 均衡器 {} {}",
+                dev.name, soft_display_name
             ),
             controls.into_any_element(),
             pal,

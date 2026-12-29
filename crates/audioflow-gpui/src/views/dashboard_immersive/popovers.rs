@@ -198,17 +198,15 @@ fn render_preset_empty_state(
                 .child(hint),
         )
         .child(
-            action_btn(btn_id, btn_label, true, pal)
-                .when(busy, |el| el.opacity(0.45).cursor_default())
-                .when(!busy, |el| {
-                    el.on_click(cx.listener(move |this, _, window, cx| {
-                        if !this.any_popover_open() {
-                            return;
-                        }
-                        this.profiles_menu_open = false;
-                        on_create(this, window, cx);
-                    }))
-                }),
+            action_btn_opts(btn_id, btn_label, true, busy, pal).when(!busy, |el| {
+                el.on_click(cx.listener(move |this, _, window, cx| {
+                    if !this.any_popover_open() {
+                        return;
+                    }
+                    this.close_all_popovers(cx);
+                    on_create(this, window, cx);
+                }))
+            }),
         )
 }
 
@@ -221,7 +219,7 @@ fn render_preset_item_card(
     on_edit: impl Fn(&mut AudioFlowApp, &mut Window, &mut Context<AudioFlowApp>) + 'static,
     on_delete: impl Fn(&mut AudioFlowApp, &mut Context<AudioFlowApp>) + 'static,
     cx: &mut Context<AudioFlowApp>,
-) -> Div {
+) -> Stateful<Div> {
     let PresetCardSpec {
         id_prefix,
         item_id,
@@ -295,8 +293,11 @@ fn render_preset_item_card(
     let icon_hover = pal.subtle_hover_bg();
     let icon_active = pal.subtle_active_bg();
     let danger_soft = pal.danger_soft;
+    let danger_active = pal.danger.opacity(0.22);
+    let apply_btn_active_bg = pal.subtle_active_bg();
 
     div()
+        .id(SharedString::from(format!("preset-card-{id_prefix}-{item_id}")))
         .flex_shrink_0()
         .flex()
         .items_center()
@@ -332,7 +333,7 @@ fn render_preset_item_card(
                             if !this.any_popover_open() {
                                 return;
                             }
-                            this.profiles_menu_open = false;
+                            this.close_all_popovers(cx);
                             on_apply(this, cx);
                         },
                     ))
@@ -374,11 +375,12 @@ fn render_preset_item_card(
                             .when(!busy, |el| {
                                 el.cursor_pointer()
                                     .hover(move |s| s.bg(apply_btn_hover_bg))
+                                    .active(move |s| s.bg(apply_btn_active_bg))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if !this.any_popover_open() {
                                             return;
                                         }
-                                        this.profiles_menu_open = false;
+                                        this.close_all_popovers(cx);
                                         on_apply_btn(this, cx);
                                     }))
                             })
@@ -410,7 +412,7 @@ fn render_preset_item_card(
                                     if !this.any_popover_open() {
                                         return;
                                     }
-                                    this.profiles_menu_open = false;
+                                    this.close_all_popovers(cx);
                                     on_edit(this, window, cx);
                                 }))
                         })
@@ -430,12 +432,12 @@ fn render_preset_item_card(
                         .when(!busy, |el| {
                             el.cursor_pointer()
                                 .hover(move |s| s.bg(danger_soft))
-                                .active(move |s| s.bg(danger_soft))
+                                .active(move |s| s.bg(danger_active))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if !this.any_popover_open() {
                                         return;
                                     }
-                                    this.profiles_menu_open = false;
+                                    this.close_all_popovers(cx);
                                     on_delete(this, cx);
                                 }))
                         })
@@ -472,6 +474,7 @@ pub fn render_profiles_popover_floating(
         .pr(px(4.0))
         .overflow_y_smooth_scrollbar()
         .id(scroll_id)
+        .reset_on_change(app.popover_gen)
         .scrollbar_compact()
         .scrollbar_inset_y(px(3.0))
         .scrollbar_right(px(0.0))
@@ -558,7 +561,11 @@ pub fn render_profiles_popover_floating(
                     let active_bands = hp
                         .bands
                         .iter()
-                        .filter(|b| b.enabled && b.gain.abs() >= 0.05)
+                        .filter(|b| {
+                            b.enabled
+                                && (b.gain.abs() >= 0.05
+                                    || b.filter_type != audioflow_core::model::FilterType::PK)
+                        })
                         .count();
                     let mut meta_parts = vec![format!("{active_bands}B PEQ")];
                     if let Some(cap) = hp.safe_volume_limit_percent {
@@ -614,24 +621,22 @@ pub fn render_profiles_popover_floating(
             .items_center()
             .justify_end()
             .child(
-                action_btn(btn_id, btn_label, false, pal)
-                    .when(add_busy, |el| el.opacity(0.45).cursor_default())
-                    .when(!add_busy, |el| {
-                        el.on_click(cx.listener(move |this, _, window, cx| {
-                            if !this.any_popover_open() {
-                                return;
+                action_btn_opts(btn_id, btn_label, false, add_busy, pal).when(!add_busy, |el| {
+                    el.on_click(cx.listener(move |this, _, window, cx| {
+                        if !this.any_popover_open() {
+                            return;
+                        }
+                        this.close_all_popovers(cx);
+                        match tab {
+                            PresetPopoverTab::Scenes => {
+                                this.open_profile_modal(None, window, cx);
                             }
-                            this.profiles_menu_open = false;
-                            match tab {
-                                PresetPopoverTab::Scenes => {
-                                    this.open_profile_modal(None, window, cx);
-                                }
-                                PresetPopoverTab::Headphones => {
-                                    this.open_headphone_modal(None, window, cx);
-                                }
+                            PresetPopoverTab::Headphones => {
+                                this.open_headphone_modal(None, window, cx);
                             }
-                        }))
-                    }),
+                        }
+                    }))
+                }),
             )
     });
 
@@ -666,7 +671,14 @@ pub fn render_profiles_popover_floating(
             .when(!align_right, |el| el.left_0())
             .w(px(0.0))
             .h(px(0.0))
-            .child(anchored_popover_shell(pal, anchor, 0.0, p_anim, content))
+            .child(anchored_popover_shell(
+                pal,
+                anchor,
+                0.0,
+                p_anim,
+                !app.profiles_menu_open,
+                content,
+            ))
             .into_any_element(),
     )
 }
@@ -769,7 +781,10 @@ pub fn render_format_popover_floating(
                     if !this.any_popover_open() {
                         return;
                     }
-                    this.format_menu_open = false;
+                    this.close_all_popovers(cx);
+                    if active || this.format_saving {
+                        return;
+                    }
                     this.set_audio_format(ep_f.clone(), f, cx);
                 }))
                 .child(div().whitespace_nowrap().child(format_audio_format(f)))
@@ -798,6 +813,7 @@ pub fn render_format_popover_floating(
                 Anchor::TopLeft,
                 0.0,
                 p_anim,
+                !app.format_menu_open,
                 content,
             ))
             .into_any_element(),

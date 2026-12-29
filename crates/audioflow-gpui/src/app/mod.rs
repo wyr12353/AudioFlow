@@ -1070,7 +1070,7 @@ impl AudioFlowApp {
     ) {
         let live_dark = Self::is_dark_mode(&self.settings.theme);
         let new_dark = Self::is_dark_mode(&next_theme);
-        let (accent, _, _, _) = crate::theme::accent_tokens(&self.settings.accent_color, new_dark);
+        let (accent, _, _) = crate::theme::accent_tokens(&self.settings.accent_color, new_dark);
 
         // If a reveal circle is already mid-flight, smoothly retract (back to the
         // captured old frame) or resume expanding (to the live new theme) without
@@ -1178,7 +1178,14 @@ impl AudioFlowApp {
         // Keep the user's current section while searching; the settings page
         // renders a unified cross-section result list, so silently switching
         // the selected section on every keystroke is unnecessary and jarring.
+        let was_searching = !self.settings_query.trim().is_empty();
+        let is_searching = !query.trim().is_empty();
         self.settings_query = query;
+        if was_searching != is_searching && self.active_page == ActivePage::Settings {
+            let offset_y = if is_searching { 10.0 } else { -10.0 };
+            self.anim
+                .trigger_content_slide("settings-section", offset_y, 160);
+        }
         cx.notify();
     }
 
@@ -1437,11 +1444,27 @@ impl AudioFlowApp {
         cx.notify();
     }
 
+    pub(crate) fn begin_page_transition(&self, from: ActivePage, to: ActivePage) {
+        if from == to {
+            return;
+        }
+        self.anim.cancel_content_slide("device-switch");
+        self.anim.cancel_content_slide("settings-section");
+        if self.splash_done {
+            self.anim.trigger_page_transition(
+                from,
+                to,
+                from.transition_dir_to(to),
+                crate::anim::PAGE_TRANSITION_MS,
+            );
+        }
+    }
+
     pub fn navigate_to(&mut self, page: ActivePage, cx: &mut Context<Self>) {
         self.recording_hotkey = None;
         if self.active_page != page {
             let prev_page = self.active_page;
-            self.close_all_popovers(cx);
+            self.clear_popovers_silent();
             self.editing_band_cell = None;
             self.dragging_band_idx = None;
             self.hero_media_hovered = false;
@@ -1463,6 +1486,7 @@ impl AudioFlowApp {
                 self.anim.reset_matching(|k| k == "sidebar-width", false);
             }
             self.active_page = page;
+            self.begin_page_transition(prev_page, page);
             if page == ActivePage::Peq {
                 self.audio_meter.set_rta_enabled(self.rta_enabled);
                 self.sync_audio_meter_for_active(cx);

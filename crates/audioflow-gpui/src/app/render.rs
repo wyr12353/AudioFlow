@@ -1,8 +1,120 @@
 use super::*;
 
+impl AudioFlowApp {
+    #[allow(clippy::too_many_arguments)]
+    fn render_page_layer(
+        &self,
+        page: ActivePage,
+        pal: &AppPalette,
+        splash_corner_record: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
+        allow_corner_fillet: bool,
+        is_outgoing: bool,
+        allow_device_slide: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let body = match page {
+            ActivePage::Settings => settings_page::render(self, pal, window, cx),
+            ActivePage::Peq => peq_editor::render(self, pal, window, cx),
+            ActivePage::Device => {
+                if self.settings.dashboard_layout == "bento" {
+                    dashboard_bento::render(self, pal, window, cx)
+                } else {
+                    dashboard_immersive::render(self, pal, window, cx)
+                }
+            }
+        };
+
+        let show_sidebar = page == ActivePage::Device;
+        let corner_r = crate::theme::RADIUS_WORKSPACE_CORNER;
+        let chrome_bg = pal.bg_chrome;
+        let workspace_corner_fillet = (show_sidebar
+            && (allow_corner_fillet || splash_corner_record.is_some()))
+        .then(|| {
+            let corner_record = splash_corner_record.clone();
+            div()
+                .absolute()
+                .top(px(0.0))
+                .left(px(0.0))
+                .w(px(corner_r))
+                .h(px(corner_r))
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            if let Some(slot) = corner_record.as_ref() {
+                                slot.set(Some(bounds));
+                            }
+                            bounds
+                        },
+                        move |bounds, _, window, _| {
+                            // During splash fade-in or semi-transparent page cross-transitions,
+                            // skip direct framebuffer corner replacement to avoid punching a
+                            // transparent wedge through the underlying layer.
+                            if allow_corner_fillet {
+                                window.paint_concave_corner_fillet(bounds, px(corner_r), chrome_bg);
+                            }
+                        },
+                    )
+                    .size_full(),
+                )
+        });
+
+        let workspace_inner_border = div()
+            .absolute()
+            .inset_0()
+            .border_t_1()
+            .border_color(pal.border_subtle)
+            .when(show_sidebar, |el| {
+                el.border_l_1().rounded_tl(px(corner_r))
+            });
+
+        let (dev_offset_y, dev_opacity) = if show_sidebar && allow_device_slide {
+            self.anim.sample_content_slide("device-switch")
+        } else {
+            (0.0, 1.0)
+        };
+        let body_slot = div()
+            .relative()
+            .size_full()
+            .when(dev_offset_y.abs() > 0.05, |el| el.top(px(dev_offset_y)))
+            .when(dev_opacity < 0.999, |el| el.opacity(dev_opacity))
+            .child(body);
+
+        let workspace_shell = div()
+            .relative()
+            .size_full()
+            .when(show_sidebar, |el| {
+                el.bg(pal.workspace_bg).rounded_tl(px(corner_r))
+            })
+            .overflow_hidden()
+            .child(body_slot)
+            .when_some(workspace_corner_fillet, |el, fillet| el.child(fillet))
+            .child(workspace_inner_border);
+
+        div()
+            .flex()
+            .size_full()
+            .overflow_hidden()
+            .when(show_sidebar, |el| {
+                el.child(sidebar::render(self, pal, is_outgoing, window, cx))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h_full()
+                    .when(show_sidebar, |el| el.bg(pal.bg_chrome))
+                    .overflow_hidden()
+                    .child(workspace_shell),
+            )
+            .into_any_element()
+    }
+}
+
 impl Render for AudioFlowApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.anim.begin_frame();
+        crate::views::widgets::clear_stale_switch_drag(cx);
         let reduce_motion = cx.reduce_motion();
         self.anim.set_reduce_motion(reduce_motion);
 
@@ -57,24 +169,34 @@ impl Render for AudioFlowApp {
         .sample(window, cx);
         self.modal_progress = modal_presence.progress;
         if !modal_presence.should_render() && self.modal_closing {
-            let was_autoeq = matches!(self.active_modal, ActiveModal::AutoEq(_));
-            let was_share = matches!(self.active_modal, ActiveModal::ShareCard);
             self.active_modal = ActiveModal::None;
             self.modal_closing = false;
-            if was_share {
-                if let Some(img) = self.share_preview_img.take() {
-                    let _ = window.drop_image(img);
-                }
-                if let Some(img) = self.share_prev_preview_img.take() {
-                    let _ = window.drop_image(img);
-                }
+        }
+        // Release GPU textures and cached AutoEQ index whenever those modals are no
+        // longer active — including when another modal preempts them via `open_modal`.
+        if !matches!(self.active_modal, ActiveModal::ShareCard) {
+            if let Some(img) = self.share_preview_img.take() {
+                let _ = window.drop_image(img);
             }
-            if was_autoeq && !self.autoeq_syncing {
-                let mut idx = lock_unpoison(&self.state.autoeq_index);
-                idx.clear();
-                idx.shrink_to_fit();
+            if let Some(img) = self.share_prev_preview_img.take() {
+                let _ = window.drop_image(img);
+            }
+        } else if self.share_prev_preview_img.is_some()
+            && self.anim.enter_progress("share-card-fade") >= 0.999
+        {
+            if let Some(img) = self.share_prev_preview_img.take() {
+                let _ = window.drop_image(img);
+            }
+        }
+        if !matches!(self.active_modal, ActiveModal::AutoEq(_)) && !self.autoeq_syncing {
+            if !self.autoeq_results.is_empty() {
                 self.autoeq_results.clear();
                 self.autoeq_results.shrink_to_fit();
+            }
+            let mut idx = lock_unpoison(&self.state.autoeq_index);
+            if !idx.is_empty() {
+                idx.clear();
+                idx.shrink_to_fit();
             }
         }
         // Modal focus scope: auto-focus the primary text input when present,
@@ -171,18 +293,6 @@ impl Render for AudioFlowApp {
         }
 
         let pal = self.palette();
-        let body = match self.active_page {
-            ActivePage::Settings => settings_page::render(self, &pal, window, cx),
-            ActivePage::Peq => peq_editor::render(self, &pal, window, cx),
-            ActivePage::Device => {
-                if self.settings.dashboard_layout == "bento" {
-                    dashboard_bento::render(self, &pal, window, cx)
-                } else {
-                    dashboard_immersive::render(self, &pal, window, cx)
-                }
-            }
-        };
-
         let (backdrop_opacity, content_opacity, logo_opacity) = if self.splash_done {
             (0.0, 1.0, 0.0)
         } else {
@@ -190,55 +300,80 @@ impl Render for AudioFlowApp {
         };
         let show_sidebar = self.active_page == ActivePage::Device;
         let corner_r = crate::theme::RADIUS_WORKSPACE_CORNER;
-        let chrome_bg = pal.bg_chrome;
-        let splash_done = self.splash_done;
         let splash_corner_bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::new(Cell::new(None));
-        let splash_corner_record = Rc::clone(&splash_corner_bounds);
-        let workspace_corner_fillet = show_sidebar.then(|| {
-            div()
-                .absolute()
-                .top(px(0.0))
-                .left(px(0.0))
-                .w(px(corner_r))
-                .h(px(corner_r))
-                .child(
-                    canvas(
-                        move |bounds, _, _| {
-                            splash_corner_record.set(Some(bounds));
-                            bounds
-                        },
-                        move |bounds, _, window, _| {
-                            // During splash fade-in, `root` runs at partial opacity, so
-                            // a sibling overlay on `frame` paints the concave corner at
-                            // full opacity to prevent a right-angle flash before reveal.
-                            if splash_done {
-                                window.paint_concave_corner_fillet(bounds, px(corner_r), chrome_bg);
-                            }
-                        },
-                    )
-                    .size_full(),
-                )
+
+        let active_page_transition = self.anim.active_page_transition().filter(|(tr, _)| {
+            if tr.to == self.active_page && tr.from != self.active_page {
+                true
+            } else {
+                self.anim.cancel_page_transition();
+                false
+            }
         });
 
-        let workspace_inner_border = div()
-            .absolute()
-            .inset_0()
-            .border_t_1()
-            .border_color(pal.border_subtle)
-            .when(show_sidebar, |el| {
-                el.border_l_1().rounded_tl(px(corner_r))
-            });
-
-        let workspace_shell = div()
-            .relative()
-            .size_full()
-            .when(show_sidebar, |el| {
-                el.bg(pal.workspace_bg).rounded_tl(px(corner_r))
-            })
-            .overflow_hidden()
-            .child(div().size_full().child(body))
-            .when_some(workspace_corner_fillet, |el, fillet| el.child(fillet))
-            .child(workspace_inner_border);
+        let page_stage = if let Some((tr, sample)) = active_page_transition {
+            let outgoing =
+                self.render_page_layer(tr.from, &pal, None, false, true, false, window, cx);
+            let incoming = self.render_page_layer(
+                tr.to,
+                &pal,
+                None,
+                sample.in_opacity >= 0.99,
+                false,
+                false,
+                window,
+                cx,
+            );
+            div()
+                .relative()
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .id("page-transition-outgoing")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(sample.out_offset_x))
+                        .w_full()
+                        .overflow_hidden()
+                        .opacity(sample.out_opacity)
+                        .child(outgoing)
+                        .child(div().absolute().inset_0().occlude()),
+                )
+                .child(
+                    div()
+                        .id("page-transition-incoming")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(sample.in_offset_x))
+                        .w_full()
+                        .overflow_hidden()
+                        .when(sample.in_opacity < 0.999, |el| el.opacity(sample.in_opacity))
+                        .child(incoming),
+                )
+        } else {
+            let active_layer = self.render_page_layer(
+                self.active_page,
+                &pal,
+                Some(Rc::clone(&splash_corner_bounds)),
+                self.splash_done,
+                false,
+                true,
+                window,
+                cx,
+            );
+            div()
+                .relative()
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .overflow_hidden()
+                .child(active_layer)
+        };
 
         let mut root = div()
             .relative()
@@ -256,25 +391,7 @@ impl Render for AudioFlowApp {
                 this.handle_key_down(ev, window, cx);
             }))
             .child(title_bar::render(self, &pal, window, cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .overflow_hidden()
-                    .when(show_sidebar, |el| {
-                        el.child(sidebar::render(self, &pal, window, cx))
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .h_full()
-                            .when(show_sidebar, |el| el.bg(pal.bg_chrome))
-                            .overflow_hidden()
-                            .child(workspace_shell),
-                    ),
-            );
+            .child(page_stage);
 
         if self.any_popover_open() {
             root = root.child(

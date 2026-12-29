@@ -110,6 +110,7 @@ where
     let on_select = Rc::new(on_select);
     let mut row = div().relative().size_full().flex().items_stretch();
     let text_hover = pal.text_primary;
+    let press_bg = pal.subtle_active_bg();
     for (idx, (id_str, label)) in labels.iter().enumerate() {
         let is_active = idx == clamped_idx;
         let cb = Rc::clone(&on_select);
@@ -140,13 +141,14 @@ where
                         s.text_color(text_hover)
                     }
                 })
+                .active(move |s| if is_active { s } else { s.bg(press_bg) })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                 })
                 .on_click(move |_, window, cx| {
                     cb(idx, window, cx);
                 })
-                .child(div().truncate().child(label.clone())),
+                .child(div().min_w(px(0.0)).truncate().child(label.clone())),
         );
     }
 
@@ -234,10 +236,48 @@ fn toggle_switch(
             px(0.0),
             rgba(0x00000033).into(),
         )
-        .blur_radius(px(2.0))])
-        .when(on_change.is_some(), move |el| {
-            el.on_mouse_down(MouseButton::Left, move |event, _, _| {
-                SUPPRESS_SWITCH_CLICK.set(false);
+        .blur_radius(px(2.0))]);
+
+    let is_interactive = on_change.is_some();
+    let hover_bg = if checked {
+        pal.accent_hover
+    } else {
+        pal.border_strong
+    };
+    let mut root = div()
+        .id(id)
+        .when(is_interactive, |el| {
+            el.cursor_pointer().hover(move |s| s.bg(hover_bg))
+        })
+        .when(!is_interactive, |el| el.cursor_default())
+        .relative()
+        .w(px(46.0))
+        .h(px(26.0))
+        .rounded(px(RADIUS_PILL))
+        .bg(track_bg)
+        .flex_shrink_0()
+        .child(div().absolute().inset_0().flex().items_center().child(knob));
+
+    if let Some(callback) = on_change {
+        let click_callback = Rc::clone(&callback);
+        let key_callback = Rc::clone(&callback);
+        let up_callback = Rc::clone(&callback);
+        let up_out_callback = Rc::clone(&callback);
+        let up_key = drag_key.clone();
+        let up_out_key = drag_key.clone();
+
+        root = root
+            .tab_index(0)
+            .on_key_down(move |ev, window, cx| {
+                if matches!(ev.keystroke.key.as_str(), "space" | "enter") {
+                    key_callback(&!checked, window, cx);
+                    cx.stop_propagation();
+                }
+            })
+            .on_mouse_down(MouseButton::Left, move |event, _, _| {
+                ACTIVE_SWITCH_DRAG.with(|slot| {
+                    slot.borrow_mut().take();
+                });
                 SWITCH_DRAG_START.with(|slot| {
                     *slot.borrow_mut() = Some((
                         start_key.clone(),
@@ -269,58 +309,14 @@ fn toggle_switch(
                 });
                 cx.refresh_windows();
             })
-        });
-
-    let is_interactive = on_change.is_some();
-    let hover_bg = if checked {
-        pal.accent_hover
-    } else {
-        pal.border_strong
-    };
-    let mut root = div()
-        .id(id)
-        .when(is_interactive, |el| {
-            el.cursor_pointer().hover(move |s| s.bg(hover_bg))
-        })
-        .when(!is_interactive, |el| el.cursor_default())
-        .relative()
-        .w(px(46.0))
-        .h(px(26.0))
-        .rounded(px(RADIUS_PILL))
-        .bg(track_bg)
-        .flex_shrink_0()
-        .child(div().absolute().inset_0().flex().items_center().child(knob));
-
-    if let Some(callback) = on_change {
-        let click_callback = Rc::clone(&callback);
-        let key_callback = Rc::clone(&callback);
-        let up_callback = Rc::clone(&callback);
-        let up_out_callback = Rc::clone(&callback);
-        let up_key = id.to_string();
-        let up_out_key = id.to_string();
-
-        root = root
-            .tab_index(0)
-            .on_key_down(move |ev, window, cx| {
-                if matches!(ev.keystroke.key.as_str(), "space" | "enter") {
-                    key_callback(&!checked, window, cx);
-                    cx.stop_propagation();
-                }
-            })
-            .on_mouse_down(MouseButton::Left, |_, _, _| {
-                SUPPRESS_SWITCH_CLICK.set(false);
-            })
             .on_click(move |_, window, cx| {
-                if SUPPRESS_SWITCH_CLICK.replace(false) {
-                    return;
-                }
                 click_callback(&!checked, window, cx);
             })
             .on_mouse_up(MouseButton::Left, move |_, window, cx| {
-                finish_switch_drag(&up_key, checked, true, &up_callback, window, cx);
+                finish_switch_drag(&up_key, checked, &up_callback, window, cx);
             })
             .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
-                finish_switch_drag(&up_out_key, checked, false, &up_out_callback, window, cx);
+                finish_switch_drag(&up_out_key, checked, &up_out_callback, window, cx);
             });
     }
 
@@ -330,7 +326,6 @@ fn toggle_switch(
 fn finish_switch_drag(
     key: &str,
     checked: bool,
-    suppress_click: bool,
     callback: &ToggleChange,
     window: &mut Window,
     cx: &mut App,
@@ -359,7 +354,6 @@ fn finish_switch_drag(
         return;
     };
 
-    SUPPRESS_SWITCH_CLICK.set(suppress_click);
     let next = progress >= 0.5;
     if next != checked {
         callback(&next, window, cx);
@@ -493,15 +487,16 @@ pub fn interactive_slider_full(
     on_change: impl Fn(f32, &mut Window, &mut App) + 'static,
     on_commit: Option<impl Fn(f32, &mut Window, &mut App) + 'static>,
 ) -> AnyElement {
+    let safe_value = if value.is_finite() { value } else { min };
     let norm = if max > min {
-        ((value - min) / (max - min)).clamp(0.0, 1.0)
+        ((safe_value - min) / (max - min)).clamp(0.0, 1.0)
     } else {
         0.0
     };
     let on_change = Rc::new(on_change);
     let on_commit = on_commit.map(Rc::new);
     let bounds_cell = Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
-    let last_val = Rc::new(std::cell::Cell::new(value));
+    let last_val = Rc::new(std::cell::Cell::new(safe_value));
 
     let track_bg = pal.bg_elevated_hover;
     let fill_color = if disabled { pal.text_muted } else { pal.accent };
@@ -622,11 +617,12 @@ pub fn interactive_slider_full(
             })
             .tab_index(0)
             .on_key_down(move |ev, window, cx| {
+                let page_step = ((max - min) / 20.0).max(step.abs());
                 let delta = match ev.keystroke.key.as_str() {
                     "left" | "down" => -step,
                     "right" | "up" => step,
-                    "pageup" => (max - min) / 20.0,
-                    "pagedown" => -(max - min) / 20.0,
+                    "pageup" => page_step,
+                    "pagedown" => -page_step,
                     "home" | "end" => 0.0,
                     _ => return,
                 };

@@ -517,7 +517,7 @@ pub(super) fn render_headphone_modal(
                             .flex()
                             .items_center()
                             .gap(px(10.0))
-                            .child(div().flex_1().child(interactive_slider(
+                            .child(div().flex_1().min_w(px(0.0)).child(interactive_slider(
                                 "hp-safe-cap-slider",
                                 app.hp_safe_cap_percent as f32,
                                 20.0,
@@ -535,6 +535,7 @@ pub(super) fn render_headphone_modal(
                             )))
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .w(px(44.0))
                                     .text_right()
                                     .font_family(FONT_MONO)
@@ -580,6 +581,8 @@ pub(super) fn render_headphone_modal(
                 .child(check_box("hp-capture-peq-chk", app.hp_capture_current_peq, pal))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(0.0))
                         .text_size(px(FONT_CAPTION))
                         .text_color(pal.text_secondary)
                         .child(t(lang, "hpCapturePeqLabel")),
@@ -610,8 +613,7 @@ pub(super) fn render_headphone_modal(
             )),
         )
         .child(
-            action_btn("hp-modal-save", t(lang, "save"), true, pal)
-                .when(app.profile_io_busy, |el| el.opacity(0.6).cursor_default())
+            action_btn_opts("hp-modal-save", t(lang, "save"), true, app.profile_io_busy, pal)
                 .when(!app.profile_io_busy, |el| {
                     el.on_click(cx.listener(move |this, _, _, cx| {
                         this.save_headphone_preset(edit_id_save.clone(), cx);
@@ -771,6 +773,8 @@ pub(super) fn render_device_photo_picker(
                 .when_some(device_label, |el, name| {
                     el.child(
                         div()
+                            .w_full()
+                            .min_w(px(0.0))
                             .text_size(px(FONT_SUB))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_primary)
@@ -781,7 +785,7 @@ pub(super) fn render_device_photo_picker(
                 .child(
                     div()
                         .text_size(px(FONT_CAPTION))
-                        .line_height(px(18.0))
+                        .line_height(px(crate::theme::LINE_CAPTION))
                         .text_color(pal.text_secondary)
                         .child(t(lang, "devicePhotoPickerDesc")),
                 ),
@@ -807,17 +811,21 @@ pub(super) fn render_device_photo_picker(
         .justify_between()
         .gap(px(10.0))
         .child(
-            action_btn_frame("photo-picker-upload-local", true, pal)
-                .when(!can_upload, |el| el.opacity(0.55).cursor_default())
-                .when(can_upload, |el| {
-                    el.on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(key) = upload_key.clone() {
-                            this.upload_custom_device_image_for(key, cx);
-                        }
-                    }))
-                })
-                .child(lucide_icon(IconName::Upload, 14.0, pal.accent_contrast))
-                .child(t(lang, "devicePhotoUploadLocal")),
+            action_btn_with_icon_opts(
+                "photo-picker-upload-local",
+                IconName::Upload,
+                t(lang, "devicePhotoUploadLocal"),
+                true,
+                !can_upload,
+                pal,
+            )
+            .when(can_upload, |el| {
+                el.on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(key) = upload_key.clone() {
+                        this.upload_custom_device_image_for(key, cx);
+                    }
+                }))
+            }),
         )
         .child(
             action_btn("photo-picker-close", t(lang, "close"), false, pal).on_click(cx.listener(

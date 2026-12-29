@@ -19,7 +19,15 @@ thread_local! {
     static ACTIVE_SLIDER_DRAG: RefCell<Option<(String, f32)>> = const { RefCell::new(None) };
     static ACTIVE_SWITCH_DRAG: RefCell<Option<(String, f32)>> = const { RefCell::new(None) };
     static SWITCH_DRAG_START: RefCell<Option<(String, f32, f32)>> = const { RefCell::new(None) };
-    static SUPPRESS_SWITCH_CLICK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Clears any lingering switch drag state if a switch unmounted mid-drag (e.g. via Escape).
+pub fn clear_stale_switch_drag(cx: &App) {
+    if !cx.has_active_drag() {
+        ACTIVE_SWITCH_DRAG.with(|slot| {
+            slot.borrow_mut().take();
+        });
+    }
 }
 
 use audioflow_core::biquad::{compute_combined_curve_at, freq_to_norm_x, sample_freqs};
@@ -104,48 +112,42 @@ pub fn soft_eq_progress_badge(lang: &str, prog: &SoftEqInstallProgress) -> Share
     }
 }
 
-pub fn text_tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
-    let tip: SharedString = text.into();
-    move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-}
-
 struct FrostedTooltipView {
     text: SharedString,
-    pal: AppPalette,
+    dark: bool,
 }
 
 impl Render for FrostedTooltipView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let pal = crate::theme::AppPalette::resolve_with_accent(
+            if self.dark { "dark" } else { "light" },
+            "none",
+            "blue",
+            false,
+        );
         div().child(
-            frosted_surface_box(
-                &self.pal,
-                RADIUS_CONTROL,
-                self.pal.popover_bg,
-                self.pal.border_strong,
-            )
-            .px(px(10.0))
-            .py(px(6.0))
-            .max_w(px(300.0))
-            .text_size(px(FONT_CAPTION))
-            .line_height(px(LINE_CAPTION))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(self.pal.text_primary)
-            .child(self.text.clone()),
+            frosted_surface_box(&pal, RADIUS_CONTROL, pal.popover_bg, pal.border_strong)
+                .px(px(10.0))
+                .py(px(6.0))
+                .max_w(px(300.0))
+                .text_size(px(FONT_CAPTION))
+                .line_height(px(LINE_CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(pal.text_primary)
+                .child(self.text.clone()),
         )
     }
 }
 
-/// Tooltip with the same GPU-blurred frosted surface used by popovers.
-pub fn frosted_text_tooltip(
-    text: impl Into<SharedString>,
-    pal: &AppPalette,
-) -> impl Fn(&mut Window, &mut App) -> AnyView {
+/// Unified GPU-blurred frosted tooltip matching popovers and modals across all views.
+pub fn text_tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     let tip: SharedString = text.into();
-    let pal = *pal;
     move |_, cx| {
+        let dark = gpui_kit::component::theme::Theme::global(cx).mode
+            == gpui_kit::component::theme::ThemeMode::Dark;
         cx.new(|_| FrostedTooltipView {
             text: tip.clone(),
-            pal,
+            dark,
         })
         .into()
     }
@@ -708,6 +710,7 @@ pub fn anchored_popover_shell(
     anchor: Anchor,
     offset_x: f32,
     p_anim: f32,
+    closing: bool,
     content: Div,
 ) -> Deferred {
     let p_anim = p_anim.clamp(0.0, 1.0);
@@ -724,10 +727,27 @@ pub fn anchored_popover_shell(
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
                     .on_scroll(|_, _, cx| {
                         cx.stop_propagation();
                     })
-                    .child(content),
+                    .child(content)
+                    .when(closing, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .occlude()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                                    cx.stop_propagation();
+                                }),
+                        )
+                    }),
             ),
     )
     .with_priority(2)
@@ -848,6 +868,15 @@ fn frosted_pill_frame(bg: Hsla, fg: Hsla, pal: &AppPalette, backdrop: Option<Blu
         .gap(px(5.0));
     if let Some(underlay) = underlay {
         frame = frame.child(underlay);
+        if bg.a > 0.001 {
+            frame = frame.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(RADIUS_PILL))
+                    .bg(bg.opacity((bg.a * 0.65).clamp(0.0, 0.28))),
+            );
+        }
     }
     frame.child(
         div()
@@ -868,7 +897,7 @@ fn pill_content(icon: Option<IconName>, text: SharedString, fg: Hsla) -> Div {
         .gap(px(5.0))
         .whitespace_nowrap()
         .when_some(icon, |el, icon| el.child(lucide_icon(icon, 12.5, fg)))
-        .child(div().truncate().child(text))
+        .child(div().min_w(px(0.0)).truncate().child(text))
 }
 
 /// Standard compact badge shared by headers, cards, and settings.
@@ -901,10 +930,11 @@ pub fn frosted_pill_with_icon(
     frosted_pill_frame(bg, fg, pal, backdrop).child(pill_content(Some(icon), text.into(), fg))
 }
 
-/// Shared button frame used by every standard action button.
-pub fn action_btn_frame(
+/// Shared button frame used by every standard action button (with optional disabled state).
+pub fn action_btn_frame_opts(
     id: impl Into<ElementId>,
     primary: bool,
+    disabled: bool,
     pal: &AppPalette,
 ) -> Stateful<Div> {
     let (bg, hover_bg, active_bg, fg, border, border_hover) = if primary {
@@ -928,14 +958,17 @@ pub fn action_btn_frame(
     };
     div()
         .id(id)
-        .cursor_pointer()
         .h(px(CONTROL_HEIGHT))
         .px(px(14.0))
         .flex_shrink_0()
         .rounded(px(RADIUS_CONTROL))
         .bg(bg)
-        .hover(move |s| s.bg(hover_bg).border_color(border_hover))
-        .active(move |s| s.bg(active_bg))
+        .when(!disabled, |el| {
+            el.cursor_pointer()
+                .hover(move |s| s.bg(hover_bg).border_color(border_hover))
+                .active(move |s| s.bg(active_bg))
+        })
+        .when(disabled, |el| el.cursor_default().opacity(0.45))
         .border_1()
         .border_color(border)
         .text_color(fg)
@@ -948,6 +981,15 @@ pub fn action_btn_frame(
         .gap(px(6.0))
 }
 
+/// Shared button frame used by every standard action button.
+pub fn action_btn_frame(
+    id: impl Into<ElementId>,
+    primary: bool,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    action_btn_frame_opts(id, primary, false, pal)
+}
+
 /// Standard `.btn.btn-sm` (height 36px, padding 0 14px, radius 10px, font-size 14px).
 pub fn action_btn(
     id: impl Into<ElementId>,
@@ -955,7 +997,18 @@ pub fn action_btn(
     primary: bool,
     pal: &AppPalette,
 ) -> Stateful<Div> {
-    action_btn_frame(id, primary, pal).child(label.into())
+    action_btn_frame_opts(id, primary, false, pal).child(label.into())
+}
+
+/// Standard action button with explicit disabled flag (suppresses hover/active & pointer cursor).
+pub fn action_btn_opts(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    primary: bool,
+    disabled: bool,
+    pal: &AppPalette,
+) -> Stateful<Div> {
+    action_btn_frame_opts(id, primary, disabled, pal).child(label.into())
 }
 
 /// Standard action button with a leading 14px icon.
@@ -966,12 +1019,24 @@ pub fn action_btn_with_icon(
     primary: bool,
     pal: &AppPalette,
 ) -> Stateful<Div> {
+    action_btn_with_icon_opts(id, icon, label, primary, false, pal)
+}
+
+/// Standard action button with a leading 14px icon and explicit disabled flag.
+pub fn action_btn_with_icon_opts(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    label: impl Into<SharedString>,
+    primary: bool,
+    disabled: bool,
+    pal: &AppPalette,
+) -> Stateful<Div> {
     let fg = if primary {
         pal.accent_contrast
     } else {
         pal.text_primary
     };
-    action_btn_frame(id, primary, pal)
+    action_btn_frame_opts(id, primary, disabled, pal)
         .child(lucide_icon(icon, 14.0, fg))
         .child(label.into())
 }
@@ -1044,10 +1109,30 @@ pub fn glass_btn(
     pal: &AppPalette,
     backdrop: Option<BlurBackdrop>,
 ) -> Stateful<Div> {
+    glass_btn_opts(id, icon, label, trailing_chevron, false, pal, backdrop)
+}
+
+pub fn glass_btn_opts(
+    id: impl Into<ElementId>,
+    icon: Option<IconName>,
+    label: impl Into<SharedString>,
+    trailing_chevron: bool,
+    active_border: bool,
+    pal: &AppPalette,
+    backdrop: Option<BlurBackdrop>,
+) -> Stateful<Div> {
     let hover_bg = pal.glass_btn_hover;
     let active_bg = pal.subtle_active_bg();
-    let border = pal.glass_btn_border;
-    let hover_border = pal.border_strong;
+    let border = if active_border {
+        pal.accent
+    } else {
+        pal.glass_btn_border
+    };
+    let hover_border = if active_border {
+        pal.accent
+    } else {
+        pal.border_strong
+    };
     let fg = pal.text_primary;
     let muted = pal.text_secondary;
     let element_id: ElementId = id.into();
@@ -1110,6 +1195,15 @@ pub fn glass_pill_btn(
     pal: &AppPalette,
     backdrop: Option<BlurBackdrop>,
 ) -> Stateful<Div> {
+    glass_pill_btn_opts(id, false, pal, backdrop)
+}
+
+pub fn glass_pill_btn_opts(
+    id: impl Into<ElementId>,
+    disabled: bool,
+    pal: &AppPalette,
+    backdrop: Option<BlurBackdrop>,
+) -> Stateful<Div> {
     let hover_bg = pal.glass_btn_hover;
     let active_bg = pal.subtle_active_bg();
     let hover_border = pal.border_strong;
@@ -1118,16 +1212,19 @@ pub fn glass_pill_btn(
     let has_underlay = underlay.is_some();
     let mut button = div()
         .id(element_id.clone())
-        .cursor_pointer()
         .relative()
         .flex_shrink_0()
         .rounded(px(RADIUS_PILL))
+        .when(!disabled, |el| el.cursor_pointer())
+        .when(disabled, |el| el.cursor_default().opacity(0.5))
         .when(!has_underlay, |el| {
             el.bg(pal.glass_btn_bg)
                 .border_1()
                 .border_color(pal.glass_btn_border)
-                .hover(move |s| s.bg(hover_bg).border_color(hover_border))
-                .active(move |s| s.bg(active_bg))
+                .when(!disabled, |el| {
+                    el.hover(move |s| s.bg(hover_bg).border_color(hover_border))
+                        .active(move |s| s.bg(active_bg))
+                })
         });
     if let Some(underlay) = underlay {
         button = button.child(underlay).child(
@@ -1138,8 +1235,10 @@ pub fn glass_pill_btn(
                 .rounded(px(RADIUS_PILL))
                 .border_1()
                 .border_color(pal.glass_btn_border)
-                .hover(move |s| s.bg(hover_bg).border_color(hover_border))
-                .active(move |s| s.bg(active_bg)),
+                .when(!disabled, |el| {
+                    el.hover(move |s| s.bg(hover_bg).border_color(hover_border))
+                        .active(move |s| s.bg(active_bg))
+                }),
         );
     }
     button
@@ -1150,19 +1249,31 @@ pub fn danger_btn(
     label: impl Into<SharedString>,
     pal: &AppPalette,
 ) -> Stateful<Div> {
+    danger_btn_opts(id, label, false, pal)
+}
+
+pub fn danger_btn_opts(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    disabled: bool,
+    pal: &AppPalette,
+) -> Stateful<Div> {
     let danger = pal.danger;
     let hover_fg = contrast_on_color(danger);
     let active_bg = danger.opacity(0.84);
     div()
         .id(id)
-        .cursor_pointer()
         .h(px(CONTROL_HEIGHT))
         .px(px(14.0))
         .flex_shrink_0()
         .rounded(px(RADIUS_CONTROL))
         .bg(pal.danger_soft)
-        .hover(move |s| s.bg(danger).text_color(hover_fg))
-        .active(move |s| s.bg(active_bg).text_color(hover_fg))
+        .when(!disabled, |el| {
+            el.cursor_pointer()
+                .hover(move |s| s.bg(danger).text_color(hover_fg))
+                .active(move |s| s.bg(active_bg).text_color(hover_fg))
+        })
+        .when(disabled, |el| el.cursor_default().opacity(0.45))
         .border_1()
         .border_color(pal.danger.opacity(0.35))
         .text_color(pal.danger)

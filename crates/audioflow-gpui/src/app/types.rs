@@ -7,6 +7,21 @@ pub enum ActivePage {
     Settings,
 }
 
+impl ActivePage {
+    pub fn transition_dir_to(self, target: Self) -> crate::anim::PageTransitionDir {
+        use crate::anim::PageTransitionDir;
+        match (self, target) {
+            (Self::Device, Self::Peq | Self::Settings) | (Self::Peq, Self::Settings) => {
+                PageTransitionDir::Forward
+            }
+            (Self::Peq | Self::Settings, Self::Device) | (Self::Settings, Self::Peq) => {
+                PageTransitionDir::Backward
+            }
+            _ => PageTransitionDir::Forward,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
     Appearance,
@@ -19,6 +34,19 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
+    /// Visual order in the Settings sidebar navigation rail.
+    pub fn nav_index(self) -> usize {
+        match self {
+            Self::Appearance => 0,
+            Self::Tray => 1,
+            Self::Controls => 2,
+            Self::Audio => 3,
+            Self::Backup => 4,
+            Self::Diagnostics => 5,
+            Self::Updates => 6,
+        }
+    }
+
     pub fn matches_query(self, query: &str, lang: &str) -> bool {
         if query.trim().is_empty() {
             return true;

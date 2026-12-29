@@ -25,10 +25,10 @@ use crate::theme::{
     SPACE_8,
 };
 use crate::views::widgets::{
-    action_btn, action_btn_frame, anchored_popover_shell, animated_toggle_switch,
-    animated_toggle_switch_visual, card_box_plain, danger_btn, format_audio_format,
-    format_profile_summary, group_label, interactive_slider, lucide_icon, pill, progress_bar,
-    refresh_icon_canvas,
+    action_btn, action_btn_frame, action_btn_opts, anchored_popover_shell, animated_toggle_switch,
+    animated_toggle_switch_visual, card_box_plain, danger_btn, danger_btn_opts,
+    format_audio_format, format_profile_summary, group_label, interactive_slider, lucide_icon,
+    pill, progress_bar, refresh_icon_canvas,
 };
 
 pub fn render(
@@ -164,8 +164,9 @@ pub fn render(
                 .items_center()
                 .gap(px(10.0))
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    let prev_sec = this.settings_section;
                     let clearing_search = !this.settings_query.is_empty();
-                    if this.settings_section != sec || clearing_search {
+                    if prev_sec != sec || clearing_search {
                         this.close_all_popovers(cx);
                         if clearing_search {
                             this.settings_query.clear();
@@ -173,6 +174,15 @@ pub fn render(
                                 .update(cx, |state, cx| state.set_value("", window, cx));
                         }
                         this.settings_section = sec;
+                        let offset_y = if clearing_search {
+                            -12.0
+                        } else if sec.nav_index() < prev_sec.nav_index() {
+                            -14.0
+                        } else {
+                            14.0
+                        };
+                        this.anim
+                            .trigger_content_slide("settings-section", offset_y, 180);
                         if sec == SettingsSection::Diagnostics {
                             this.refresh_diagnostics(cx);
                         }
@@ -206,6 +216,7 @@ pub fn render(
                     el.child(
                         div()
                             .ml_auto()
+                            .flex_shrink_0()
                             .w(px(7.0))
                             .h(px(7.0))
                             .rounded(px(RADIUS_PILL))
@@ -232,6 +243,7 @@ pub fn render(
             div()
                 .id("set-back")
                 .cursor_pointer()
+                .flex_shrink_0()
                 .h(px(42.0))
                 .px(px(13.0))
                 .rounded(px(RADIUS_CONTROL))
@@ -240,6 +252,10 @@ pub fn render(
                     let h = pal.bg_elevated_hover;
                     let b = pal.border_strong;
                     move |st| st.bg(h).border_color(b)
+                })
+                .active({
+                    let a = pal.bg_surface_hover;
+                    move |st| st.bg(a)
                 })
                 .border_1()
                 .border_color(pal.border_subtle)
@@ -337,7 +353,16 @@ pub fn render(
         active_title
     };
 
-    let settings_content = div().w_full().flex().flex_col().items_center().child(
+    let (sec_offset_y, sec_opacity) = app.anim.sample_content_slide("settings-section");
+    let settings_content = div()
+        .relative()
+        .w_full()
+        .when(sec_offset_y.abs() > 0.05, |el| el.top(px(sec_offset_y)))
+        .when(sec_opacity < 0.999, |el| el.opacity(sec_opacity))
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(
         div()
             .w_full()
             .max_w(px(820.0))

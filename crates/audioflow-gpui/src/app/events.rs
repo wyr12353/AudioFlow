@@ -391,6 +391,7 @@ impl AudioFlowApp {
             // capabilities and a draft. Returning to the device page is better
             // than leaving the user on a blank page after an unplug.
             self.active_page = ActivePage::Device;
+            self.begin_page_transition(ActivePage::Peq, ActivePage::Device);
             self.clear_popovers_silent();
             self.audio_meter.stop();
         }
@@ -494,10 +495,7 @@ impl AudioFlowApp {
         self.recording_hotkey = None;
         if self.selected_endpoint_id.as_deref() == Some(endpoint_id.as_str()) {
             if self.active_page == ActivePage::Settings {
-                self.close_all_popovers(cx);
-                self.active_page = ActivePage::Device;
-                self.root_focus_pending = true;
-                cx.notify();
+                self.navigate_to(ActivePage::Device, cx);
             }
             return;
         }
@@ -515,7 +513,17 @@ impl AudioFlowApp {
         revert_unsaved_ram: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some(old_id) = self.selected_endpoint_id.clone() {
+        let prev_page = self.active_page;
+        let old_id = self.selected_endpoint_id.clone();
+        let (old_visible_idx, new_visible_idx) = {
+            let visible = self.visible_devices();
+            let old_idx = old_id
+                .as_deref()
+                .and_then(|id| visible.iter().position(|d| d.endpoint_id == id));
+            let new_idx = visible.iter().position(|d| d.endpoint_id == endpoint_id);
+            (old_idx, new_idx)
+        };
+        if let Some(old_id) = old_id.clone() {
             self.peq_ram.invalidate(&old_id, Some(&self.state));
             if revert_unsaved_ram {
                 if let (Some(dev), Some(committed)) =
@@ -545,8 +553,22 @@ impl AudioFlowApp {
             }
         }
         self.selected_endpoint_id = Some(endpoint_id.clone());
-        *lock_unpoison(&self.state.selected_endpoint) = Some(endpoint_id);
+        *lock_unpoison(&self.state.selected_endpoint) = Some(endpoint_id.clone());
         self.active_page = ActivePage::Device;
+        if prev_page != ActivePage::Device {
+            if prev_page == ActivePage::Settings {
+                self.root_focus_pending = true;
+                self.anim.reset_matching(|k| k == "sidebar-width", false);
+            }
+            self.begin_page_transition(prev_page, ActivePage::Device);
+        } else if old_id.as_deref() != Some(endpoint_id.as_str()) && self.splash_done {
+            let offset_y = match (old_visible_idx, new_visible_idx) {
+                (Some(old_i), Some(new_i)) if new_i < old_i => -14.0,
+                _ => 14.0,
+            };
+            self.anim
+                .trigger_content_slide("device-switch", offset_y, 190);
+        }
         self.audio_meter.stop();
         self.clear_meter_views(cx);
         self.active_profile_id = None;

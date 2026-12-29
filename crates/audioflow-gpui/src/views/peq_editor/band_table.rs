@@ -59,7 +59,10 @@ pub(super) fn render_band_table(
                                 el.cursor_pointer()
                                     .hover(|s| s.text_color(pal.text_primary))
                                     .tooltip(text_tooltip(t(lang, "sortBandsBtn")))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if this.editing_band_cell.is_some() {
+                                            this.commit_band_cell_edit(false, window, cx);
+                                        }
                                         this.peq_sort_by_freq(cx);
                                     }))
                             })
@@ -369,6 +372,7 @@ pub(super) fn render_band_table(
                             Anchor::TopLeft,
                             0.0,
                             p_anim,
+                            app.band_type_menu_idx != Some(idx),
                             div().w(px(96.0)).p(px(4.0)).child(flist),
                         ))
                     } else {
@@ -601,9 +605,17 @@ pub(super) fn render_band_table(
                                 } else {
                                     pal.text_muted
                                 })
+                                .tooltip(text_tooltip(if is_solo {
+                                    t(lang, "bandCtxUnsolo")
+                                } else {
+                                    t(lang, "soloBand")
+                                }))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
+                                    if this.editing_band_cell.is_some() {
+                                        this.commit_band_cell_edit(false, window, cx);
+                                    }
                                     this.toggle_band_solo(idx, cx);
                                 }))
                                 .child("S"),
@@ -628,7 +640,14 @@ pub(super) fn render_band_table(
                                 .justify_center()
                                 .tooltip(text_tooltip(t(lang, "resetBandTitle")))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if let Some((edit_idx, _)) = this.editing_band_cell {
+                                        if edit_idx == idx {
+                                            this.cancel_band_cell_edit(cx);
+                                        } else {
+                                            this.commit_band_cell_edit(false, window, cx);
+                                        }
+                                    }
                                     if let Some(mut next) = this.active_peq_bands_cloned() {
                                         if let Some(band) = next.get_mut(idx) {
                                             band.enabled = true;
@@ -661,7 +680,10 @@ pub(super) fn render_band_table(
                                 .justify_center()
                                 .tooltip(text_tooltip(t(lang, "copyBandTitle")))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if this.editing_band_cell.is_some() {
+                                        this.commit_band_cell_edit(false, window, cx);
+                                    }
                                     if let Some(mut next) = this.active_peq_bands_cloned() {
                                         let Some(src) = next.get(idx).cloned() else {
                                             return;
