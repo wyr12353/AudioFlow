@@ -354,7 +354,7 @@ pub(super) fn render_autoeq_modal(
                             div()
                                 .flex_1()
                                 .min_w(px(0.0))
-                                .child(Input::new(&app.autoeq_search_input)),
+                                .child(animated_input(&app.autoeq_search_input, pal)),
                         )
                         .child(
                             action_btn_opts(
@@ -507,17 +507,12 @@ pub(super) fn render_autoeq_modal(
                         ),
                 )
                 .child(
-                    div()
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .rounded(px(RADIUS_INNER))
-                        .border_1()
-                        .border_color(pal.border_subtle)
-                        .p(px(8.0))
-                        .bg(pal.bg_canvas)
-                        .child(gpui_kit::base::input::Textarea::new(
-                            &app.autoeq_paste_input,
-                        )),
+                    div().flex_1().min_h(px(0.0)).child(animated_textarea(
+                        &app.autoeq_paste_input,
+                        pal,
+                        px(RADIUS_INNER),
+                        px(8.0),
+                    )),
                 )
                 .into_any_element();
 
@@ -631,18 +626,12 @@ pub(super) fn render_autoeq_modal(
                             .child(app.fit_measured_label.clone()),
                     )
                 })
-                .child(
-                    div()
-                        .h(px(96.0))
-                        .rounded(px(RADIUS_CONTROL))
-                        .bg(pal.bg_canvas)
-                        .border_1()
-                        .border_color(pal.border_subtle)
-                        .p(px(6.0))
-                        .child(gpui_kit::base::input::Textarea::new(
-                            &app.fit_measured_input,
-                        )),
-                )
+                .child(div().h(px(96.0)).child(animated_textarea(
+                    &app.fit_measured_input,
+                    pal,
+                    px(RADIUS_CONTROL),
+                    px(6.0),
+                )))
                 .child(
                     div()
                         .flex()
@@ -768,16 +757,12 @@ pub(super) fn render_autoeq_modal(
                                 )
                             }),
                     )
-                    .child(
-                        div()
-                            .h(px(76.0))
-                            .rounded(px(RADIUS_CONTROL))
-                            .bg(pal.bg_canvas)
-                            .border_1()
-                            .border_color(pal.border_subtle)
-                            .p(px(6.0))
-                            .child(gpui_kit::base::input::Textarea::new(&app.fit_target_input)),
-                    );
+                    .child(div().h(px(76.0)).child(animated_textarea(
+                        &app.fit_target_input,
+                        pal,
+                        px(RADIUS_CONTROL),
+                        px(6.0),
+                    )));
             }
 
             let fit_range_values = [6000u32, 8000, 10000, 16000];

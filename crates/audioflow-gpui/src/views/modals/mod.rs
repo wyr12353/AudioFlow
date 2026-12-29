@@ -19,7 +19,6 @@ use audioflow_core::model::{DacWorkMode, FilterType, GainMode};
 use audioflow_core::storage;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::FocusTrapElement;
-use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -33,8 +32,8 @@ use crate::theme::{
     SPACE_4, SPACE_5,
 };
 use crate::views::widgets::{
-    action_btn, action_btn_opts, action_btn_with_icon_opts, animated_pill_segmented,
-    animated_toggle_switch, check_box, danger_btn, format_audio_format, format_dac_filter_short,
+    action_btn, action_btn_opts, action_btn_with_icon_opts, animated_input,
+    animated_pill_segmented, animated_textarea, animated_toggle_switch, check_box, danger_btn, format_audio_format, format_dac_filter_short,
     format_gain_mode, frosted_surface_box, icon_btn, image_library_default_tile,
     image_library_photo_tile, interactive_slider, lucide_icon, pill, segmented_container,
     segmented_option,

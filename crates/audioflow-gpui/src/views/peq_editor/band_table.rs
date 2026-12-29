@@ -160,7 +160,7 @@ pub(super) fn render_band_table(
                             .border_color(pal.accent)
                             .overflow_hidden()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(Input::new(&app.band_cell_input))
+                            .child(animated_input(&app.band_cell_input, pal).focus_border(false))
                             .into_any_element()
                     } else {
                         div()

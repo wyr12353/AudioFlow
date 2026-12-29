@@ -1417,6 +1417,40 @@ impl AudioFlowApp {
         .detach();
     }
 
+    pub fn cancel_update_download(&mut self, cx: &mut Context<Self>) {
+        if let Some(flag) = self.update_cancel.as_ref() {
+            flag.store(true, Ordering::Release);
+            cx.notify();
+        }
+    }
+
+    pub fn dismiss_update_progress(&mut self, cx: &mut Context<Self>) {
+        if !self.state.app_updating.load(Ordering::Acquire) {
+            self.update_progress = None;
+            self.update_speed_bps = 0.0;
+            self.update_last_sample = None;
+            self.update_anim_started = None;
+            cx.notify();
+        }
+    }
+
+    fn finish_update_with_error(&mut self, error: String, cx: &mut Context<Self>) {
+        self.state.app_updating.store(false, Ordering::SeqCst);
+        self.update_cancel = None;
+        self.update_speed_bps = 0.0;
+        self.update_last_sample = None;
+        self.update_anim_started = None;
+        self.update_progress = Some(AppUpdateProgress {
+            stage: "error".into(),
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            percent: None,
+            message: Some(error.clone()),
+        });
+        self.notify(error, true, cx);
+        cx.notify();
+    }
+
     pub fn download_and_install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(upd) = self.latest_update.clone() else {
             return;
@@ -1458,10 +1492,15 @@ impl AudioFlowApp {
             return;
         }
         crate::persist_window_bounds(&self.state, window, cx);
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        self.update_cancel = Some(Arc::clone(&cancel_flag));
+        self.update_speed_bps = 0.0;
+        self.update_last_sample = None;
+        self.update_anim_started = Some(Instant::now());
         self.update_progress = Some(AppUpdateProgress {
             stage: "preparing".into(),
             downloaded_bytes: 0,
-            total_bytes: 0,
+            total_bytes: upd.asset_size,
             percent: Some(0),
             message: None,
         });
@@ -1469,11 +1508,13 @@ impl AudioFlowApp {
         let state = Arc::clone(&self.state);
         let allow_quit = Arc::clone(&self.allow_quit);
         let sha_url = upd.checksum_url;
+        let target_version = upd.latest_version.clone();
         let asset = upd
             .asset_name
             .unwrap_or_else(|| "AudioFlow-setup.exe".into());
         cx.spawn(async move |this, cx| {
             let state_for_task = Arc::clone(&state);
+            let cancel_bg = Arc::clone(&cancel_flag);
             let res = cx
                 .background_executor()
                 .spawn(async move {
@@ -1494,28 +1535,34 @@ impl AudioFlowApp {
                     };
                     let res = (|| -> Result<(PathBuf, String), String> {
                         let dest = updater::update_temp_path(&asset);
-                        emit("downloading", 0, 0, None);
+                        emit("downloading", 0, upd.asset_size, None);
                         let mut last_emit = std::time::Instant::now()
                             .checked_sub(Duration::from_secs(1))
                             .unwrap_or_else(std::time::Instant::now);
                         let mut last_dl = 0u64;
-                        let mut last_total = 0u64;
-                        updater::download_update_installer(
+                        let mut last_total = upd.asset_size;
+                        updater::download_update_installer_cancellable(
                             &url,
                             &dest,
                             audioflow_core::APP_VERSION,
+                            Some(&cancel_bg),
                             |dl, tot| {
                                 last_dl = dl;
-                                last_total = tot;
+                                let eff_total = if tot > 0 { tot } else { upd.asset_size };
+                                last_total = eff_total;
                                 if dl == 0
-                                    || (tot > 0 && dl >= tot)
+                                    || (eff_total > 0 && dl >= eff_total)
                                     || last_emit.elapsed() >= Duration::from_millis(120)
                                 {
                                     last_emit = std::time::Instant::now();
-                                    emit("downloading", dl, tot, None);
+                                    emit("downloading", dl, eff_total, None);
                                 }
                             },
                         )?;
+                        if cancel_bg.load(Ordering::Acquire) {
+                            let _ = std::fs::remove_file(&dest);
+                            return Err(updater::DOWNLOAD_CANCELED_ERR.to_string());
+                        }
                         emit("verifying", last_dl, last_total, None);
                         let verified_sha256 = updater::verify_update_checksum(
                             &dest,
@@ -1527,7 +1574,9 @@ impl AudioFlowApp {
                         Ok((dest, verified_sha256))
                     })();
                     if let Err(ref error) = res {
-                        emit("error", 0, 0, Some(error.clone()));
+                        if error != updater::DOWNLOAD_CANCELED_ERR {
+                            emit("error", 0, 0, Some(error.clone()));
+                        }
                     }
                     res
                 })
@@ -1536,16 +1585,18 @@ impl AudioFlowApp {
                 Ok(result) => result,
                 Err(error) => {
                     let _ = this.update(cx, |this, cx| {
-                        this.state.app_updating.store(false, Ordering::SeqCst);
-                        this.update_progress = Some(AppUpdateProgress {
-                            stage: "error".into(),
-                            downloaded_bytes: 0,
-                            total_bytes: 0,
-                            percent: None,
-                            message: Some(error.clone()),
-                        });
-                        this.notify(error, true, cx);
-                        cx.notify();
+                        if error == updater::DOWNLOAD_CANCELED_ERR {
+                            this.state.app_updating.store(false, Ordering::SeqCst);
+                            this.update_cancel = None;
+                            this.update_speed_bps = 0.0;
+                            this.update_last_sample = None;
+                            this.update_anim_started = None;
+                            this.update_progress = None;
+                            this.notify(t(this.lang(), "updateDownloadCanceled"), false, cx);
+                            cx.notify();
+                        } else {
+                            this.finish_update_with_error(error, cx);
+                        }
                     });
                     return;
                 }
@@ -1558,43 +1609,32 @@ impl AudioFlowApp {
                 .await;
             if let Err(error) = save_result {
                 let _ = this.update(cx, |this, cx| {
-                    this.state.app_updating.store(false, Ordering::SeqCst);
-                    this.update_progress = Some(AppUpdateProgress {
-                        stage: "error".into(),
-                        downloaded_bytes: 0,
-                        total_bytes: 0,
-                        percent: None,
-                        message: Some(error.clone()),
-                    });
-                    this.notify(error, true, cx);
-                    cx.notify();
+                    this.finish_update_with_error(error, cx);
                 });
                 return;
             }
 
+            let launch_ver = target_version.clone();
             let launch_result = cx
                 .background_executor()
                 .spawn(async move {
-                    updater::launch_update_installer(&installer_path, &verified_sha256)
+                    updater::launch_self_update_ui(
+                        &installer_path,
+                        &verified_sha256,
+                        &launch_ver,
+                        audioflow_core::APP_VERSION,
+                    )
                 })
                 .await;
             match launch_result {
                 Ok(()) => {
+                    state.events.emit(CoreEvent::QuitRequested);
                     allow_quit.store(true, Ordering::Release);
                     cx.update(|cx| cx.quit());
                 }
                 Err(error) => {
                     let _ = this.update(cx, |this, cx| {
-                        this.state.app_updating.store(false, Ordering::SeqCst);
-                        this.update_progress = Some(AppUpdateProgress {
-                            stage: "error".into(),
-                            downloaded_bytes: 0,
-                            total_bytes: 0,
-                            percent: None,
-                            message: Some(error.clone()),
-                        });
-                        this.notify(error, true, cx);
-                        cx.notify();
+                        this.finish_update_with_error(error, cx);
                     });
                 }
             }

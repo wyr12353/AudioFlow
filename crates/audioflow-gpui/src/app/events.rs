@@ -226,6 +226,39 @@ impl AudioFlowApp {
                 self.latest_update = Some(res);
             }
             CoreEvent::UpdateProgress(prog) => {
+                // Drop stale queued progress notifications once an update has already
+                // finished or been canceled so a late event never resurrects the card.
+                let updating = self.state.app_updating.load(Ordering::Acquire);
+                let canceled = self
+                    .update_cancel
+                    .as_ref()
+                    .is_some_and(|c| c.load(Ordering::Acquire));
+                if (!updating && prog.stage != "error")
+                    || (canceled && prog.stage == "downloading")
+                {
+                    return;
+                }
+                if prog.stage == "downloading" {
+                    let now = Instant::now();
+                    if let Some((prev_t, prev_b)) = self.update_last_sample {
+                        let dt = now.saturating_duration_since(prev_t).as_secs_f64();
+                        if dt >= 0.08 && prog.downloaded_bytes >= prev_b {
+                            let inst_bps = (prog.downloaded_bytes - prev_b) as f64 / dt;
+                            self.update_speed_bps = if self.update_speed_bps > 1.0 {
+                                self.update_speed_bps * 0.65 + inst_bps * 0.35
+                            } else {
+                                inst_bps
+                            };
+                            self.update_last_sample = Some((now, prog.downloaded_bytes));
+                        }
+                    } else {
+                        self.update_last_sample = Some((now, prog.downloaded_bytes));
+                        self.update_speed_bps = 0.0;
+                    }
+                } else {
+                    self.update_last_sample = None;
+                    self.update_speed_bps = 0.0;
+                }
                 self.update_progress = Some(prog);
             }
             CoreEvent::SoftEqProgress(prog) => {

@@ -137,11 +137,10 @@ pub(super) fn collect_appearance_groups(
         };
         let tip = t(lang, tip_key);
         let swatch_color: Hsla = rgb(hex).into();
-        let ring_color = if active {
-            pal.text_primary
-        } else {
-            pal.border_subtle
-        };
+        let swatch_t =
+            app.anim
+                .sample(&format!("accent-swatch-{key}"), if active { 1.0 } else { 0.0 }, 200);
+        let ring_color = crate::anim::lerp_hsla(pal.border_subtle, pal.text_primary, swatch_t);
         let hover_ring = pal.text_secondary;
         let accent_key = key.to_string();
         accent_row = accent_row.child(
@@ -177,13 +176,11 @@ pub(super) fn collect_appearance_groups(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(active, |el| {
-                            el.child(lucide_icon(
-                                IconName::Check,
-                                12.0,
-                                crate::theme::contrast_on_color(swatch_color),
-                            ))
-                        }),
+                        .child(crate::views::widgets::animated_checkmark_canvas(
+                            swatch_t,
+                            12.5,
+                            crate::theme::contrast_on_color(swatch_color),
+                        )),
                 ),
         );
     }

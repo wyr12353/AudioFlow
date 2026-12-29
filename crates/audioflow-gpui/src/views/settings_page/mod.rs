@@ -10,7 +10,6 @@ use crate::smooth_scroll::SmoothScrollableElement;
 use audioflow_core::updater;
 use audioflow_core::{lock_unpoison, storage};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -25,10 +24,11 @@ use crate::theme::{
     SPACE_8,
 };
 use crate::views::widgets::{
-    action_btn, action_btn_frame, action_btn_opts, anchored_popover_shell, animated_toggle_switch,
+    action_btn, action_btn_frame, action_btn_opts, anchored_popover_shell, animated_input,
+    animated_toggle_switch,
     animated_toggle_switch_visual, card_box_plain, danger_btn, danger_btn_opts,
     format_audio_format, format_profile_summary, group_label, interactive_slider, lucide_icon,
-    pill, progress_bar, refresh_icon_canvas,
+    pill, refresh_icon_canvas,
 };
 
 pub fn render_split(
@@ -271,7 +271,7 @@ pub fn render_split(
         )
         .child(
             div().w_full().flex_shrink_0().child(
-                Input::new(&app.settings_search_input)
+                animated_input(&app.settings_search_input, pal)
                     .prefix(lucide_icon(IconName::Search, 14.0, pal.text_muted))
                     .cleanable(true)
                     .bg(if pal.dark {

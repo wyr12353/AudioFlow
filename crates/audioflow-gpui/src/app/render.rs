@@ -316,7 +316,7 @@ impl Render for AudioFlowApp {
         let page_stage = if let Some((tr, sample)) = active_page_transition {
             let outgoing = (sample.out_opacity > 0.005).then(|| {
                 let layer =
-                    self.render_page_layer(tr.from, &pal, None, false, true, false, window, cx);
+                    self.render_page_layer(tr.from, &pal, None, true, true, false, window, cx);
                 div()
                     .id("page-transition-outgoing")
                     .absolute()
@@ -334,7 +334,7 @@ impl Render for AudioFlowApp {
                     tr.to,
                     &pal,
                     None,
-                    sample.in_opacity >= 0.99,
+                    true,
                     false,
                     false,
                     window,
@@ -724,7 +724,14 @@ impl Render for AudioFlowApp {
             frame = frame.child(deferred(splash).with_priority(100));
         }
 
-        if self.anim.has_active() {
+        let update_shimmer_active = !reduce_motion
+            && self.active_page == ActivePage::Settings
+            && self.settings_section == SettingsSection::Updates
+            && self
+                .update_progress
+                .as_ref()
+                .is_some_and(|p| p.stage != "error");
+        if self.anim.has_active() || update_shimmer_active {
             window.request_animation_frame_clean();
         }
 

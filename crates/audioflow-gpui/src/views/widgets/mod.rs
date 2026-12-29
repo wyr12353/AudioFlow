@@ -1,7 +1,9 @@
+mod animated_input;
 mod artwork;
 mod controls;
 mod graphs;
 
+pub use animated_input::*;
 pub use artwork::*;
 pub use controls::*;
 pub use graphs::*;
@@ -1067,28 +1069,188 @@ pub fn icon_btn(
         .child(lucide_icon(icon, size_px, pal.text_secondary))
 }
 
-/// Shared 6px progress bar used by update and soft-EQ progress surfaces.
-pub fn progress_bar(percent: f32, color: Hsla, track: Hsla) -> Div {
-    let clamped = if percent <= 0.001 {
-        0.0
+/// GPU-painted 7px pill progress bar supporting smooth subpixel fill,
+/// indeterminate gliding capsule, and subtle traveling highlight sheen.
+pub fn update_progress_bar(
+    percent: f32,
+    indeterminate: bool,
+    shimmer_phase: f32,
+    color: Hsla,
+    track: Hsla,
+    sheen_color: Hsla,
+) -> AnyElement {
+    let p = percent.clamp(0.0, 1.0);
+    let phase = shimmer_phase.rem_euclid(1.0);
+    canvas(
+        |bounds, _, _| bounds,
+        move |bounds, _, window, _| {
+            let ox = f32::from(bounds.origin.x);
+            let oy = f32::from(bounds.origin.y);
+            let w = f32::from(bounds.size.width).max(1.0);
+            let h = f32::from(bounds.size.height).max(1.0);
+            let r = px(h * 0.5);
+
+            // Track
+            window.paint_quad(fill(bounds, track).corner_radii(r));
+
+            if indeterminate {
+                let seg_w = (w * 0.30).clamp(36.0, 140.0);
+                let travel = w + seg_w;
+                let sx = ox - seg_w + travel * phase;
+                let left = sx.max(ox);
+                let right = (sx + seg_w).min(ox + w);
+                if right > left + 1.0 {
+                    let seg = Bounds::new(point(px(left), px(oy)), size(px(right - left), px(h)));
+                    window.paint_quad(fill(seg, color).corner_radii(r));
+                }
+                return;
+            }
+
+            if p <= 0.001 {
+                return;
+            }
+            let fill_w = (w * p).max(h).min(w);
+            let fill_bounds = Bounds::new(point(px(ox), px(oy)), size(px(fill_w), px(h)));
+            window.paint_quad(fill(fill_bounds, color).corner_radii(r));
+
+            if p < 0.999 && fill_w > 24.0 && sheen_color.a > 0.005 {
+                let sheen_w = (fill_w * 0.34).clamp(18.0, 72.0);
+                let sx = ox - sheen_w + (fill_w + sheen_w) * phase;
+                let left = sx.max(ox);
+                let right = (sx + sheen_w).min(ox + fill_w);
+                if right > left + 2.0 {
+                    let sheen_bounds =
+                        Bounds::new(point(px(left), px(oy)), size(px(right - left), px(h)));
+                    window.paint_quad(fill(sheen_bounds, sheen_color).corner_radii(r));
+                }
+            }
+        },
+    )
+    .w_full()
+    .h(px(7.0))
+    .into_any_element()
+}
+
+pub fn format_bytes_human(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
     } else {
-        percent.clamp(0.02, 1.0)
-    };
-    div()
-        .w_full()
-        .h(px(6.0))
-        .rounded(px(RADIUS_PILL))
-        .bg(track)
-        .overflow_hidden()
-        .when(clamped > 0.0, |el| {
-            el.child(
+        format!("{bytes} B")
+    }
+}
+
+pub fn format_speed_human(bytes_per_sec: f64) -> String {
+    if !bytes_per_sec.is_finite() || bytes_per_sec < 1024.0 {
+        return String::new();
+    }
+    const MB: f64 = 1024.0 * 1024.0;
+    if bytes_per_sec >= MB {
+        format!("{:.1} MB/s", bytes_per_sec / MB)
+    } else {
+        format!("{:.0} KB/s", bytes_per_sec / 1024.0)
+    }
+}
+
+/// Visual state for a single node in [`update_stepper_row`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateStepState {
+    Pending,
+    Active,
+    Done,
+    Failed,
+}
+
+/// Shared 3-step horizontal progress indicator used by both the Settings -> Updates
+/// progress card and the custom-drawn self-update installer window.
+pub fn update_stepper_row(steps: &[(SharedString, UpdateStepState)], pal: &AppPalette) -> Div {
+    let mut row = div().w_full().flex().items_center().gap(px(8.0));
+    for (idx, (label, state)) in steps.iter().enumerate() {
+        let (dot_bg, dot_border, text_col) = match state {
+            UpdateStepState::Done => (pal.ok, pal.ok, pal.text_primary),
+            UpdateStepState::Active => (pal.accent_soft, pal.accent, pal.text_primary),
+            UpdateStepState::Failed => (pal.danger_soft, pal.danger, pal.danger),
+            UpdateStepState::Pending => (pal.bg_elevated, pal.border_subtle, pal.text_muted),
+        };
+        let mut dot = div()
+            .w(px(16.0))
+            .h(px(16.0))
+            .flex_shrink_0()
+            .rounded(px(RADIUS_PILL))
+            .bg(dot_bg)
+            .border_1()
+            .border_color(dot_border)
+            .flex()
+            .items_center()
+            .justify_center();
+        match state {
+            UpdateStepState::Done => {
+                dot = dot.child(lucide_icon(
+                    IconName::Check,
+                    10.0,
+                    contrast_on_color(pal.ok),
+                ));
+            }
+            UpdateStepState::Active => {
+                dot = dot.child(
+                    div()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded(px(RADIUS_PILL))
+                        .bg(pal.accent),
+                );
+            }
+            UpdateStepState::Failed => {
+                dot = dot.child(lucide_icon(IconName::X, 10.0, pal.danger));
+            }
+            UpdateStepState::Pending => {}
+        }
+
+        row = row.child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(dot)
+                .child(
+                    div()
+                        .text_size(px(FONT_MICRO))
+                        .font_weight(if matches!(state, UpdateStepState::Active) {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(text_col)
+                        .whitespace_nowrap()
+                        .child(label.clone()),
+                ),
+        );
+
+        if idx + 1 < steps.len() {
+            let line_col = if matches!(state, UpdateStepState::Done) {
+                pal.ok.opacity(0.45)
+            } else {
+                pal.border_subtle
+            };
+            row = row.child(
                 div()
-                    .h_full()
-                    .w(relative(clamped))
+                    .flex_1()
+                    .min_w(px(12.0))
+                    .h(px(1.5))
                     .rounded(px(RADIUS_PILL))
-                    .bg(color),
-            )
-        })
+                    .bg(line_col),
+            );
+        }
+    }
+    row
 }
 
 /// Shared caption above a settings card group.

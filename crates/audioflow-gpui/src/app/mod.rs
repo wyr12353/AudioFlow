@@ -86,6 +86,10 @@ pub struct AudioFlowApp {
     pub soft_eq_last_error: Option<String>,
     pub latest_update: Option<UpdateCheckResult>,
     pub update_progress: Option<AppUpdateProgress>,
+    pub update_cancel: Option<Arc<AtomicBool>>,
+    pub update_speed_bps: f64,
+    pub(crate) update_last_sample: Option<(Instant, u64)>,
+    pub update_anim_started: Option<Instant>,
     pub diagnostics_cache: Option<AppDiagnostics>,
     diagnostics_refresh_seq: u64,
 
@@ -636,6 +640,10 @@ impl AudioFlowApp {
             soft_eq_last_error: None,
             latest_update,
             update_progress: None,
+            update_cancel: None,
+            update_speed_bps: 0.0,
+            update_last_sample: None,
+            update_anim_started: None,
             diagnostics_cache: None,
             diagnostics_refresh_seq: 0,
             active_page: ActivePage::Device,
@@ -986,7 +994,15 @@ impl AudioFlowApp {
             theme.colors.background = pal.bg_surface;
             theme.colors.foreground = pal.text_primary;
             theme.colors.muted_foreground = pal.text_muted;
-            theme.colors.caret = pal.accent;
+            // Keep alpha strictly non-zero so `gpui-base`'s `InputEditorStyle::resolved`
+            // (`a == 0.0` fallback to `foreground`) does not resurrect a duplicate caret,
+            // while remaining invisible in 8-bit RGBA output.
+            theme.colors.caret = Hsla {
+                h: 0.0,
+                s: 0.0,
+                l: 0.0,
+                a: 0.0001,
+            };
             theme.colors.selection = pal.accent_soft;
             theme.colors.primary = pal.accent;
             theme.colors.accent = pal.accent_soft;
@@ -996,6 +1012,8 @@ impl AudioFlowApp {
             theme.colors.scrollbar_thumb = sb_thumb;
             theme.colors.scrollbar_thumb_hover = sb_thumb_hover;
         });
+        gpui_kit::base::Theme::global_mut(cx).cursor_blink =
+            gpui_kit::component::input::CursorBlink::steady();
         gpui_kit::base::Theme::global_mut(cx).scrollbar = ScrollbarTheme::new()
             .with_mode(ScrollbarMode::Scrolling)
             .with_motion(
@@ -1039,12 +1057,13 @@ impl AudioFlowApp {
     }
 
     pub fn palette(&self) -> AppPalette {
-        AppPalette::resolve_with_accent(
+        let target = AppPalette::resolve_with_accent(
             &self.settings.theme,
             &self.settings.chrome_material,
             &self.settings.accent_color,
             self.backdrop_active,
-        )
+        );
+        self.anim.sample_accent_palette(target)
     }
 
     /// Effective theme taking any mid-retraction theme switch into account so rapid
@@ -1470,7 +1489,7 @@ impl AudioFlowApp {
             self.editing_band_cell = None;
             self.dragging_band_idx = None;
             self.hero_media_hovered = false;
-            if page != ActivePage::Peq {
+            if prev_page == ActivePage::Peq && page != ActivePage::Peq {
                 self.test_tone.stop();
                 self.test_tone_open = false;
                 if self.solo_band_idx.take().is_some() {
@@ -1482,9 +1501,11 @@ impl AudioFlowApp {
             if page == ActivePage::Settings {
                 self.refresh_diagnostics(cx);
             }
-            if prev_page == ActivePage::Settings && page != ActivePage::Settings {
+            if matches!(prev_page, ActivePage::Settings | ActivePage::Peq)
+                && page == ActivePage::Device
+            {
                 self.root_focus_pending = true;
-                // Snap sidebar width spring so returning from Settings never replays stale motion.
+                // Snap sidebar width spring so returning to Device never replays stale motion.
                 self.anim.reset_matching(|k| k == "sidebar-width", false);
             }
             self.active_page = page;

@@ -361,35 +361,154 @@ fn finish_switch_drag(
     cx.refresh_windows();
 }
 
-/// Exact `.af-checkbox` (20x20px, radius 6px, 1px border, 12px checkmark).
-pub fn check_box(id: impl Into<ElementId>, checked: bool, pal: &AppPalette) -> Stateful<Div> {
-    let hover_border = pal.accent;
-    let active_bg = if checked {
-        pal.accent.opacity(0.84)
+const CHECKBOX_IN_MS: f32 = 175.0;
+const CHECKBOX_OUT_MS: f32 = 150.0;
+const CHECKBOX_MIN_MS: f32 = 36.0;
+
+struct CheckboxTrackCell(Rc<RefCell<crate::anim::BoolTrack>>);
+
+/// Paints a crisp GPU-stroked checkmark that draws smoothly from left to right
+/// as `progress` advances `0.0 -> 1.0`.
+pub fn paint_animated_checkmark(
+    bounds: Bounds<Pixels>,
+    progress: f32,
+    size_px: f32,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let p = progress.clamp(0.0, 1.0);
+    if p <= 0.02 {
+        return;
+    }
+    let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+    let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+    let s = size_px / 24.0;
+
+    // Lucide Check silhouette centered inside the control
+    let p0 = (-7.5_f32 * s, 0.3_f32 * s);
+    let p1 = (-2.2_f32 * s, 5.6_f32 * s);
+    let p2 = (8.0_f32 * s, -4.9_f32 * s);
+
+    let len1 = ((p1.0 - p0.0).hypot(p1.1 - p0.1)).max(0.001);
+    let len2 = ((p2.0 - p1.0).hypot(p2.1 - p1.1)).max(0.001);
+    let total = len1 + len2;
+    let drawn = p * total;
+
+    let pt = |x: f32, y: f32| point(px(cx + x), px(cy + y));
+    let stroke_w = (size_px * 0.165).clamp(1.75, 2.25);
+    let mut pb = PathBuilder::stroke(px(stroke_w));
+    pb.move_to(pt(p0.0, p0.1));
+    if drawn <= len1 {
+        let u = drawn / len1;
+        pb.line_to(pt(p0.0 + (p1.0 - p0.0) * u, p0.1 + (p1.1 - p0.1) * u));
     } else {
-        pal.bg_elevated
-    };
+        let u = ((drawn - len1) / len2).clamp(0.0, 1.0);
+        pb.line_to(pt(p1.0, p1.1));
+        pb.line_to(pt(p1.0 + (p2.0 - p1.0) * u, p1.1 + (p2.1 - p1.1) * u));
+    }
+    let alpha = ((p - 0.02) / 0.25).clamp(0.0, 1.0);
+    if let Ok(path) = pb.build() {
+        window.paint_path(path, color.opacity(alpha));
+    }
+}
+
+/// Standalone animated checkmark canvas (e.g. for accent color swatches).
+pub fn animated_checkmark_canvas(progress: f32, size_px: f32, color: Hsla) -> AnyElement {
+    canvas(
+        |bounds, _, _| bounds,
+        move |bounds, _, window, _| {
+            paint_animated_checkmark(bounds, progress, size_px, color, window);
+        },
+    )
+    .size_full()
+    .into_any_element()
+}
+
+#[derive(IntoElement)]
+struct AnimatedCheckVisual {
+    key: ElementId,
+    checked: bool,
+    accent: Hsla,
+    border_off: Hsla,
+    check_color: Hsla,
+}
+
+impl RenderOnce for AnimatedCheckVisual {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let track = window
+            .use_keyed_state((self.key, "af-chk-fx"), cx, |_, _| {
+                CheckboxTrackCell(Rc::new(RefCell::new(crate::anim::BoolTrack::settled(
+                    self.checked,
+                    CHECKBOX_IN_MS,
+                    CHECKBOX_OUT_MS,
+                    CHECKBOX_MIN_MS,
+                ))))
+            })
+            .read(cx)
+            .0
+            .clone();
+        let checked = self.checked;
+        let accent = self.accent;
+        let border_off = self.border_off;
+        let check_color = self.check_color;
+
+        canvas(
+            |bounds, _, _| bounds,
+            move |bounds, _, window, cx| {
+                let now = std::time::Instant::now();
+                let reduce_motion = cx.reduce_motion();
+                let (t, animating) = {
+                    let mut tr = track.borrow_mut();
+                    tr.retarget(checked, now, reduce_motion);
+                    (tr.value_at(now), tr.is_animating(now))
+                };
+
+                // Box fill & border smoothly cross-fade between empty and accent
+                let fill_t = crate::anim::ease_out_cubic((t / 0.72).min(1.0));
+                let border_col = lerp_hsla(border_off, accent, fill_t);
+                window.paint_quad(PaintQuad {
+                    bounds,
+                    corner_radii: Corners::all(px(RADIUS_CHECK)),
+                    background: accent.opacity(fill_t).into(),
+                    border_widths: Edges::all(px(1.0)),
+                    border_color: border_col,
+                    border_style: BorderStyle::Solid,
+                });
+
+                // Checkmark stroke draws smoothly in on check and retracts on uncheck
+                let stroke_t = ((t - 0.14) / 0.86).clamp(0.0, 1.0);
+                paint_animated_checkmark(bounds, stroke_t, 12.5, check_color, window);
+
+                if animating {
+                    window.request_animation_frame_clean();
+                }
+            },
+        )
+        .size_full()
+    }
+}
+
+/// Exact `.af-checkbox` (20x20px, radius 6px, 1px border, animated checkmark).
+pub fn check_box(id: impl Into<ElementId>, checked: bool, pal: &AppPalette) -> Stateful<Div> {
+    let el_id: ElementId = id.into();
+    let hover_bg = pal.bg_elevated_hover;
     div()
-        .id(id)
+        .id(el_id.clone())
+        .relative()
         .cursor_pointer()
         .flex_shrink_0()
         .w(px(20.0))
         .h(px(20.0))
         .rounded(px(RADIUS_CHECK))
-        .bg(if checked { pal.accent } else { pal.bg_canvas })
-        .border_1()
-        .border_color(if checked {
-            pal.accent
-        } else {
-            pal.border_strong
-        })
-        .hover(move |s| s.border_color(hover_border))
-        .active(move |s| s.bg(active_bg))
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(checked, |el| {
-            el.child(lucide_icon(IconName::Check, 12.0, pal.accent_contrast))
+        .bg(pal.bg_canvas)
+        .hover(move |s| s.bg(hover_bg))
+        .active(|s| s.opacity(0.84))
+        .child(AnimatedCheckVisual {
+            key: el_id,
+            checked,
+            accent: pal.accent,
+            border_off: pal.border_strong,
+            check_color: pal.accent_contrast,
         })
 }
 

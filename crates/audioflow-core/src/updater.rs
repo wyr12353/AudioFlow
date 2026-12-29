@@ -515,10 +515,96 @@ pub fn verify_update_checksum(
     Ok(actual)
 }
 
+pub const SELF_UPDATE_UI_ARG: &str = "--self-update-ui";
+const SELF_UPDATER_EXE_NAME: &str = "audioflow-updater.exe";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfUpdateUiArgs {
+    pub installer_path: PathBuf,
+    pub expected_sha256: String,
+    pub target_version: String,
+    pub current_version: String,
+    pub install_dir: PathBuf,
+    pub parent_pid: Option<u32>,
+}
+
+/// Parses `--self-update-ui --installer <path> --sha256 <hex> --version <ver> --current <cur> --install-dir <dir> [--parent-pid <pid>]`.
+pub fn parse_self_update_ui_args(args: &[String]) -> Option<SelfUpdateUiArgs> {
+    if !args.iter().any(|a| a == SELF_UPDATE_UI_ARG) {
+        return None;
+    }
+    let mut installer_path: Option<PathBuf> = None;
+    let mut expected_sha256: Option<String> = None;
+    let mut target_version = String::new();
+    let mut current_version = crate::APP_VERSION.to_string();
+    let mut install_dir: Option<PathBuf> = None;
+    let mut parent_pid: Option<u32> = None;
+
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--installer" if i + 1 < args.len() => {
+                installer_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--sha256" if i + 1 < args.len() => {
+                expected_sha256 = Some(args[i + 1].trim().to_string());
+                i += 2;
+            }
+            "--version" if i + 1 < args.len() => {
+                target_version = args[i + 1].trim().trim_start_matches(['v', 'V']).to_string();
+                i += 2;
+            }
+            "--current" if i + 1 < args.len() => {
+                current_version = args[i + 1].trim().trim_start_matches(['v', 'V']).to_string();
+                i += 2;
+            }
+            "--install-dir" if i + 1 < args.len() => {
+                install_dir = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--parent-pid" if i + 1 < args.len() => {
+                parent_pid = args[i + 1].parse::<u32>().ok();
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+
+    let installer_path = installer_path.filter(|p| !p.as_os_str().is_empty())?;
+    let expected_sha256 = expected_sha256.filter(|s| !s.is_empty())?;
+    let install_dir = install_dir.or_else(|| {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .map(|d| d.join("AudioFlow"))
+    })?;
+    Some(SelfUpdateUiArgs {
+        installer_path,
+        expected_sha256,
+        target_version,
+        current_version,
+        install_dir,
+        parent_pid,
+    })
+}
+
 pub fn download_update_installer<F>(
     url: &str,
     dest: &Path,
     current_version: &str,
+    on_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(u64, u64),
+{
+    download_update_installer_cancellable(url, dest, current_version, None, on_progress)
+}
+
+pub fn download_update_installer_cancellable<F>(
+    url: &str,
+    dest: &Path,
+    current_version: &str,
+    cancel: Option<&AtomicBool>,
     mut on_progress: F,
 ) -> Result<(), String>
 where
@@ -531,11 +617,17 @@ where
         url,
         dest,
         current_version,
-        None,
+        cancel,
         Some(UPDATE_DOWNLOAD_TIMEOUTS),
         &mut on_progress,
     )
-    .map_err(|error| format!("Failed to download update from GitHub: {error}"))
+    .map_err(|error| {
+        if error == DOWNLOAD_CANCELED_ERR {
+            error
+        } else {
+            format!("Failed to download update from GitHub: {error}")
+        }
+    })
 }
 
 pub(crate) fn download_https_pe_installer_with_timeouts<F>(
@@ -572,9 +664,7 @@ pub(crate) fn shell_open_target(target: &str) -> Result<(), String> {
     }
 }
 
-/// Re-verifies the downloaded installer and starts it with the normal Inno
-/// Setup UI. The app then quits so Inno can replace its executable.
-pub fn launch_update_installer(
+pub fn verify_installer_before_exec(
     installer_path: &Path,
     expected_sha256: &str,
 ) -> Result<(), String> {
@@ -591,10 +681,164 @@ pub fn launch_update_installer(
             "Installer SHA-256 changed before execution (expected {expected_sha256}, got {actual_sha256})"
         ));
     }
+    Ok(())
+}
+
+/// Re-verifies the downloaded installer and starts it with the normal Inno
+/// Setup UI (used as an explicit manual fallback).
+pub fn launch_update_installer(
+    installer_path: &Path,
+    expected_sha256: &str,
+) -> Result<(), String> {
+    verify_installer_before_exec(installer_path, expected_sha256)?;
     std::process::Command::new(installer_path)
         .spawn()
         .map(|_| ())
         .map_err(|error| format!("Failed to start the installer: {error}"))
+}
+
+/// Copies the current `audioflow.exe` to a uniquely named temporary helper
+/// (`audioflow-updater.exe`) so Inno Setup's `taskkill /F /IM audioflow.exe`
+/// never kills our custom installer UI and the target executable is unlocked.
+pub fn stage_self_updater_copy() -> Result<PathBuf, String> {
+    let current_exe = std::env::current_exe()
+        .map_err(|e| format!("Failed to locate current executable: {e}"))?;
+    let staging = update_staging_dir();
+    fs::create_dir_all(&staging)
+        .map_err(|e| format!("Failed to prepare update staging directory: {e}"))?;
+    let dest = staging.join(SELF_UPDATER_EXE_NAME);
+    let _ = fs::remove_file(&dest);
+    fs::copy(&current_exe, &dest)
+        .map_err(|e| format!("Failed to stage self-updater window binary: {e}"))?;
+    Ok(dest)
+}
+
+/// Best-effort cleanup of the temporary `audioflow-updater.exe` left behind
+/// after a previous self-update finishes launching the new version.
+pub fn cleanup_stale_self_updater() {
+    let helper = update_staging_dir().join(SELF_UPDATER_EXE_NAME);
+    if helper.exists() {
+        let _ = fs::remove_file(helper);
+    }
+}
+
+/// Re-verifies the installer, stages `audioflow-updater.exe`, and launches
+/// AudioFlow's custom-drawn installer window which drives Inno Setup silently.
+pub fn launch_self_update_ui(
+    installer_path: &Path,
+    expected_sha256: &str,
+    target_version: &str,
+    current_version: &str,
+) -> Result<(), String> {
+    verify_installer_before_exec(installer_path, expected_sha256)?;
+    let current_exe = std::env::current_exe()
+        .map_err(|e| format!("Failed to locate current executable: {e}"))?;
+    let install_dir = current_exe
+        .parent()
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .map(|d| d.join("AudioFlow"))
+        })
+        .ok_or_else(|| "Failed to determine AudioFlow install directory".to_string())?;
+    let helper = stage_self_updater_copy()?;
+    let pid = std::process::id().to_string();
+    std::process::Command::new(&helper)
+        .arg(SELF_UPDATE_UI_ARG)
+        .arg("--installer")
+        .arg(installer_path)
+        .arg("--sha256")
+        .arg(expected_sha256.trim())
+        .arg("--version")
+        .arg(target_version.trim())
+        .arg("--current")
+        .arg(current_version.trim())
+        .arg("--install-dir")
+        .arg(&install_dir)
+        .arg("--parent-pid")
+        .arg(&pid)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to launch update installer window: {e}"))
+}
+
+/// Maps Inno Setup 6 exit codes into clear human-readable diagnostics.
+pub fn describe_inno_exit_code(code: Option<i32>) -> String {
+    match code {
+        Some(1) => "Setup failed to initialize (exit code 1)".to_string(),
+        Some(2) | Some(5) => "Installation was canceled by the user".to_string(),
+        Some(3) => "Fatal error preparing the next installation step (exit code 3)".to_string(),
+        Some(4) => "Fatal error during installation (exit code 4)".to_string(),
+        Some(6) => "Setup process was forcibly terminated (exit code 6)".to_string(),
+        Some(7) => "Preparation failed — close any audio apps using AudioFlow DSP and retry (exit code 7)".to_string(),
+        Some(8) => "A system restart is required before installation can complete (exit code 8)".to_string(),
+        Some(other) => format!("Installer exited with code {other}"),
+        None => "Installer terminated unexpectedly".to_string(),
+    }
+}
+
+/// Re-verifies the downloaded installer and runs Inno Setup completely hidden
+/// (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-`), blocking until it finishes.
+pub fn run_silent_inno_installer(
+    installer_path: &Path,
+    expected_sha256: &str,
+) -> Result<(), String> {
+    verify_installer_before_exec(installer_path, expected_sha256)?;
+    let status = std::process::Command::new(installer_path)
+        .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"])
+        .status()
+        .map_err(|error| format!("Failed to start silent installer: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(describe_inno_exit_code(status.code()))
+    }
+}
+
+/// Waits up to `timeout` for a parent process PID to exit cleanly.
+pub fn wait_for_process_exit(pid: u32, timeout: std::time::Duration) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+        };
+        unsafe {
+            if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+                let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+                let _ = WaitForSingleObject(handle, ms);
+                let _ = CloseHandle(handle);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (pid, timeout);
+    }
+}
+
+/// Launches the newly installed `audioflow.exe` after silent installation succeeds.
+pub fn launch_installed_app(install_dir: &Path) -> Result<(), String> {
+    let exe = install_dir.join("audioflow.exe");
+    let target = if exe.exists() {
+        exe
+    } else if let Some(fallback) = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|d| d.join("AudioFlow").join("audioflow.exe"))
+        .filter(|p| p.exists())
+    {
+        fallback
+    } else {
+        return Err(format!(
+            "Updated executable not found at {}",
+            exe.display()
+        ));
+    };
+    std::process::Command::new(&target)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed to relaunch AudioFlow: {e}"))
 }
 
 pub fn open_allowed_url(url: &str) -> Result<(), String> {
@@ -1467,6 +1711,60 @@ mod tests {
         ] {
             assert!(!is_trusted_release_url(&bad), "should reject {bad}");
         }
+    }
+
+    #[test]
+    fn parse_self_update_ui_args_handles_full_and_invalid_invocations() {
+        let normal = vec!["audioflow.exe".to_string(), "--minimized".to_string()];
+        assert!(parse_self_update_ui_args(&normal).is_none());
+
+        let missing_sha = vec![
+            "audioflow-updater.exe".to_string(),
+            SELF_UPDATE_UI_ARG.to_string(),
+            "--installer".to_string(),
+            r"C:\Temp\setup.exe".to_string(),
+        ];
+        assert!(parse_self_update_ui_args(&missing_sha).is_none());
+
+        let full = vec![
+            "audioflow-updater.exe".to_string(),
+            SELF_UPDATE_UI_ARG.to_string(),
+            "--installer".to_string(),
+            r"C:\Temp\AudioFlow_0.8.5_x64-setup.exe".to_string(),
+            "--sha256".to_string(),
+            "a".repeat(64),
+            "--version".to_string(),
+            "v0.8.5".to_string(),
+            "--current".to_string(),
+            "V0.8.4".to_string(),
+            "--install-dir".to_string(),
+            r"C:\Users\demo\AppData\Local\AudioFlow".to_string(),
+            "--parent-pid".to_string(),
+            "4242".to_string(),
+        ];
+        let parsed = parse_self_update_ui_args(&full).expect("valid args should parse");
+        assert_eq!(
+            parsed.installer_path,
+            PathBuf::from(r"C:\Temp\AudioFlow_0.8.5_x64-setup.exe")
+        );
+        assert_eq!(parsed.expected_sha256, "a".repeat(64));
+        assert_eq!(parsed.target_version, "0.8.5");
+        assert_eq!(parsed.current_version, "0.8.4");
+        assert_eq!(
+            parsed.install_dir,
+            PathBuf::from(r"C:\Users\demo\AppData\Local\AudioFlow")
+        );
+        assert_eq!(parsed.parent_pid, Some(4242));
+    }
+
+    #[test]
+    fn describe_inno_exit_code_covers_known_and_unknown_codes() {
+        assert!(describe_inno_exit_code(Some(2)).contains("canceled"));
+        assert!(describe_inno_exit_code(Some(5)).contains("canceled"));
+        assert!(describe_inno_exit_code(Some(7)).contains("exit code 7"));
+        assert!(describe_inno_exit_code(Some(8)).contains("restart"));
+        assert!(describe_inno_exit_code(Some(99)).contains("99"));
+        assert!(describe_inno_exit_code(None).contains("unexpectedly"));
     }
 
     #[test]

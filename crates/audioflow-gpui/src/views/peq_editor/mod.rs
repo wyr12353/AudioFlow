@@ -15,7 +15,6 @@ use audioflow_core::biquad::{
 use audioflow_core::model::{FilterType, PeqBand};
 use audioflow_core::test_tone::TestToneMode;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -30,7 +29,8 @@ use crate::theme::{
 };
 use crate::views::dashboard_immersive::{device_meta_line, device_scheme_badge};
 use crate::views::widgets::{
-    action_btn, action_btn_with_icon, anchored_popover_shell, animated_pill_segmented,
+    action_btn, action_btn_with_icon, anchored_popover_shell, animated_input,
+    animated_pill_segmented,
     animated_toggle_switch, animated_toggle_switch_visual, card_box, check_box,
     format_control_option_label, frosted_popover_box, interactive_slider_opts, lucide_icon, pill,
     pill_with_icon, segmented_container, segmented_option, soft_eq_status_badge, text_tooltip,

@@ -7,6 +7,7 @@ use audioflow_core::model::DacFilter;
 use gpui_kit::{Hsla, RenderImage, SpringConfig, SpringState};
 
 use crate::app::ActivePage;
+use crate::theme::AppPalette;
 
 /// Physical spring presets built on official GPUI 0.3.0 `SpringConfig`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +110,92 @@ fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
 /// Evaluates CSS `cubic-bezier(0.22, 1, 0.36, 1)` (`--ease-out`).
 pub fn ease_out(t: f32) -> f32 {
     cubic_bezier(0.22, 1.0, 0.36, 1.0, t)
+}
+
+/// Evaluates `1 - (1 - t)^3` (`ease-out cubic`) for crisp micro-interactions.
+pub fn ease_out_cubic(t: f32) -> f32 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
+}
+
+/// Reusable 0..1 boolean state transition with ease-out cubic retargeting
+/// (used by input focus rings, checkboxes, and similar binary micro-animations).
+#[derive(Debug, Clone, Copy)]
+pub struct BoolTrack {
+    from: f32,
+    to: f32,
+    started: Option<Instant>,
+    duration: Duration,
+    in_ms: f32,
+    out_ms: f32,
+    min_ms: f32,
+}
+
+impl BoolTrack {
+    pub const fn settled(active: bool, in_ms: f32, out_ms: f32, min_ms: f32) -> Self {
+        let v = if active { 1.0 } else { 0.0 };
+        Self {
+            from: v,
+            to: v,
+            started: None,
+            duration: Duration::ZERO,
+            in_ms,
+            out_ms,
+            min_ms,
+        }
+    }
+
+    pub fn value_at(&self, now: Instant) -> f32 {
+        let Some(started) = self.started else {
+            return self.to;
+        };
+        let dur = self.duration.as_secs_f32();
+        if dur <= 0.0 {
+            return self.to;
+        }
+        let elapsed = now.saturating_duration_since(started).as_secs_f32();
+        if elapsed >= dur {
+            return self.to;
+        }
+        let eased = ease_out_cubic(elapsed / dur);
+        self.from + (self.to - self.from) * eased
+    }
+
+    pub fn is_animating(&self, now: Instant) -> bool {
+        self.started
+            .is_some_and(|started| now.saturating_duration_since(started) < self.duration)
+    }
+
+    pub fn retarget(&mut self, active: bool, now: Instant, reduce_motion: bool) {
+        let target = if active { 1.0 } else { 0.0 };
+        if (self.to - target).abs() <= 1e-4
+            && (self.started.is_some() || (self.from - target).abs() <= 1e-4)
+        {
+            return;
+        }
+        if reduce_motion {
+            self.from = target;
+            self.to = target;
+            self.started = None;
+            self.duration = Duration::ZERO;
+            return;
+        }
+        let current = self.value_at(now);
+        let dist = (target - current).abs().clamp(0.0, 1.0);
+        if dist <= 1e-4 {
+            self.from = target;
+            self.to = target;
+            self.started = None;
+            self.duration = Duration::ZERO;
+            return;
+        }
+        let base_ms = if active { self.in_ms } else { self.out_ms };
+        let dur_ms = (base_ms * dist).max(self.min_ms);
+        self.from = current;
+        self.to = target;
+        self.started = Some(now);
+        self.duration = Duration::from_secs_f32(dur_ms / 1000.0);
+    }
 }
 
 /// Evaluates the standard CSS `ease` curve (`cubic-bezier(0.25, 0.1, 0.25, 1)`).
@@ -234,12 +321,11 @@ const REFRESH_TURN_SECS: f32 = 0.72;
 pub const PAGE_TRANSITION_MS: u64 = 210;
 const PAGE_IN_OFFSET_PX: f32 = 20.0;
 const PAGE_OUT_OFFSET_PX: f32 = 12.0;
-/// Outgoing page clears completely within the first 28% (~59ms) so the two pages
-/// never visually overlap or bleed through translucent chrome.
-const PAGE_OUT_END_T: f32 = 0.28;
-/// Incoming page begins entering only once the outgoing page has already faded
-/// below ~3% opacity, giving a clean fade-through handoff.
-const PAGE_IN_START_T: f32 = 0.22;
+/// Outgoing page clears completely within the first 25% (~52ms) before the
+/// incoming page mounts, ensuring zero visual overlap and a clean single-layer
+/// concave corner fillet on every frame of the transition.
+const PAGE_OUT_END_T: f32 = 0.25;
+const PAGE_IN_START_T: f32 = 0.25;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageTransitionDir {
@@ -333,6 +419,65 @@ impl ContentSlide {
     }
 }
 
+const ACCENT_TRANSITION_MS: u64 = 280;
+
+#[derive(Debug, Clone, Copy)]
+struct AccentTokensSnapshot {
+    dark: bool,
+    accent: Hsla,
+    accent_hover: Hsla,
+    accent_soft: Hsla,
+    accent_contrast: Hsla,
+}
+
+impl AccentTokensSnapshot {
+    fn from_palette(pal: &AppPalette) -> Self {
+        Self {
+            dark: pal.dark,
+            accent: pal.accent,
+            accent_hover: pal.accent_hover,
+            accent_soft: pal.accent_soft,
+            accent_contrast: pal.accent_contrast,
+        }
+    }
+
+    fn apply_to(self, pal: &mut AppPalette) {
+        pal.accent = self.accent;
+        pal.accent_hover = self.accent_hover;
+        pal.accent_soft = self.accent_soft;
+        pal.accent_contrast = self.accent_contrast;
+    }
+
+    fn lerp(a: Self, b: Self, t: f32) -> Self {
+        Self {
+            dark: b.dark,
+            accent: lerp_hsla(a.accent, b.accent, t),
+            accent_hover: lerp_hsla(a.accent_hover, b.accent_hover, t),
+            accent_soft: lerp_hsla(a.accent_soft, b.accent_soft, t),
+            accent_contrast: lerp_hsla(a.accent_contrast, b.accent_contrast, t),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AccentTransition {
+    from: AccentTokensSnapshot,
+    to: AccentTokensSnapshot,
+    started: Instant,
+    duration: Duration,
+}
+
+impl AccentTransition {
+    fn is_active(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.started) < self.duration
+    }
+
+    fn sample(&self, now: Instant) -> AccentTokensSnapshot {
+        let p = timed_progress(self.started, self.duration, now);
+        AccentTokensSnapshot::lerp(self.from, self.to, p)
+    }
+}
+
 /// Interior-mutable 60fps animation registry stored on `AudioFlowApp`.
 /// Views read interpolated values via `sample(...)` during render; if any animation
 /// sampled on the current frame is in progress, `AudioFlowApp::render` requests the next frame.
@@ -349,6 +494,8 @@ pub struct AnimState {
     refresh_spins: RefCell<HashMap<String, RefreshSpin>>,
     page_transition: RefCell<Option<PageTransition>>,
     content_slides: RefCell<HashMap<String, ContentSlide>>,
+    last_accent_target: RefCell<Option<AccentTokensSnapshot>>,
+    accent_transition: RefCell<Option<AccentTransition>>,
 }
 
 impl Default for AnimState {
@@ -371,6 +518,8 @@ impl AnimState {
             refresh_spins: RefCell::new(HashMap::new()),
             page_transition: RefCell::new(None),
             content_slides: RefCell::new(HashMap::new()),
+            last_accent_target: RefCell::new(None),
+            accent_transition: RefCell::new(None),
         }
     }
 
@@ -890,6 +1039,61 @@ impl AnimState {
         None
     }
 
+    /// Smoothly cross-fades `AppPalette`'s accent tokens whenever the user changes
+    /// the accent color within the same light/dark theme, automatically retargeting
+    /// on rapid clicks and snapping immediately on dark/light theme switches or
+    /// reduced-motion mode.
+    pub fn sample_accent_palette(&self, mut pal: AppPalette) -> AppPalette {
+        let now = self.frame_now.get();
+        let target = AccentTokensSnapshot::from_palette(&pal);
+        let reduce = self.reduce_motion.get();
+
+        let mut last_slot = self.last_accent_target.borrow_mut();
+        let mut tr_slot = self.accent_transition.borrow_mut();
+
+        match *last_slot {
+            None => {
+                *last_slot = Some(target);
+                *tr_slot = None;
+                return pal;
+            }
+            Some(prev) => {
+                let colors_changed = prev.accent != target.accent
+                    || prev.accent_hover != target.accent_hover
+                    || prev.accent_soft != target.accent_soft
+                    || prev.accent_contrast != target.accent_contrast;
+                if prev.dark != target.dark || reduce {
+                    *last_slot = Some(target);
+                    *tr_slot = None;
+                    return pal;
+                }
+                if colors_changed {
+                    let current = tr_slot
+                        .as_ref()
+                        .filter(|tr| tr.is_active(now))
+                        .map(|tr| tr.sample(now))
+                        .unwrap_or(prev);
+                    *last_slot = Some(target);
+                    *tr_slot = Some(AccentTransition {
+                        from: current,
+                        to: target,
+                        started: now,
+                        duration: Duration::from_millis(ACCENT_TRANSITION_MS),
+                    });
+                }
+            }
+        }
+
+        if let Some(tr) = *tr_slot {
+            if tr.is_active(now) {
+                tr.sample(now).apply_to(&mut pal);
+            } else {
+                *tr_slot = None;
+            }
+        }
+        pal
+    }
+
     /// Returns true if any animation sampled on the current frame needs another frame.
     /// Uses `frame_now` so sampling and continuation checks share the exact same timestamp,
     /// preventing penultimate-frame freezes.
@@ -947,6 +1151,13 @@ impl AnimState {
             .borrow()
             .values()
             .any(|cs| cs.last_frame == frame && cs.is_active(now))
+        {
+            return true;
+        }
+        if self
+            .accent_transition
+            .borrow()
+            .is_some_and(|tr| tr.is_active(now))
         {
             return true;
         }
@@ -1167,5 +1378,49 @@ mod tests {
         anim.set_reduce_motion(true);
         anim.trigger_content_slide("settings-section", 14.0, 180);
         assert_eq!(anim.sample_content_slide("settings-section"), (0.0, 1.0));
+    }
+
+    #[test]
+    fn accent_palette_transitions_smoothly_and_snaps_on_theme_or_reduce_motion() {
+        let anim = AnimState::new();
+        anim.begin_frame();
+        let blue = AppPalette::resolve_with_accent("dark", "none", "blue", false);
+        let emerald = AppPalette::resolve_with_accent("dark", "none", "emerald", false);
+        let rose = AppPalette::resolve_with_accent("dark", "none", "rose", false);
+        let light_rose = AppPalette::resolve_with_accent("light", "none", "rose", false);
+
+        // First call initializes without animating
+        let p0 = anim.sample_accent_palette(blue);
+        assert_eq!(p0.accent, blue.accent);
+        assert!(!anim.has_active());
+
+        // Switching accent in same theme starts smooth cross-fade
+        let p1 = anim.sample_accent_palette(emerald);
+        assert!(anim.has_active());
+        assert_eq!(p1.accent, blue.accent);
+
+        // Mid-transition sample blends between blue and emerald
+        let t_mid = anim.frame_now.get() + Duration::from_millis(120);
+        anim.frame_now.set(t_mid);
+        let p_mid = anim.sample_accent_palette(emerald);
+        assert_ne!(p_mid.accent, blue.accent);
+        assert_ne!(p_mid.accent, emerald.accent);
+
+        // Rapid retarget mid-flight starts seamlessly from the current blended color
+        let p_retarget = anim.sample_accent_palette(rose);
+        assert_eq!(p_retarget.accent, p_mid.accent);
+        assert!(anim.has_active());
+
+        // Switching dark -> light snaps immediately (theme ripple owns it)
+        let p_light = anim.sample_accent_palette(light_rose);
+        assert_eq!(p_light.accent, light_rose.accent);
+        assert!(!anim.has_active());
+
+        // Reduced motion snaps immediately
+        anim.set_reduce_motion(true);
+        let light_blue = AppPalette::resolve_with_accent("light", "none", "blue", false);
+        let p_rm = anim.sample_accent_palette(light_blue);
+        assert_eq!(p_rm.accent, light_blue.accent);
+        assert!(!anim.has_active());
     }
 }

@@ -5759,6 +5759,10 @@ impl Window {
             return;
         }
         let scale_factor = self.scale_factor();
+        // Negative blur_radius selects direct concave corner replacement
+        // without running the blur mip passes. Always replace at full opacity
+        // so semi-transparent page fade-in/out layers keep a razor-sharp inner
+        // rounded corner instead of leaking a ghostly square corner.
         self.next_frame.scene.insert_primitive(BackdropBlur {
             order: 0,
             bounds: self.snap_bounds(bounds),
@@ -5769,12 +5773,10 @@ impl Window {
                 bottom_right: ScaledPixels(0.0),
                 bottom_left: ScaledPixels(0.0),
             },
-            // Negative blur_radius selects direct concave corner replacement
-            // without running the blur mip passes.
             blur_radius: ScaledPixels(-1.0),
             tint: fill,
             saturation: 1.0,
-            opacity,
+            opacity: 1.0,
         });
     }
 

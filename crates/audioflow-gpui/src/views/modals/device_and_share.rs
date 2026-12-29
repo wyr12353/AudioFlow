@@ -130,7 +130,7 @@ pub(super) fn render_share_card_modal(
                                 .text_color(pal.text_secondary)
                                 .child(t(lang, "shareSubtitleLabel")),
                         )
-                        .child(Input::new(&app.share_subtitle_input)),
+                        .child(animated_input(&app.share_subtitle_input, pal)),
                 )
                 .child(
                     div()
@@ -280,7 +280,7 @@ pub(super) fn render_edit_device_alias(
                         .text_color(pal.text_secondary)
                         .child(t(lang, "deviceAliasInputLabel")),
                 )
-                .child(Input::new(&app.device_alias_input).cleanable(true)),
+                .child(animated_input(&app.device_alias_input, pal).cleanable(true)),
         )
         .into_any_element();
 
@@ -443,7 +443,7 @@ pub(super) fn render_headphone_modal(
                         .text_color(pal.text_secondary)
                         .child(t(lang, "hpNameLabel")),
                 )
-                .child(Input::new(&app.hp_name_input).cleanable(true)),
+                .child(animated_input(&app.hp_name_input, pal).cleanable(true)),
         )
         .child(
             div()

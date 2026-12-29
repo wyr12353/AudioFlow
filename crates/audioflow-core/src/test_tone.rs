@@ -421,8 +421,11 @@ impl TestToneEngine {
     }
 
     pub fn stop(&mut self) {
+        let was_playing = self.params.playing.swap(false, Ordering::AcqRel);
+        if !was_playing && crate::state::lock_unpoison(&self.stream).is_none() {
+            return;
+        }
         let epoch = self.params.playback_epoch.fetch_add(1, Ordering::SeqCst) + 1;
-        self.params.playing.store(false, Ordering::Relaxed);
         let stream = Arc::clone(&self.stream);
         let params = Arc::clone(&self.params);
         std::thread::spawn(move || {

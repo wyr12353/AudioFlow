@@ -324,7 +324,7 @@ pub(super) fn render_profile_modal(
                     .text_color(pal.text_secondary)
                     .child(t(lang, "profileName")),
             )
-            .child(Input::new(&app.profile_name_input)),
+            .child(animated_input(&app.profile_name_input, pal)),
     );
 
     if is_editing {
@@ -464,7 +464,7 @@ pub(super) fn render_profile_modal(
                             div()
                                 .flex_1()
                                 .min_w(px(0.0))
-                                .child(Input::new(&app.profile_proc_input)),
+                                .child(animated_input(&app.profile_proc_input, pal)),
                         )
                         .child(
                             action_btn("prof-add-proc", t(lang, "triggerProcessAdd"), false, pal)

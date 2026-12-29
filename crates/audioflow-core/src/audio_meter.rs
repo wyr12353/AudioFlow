@@ -127,7 +127,25 @@ impl AudioMeterEngine {
         self.active_endpoint = Some(endpoint_id);
     }
 
+    /// Signals any active capture thread to exit and immediately resets local meter
+    /// state **without blocking the caller (UI thread)** on WASAPI/COM teardown.
     pub fn stop(&mut self) {
+        let rta_enabled = self.shared.rta_enabled.load(Ordering::Acquire);
+        if let Some(flag) = self.stop_flag.take() {
+            flag.store(true, Ordering::Release);
+        }
+        // Detach the dying worker so the UI thread never stalls on `client.Stop()`
+        // or the capture sleep tick; isolate state by replacing `self.shared`.
+        let _detached = self.worker.take();
+        self.active_endpoint = None;
+        self.shared = Arc::new(SharedMeter {
+            snapshot: Mutex::new(MeterSnapshot::default()),
+            rta_enabled: AtomicBool::new(rta_enabled),
+            reset_clip: AtomicBool::new(false),
+        });
+    }
+
+    fn stop_blocking(&mut self) {
         if let Some(flag) = self.stop_flag.take() {
             flag.store(true, Ordering::Release);
         }
@@ -141,7 +159,7 @@ impl AudioMeterEngine {
 
 impl Drop for AudioMeterEngine {
     fn drop(&mut self) {
-        self.stop();
+        self.stop_blocking();
     }
 }
 
@@ -356,8 +374,11 @@ mod win_loopback {
                 reset_snapshot(shared);
                 return;
             }
-            if !stop.load(Ordering::Acquire) {
-                thread::sleep(Duration::from_millis(120));
+            for _ in 0..12 {
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
             }
         }
         reset_snapshot(shared);

@@ -1,6 +1,10 @@
 use super::helpers::*;
 use super::*;
-use crate::theme::{FONT_SUB, RADIUS_CARD, RADIUS_INNER, RADIUS_PILL};
+use crate::theme::{FONT_MICRO, FONT_SECTION, FONT_SUB, RADIUS_CARD, RADIUS_PILL};
+use crate::views::widgets::{
+    format_bytes_human, format_speed_human, icon_btn, update_progress_bar, update_stepper_row,
+    UpdateStepState,
+};
 
 fn update_channel_control(
     app: &AudioFlowApp,
@@ -235,80 +239,312 @@ pub(super) fn render_updates(
                         }
                         row
                     }),
-            )
-            .when_some(app.update_progress.as_ref(), |el, prog| {
-                let stage = prog.stage.as_str();
-                let is_error = stage == "error";
-                let label: SharedString = match stage {
-                    "downloading" => t(lang, "updateModalDownloading"),
-                    "verifying" => t(lang, "updateModalVerifying"),
-                    "launching" => t(lang, "updateModalStarting"),
-                    "preparing" => t(lang, "updateModalPreparing"),
-                    "error" => prog
-                        .message
-                        .clone()
-                        .map(SharedString::from)
-                        .unwrap_or_else(|| t(lang, "aboutUpdateFailed")),
-                    other => SharedString::from(other.to_string()),
-                };
-                let percent = prog.percent.unwrap_or(0).min(100);
-                el.child(
-                    div()
-                        .w_full()
-                        .max_w(px(460.0))
-                        .px(px(SPACE_4))
-                        .py(px(SPACE_3))
-                        .rounded(px(RADIUS_INNER))
-                        .bg(pal.bg_surface)
-                        .border_1()
-                        .border_color(if is_error {
-                            pal.danger.opacity(0.35)
-                        } else {
-                            pal.border_subtle
-                        })
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(12.0))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .text_size(px(FONT_CAPTION))
-                                        .line_height(px(LINE_CAPTION))
-                                        .text_color(if is_error {
-                                            pal.danger
-                                        } else {
-                                            pal.text_secondary
-                                        })
-                                        .child(label),
-                                )
-                                .when(!is_error, |bar_row| {
-                                    bar_row.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .font_family(FONT_MONO)
-                                            .text_size(px(FONT_CAPTION))
-                                            .text_color(pal.text_muted)
-                                            .child(format!("{percent}%")),
-                                    )
-                                }),
-                        )
-                        .when(!is_error, |el| {
-                            el.child(progress_bar(
-                                percent as f32 / 100.0,
-                                pal.accent,
-                                pal.bg_elevated,
-                            ))
-                        }),
-                )
-            }),
+            ),
     );
+
+    let update_progress_card = app.update_progress.as_ref().map(|prog| {
+        let stage = prog.stage.as_str();
+        let is_error = stage == "error";
+        let is_canceling = app
+            .update_cancel
+            .as_ref()
+            .is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire));
+        let target_ver = app
+            .latest_update
+            .as_ref()
+            .map(|u| u.latest_version.as_str())
+            .filter(|v| !v.is_empty());
+
+        let (badge_icon, badge_bg, badge_fg, title_text) = match stage {
+            "downloading" => (
+                IconName::Download,
+                pal.accent_soft,
+                pal.accent,
+                if is_canceling {
+                    t(lang, "updateCanceling")
+                } else {
+                    t(lang, "updateModalDownloading")
+                },
+            ),
+            "verifying" => (
+                IconName::ShieldCheck,
+                pal.accent_soft,
+                pal.accent,
+                t(lang, "updateModalVerifying"),
+            ),
+            "launching" => (
+                IconName::Sparkles,
+                pal.ok_soft,
+                pal.ok,
+                t(lang, "updateModalStarting"),
+            ),
+            "error" => (
+                IconName::CircleAlert,
+                pal.danger_soft,
+                pal.danger,
+                t(lang, "aboutUpdateFailed"),
+            ),
+            _ => (
+                IconName::Download,
+                pal.accent_soft,
+                pal.accent,
+                t(lang, "updateModalPreparing"),
+            ),
+        };
+
+        let detail_text: SharedString = if is_error {
+            prog.message
+                .clone()
+                .map(SharedString::from)
+                .unwrap_or_else(|| t(lang, "aboutUpdateFailed"))
+        } else if stage == "downloading" {
+            let speed = format_speed_human(app.update_speed_bps);
+            if prog.total_bytes > 0 {
+                let bytes_part = format!(
+                    "{} / {}",
+                    format_bytes_human(prog.downloaded_bytes),
+                    format_bytes_human(prog.total_bytes)
+                );
+                if speed.is_empty() {
+                    SharedString::from(bytes_part)
+                } else {
+                    SharedString::from(format!("{bytes_part} · {speed}"))
+                }
+            } else if prog.downloaded_bytes > 0 {
+                let bytes_part = format_bytes_human(prog.downloaded_bytes);
+                if speed.is_empty() {
+                    SharedString::from(bytes_part)
+                } else {
+                    SharedString::from(format!("{bytes_part} · {speed}"))
+                }
+            } else {
+                t(lang, "updateModalPreparing")
+            }
+        } else if stage == "verifying" {
+            t(lang, "updateStepVerifyDesc")
+        } else if stage == "launching" {
+            t(lang, "updateStepInstallDesc")
+        } else {
+            t(lang, "updateModalPreparing")
+        };
+
+        let raw_percent = match stage {
+            "verifying" | "launching" => 100u8,
+            _ => prog.percent.unwrap_or(0).min(100),
+        };
+        let indeterminate = stage == "preparing"
+            || (stage == "downloading" && prog.total_bytes == 0)
+            || stage == "verifying";
+        let anim_fill = app
+            .anim
+            .sample("update-dl-bar", raw_percent as f32 / 100.0, 160);
+        let reduce_motion = cx.reduce_motion();
+        let shimmer_phase = if !is_error && !reduce_motion {
+            let started = app
+                .update_anim_started
+                .unwrap_or_else(std::time::Instant::now);
+            ((started.elapsed().as_secs_f32()) / 1.35).rem_euclid(1.0)
+        } else {
+            // Keep an indeterminate capsule centered and steady under reduced motion.
+            0.5
+        };
+        let bar_color = if stage == "launching" {
+            pal.ok
+        } else {
+            pal.accent
+        };
+        let sheen_color: Hsla = if reduce_motion {
+            transparent_black()
+        } else if pal.dark {
+            gpui_kit::rgba(0xffffff42).into()
+        } else {
+            gpui_kit::rgba(0xffffff6b).into()
+        };
+
+        let steps = [
+            (
+                t(lang, "updateStepDownload"),
+                match stage {
+                    "verifying" | "launching" => UpdateStepState::Done,
+                    "error" => UpdateStepState::Failed,
+                    _ => UpdateStepState::Active,
+                },
+            ),
+            (
+                t(lang, "updateStepVerify"),
+                match stage {
+                    "launching" => UpdateStepState::Done,
+                    "verifying" => UpdateStepState::Active,
+                    _ => UpdateStepState::Pending,
+                },
+            ),
+            (
+                t(lang, "updateStepInstall"),
+                match stage {
+                    "launching" => UpdateStepState::Active,
+                    _ => UpdateStepState::Pending,
+                },
+            ),
+        ];
+
+        let can_cancel = matches!(stage, "preparing" | "downloading") && !is_canceling;
+        let show_pct = !is_error && !indeterminate;
+
+        let mut card = card_box_plain(pal)
+            .w_full()
+            .p(px(SPACE_5))
+            .when(is_error, |el| {
+                el.border_1().border_color(pal.danger.opacity(0.35))
+            })
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(SPACE_3))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(SPACE_3))
+                            .child(
+                                div()
+                                    .w(px(36.0))
+                                    .h(px(36.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(RADIUS_PILL))
+                                    .bg(badge_bg)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(lucide_icon(badge_icon, 16.0, badge_fg)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .min_w(px(0.0))
+                                                    .truncate()
+                                                    .text_size(px(FONT_BODY))
+                                                    .line_height(px(LINE_BODY))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(if is_error {
+                                                        pal.danger
+                                                    } else {
+                                                        pal.text_primary
+                                                    })
+                                                    .child(title_text),
+                                            )
+                                            .when_some(target_ver, |row, ver| {
+                                                row.child(
+                                                    pill(
+                                                        format!(
+                                                            "v{} → v{ver}",
+                                                            audioflow_core::APP_VERSION
+                                                        ),
+                                                        pal.accent_soft,
+                                                        pal.accent,
+                                                    )
+                                                    .font_family(FONT_MONO)
+                                                    .text_size(px(FONT_MICRO)),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w(px(0.0))
+                                            .truncate()
+                                            .when(stage == "downloading", |d| d.font_family(FONT_MONO))
+                                            .text_size(px(FONT_CAPTION))
+                                            .line_height(px(LINE_CAPTION))
+                                            .text_color(if is_error {
+                                                pal.text_secondary
+                                            } else {
+                                                pal.text_muted
+                                            })
+                                            .child(detail_text),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .when(show_pct, |el| {
+                                el.child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(FONT_SECTION))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(bar_color)
+                                        .child(format!("{raw_percent}%")),
+                                )
+                            })
+                            .when(can_cancel, |el| {
+                                el.child(
+                                    action_btn("upd-cancel-dl", t(lang, "cancel"), false, pal)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.cancel_update_download(cx);
+                                        })),
+                                )
+                            })
+                            .when(is_error, |el| {
+                                el.child(
+                                    action_btn("upd-retry", t(lang, "updateRetryBtn"), true, pal)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.download_and_install_update(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    icon_btn("upd-dismiss-err", IconName::X, 14.0, pal).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.dismiss_update_progress(cx);
+                                        }),
+                                    ),
+                                )
+                            }),
+                    ),
+            );
+
+        if !is_error {
+            card = card
+                .child(update_progress_bar(
+                    anim_fill,
+                    indeterminate,
+                    shimmer_phase,
+                    bar_color,
+                    pal.bg_elevated,
+                    sheen_color,
+                ))
+                .child(
+                    div()
+                        .pt(px(2.0))
+                        .child(update_stepper_row(&steps, pal)),
+                );
+        }
+
+        card.into_any_element()
+    });
+
+    let about_col = about_col.when_some(update_progress_card, |col, card| col.child(card));
 
     let about_icon_row = |icon: IconName,
                           title: SharedString,

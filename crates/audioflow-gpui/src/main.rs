@@ -219,6 +219,11 @@ fn main() {
     {
         std::process::exit(exit_code);
     }
+    if let Some(update_args) = updater::parse_self_update_ui_args(&cli_args) {
+        views::updater_window::run(update_args);
+        return;
+    }
+    updater::cleanup_stale_self_updater();
 
     let start_minimized = cli_args.iter().any(|a| a == "--minimized");
 
