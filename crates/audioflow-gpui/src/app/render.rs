@@ -312,49 +312,51 @@ impl Render for AudioFlowApp {
         });
 
         let page_stage = if let Some((tr, sample)) = active_page_transition {
-            let outgoing =
-                self.render_page_layer(tr.from, &pal, None, false, true, false, window, cx);
-            let incoming = self.render_page_layer(
-                tr.to,
-                &pal,
-                None,
-                sample.in_opacity >= 0.99,
-                false,
-                false,
-                window,
-                cx,
-            );
+            let outgoing = (sample.out_opacity > 0.005).then(|| {
+                let layer =
+                    self.render_page_layer(tr.from, &pal, None, false, true, false, window, cx);
+                div()
+                    .id("page-transition-outgoing")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(sample.out_offset_x))
+                    .w_full()
+                    .overflow_hidden()
+                    .opacity(sample.out_opacity)
+                    .child(layer)
+                    .child(div().absolute().inset_0().occlude())
+            });
+            let incoming = (sample.in_opacity > 0.005).then(|| {
+                let layer = self.render_page_layer(
+                    tr.to,
+                    &pal,
+                    None,
+                    sample.in_opacity >= 0.99,
+                    false,
+                    false,
+                    window,
+                    cx,
+                );
+                div()
+                    .id("page-transition-incoming")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(sample.in_offset_x))
+                    .w_full()
+                    .overflow_hidden()
+                    .when(sample.in_opacity < 0.999, |el| el.opacity(sample.in_opacity))
+                    .child(layer)
+            });
             div()
                 .relative()
                 .flex_1()
                 .min_h(px(0.0))
                 .w_full()
                 .overflow_hidden()
-                .child(
-                    div()
-                        .id("page-transition-outgoing")
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(px(sample.out_offset_x))
-                        .w_full()
-                        .overflow_hidden()
-                        .opacity(sample.out_opacity)
-                        .child(outgoing)
-                        .child(div().absolute().inset_0().occlude()),
-                )
-                .child(
-                    div()
-                        .id("page-transition-incoming")
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(px(sample.in_offset_x))
-                        .w_full()
-                        .overflow_hidden()
-                        .when(sample.in_opacity < 0.999, |el| el.opacity(sample.in_opacity))
-                        .child(incoming),
-                )
+                .when_some(outgoing, |el, layer| el.child(layer))
+                .when_some(incoming, |el, layer| el.child(layer))
         } else {
             let active_layer = self.render_page_layer(
                 self.active_page,

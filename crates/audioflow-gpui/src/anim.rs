@@ -231,9 +231,15 @@ struct RefreshSpin {
 }
 
 const REFRESH_TURN_SECS: f32 = 0.72;
-pub const PAGE_TRANSITION_MS: u64 = 240;
-const PAGE_IN_OFFSET_PX: f32 = 28.0;
-const PAGE_OUT_OFFSET_PX: f32 = 16.0;
+pub const PAGE_TRANSITION_MS: u64 = 210;
+const PAGE_IN_OFFSET_PX: f32 = 20.0;
+const PAGE_OUT_OFFSET_PX: f32 = 12.0;
+/// Outgoing page clears completely within the first 28% (~59ms) so the two pages
+/// never visually overlap or bleed through translucent chrome.
+const PAGE_OUT_END_T: f32 = 0.28;
+/// Incoming page begins entering only once the outgoing page has already faded
+/// below ~3% opacity, giving a clean fade-through handoff.
+const PAGE_IN_START_T: f32 = 0.22;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageTransitionDir {
@@ -275,15 +281,19 @@ impl PageTransition {
 
     pub fn sample(&self, now: Instant) -> PageTransitionSample {
         let raw_t = self.raw_progress(now);
-        let motion = ease_out(raw_t);
         let sign = match self.dir {
             PageTransitionDir::Forward => 1.0,
             PageTransitionDir::Backward => -1.0,
         };
-        let in_offset_x = sign * PAGE_IN_OFFSET_PX * (1.0 - motion);
-        let out_offset_x = -sign * PAGE_OUT_OFFSET_PX * motion;
-        let in_opacity = ease_out((raw_t / 0.72).clamp(0.0, 1.0)).clamp(0.0, 1.0);
-        let out_opacity = (1.0 - css_ease(((raw_t - 0.12) / 0.78).clamp(0.0, 1.0))).clamp(0.0, 1.0);
+        let out_t = (raw_t / PAGE_OUT_END_T).clamp(0.0, 1.0);
+        let out_eased = ease_out(out_t);
+        let out_offset_x = -sign * PAGE_OUT_OFFSET_PX * out_eased;
+        let out_opacity = (1.0 - out_eased).clamp(0.0, 1.0);
+
+        let in_t = ((raw_t - PAGE_IN_START_T) / (1.0 - PAGE_IN_START_T)).clamp(0.0, 1.0);
+        let in_motion = ease_out(in_t);
+        let in_offset_x = sign * PAGE_IN_OFFSET_PX * (1.0 - in_motion);
+        let in_opacity = ease_out((in_t / 0.62).clamp(0.0, 1.0)).clamp(0.0, 1.0);
         PageTransitionSample {
             out_offset_x,
             out_opacity,
@@ -720,8 +730,17 @@ impl AnimState {
         let started = if let Some(prev) = *slot {
             if prev.is_active(now) && prev.from == to && prev.to == from {
                 let prev_t = prev.raw_progress(now);
-                let rev_elapsed = duration.mul_f32((1.0 - prev_t).clamp(0.0, 1.0));
-                now.checked_sub(rev_elapsed).unwrap_or(now)
+                if prev_t < PAGE_IN_START_T {
+                    // The cancelled destination hasn't appeared yet: jump straight into
+                    // the incoming phase so the original page smoothly settles back in
+                    // without flashing the cancelled page.
+                    let remaining_exit = (1.0 - prev_t / PAGE_IN_START_T).clamp(0.0, 0.85);
+                    let rev_t = PAGE_IN_START_T + (1.0 - PAGE_IN_START_T) * remaining_exit;
+                    let rev_elapsed = duration.mul_f32(rev_t.clamp(0.0, 1.0));
+                    now.checked_sub(rev_elapsed).unwrap_or(now)
+                } else {
+                    now
+                }
             } else {
                 now
             }
@@ -1054,7 +1073,7 @@ mod tests {
             ActivePage::Device,
             ActivePage::Settings,
             PageTransitionDir::Forward,
-            240,
+            PAGE_TRANSITION_MS,
         );
         let (tr, sample) = anim
             .active_page_transition()
@@ -1065,12 +1084,13 @@ mod tests {
         assert!(sample.out_offset_x <= 0.0 && sample.out_offset_x >= -PAGE_OUT_OFFSET_PX);
         assert!(anim.has_active());
 
-        // Mid-flight reversal swaps from/to and stays active smoothly.
+        // Mid-flight reversal swaps from/to and stays active smoothly without flashing
+        // the cancelled destination page.
         anim.trigger_page_transition(
             ActivePage::Settings,
             ActivePage::Device,
             PageTransitionDir::Backward,
-            240,
+            PAGE_TRANSITION_MS,
         );
         let (rev, rev_sample) = anim
             .active_page_transition()
@@ -1078,7 +1098,8 @@ mod tests {
         assert_eq!(rev.from, ActivePage::Settings);
         assert_eq!(rev.to, ActivePage::Device);
         assert!(rev_sample.in_offset_x <= 0.0);
-        assert!(rev_sample.out_offset_x >= 0.0);
+        assert_eq!(rev_sample.out_opacity, 0.0);
+        assert!(rev_sample.in_opacity > 0.0);
 
         // Reduced motion immediately cancels active page transitions.
         anim.set_reduce_motion(true);
@@ -1087,34 +1108,42 @@ mod tests {
             ActivePage::Device,
             ActivePage::Peq,
             PageTransitionDir::Forward,
-            240,
+            PAGE_TRANSITION_MS,
         );
         assert!(anim.active_page_transition().is_none());
     }
 
     #[test]
-    fn page_transition_keeps_combined_opacity_coverage_high() {
+    fn page_transition_avoids_simultaneous_visual_overlap() {
         let started = Instant::now();
         let tr = PageTransition {
             from: ActivePage::Device,
             to: ActivePage::Peq,
             dir: PageTransitionDir::Forward,
             started,
-            duration: Duration::from_millis(240),
+            duration: Duration::from_millis(PAGE_TRANSITION_MS),
         };
-        for step in 0..=24 {
-            let now = started + Duration::from_millis(step * 10);
+        for ms in (0..=PAGE_TRANSITION_MS).step_by(5) {
+            let now = started + Duration::from_millis(ms);
             let s = tr.sample(now);
-            let coverage = 1.0 - (1.0 - s.out_opacity) * (1.0 - s.in_opacity);
+            let overlap = s.out_opacity.min(s.in_opacity);
             assert!(
-                coverage >= 0.90,
-                "opacity dip at {}ms: out={} in={} cov={}",
-                step * 10,
+                overlap <= 0.05,
+                "pages visually overlapped at {}ms: out={} in={}",
+                ms,
                 s.out_opacity,
-                s.in_opacity,
-                coverage
+                s.in_opacity
             );
         }
+        // Outgoing page must already be completely cleared early in the transition.
+        let after_exit = tr.sample(started + Duration::from_millis(65));
+        assert_eq!(after_exit.out_opacity, 0.0);
+        assert!(after_exit.in_opacity > 0.25);
+
+        let end = tr.sample(started + Duration::from_millis(PAGE_TRANSITION_MS));
+        assert_eq!(end.out_opacity, 0.0);
+        assert_eq!(end.in_opacity, 1.0);
+        assert_eq!(end.in_offset_x, 0.0);
     }
 
     #[test]
