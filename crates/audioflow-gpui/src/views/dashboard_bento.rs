@@ -18,8 +18,8 @@ use crate::views::dashboard_controls::{
 };
 use crate::views::dashboard_immersive::{
     device_scheme_badge, preset_trigger_display, render_extra_controls_immersive,
-    render_format_popover_floating, render_luna_guide_card, render_profiles_popover_floating,
-    render_soft_dsp_extras_card, render_soft_eq_card,
+    render_format_popover_floating, render_hw_read_failed_card, render_luna_guide_card,
+    render_profiles_popover_floating, render_soft_dsp_extras_card, render_soft_eq_card,
 };
 use crate::views::widgets::{
     animated_toggle_switch, animated_toggle_switch_visual, bento_media_backdrop_canvas, card_box,
@@ -1139,6 +1139,10 @@ pub fn render(
         render_extra_controls_immersive(app, &dev, pal, false, false, narrow_extras, cx)
     {
         root_col = root_col.child(card_box(pal).py(px(6.0)).child(ex));
+    }
+
+    if let Some(err_card) = render_hw_read_failed_card(app, &dev, pal, None, cx) {
+        root_col = root_col.child(err_card);
     }
 
     if app.settings.dashboard_show_peq {

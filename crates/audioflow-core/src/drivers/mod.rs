@@ -1202,7 +1202,7 @@ pub mod win_hid {
 
         /// Vec variant of `read_report_until`.
         pub fn read_input_until(&self, timeout_ms: u32) -> Result<Option<Vec<u8>>, String> {
-            let mut rx = vec![0u8; self.input_len.max(64)];
+            let mut rx = vec![0u8; self.input_len.max(1)];
             let Some(got) = self.read_report_until(&mut rx, timeout_ms)? else {
                 return Ok(None);
             };

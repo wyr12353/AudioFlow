@@ -142,6 +142,151 @@ pub fn render_luna_guide_card(
             .into_any_element(),
     )
 }
+
+/// Recovery card displayed when a device's hardware control interface matched a driver
+/// (`capabilities.is_some()`) but live `read_state()` failed (`draft_hw.is_none()`),
+/// preventing the dashboard from turning into a blank void and surfacing the sanitized
+/// failure reason with one-click retry & device inspector actions.
+pub fn render_hw_read_failed_card(
+    app: &AudioFlowApp,
+    dev: &UnifiedDevice,
+    pal: &AppPalette,
+    glass: Option<GlassBackdrop>,
+    cx: &mut Context<AudioFlowApp>,
+) -> Option<AnyElement> {
+    if dev.capabilities.is_none() || app.draft_hw.is_some() {
+        return None;
+    }
+    if audioflow_core::libusb0_driver::needs_libusb0_guide(dev).is_some() {
+        return None;
+    }
+    let lang = app.lang();
+    let is_glass = glass.is_some();
+    let busy = app.busy;
+    let error_detail = dev
+        .hardware_read_error
+        .as_deref()
+        .map(audioflow_core::diagnostics::sanitize_log_line)
+        .filter(|s| !s.trim().is_empty());
+
+    let container = if let Some((backdrop_bounds, blurred_backdrop)) = glass {
+        immersive_glass_box_blurred(pal, backdrop_bounds, blurred_backdrop)
+            .px(px(22.0))
+            .py(px(18.0))
+    } else {
+        card_box(pal)
+    };
+
+    Some(
+        container
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .flex()
+                    .items_start()
+                    .gap(px(14.0))
+                    .child(
+                        div()
+                            .w(px(40.0))
+                            .h(px(40.0))
+                            .rounded(px(RADIUS_INNER))
+                            .bg(pal.warn_soft)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .child(lucide_icon(IconName::TriangleAlert, 18.0, pal.warn)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(FONT_SECTION))
+                                    .line_height(px(LINE_SECTION))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_primary)
+                                    .child(t(lang, "hwReadFailedTitle")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(FONT_BODY))
+                                    .line_height(px(LINE_BODY))
+                                    .text_color(pal.text_secondary)
+                                    .child(t(lang, "hwReadFailedDesc")),
+                            ),
+                    ),
+            )
+            .when_some(error_detail, |el, detail| {
+                el.child(
+                    div()
+                        .w_full()
+                        .px(px(12.0))
+                        .py(px(9.0))
+                        .rounded(px(RADIUS_MINI))
+                        .bg(if is_glass {
+                            pal.glass_recessed
+                        } else {
+                            pal.bg_elevated
+                        })
+                        .border_1()
+                        .border_color(pal.border_subtle)
+                        .font_family(FONT_MONO)
+                        .text_size(px(FONT_CAPTION))
+                        .line_height(px(LINE_CAPTION))
+                        .text_color(pal.text_muted)
+                        .child(detail),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        action_btn_with_icon_opts(
+                            "hw-read-retry",
+                            IconName::RefreshCw,
+                            t(lang, "softEqRecheckBtn"),
+                            true,
+                            busy,
+                            pal,
+                        )
+                        .when(!busy, |el| {
+                            el.on_click(cx.listener(|this, _, _, cx| {
+                                this.refresh_devices(cx);
+                            }))
+                        }),
+                    )
+                    .child(
+                        action_btn_with_icon_opts(
+                            "hw-read-inspect",
+                            IconName::Cpu,
+                            t(lang, "diagInspectorBtn"),
+                            false,
+                            app.inspector_busy,
+                            pal,
+                        )
+                        .when(!app.inspector_busy, |el| {
+                            el.on_click(cx.listener(|this, _, _, cx| {
+                                this.open_device_inspector_modal(cx);
+                            }))
+                        }),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
 pub fn render_soft_eq_card(
     app: &AudioFlowApp,
     dev: &UnifiedDevice,

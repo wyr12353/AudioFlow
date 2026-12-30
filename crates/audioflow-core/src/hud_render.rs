@@ -7,7 +7,10 @@
 use cosmic_text::{
     Attrs, Buffer, Color as TextColor, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
 };
-use tiny_skia::{Color, Pixmap, PremultipliedColorU8};
+use tiny_skia::{
+    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, Path, PathBuilder,
+    Pixmap, Point, PremultipliedColorU8, RadialGradient, SpreadMode, Stroke, Transform,
+};
 
 use crate::events::HudNoticeKind;
 use crate::render_common::{blit_text_buffer, fill_path, round_rect_path, stroke_path, text_engine};
@@ -303,6 +306,97 @@ fn sample_bilinear_rgb(
     out
 }
 
+/// Exact signed distance from `(x, y)` to a horizontal stadium/pill capsule.
+/// Returns `<= 0.0` inside and `> 0.0` outside.
+fn stadium_sdf(x: f32, y: f32, left_cx: f32, right_cx: f32, cy: f32, radius: f32) -> f32 {
+    let clamped_x = x.clamp(left_cx, right_cx);
+    let dx = x - clamped_x;
+    let dy = y - cy;
+    (dx * dx + dy * dy).sqrt() - radius
+}
+
+/// Paints a soft, two-layer elevation drop shadow strictly inside the transparent
+/// `HUD_BACKDROP_PAD_DP` margin (guaranteed zero edge clipping and `alpha == 0` at corners).
+fn paint_capsule_shadow(
+    pixmap: &mut Pixmap,
+    card_x: f32,
+    card_y: f32,
+    card_w: f32,
+    card_h: f32,
+    scale: f32,
+    dark: bool,
+) {
+    let width = pixmap.width();
+    let height = pixmap.height();
+    let r = card_h * 0.5;
+    let left_cx = card_x + r;
+    let right_cx = card_x + card_w - r;
+    let cy = card_y + r;
+
+    let (sr, sg, sb) = if dark { (0u8, 0u8, 0u8) } else { (15u8, 23u8, 42u8) };
+    let amb_y_off = 4.0 * scale;
+    let amb_reach = 11.5 * scale; // 4.0 + 11.5 = 15.5 < 18.0 dp pad -> zero clip
+    let amb_peak = if dark { 0.34 } else { 0.14 };
+
+    let near_y_off = 1.5 * scale;
+    let near_reach = 4.5 * scale;
+    let near_peak = if dark { 0.22 } else { 0.08 };
+
+    let pixels = pixmap.pixels_mut();
+    for y in 0..height {
+        let py = y as f32 + 0.5;
+        for x in 0..width {
+            let px = x as f32 + 0.5;
+            let d_amb = stadium_sdf(px, py - amb_y_off, left_cx, right_cx, cy, r);
+            if d_amb >= amb_reach {
+                continue;
+            }
+            let a_amb = if d_amb <= 0.0 {
+                amb_peak
+            } else {
+                let u = d_amb / amb_reach;
+                let window = (1.0 - u * u).max(0.0);
+                amb_peak * (-u * u * 3.6).exp() * window
+            };
+
+            let d_near = stadium_sdf(px, py - near_y_off, left_cx, right_cx, cy, r);
+            let a_near = if d_near >= near_reach {
+                0.0
+            } else if d_near <= 0.0 {
+                near_peak
+            } else {
+                let u = d_near / near_reach;
+                let window = (1.0 - u * u).max(0.0);
+                near_peak * (-u * u * 3.2).exp() * window
+            };
+
+            let a = (a_amb + a_near * (1.0 - a_amb)).clamp(0.0, 1.0);
+            let a_u8 = (a * 255.0).round() as u8;
+            if a_u8 == 0 {
+                continue;
+            }
+            let rr = (sr as f32 * a).round().min(a_u8 as f32) as u8;
+            let gg = (sg as f32 * a).round().min(a_u8 as f32) as u8;
+            let bb = (sb as f32 * a).round().min(a_u8 as f32) as u8;
+            if let Some(pm) = PremultipliedColorU8::from_rgba(rr, gg, bb, a_u8) {
+                pixels[(y * width + x) as usize] = pm;
+            }
+        }
+    }
+}
+
+fn composite_premul_over(dst: PremultipliedColorU8, sr: u8, sg: u8, sb: u8, sa: u8) -> PremultipliedColorU8 {
+    if sa == 255 || dst.alpha() == 0 {
+        return PremultipliedColorU8::from_rgba(sr, sg, sb, sa).unwrap_or(dst);
+    }
+    let inv = 1.0 - (sa as f32 / 255.0);
+    let out_a = (sa as f32 + dst.alpha() as f32 * inv).round().clamp(0.0, 255.0) as u8;
+    let out_r = (sr as f32 + dst.red() as f32 * inv).round().clamp(0.0, out_a as f32) as u8;
+    let out_g = (sg as f32 + dst.green() as f32 * inv).round().clamp(0.0, out_a as f32) as u8;
+    let out_b = (sb as f32 + dst.blue() as f32 * inv).round().clamp(0.0, out_a as f32) as u8;
+    PremultipliedColorU8::from_rgba(out_r, out_g, out_b, out_a).unwrap_or(dst)
+}
+
 fn paint_frosted_capsule(
     pixmap: &mut Pixmap,
     mask: &Pixmap,
@@ -324,7 +418,7 @@ fn paint_frosted_capsule(
         blurred = box_blur_rgb(&blurred, sample_w as usize, sample_h as usize, radius);
     }
 
-    let tint_alpha = if dark { 0.38 } else { 0.44 };
+    let tint_alpha = if dark { 0.56 } else { 0.64 };
     let pixels = pixmap.pixels_mut();
     let mask_pixels = mask.pixels();
     for y in 0..height {
@@ -347,12 +441,257 @@ fn paint_frosted_capsule(
                     .clamp(0.0, 255.0) as u8,
             ];
             let scale = alpha as f32 / 255.0;
-            let r = (mixed[0] as f32 * scale).round() as u8;
-            let g = (mixed[1] as f32 * scale).round() as u8;
-            let b = (mixed[2] as f32 * scale).round() as u8;
-            if let Some(px) = PremultipliedColorU8::from_rgba(r, g, b, alpha) {
-                pixels[idx] = px;
+            let r = (mixed[0] as f32 * scale).round().min(alpha as f32) as u8;
+            let g = (mixed[1] as f32 * scale).round().min(alpha as f32) as u8;
+            let b = (mixed[2] as f32 * scale).round().min(alpha as f32) as u8;
+            pixels[idx] = composite_premul_over(pixels[idx], r, g, b, alpha);
+        }
+    }
+}
+
+fn fill_linear_gradient(
+    pixmap: &mut Pixmap,
+    path: &Path,
+    start: Point,
+    end: Point,
+    c0: Color,
+    c1: Color,
+) {
+    if let Some(shader) = LinearGradient::new(
+        start,
+        end,
+        vec![GradientStop::new(0.0, c0), GradientStop::new(1.0, c1)],
+        SpreadMode::Pad,
+        Transform::identity(),
+    ) {
+        let paint = Paint {
+            shader,
+            anti_alias: true,
+            ..Paint::default()
+        };
+        pixmap.fill_path(path, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+fn stroke_linear_gradient(
+    pixmap: &mut Pixmap,
+    path: &Path,
+    start: Point,
+    end: Point,
+    c0: Color,
+    c1: Color,
+    width: f32,
+) {
+    if let Some(shader) = LinearGradient::new(
+        start,
+        end,
+        vec![GradientStop::new(0.0, c0), GradientStop::new(1.0, c1)],
+        SpreadMode::Pad,
+        Transform::identity(),
+    ) {
+        let paint = Paint {
+            shader,
+            anti_alias: true,
+            ..Paint::default()
+        };
+        let stroke = Stroke {
+            width,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        pixmap.stroke_path(path, &paint, &stroke, Transform::identity(), None);
+    }
+}
+
+fn fill_radial_glow(
+    pixmap: &mut Pixmap,
+    path: &Path,
+    center: Point,
+    radius: f32,
+    c0: Color,
+    c1: Color,
+) {
+    if let Some(shader) = RadialGradient::new(
+        center,
+        0.0,
+        center,
+        radius.max(1.0),
+        vec![GradientStop::new(0.0, c0), GradientStop::new(1.0, c1)],
+        SpreadMode::Pad,
+        Transform::identity(),
+    ) {
+        let paint = Paint {
+            shader,
+            anti_alias: true,
+            ..Paint::default()
+        };
+        pixmap.fill_path(path, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+fn draw_line(pixmap: &mut Pixmap, x0: f32, y0: f32, x1: f32, y1: f32, color: Color, width: f32) {
+    let mut pb = PathBuilder::new();
+    pb.move_to(x0, y0);
+    pb.line_to(x1, y1);
+    if let Some(path) = pb.finish() {
+        stroke_path(pixmap, &path, color, width);
+    }
+}
+
+fn draw_circle_fill(pixmap: &mut Pixmap, cx: f32, cy: f32, r: f32, color: Color) {
+    if let Some(path) = round_rect_path(cx - r, cy - r, r * 2.0, r * 2.0, r) {
+        fill_path(pixmap, &path, color);
+    }
+}
+
+fn draw_circle_stroke(pixmap: &mut Pixmap, cx: f32, cy: f32, r: f32, color: Color, width: f32) {
+    if let Some(path) = round_rect_path(cx - r, cy - r, r * 2.0, r * 2.0, r) {
+        stroke_path(pixmap, &path, color, width);
+    }
+}
+
+/// Draws a crisp Lucide-style vector icon centered at `(cx, cy)` inside the HUD medallion.
+fn draw_kind_icon(
+    pixmap: &mut Pixmap,
+    kind: HudNoticeKind,
+    cx: f32,
+    cy: f32,
+    icon_size: f32,
+    color: Color,
+    muted_color: Color,
+) {
+    let u = icon_size / 24.0;
+    let ox = cx - icon_size * 0.5;
+    let oy = cy - icon_size * 0.5;
+    let sw = (2.0 * u).max(1.25);
+    let px = |x: f32| ox + x * u;
+    let py = |y: f32| oy + y * u;
+
+    match kind {
+        HudNoticeKind::Volume => {
+            // Speaker cone
+            let mut pb = PathBuilder::new();
+            pb.move_to(px(3.0), py(9.4));
+            pb.line_to(px(7.4), py(9.4));
+            pb.line_to(px(12.2), py(5.3));
+            pb.line_to(px(12.2), py(18.7));
+            pb.line_to(px(7.4), py(14.6));
+            pb.line_to(px(3.0), py(14.6));
+            pb.close();
+            if let Some(path) = pb.finish() {
+                fill_path(pixmap, &path, color);
+                stroke_path(pixmap, &path, color, sw * 0.65);
             }
+            // Inner wave
+            let mut w1 = PathBuilder::new();
+            w1.move_to(px(15.4), py(8.6));
+            w1.cubic_to(px(17.7), py(10.3), px(17.7), py(13.7), px(15.4), py(15.4));
+            if let Some(path) = w1.finish() {
+                stroke_path(pixmap, &path, color, sw);
+            }
+            // Outer wave
+            let mut w2 = PathBuilder::new();
+            w2.move_to(px(18.2), py(5.9));
+            w2.cubic_to(px(21.7), py(9.1), px(21.7), py(14.9), px(18.2), py(18.1));
+            if let Some(path) = w2.finish() {
+                stroke_path(pixmap, &path, muted_color, sw);
+            }
+        }
+        HudNoticeKind::Muted => {
+            // Speaker cone
+            let mut pb = PathBuilder::new();
+            pb.move_to(px(2.6), py(9.4));
+            pb.line_to(px(6.8), py(9.4));
+            pb.line_to(px(11.4), py(5.3));
+            pb.line_to(px(11.4), py(18.7));
+            pb.line_to(px(6.8), py(14.6));
+            pb.line_to(px(2.6), py(14.6));
+            pb.close();
+            if let Some(path) = pb.finish() {
+                fill_path(pixmap, &path, color);
+                stroke_path(pixmap, &path, color, sw * 0.65);
+            }
+            // Mute X
+            draw_line(pixmap, px(15.4), py(9.0), px(21.0), py(15.0), color, sw);
+            draw_line(pixmap, px(21.0), py(9.0), px(15.4), py(15.0), color, sw);
+        }
+        HudNoticeKind::PeqOn => {
+            let cols = [(6.2, 8.8), (12.0, 15.2), (17.8, 10.2)];
+            for (x, ky) in cols {
+                draw_line(pixmap, px(x), py(4.6), px(x), py(19.4), muted_color, sw * 0.95);
+                draw_circle_fill(pixmap, px(x), py(ky), 2.35 * u, color);
+            }
+        }
+        HudNoticeKind::PeqOff => {
+            for x in [6.2, 12.0, 17.8] {
+                draw_line(pixmap, px(x), py(5.2), px(x), py(18.8), muted_color, sw * 0.9);
+                draw_circle_fill(pixmap, px(x), py(12.0), 2.0 * u, muted_color);
+            }
+            draw_line(pixmap, px(4.5), py(19.5), px(19.5), py(4.5), color, sw);
+        }
+        HudNoticeKind::Gain => {
+            // Crisp Hi-Fi amp bolt
+            let mut pb = PathBuilder::new();
+            pb.move_to(px(13.4), py(3.0));
+            pb.line_to(px(5.6), py(13.1));
+            pb.line_to(px(11.6), py(13.1));
+            pb.line_to(px(10.6), py(21.0));
+            pb.line_to(px(18.4), py(10.9));
+            pb.line_to(px(12.4), py(10.9));
+            pb.close();
+            if let Some(path) = pb.finish() {
+                fill_path(pixmap, &path, color);
+                stroke_path(pixmap, &path, color, sw * 0.5);
+            }
+        }
+        HudNoticeKind::Output => {
+            // Headphone band
+            let mut pb = PathBuilder::new();
+            pb.move_to(px(4.5), py(14.0));
+            pb.line_to(px(4.5), py(12.2));
+            pb.cubic_to(px(4.5), py(6.6), px(7.8), py(4.2), px(12.0), py(4.2));
+            pb.cubic_to(px(16.2), py(4.2), px(19.5), py(6.6), px(19.5), py(12.2));
+            pb.line_to(px(19.5), py(14.0));
+            if let Some(path) = pb.finish() {
+                stroke_path(pixmap, &path, color, sw);
+            }
+            // Earcups
+            if let Some(left_cup) = round_rect_path(px(3.0), py(12.6), 4.0 * u, 6.8 * u, 1.9 * u) {
+                fill_path(pixmap, &left_cup, color);
+            }
+            if let Some(right_cup) = round_rect_path(px(17.0), py(12.6), 4.0 * u, 6.8 * u, 1.9 * u) {
+                fill_path(pixmap, &right_cup, color);
+            }
+        }
+        HudNoticeKind::Auto => {
+            // Main 4-point sparkle
+            let mut pb = PathBuilder::new();
+            pb.move_to(px(10.6), py(3.4));
+            pb.cubic_to(px(11.1), py(9.8), px(12.2), py(10.9), px(18.6), py(12.0));
+            pb.cubic_to(px(12.2), py(13.1), px(11.1), py(14.2), px(10.6), py(20.6));
+            pb.cubic_to(px(10.1), py(14.2), px(9.0), py(13.1), px(2.6), py(12.0));
+            pb.cubic_to(px(9.0), py(10.9), px(10.1), py(9.8), px(10.6), py(3.4));
+            pb.close();
+            if let Some(path) = pb.finish() {
+                fill_path(pixmap, &path, color);
+            }
+            // Accent mini-sparkle
+            let mut sp = PathBuilder::new();
+            sp.move_to(px(18.4), py(3.4));
+            sp.cubic_to(px(18.6), py(5.7), px(19.1), py(6.2), px(21.4), py(6.4));
+            sp.cubic_to(px(19.1), py(6.6), px(18.6), py(7.1), px(18.4), py(9.4));
+            sp.cubic_to(px(18.2), py(7.1), px(17.7), py(6.6), px(15.4), py(6.4));
+            sp.cubic_to(px(17.7), py(6.2), px(18.2), py(5.7), px(18.4), py(3.4));
+            sp.close();
+            if let Some(path) = sp.finish() {
+                fill_path(pixmap, &path, muted_color);
+            }
+        }
+        HudNoticeKind::Info => {
+            draw_circle_stroke(pixmap, px(12.0), py(12.0), 8.2 * u, color, sw);
+            draw_circle_fill(pixmap, px(12.0), py(8.1), 1.35 * u, color);
+            draw_line(pixmap, px(12.0), py(11.5), px(12.0), py(16.4), color, sw);
         }
     }
 }
@@ -415,6 +754,38 @@ fn truncate_to_width(
     (best, best_w)
 }
 
+/// Computes a fixed optical vertical offset for `(font_size, weight)` using a
+/// stable reference sample so baselines never jump when text gains or loses
+/// descenders (`g/p/y`) or switches between Latin, digits, and CJK.
+fn fixed_optical_mid_y(
+    font_system: &mut FontSystem,
+    swash_cache: &mut SwashCache,
+    font_size: f32,
+    weight: Weight,
+) -> f32 {
+    let line_height = (font_size * 1.25).ceil();
+    let mut buffer = Buffer::new(font_system, Metrics::new(font_size, line_height));
+    buffer.set_size(None, None);
+    let attrs = Attrs::new().family(Family::SansSerif).weight(weight);
+    buffer.set_text("H0中", &attrs, Shaping::Advanced, None);
+    buffer.shape_until_scroll(font_system, false);
+
+    let mut min_y = i32::MAX;
+    let mut max_y = i32::MIN;
+    let probe = TextColor::rgba(255, 255, 255, 255);
+    buffer.draw(font_system, swash_cache, probe, |_gx, gy, _w, h, col| {
+        if col.a() > 16 {
+            min_y = min_y.min(gy);
+            max_y = max_y.max(gy + (h.max(1) as i32) - 1);
+        }
+    });
+    if min_y <= max_y {
+        (min_y + max_y) as f32 * 0.5
+    } else {
+        line_height * 0.5
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_single_line_text(
     pixmap: &mut Pixmap,
@@ -431,27 +802,14 @@ fn draw_single_line_text(
         return;
     }
     let line_height = (font_size * 1.25).ceil();
+    let optical_mid = fixed_optical_mid_y(font_system, swash_cache, font_size, weight);
     let mut buffer = Buffer::new(font_system, Metrics::new(font_size, line_height));
     buffer.set_size(None, None);
     let attrs = Attrs::new().family(Family::SansSerif).weight(weight);
     buffer.set_text(text, &attrs, Shaping::Advanced, None);
     buffer.shape_until_scroll(font_system, false);
 
-    let mut min_y = i32::MAX;
-    let mut max_y = i32::MIN;
-    buffer.draw(font_system, swash_cache, color, |_gx, gy, _w, h, col| {
-        if col.a() > 16 {
-            min_y = min_y.min(gy);
-            max_y = max_y.max(gy + (h.max(1) as i32) - 1);
-        }
-    });
-
-    let y_origin = if min_y <= max_y {
-        let ink_mid = (min_y + max_y) as f32 * 0.5;
-        (center_y - ink_mid).round() as i32
-    } else {
-        (center_y - line_height * 0.5).round() as i32
-    };
+    let y_origin = (center_y - optical_mid).round() as i32;
     let x_origin = x.round() as i32;
     blit_text_buffer(
         pixmap,
@@ -483,24 +841,30 @@ fn render_hud_bitmap_inner(
     let has_subtitle = !sub_text.is_empty();
     let pal = resolve_flat_palette(kind, &opts.accent_color, opts.dark);
 
-    let title_font = 13.0 * scale;
-    let sub_font = 10.5 * scale;
-    let badge_font = 10.5 * scale;
+    let title_font = 15.0 * scale;
+    let sub_font = 12.5 * scale;
+    let vol_pct_font = 13.0 * scale;
+    let badge_font = 12.0 * scale;
+    let badge_pill_h = 26.0 * scale;
+    // Fixed badge pill width so neither the badge pill nor the center column / volume bar
+    // shifts width or position when switching between VOL, 静音, 取消静音, PEQ ON/OFF, etc.
+    let badge_slot_w = 68.0 * scale;
+    let badge_text_max_w = 54.0 * scale;
 
     let mut engine = lock_unpoison(text_engine());
     let engine = &mut *engine;
 
-    let (badge_fit, badge_text_w) = if let Some(b) = badge_text {
+    let (badge_fit, badge_text_w, badge_pill_w) = if let Some(b) = badge_text {
         let (fit, width) = truncate_to_width(
             &mut engine.font_system,
             b,
-            84.0 * scale,
+            badge_text_max_w,
             badge_font,
             Weight::SEMIBOLD,
         );
-        (Some(fit), width)
+        (Some(fit), width, badge_slot_w)
     } else {
-        (None, 0.0)
+        (None, 0.0, 0.0)
     };
 
     let card_w = HUD_CAPSULE_WIDTH_DP * scale;
@@ -512,12 +876,16 @@ fn render_hud_bitmap_inner(
     let card_x = pad;
     let card_y = pad;
 
+    // 1. Soft two-layer floating elevation shadow inside the transparent backdrop pad
+    paint_capsule_shadow(&mut pixmap, card_x, card_y, card_w, card_h, scale, opts.dark);
+
     let card = round_rect_path(card_x, card_y, card_w, card_h, card_r)?;
 
+    // 2. Frosted desktop glass base (or solid translucent fallback)
     let tint = if opts.dark {
-        (18, 20, 25)
+        (17, 19, 25)
     } else {
-        (248, 249, 251)
+        (250, 251, 253)
     };
     if let Some(backdrop) = backdrop.filter(|b| {
         b.width > 0 && b.height > 0 && b.bgra.len() >= (b.width as usize * b.height as usize * 4)
@@ -527,42 +895,151 @@ fn render_hud_bitmap_inner(
         paint_frosted_capsule(&mut pixmap, &mask, backdrop, scale, opts.dark, tint);
     } else {
         let (r, g, b, a) = if opts.dark {
-            (tint.0, tint.1, tint.2, 238)
+            (tint.0, tint.1, tint.2, 240)
         } else {
-            (tint.0, tint.1, tint.2, 246)
+            (tint.0, tint.1, tint.2, 248)
         };
         fill_path(&mut pixmap, &card, Color::from_rgba8(r, g, b, a));
     }
 
-    let border_col = if opts.dark {
-        Color::from_rgba8(255, 255, 255, 42)
-    } else {
-        Color::from_rgba8(15, 23, 42, 24)
-    };
-    stroke_path(&mut pixmap, &card, border_col, 1.0 * scale);
+    // Concentric left icon medallion geometry (28 dp outer radius - 10 dp inset = 18 dp inner radius)
+    let left_inset = 10.0 * scale;
+    let icon_d = 36.0 * scale;
+    let icon_r = icon_d * 0.5;
+    let icon_x = card_x + left_inset;
+    let icon_y = card_y + (card_h - icon_d) * 0.5;
+    let icon_cx = icon_x + icon_r;
+    let icon_cy = icon_y + icon_r;
+    let (ar, ag, ab) = pal.accent_rgb;
 
-    let left_pad = 17.0 * scale;
-    let dot_d = 6.0 * scale;
-    let dot_gap = 10.0 * scale;
-    let right_pad = 17.0 * scale;
-    let badge_gap = if badge_fit.is_some() {
+    // 3. Subtle ambient accent glow behind the medallion + top glass sheen
+    let glow_alpha = if opts.dark { 26 } else { 15 };
+    fill_radial_glow(
+        &mut pixmap,
+        &card,
+        Point::from_xy(icon_cx, icon_cy),
+        84.0 * scale,
+        Color::from_rgba8(ar, ag, ab, glow_alpha),
+        Color::from_rgba8(ar, ag, ab, 0),
+    );
+    fill_linear_gradient(
+        &mut pixmap,
+        &card,
+        Point::from_xy(card_x, card_y),
+        Point::from_xy(card_x, card_y + card_h * 0.58),
+        if opts.dark {
+            Color::from_rgba8(255, 255, 255, 16)
+        } else {
+            Color::from_rgba8(255, 255, 255, 76)
+        },
+        Color::from_rgba8(255, 255, 255, 0),
+    );
+
+    // 4. Specular glass rim border
+    if opts.dark {
+        stroke_linear_gradient(
+            &mut pixmap,
+            &card,
+            Point::from_xy(card_x, card_y),
+            Point::from_xy(card_x, card_y + card_h),
+            Color::from_rgba8(255, 255, 255, 68),
+            Color::from_rgba8(255, 255, 255, 20),
+            1.0 * scale,
+        );
+    } else {
+        if let Some(inner_card) = round_rect_path(
+            card_x + 1.0 * scale,
+            card_y + 1.0 * scale,
+            card_w - 2.0 * scale,
+            card_h - 2.0 * scale,
+            card_r - 1.0 * scale,
+        ) {
+            stroke_linear_gradient(
+                &mut pixmap,
+                &inner_card,
+                Point::from_xy(card_x, card_y),
+                Point::from_xy(card_x, card_y + card_h),
+                Color::from_rgba8(255, 255, 255, 205),
+                Color::from_rgba8(255, 255, 255, 28),
+                1.0 * scale,
+            );
+        }
+        stroke_path(
+            &mut pixmap,
+            &card,
+            Color::from_rgba8(15, 23, 42, 26),
+            1.0 * scale,
+        );
+    }
+
+    // 5. Left circular icon medallion with bespoke vector icon
+    if let Some(medallion) = round_rect_path(icon_x, icon_y, icon_d, icon_d, icon_r) {
+        let med_fill = if opts.dark {
+            Color::from_rgba8(ar, ag, ab, 48)
+        } else {
+            Color::from_rgba8(ar, ag, ab, 32)
+        };
+        let med_stroke = if opts.dark {
+            Color::from_rgba8(ar, ag, ab, 92)
+        } else {
+            Color::from_rgba8(ar, ag, ab, 60)
+        };
+        fill_path(&mut pixmap, &medallion, med_fill);
+        stroke_path(&mut pixmap, &medallion, med_stroke, 1.0 * scale);
+    }
+    let icon_fg = Color::from_rgba8(
+        pal.badge_text.r(),
+        pal.badge_text.g(),
+        pal.badge_text.b(),
+        255,
+    );
+    let icon_muted = Color::from_rgba8(
+        pal.badge_text.r(),
+        pal.badge_text.g(),
+        pal.badge_text.b(),
+        if opts.dark { 150 } else { 140 },
+    );
+    draw_kind_icon(
+        &mut pixmap,
+        kind,
+        icon_cx,
+        icon_cy,
+        19.5 * scale,
+        icon_fg,
+        icon_muted,
+    );
+
+    // 6. Center text & tactile volume bar layout (fixed column geometry)
+    let icon_gap = 11.0 * scale;
+    let right_pad = if badge_fit.is_some() {
         12.0 * scale
+    } else {
+        16.0 * scale
+    };
+    let badge_gap = if badge_fit.is_some() {
+        10.0 * scale
+    } else {
+        0.0
+    };
+    let reserved_badge_w = if badge_fit.is_some() {
+        badge_slot_w
     } else {
         0.0
     };
 
-    let text_x = card_x + left_pad + dot_d + dot_gap;
-    let text_max_w = (card_w - left_pad - dot_d - dot_gap - badge_gap - badge_text_w - right_pad)
-        .max(96.0 * scale);
+    let text_x = icon_x + icon_d + icon_gap;
+    let text_max_w =
+        (card_w - left_inset - icon_d - icon_gap - badge_gap - reserved_badge_w - right_pad)
+            .max(96.0 * scale);
     let title_col = if opts.dark {
-        TextColor::rgba(246, 247, 250, 255)
+        TextColor::rgba(248, 249, 252, 255)
     } else {
         TextColor::rgba(14, 18, 26, 255)
     };
     let sub_col = if opts.dark {
-        TextColor::rgba(166, 173, 185, 255)
+        TextColor::rgba(176, 184, 198, 255)
     } else {
-        TextColor::rgba(84, 94, 110, 255)
+        TextColor::rgba(78, 88, 104, 255)
     };
     let (title_fit, _) = truncate_to_width(
         &mut engine.font_system,
@@ -573,20 +1050,14 @@ fn render_hud_bitmap_inner(
     );
 
     let title_cy = if has_subtitle || has_vol_bar {
-        card_y + card_h * 0.34
+        card_y + card_h * 0.31
     } else {
-        card_y + card_h * 0.5
+        card_y + card_h * 0.50
     };
-    let dot_x = card_x + left_pad;
-    let dot_y = title_cy - dot_d * 0.5;
-    let (ar, ag, ab) = pal.accent_rgb;
-    if let Some(dot) = round_rect_path(dot_x, dot_y, dot_d, dot_d, dot_d * 0.5) {
-        fill_path(&mut pixmap, &dot, Color::from_rgba8(ar, ag, ab, 255));
-    }
 
     if has_vol_bar {
         let ratio = vol_ratio.unwrap_or(0.0).clamp(0.0, 1.0);
-        let bar_cy = card_y + card_h * 0.69;
+        let bar_cy = card_y + card_h * 0.71;
         draw_single_line_text(
             &mut pixmap,
             &mut engine.font_system,
@@ -599,57 +1070,66 @@ fn render_hud_bitmap_inner(
             title_col,
         );
 
+        // Fixed percentage slot width ("100%") so the volume bar never jitters across 9% <-> 10% <-> 100%
+        let pct_slot_w = measure_single_line(
+            &mut engine.font_system,
+            "100%",
+            vol_pct_font,
+            Weight::SEMIBOLD,
+        );
         let pct_w = measure_single_line(
             &mut engine.font_system,
             sub_text,
-            sub_font,
+            vol_pct_font,
             Weight::SEMIBOLD,
         );
-        let pct_gap = 8.0 * scale;
-        let track_w = (text_max_w - pct_w - pct_gap).max(56.0 * scale);
-        let track_h = 2.5 * scale;
+        let pct_gap = 9.0 * scale;
+        let track_w = (text_max_w - pct_slot_w - pct_gap).max(56.0 * scale);
+        let track_h = 6.0 * scale;
         let track_y = bar_cy - track_h * 0.5;
         let track_bg = if opts.dark {
-            Color::from_rgba8(255, 255, 255, 24)
+            Color::from_rgba8(255, 255, 255, 32)
         } else {
-            Color::from_rgba8(15, 23, 42, 20)
+            Color::from_rgba8(15, 23, 42, 24)
         };
         if let Some(track) = round_rect_path(text_x, track_y, track_w, track_h, track_h * 0.5) {
             fill_path(&mut pixmap, &track, track_bg);
         }
         let fill_w = (track_w * ratio).max(if ratio > 0.0 { track_h } else { 0.0 });
         if fill_w > 0.5 {
-            let fill_col = Color::from_rgba8(
-                ar,
-                ag,
-                ab,
-                if kind == HudNoticeKind::Muted {
-                    160
-                } else {
-                    255
-                },
-            );
+            let alpha = if kind == HudNoticeKind::Muted { 165 } else { 255 };
+            let hi_r = ar.saturating_add(((255 - ar) as f32 * 0.28) as u8);
+            let hi_g = ag.saturating_add(((255 - ag) as f32 * 0.28) as u8);
+            let hi_b = ab.saturating_add(((255 - ab) as f32 * 0.28) as u8);
             if let Some(fill) = round_rect_path(text_x, track_y, fill_w, track_h, track_h * 0.5) {
-                fill_path(&mut pixmap, &fill, fill_col);
+                fill_linear_gradient(
+                    &mut pixmap,
+                    &fill,
+                    Point::from_xy(text_x, track_y),
+                    Point::from_xy(text_x + fill_w, track_y),
+                    Color::from_rgba8(ar, ag, ab, alpha),
+                    Color::from_rgba8(hi_r, hi_g, hi_b, alpha),
+                );
             }
         }
+        let pct_x = text_x + track_w + pct_gap + (pct_slot_w - pct_w).max(0.0);
         draw_single_line_text(
             &mut pixmap,
             &mut engine.font_system,
             &mut engine.swash_cache,
             sub_text,
-            text_x + track_w + pct_gap,
+            pct_x,
             bar_cy,
-            sub_font,
+            vol_pct_font,
             Weight::SEMIBOLD,
             if kind == HudNoticeKind::Muted {
                 pal.badge_text
             } else {
-                sub_col
+                title_col
             },
         );
     } else if has_subtitle {
-        let sub_cy = card_y + card_h * 0.69;
+        let sub_cy = card_y + card_h * 0.71;
         let (sub_fit, _) = truncate_to_width(
             &mut engine.font_system,
             sub_text,
@@ -693,8 +1173,27 @@ fn render_hud_bitmap_inner(
         );
     }
 
+    // 7. Right soft-tinted status pill chip
     if let Some(ref b_fit) = badge_fit {
-        let bx = card_x + card_w - right_pad - badge_text_w;
+        let pill_x = card_x + card_w - right_pad - badge_pill_w;
+        let pill_y = card_y + (card_h - badge_pill_h) * 0.5;
+        if let Some(pill) =
+            round_rect_path(pill_x, pill_y, badge_pill_w, badge_pill_h, badge_pill_h * 0.5)
+        {
+            let pill_fill = if opts.dark {
+                Color::from_rgba8(ar, ag, ab, 44)
+            } else {
+                Color::from_rgba8(ar, ag, ab, 28)
+            };
+            let pill_stroke = if opts.dark {
+                Color::from_rgba8(ar, ag, ab, 92)
+            } else {
+                Color::from_rgba8(ar, ag, ab, 58)
+            };
+            fill_path(&mut pixmap, &pill, pill_fill);
+            stroke_path(&mut pixmap, &pill, pill_stroke, 1.0 * scale);
+        }
+        let bx = pill_x + (badge_pill_w - badge_text_w) * 0.5;
         draw_single_line_text(
             &mut pixmap,
             &mut engine.font_system,
@@ -865,5 +1364,54 @@ mod tests {
         assert_eq!(first.bgra[3], 0);
         let center = (((first.height / 2) * first.width + first.width / 2) * 4) as usize;
         assert_eq!(first.bgra[center + 3], 255);
+    }
+
+    #[test]
+    fn renders_all_notice_kinds_in_dark_and_light_modes() {
+        let cases = [
+            ("EPZ TP35 Pro", "68%", Some("VOL"), HudNoticeKind::Volume, "blue"),
+            ("EPZ TP35 Pro", "0%", Some("静音"), HudNoticeKind::Muted, "rose"),
+            ("AudioFlow HUD", "PEQ 均衡器已开启", Some("PEQ ON"), HudNoticeKind::PeqOn, "emerald"),
+            ("AudioFlow HUD", "PEQ 均衡器已关闭", Some("PEQ OFF"), HudNoticeKind::PeqOff, "slate"),
+            ("FiiO KA17", "高增益模式", Some("HIGH"), HudNoticeKind::Gain, "amber"),
+            ("Misiom-Aries Pro", "默认输出设备", Some("DAC"), HudNoticeKind::Output, "blue"),
+            ("人声流行预设", "cloudmusic.exe", Some("AUTO"), HudNoticeKind::Auto, "violet"),
+            ("AudioFlow", "硬件同步完成", Some("INFO"), HudNoticeKind::Info, "blue"),
+        ];
+
+        for dark in [true, false] {
+            for (title, subtitle, badge, kind, accent) in cases {
+                let bmp = render_hud_bitmap(&HudRenderOptions {
+                    title: title.into(),
+                    subtitle: subtitle.into(),
+                    badge: badge.map(str::to_string),
+                    kind,
+                    dark,
+                    dpi_scale: 2.0,
+                    accent_color: accent.into(),
+                })
+                .expect("HUD kind should render");
+                assert_eq!(bmp.bgra[3], 0, "corner pixel must stay fully transparent");
+                for chunk in bmp.bgra.as_chunks::<4>().0 {
+                    assert!(
+                        chunk[0] <= chunk[3] && chunk[1] <= chunk[3] && chunk[2] <= chunk[3],
+                        "premultiplied invariant violated for {kind:?} dark={dark}"
+                    );
+                }
+            }
+        }
+
+        // Standard badges fit cleanly inside the fixed badge pill without truncation.
+        let mut engine = lock_unpoison(text_engine());
+        for label in ["VOL", "静音", "取消静音", "PEQ ON", "PEQ OFF", "AUTO", "HIGH", "DAC"] {
+            let (fit, _) = truncate_to_width(
+                &mut engine.font_system,
+                label,
+                54.0,
+                12.0,
+                Weight::SEMIBOLD,
+            );
+            assert_eq!(fit, label, "standard HUD badge `{label}` should not truncate");
+        }
     }
 }

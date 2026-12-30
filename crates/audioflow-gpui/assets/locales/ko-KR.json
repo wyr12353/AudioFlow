@@ -372,6 +372,8 @@
   "hudRestoredPrev": "이전 설정으로 복원됨",
   "hudTestBtn": "미리보기",
   "hudTestSample": "단축키 및 자동 전환 HUD 미리보기",
+  "hwReadFailedDesc": "장치 제어 인터페이스를 감지했으나 하드웨어 통신에 실패했습니다. HID를 점유 중인 다른 앱이나 웹 페이지를 닫고 UAC 2.0 모드를 확인한 뒤 다시 검색해 주세요.",
+  "hwReadFailedTitle": "하드웨어 상태를 읽을 수 없습니다",
   "hwSaving": "적용 중…",
   "imageTargetLabel": "적용할 기기",
   "importAutoEq": "AutoEQ 가져오기",

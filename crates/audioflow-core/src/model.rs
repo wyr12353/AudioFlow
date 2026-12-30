@@ -835,6 +835,10 @@ pub struct UnifiedDevice {
     pub hid_path: Option<String>,
     pub capabilities: Option<DriverCapabilities>,
     pub hardware: Option<HardwareState>,
+    /// Last driver `read_state` failure when a control interface was matched but
+    /// could not be read back (e.g. busy HID handle, timeout, or unsupported mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware_read_error: Option<String>,
     #[serde(default)]
     pub soft_eq_status: Option<SoftEqDeviceStatus>,
     #[serde(default)]

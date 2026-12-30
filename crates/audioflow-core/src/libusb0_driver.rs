@@ -1597,6 +1597,7 @@ mod tests {
             hid_path: None,
             capabilities: None,
             hardware: None,
+            hardware_read_error: None,
             soft_eq_status: None,
             art_kind: Default::default(),
             legacy_image_name: None,

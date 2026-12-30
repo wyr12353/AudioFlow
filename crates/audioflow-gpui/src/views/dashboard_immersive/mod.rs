@@ -37,8 +37,8 @@ use crate::views::widgets::{
 };
 
 pub use cards::{
-    render_extra_controls_immersive, render_luna_guide_card, render_soft_dsp_extras_card,
-    render_soft_eq_card,
+    render_extra_controls_immersive, render_hw_read_failed_card, render_luna_guide_card,
+    render_soft_dsp_extras_card, render_soft_eq_card,
 };
 pub use popovers::{
     preset_trigger_display, render_format_popover_floating, render_profiles_popover_floating,
@@ -921,6 +921,16 @@ pub fn render(
     );
 
     body_col = body_col.child(utility_bar);
+
+    if let Some(err_card) = render_hw_read_failed_card(
+        app,
+        &dev,
+        pal,
+        Some((Rc::clone(&backdrop_bounds), blurred_backdrop.clone())),
+        cx,
+    ) {
+        body_col = body_col.child(err_card);
+    }
 
     // 3. Unified Hardware Chip Parameters Card (exact 3-col master grid from `.immersive-hw-card`)
     if let (Some(caps), Some(hw)) = (dev.capabilities.as_ref(), app.draft_hw.as_ref()) {

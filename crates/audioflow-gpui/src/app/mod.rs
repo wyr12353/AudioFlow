@@ -127,7 +127,7 @@ pub struct AudioFlowApp {
     pub profile_applying: bool,
     pub profile_io_busy: bool,
     pending_profile_apply: Option<(String, Option<String>)>,
-    pending_theme_after_ripple: Option<String>,
+    pending_theme_after_transition: Option<String>,
     apply_profile_after_peq_save: Option<(String, Option<String>)>,
     profile_after_ram_restore: Option<(String, Option<String>)>,
     pub libusb0_busy: bool,
@@ -712,7 +712,7 @@ impl AudioFlowApp {
             profile_applying: false,
             profile_io_busy: false,
             pending_profile_apply: None,
-            pending_theme_after_ripple: None,
+            pending_theme_after_transition: None,
             apply_profile_after_peq_save: None,
             profile_after_ram_restore: None,
             libusb0_busy: false,
@@ -1096,43 +1096,37 @@ impl AudioFlowApp {
         self.anim.sample_accent_palette(target)
     }
 
-    /// Effective theme taking any mid-retraction theme switch into account so rapid
-    /// clicks always alternate predictably and the title-bar icon reacts immediately.
+    /// Effective theme taking any mid-reversal theme switch into account so rapid
+    /// clicks always alternate predictably.
     pub fn effective_theme(&self) -> &str {
-        self.pending_theme_after_ripple
+        self.pending_theme_after_transition
             .as_deref()
             .unwrap_or(&self.settings.theme)
     }
 
-    /// Switches theme with a true frame-to-frame GPU circular reveal originating
-    /// from `origin` (defaults to the title-bar theme button area). Captures the
-    /// live window client frame before applying the new theme so the old UI is
-    /// seamlessly revealed into the new UI with zero blank solid-color flash.
+    /// Switches theme with a synchronized whole-window crossfade. Captures the
+    /// live window client frame before applying the new theme so titlebar, sidebar,
+    /// DWM material, hero backdrop, cards, text, and icons all transition in exact
+    /// lockstep with zero staggered pops or solid-color flashes.
     ///
-    /// Rapid clicks while a reveal is already in flight smoothly reverse/retarget
-    /// the single active circle instead of capturing a mid-transition screenshot,
-    /// preventing frozen nested rings.
-    pub fn switch_theme_with_ripple(
+    /// Rapid clicks while a crossfade is already in flight smoothly reverse/retarget
+    /// the single active transition instead of capturing a dirty mid-fade frame.
+    pub fn switch_theme(
         &mut self,
         next_theme: String,
-        origin: Option<Point<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let live_dark = Self::is_dark_mode(&self.settings.theme);
         let new_dark = Self::is_dark_mode(&next_theme);
-        let (accent, _, _) = crate::theme::accent_tokens(&self.settings.accent_color, new_dark);
 
-        // If a reveal circle is already mid-flight, smoothly retract (back to the
-        // captured old frame) or resume expanding (to the live new theme) without
-        // ever calling PrintWindow on a partially revealed frame.
-        if new_dark != live_dark && self.anim.retarget_theme_ripple(0.0, accent) {
-            self.pending_theme_after_ripple = Some(next_theme);
+        if new_dark != live_dark && self.anim.retarget_theme_transition(0.0) {
+            self.pending_theme_after_transition = Some(next_theme);
             cx.notify();
             return;
         }
-        if new_dark == live_dark && self.anim.retarget_theme_ripple(1.0, accent) {
-            self.pending_theme_after_ripple = None;
+        if new_dark == live_dark && self.anim.retarget_theme_transition(1.0) {
+            self.pending_theme_after_transition = None;
             if self.settings.theme != next_theme {
                 self.update_settings_with(|s| s.theme = next_theme, window, cx);
             } else {
@@ -1141,33 +1135,19 @@ impl AudioFlowApp {
             return;
         }
 
-        self.pending_theme_after_ripple = None;
+        self.pending_theme_after_transition = None;
         if live_dark != new_dark {
             let old_pal = self.palette();
             let vp = window.viewport_size();
             let vp_w = f32::from(vp.width).max(1.0);
             let vp_h = f32::from(vp.height).max(1.0);
-            let (ox, oy) = origin
-                .map(|p| {
-                    (
-                        f32::from(p.x).clamp(0.0, vp_w),
-                        f32::from(p.y).clamp(0.0, vp_h),
-                    )
-                })
-                .unwrap_or(((vp_w - 172.0).max(0.0), 18.0));
             let old_frame = if cx.reduce_motion() {
                 None
             } else {
                 dwm::window_hwnd_raw(window).and_then(dwm::capture_window_client_snapshot)
             };
-            self.anim.trigger_theme_ripple(
-                ox,
-                oy,
-                old_pal.bg_canvas,
-                accent,
-                old_frame,
-                (vp_w, vp_h),
-            );
+            self.anim
+                .trigger_theme_transition(old_pal.bg_canvas, old_frame, (vp_w, vp_h));
         }
         self.update_settings_with(|s| s.theme = next_theme, window, cx);
     }

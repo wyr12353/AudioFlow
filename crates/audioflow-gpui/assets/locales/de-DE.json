@@ -372,6 +372,8 @@
   "hudRestoredPrev": "Vorherige Einstellung wiederhergestellt",
   "hudTestBtn": "Vorschau",
   "hudTestSample": "Vorschau für Kürzel- und Automatik-HUD",
+  "hwReadFailedDesc": "Die Steuerschnittstelle wurde erkannt, aber das Auslesen der Hardware ist fehlgeschlagen. Schließen Sie andere Apps/Webseiten mit HID-Zugriff, prüfen Sie den UAC-2.0-Modus und versuchen Sie es erneut.",
+  "hwReadFailedTitle": "Hardwarestatus konnte nicht gelesen werden",
   "hwSaving": "Wird angewendet…",
   "imageTargetLabel": "Gerät zuweisen",
   "importAutoEq": "AutoEQ importieren",

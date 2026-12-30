@@ -137,10 +137,12 @@ impl AppState {
                 hid_path,
                 capabilities,
                 hardware,
+                hardware_read_error,
                 soft_eq_status,
             ) = if let Some(idx) = matched_idx {
                 let (h, drv, caps) = &matched_hids[idx];
                 used_hid_paths.insert(h.path.clone());
+                let mut hw_read_error = None;
                 let mut hw_state = prev_hw_by_path
                     .get(&h.path.to_ascii_lowercase())
                     .cloned()
@@ -159,6 +161,7 @@ impl AppState {
                                         h.path
                                     ),
                                 );
+                                hw_read_error = Some(error);
                                 None
                             }
                         }
@@ -201,6 +204,7 @@ impl AppState {
                     Some(h.path.clone()),
                     Some(final_caps),
                     hw_state,
+                    hw_read_error,
                     final_soft_status,
                 )
             } else {
@@ -219,10 +223,12 @@ impl AppState {
                         None,
                         Some(soft_eq::soft_eq_capabilities()),
                         Some(hw_state),
+                        None,
                         Some(soft_status),
                     )
                 } else {
                     (
+                        None,
                         None,
                         None,
                         None,
@@ -302,6 +308,7 @@ impl AppState {
                 hid_path,
                 capabilities,
                 hardware,
+                hardware_read_error,
                 soft_eq_status,
                 art_kind,
                 legacy_image_name,
@@ -394,6 +401,9 @@ fn merge_concurrent_device_updates(
         }
         if cur.hardware != init.hardware {
             dev.hardware = cur.hardware.clone();
+            if dev.hardware.is_some() {
+                dev.hardware_read_error = None;
+            }
         }
         if cur.capabilities != init.capabilities {
             dev.capabilities = cur.capabilities.clone();
@@ -625,6 +635,7 @@ mod tests {
                 bands_right: Vec::new(),
                 soft_dsp_extras: Default::default(),
             }),
+            hardware_read_error: None,
             soft_eq_status: None,
             art_kind: Default::default(),
             legacy_image_name: None,

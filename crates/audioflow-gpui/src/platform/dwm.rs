@@ -617,8 +617,8 @@ pub fn show_and_focus_window(hwnd_raw: isize) {
 pub fn show_and_focus_window(_hwnd_raw: isize) {}
 
 /// Captures the live rendered client area of the window into an opaque BGRA
-/// `RenderImage` for true frame-to-frame view transitions (e.g. circular theme
-/// reveal). Uses `PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)` so D3D11 /
+/// `RenderImage` for true frame-to-frame whole-window theme crossfade transitions.
+/// Uses `PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)` so D3D11 /
 /// DirectComposition content and DWM backdrops are captured faithfully.
 #[cfg(windows)]
 pub fn capture_window_client_snapshot(hwnd_raw: isize) -> Option<std::sync::Arc<gpui_kit::RenderImage>> {

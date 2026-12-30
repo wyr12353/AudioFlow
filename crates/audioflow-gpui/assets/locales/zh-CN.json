@@ -372,6 +372,8 @@
   "hudRestoredPrev": "已恢复先前配置",
   "hudTestBtn": "测试预览",
   "hudTestSample": "快捷键与自动切换提示预览",
+  "hwReadFailedDesc": "已识别到设备控制接口，但当前无法与硬件完成通信。请关闭可能占用 HID 接口的其他控制软件（如官方网页或客户端），确认设备处于 UAC 2.0 模式后点击重新检测。",
+  "hwReadFailedTitle": "无法读取硬件控制状态",
   "hwSaving": "写入硬件中…",
   "imageTargetLabel": "应用到设备",
   "importAutoEq": "导入 AutoEQ",

@@ -225,11 +225,16 @@ pub fn render(
     let close_active_bg: Hsla = rgb(0xc50f1f).into();
     let close_hover_fg: Hsla = rgb(0xffffff).into();
 
-    let sun_t = app.anim.sample_spring(
-        "titlebar-theme",
-        if is_dark { 1.0 } else { 0.0 },
-        SpringPreset::Snappy,
-    );
+    // Synchronize the Sun/Moon icon strictly to the whole-window theme crossfade clock:
+    // - With a captured old frame, render the live frame's exact target icon (`pal.dark`)
+    //   so the old icon in the snapshot crossfades cleanly into the new icon at the exact
+    //   same pace as the entire window (zero double-ghosting, zero trailing spring).
+    // - In snapshot-less fallback mode, interpolate along the exact same crossfade `p`.
+    let live_sun = if pal.dark { 1.0 } else { 0.0 };
+    let sun_t = match app.anim.peek_theme_transition() {
+        Some((false, p)) => (1.0 - live_sun) + (live_sun - (1.0 - live_sun)) * p,
+        _ => live_sun,
+    };
     let pin_t = app.anim.sample_spring(
         "titlebar-pin",
         if app.pinned_on_top { 1.0 } else { 0.0 },
@@ -328,18 +333,13 @@ pub fn render(
                         window.prevent_default();
                         cx.stop_propagation();
                     })
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         let next = if AudioFlowApp::is_dark_mode(this.effective_theme()) {
                             "light"
                         } else {
                             "dark"
                         };
-                        this.switch_theme_with_ripple(
-                            next.to_string(),
-                            Some(ev.position()),
-                            window,
-                            cx,
-                        );
+                        this.switch_theme(next.to_string(), window, cx);
                     })),
                 )
                 .child(

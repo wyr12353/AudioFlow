@@ -372,6 +372,8 @@
   "hudRestoredPrev": "Restored previous state",
   "hudTestBtn": "Preview HUD",
   "hudTestSample": "Hotkey & automation overlay preview",
+  "hwReadFailedDesc": "The device control interface was detected, but hardware readback failed. Close other apps or web pages that may hold the HID interface, verify UAC 2.0 mode, and retry.",
+  "hwReadFailedTitle": "Unable to read hardware state",
   "hwSaving": "Applying…",
   "imageTargetLabel": "Apply to device",
   "importAutoEq": "Import AutoEQ",

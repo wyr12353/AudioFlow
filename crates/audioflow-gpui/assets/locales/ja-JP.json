@@ -372,6 +372,8 @@
   "hudRestoredPrev": "以前の設定に復元しました",
   "hudTestBtn": "プレビュー",
   "hudTestSample": "ホットキー・自動切替オーバーレイのプレビュー",
+  "hwReadFailedDesc": "制御インターフェースは検出されましたが、デバイスとの通信に失敗しました。HID を占有している公式アプリや Web ページを閉じ、UAC 2.0 モードを確認して再検出してください。",
+  "hwReadFailedTitle": "ハードウェア状態を読み取れません",
   "hwSaving": "適用中…",
   "imageTargetLabel": "適用先デバイス",
   "importAutoEq": "AutoEQ インポート",

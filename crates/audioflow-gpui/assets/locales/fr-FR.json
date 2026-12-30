@@ -372,6 +372,8 @@
   "hudRestoredPrev": "Configuration précédente restaurée",
   "hudTestBtn": "Tester",
   "hudTestSample": "Aperçu du bandeau flottant HUD",
+  "hwReadFailedDesc": "L'interface de contrôle a été détectée, mais la lecture matérielle a échoué. Fermez les autres applications ou pages Web utilisant l'interface HID, vérifiez le mode UAC 2.0 et réessayez.",
+  "hwReadFailedTitle": "Impossible de lire l'état matériel",
   "hwSaving": "Application…",
   "imageTargetLabel": "Appliquer à l’appareil",
   "importAutoEq": "Importer AutoEQ",

@@ -220,8 +220,8 @@ impl AppPalette {
             let workspace_bg = bg_canvas;
             let bg_surface: Hsla = rgb(0x1e2127).into();
             let glass_surface: Hsla = rgba(0x181c26ad).into();
-            let popover_bg: Hsla = rgba(0x181c26b8).into();
-            let modal_bg: Hsla = rgba(0x181c26cc).into();
+            let popover_bg: Hsla = rgba(0x1c1e22b8).into();
+            let modal_bg: Hsla = rgba(0x1c1e22cc).into();
             Self {
                 dark: true,
                 translucent,
@@ -243,7 +243,7 @@ impl AppPalette {
                 glass_btn_border: rgba(0xffffff2b).into(),
                 popover_bg,
                 modal_bg,
-                modal_backdrop: rgba(0x05070ca3).into(),
+                modal_backdrop: rgba(0x08090ba3).into(),
                 border_subtle: rgba(0xffffff15).into(),
                 border_strong: rgba(0xffffff29).into(),
                 text_primary: rgb(0xf2f4f8).into(),

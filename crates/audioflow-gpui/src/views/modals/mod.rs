@@ -128,7 +128,7 @@ pub(super) fn modal_shell(
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
     let header_bg: Hsla = if pal.dark {
-        rgba(0x0f121a52).into()
+        rgba(0x14161a52).into()
     } else {
         rgba(0xf8fafc75).into()
     };

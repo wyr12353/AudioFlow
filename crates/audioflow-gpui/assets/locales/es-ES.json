@@ -372,6 +372,8 @@
   "hudRestoredPrev": "Configuración anterior restaurada",
   "hudTestBtn": "Probar HUD",
   "hudTestSample": "Vista previa de aviso HUD",
+  "hwReadFailedDesc": "Se detectó la interfaz de control del dispositivo, pero falló la comunicación con el hardware. Cierre otras aplicaciones o páginas web que usen la interfaz HID, verifique el modo UAC 2.0 y vuelva a intentarlo.",
+  "hwReadFailedTitle": "No se pudo leer el estado del hardware",
   "hwSaving": "Aplicando…",
   "imageTargetLabel": "Aplicar al dispositivo",
   "importAutoEq": "Importar AutoEQ",

@@ -133,7 +133,7 @@ fn redact_user_profile_paths(mut line: String) -> String {
     line
 }
 
-fn sanitize_log_line(line: &str) -> String {
+pub fn sanitize_log_line(line: &str) -> String {
     let line = redact_guids(line.to_string());
     let line = redact_device_paths(line);
     redact_user_profile_paths(line)
@@ -949,6 +949,7 @@ mod tests {
                 hid_path: Some(hid_path.into()),
                 capabilities: None,
                 hardware: None,
+                hardware_read_error: None,
                 soft_eq_status: None,
                 art_kind: DeviceArtworkKind::Unknown,
                 legacy_image_name: None,

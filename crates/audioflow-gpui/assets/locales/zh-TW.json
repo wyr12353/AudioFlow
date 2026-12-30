@@ -372,6 +372,8 @@
   "hudRestoredPrev": "已還原先前的設定",
   "hudTestBtn": "測試預覽",
   "hudTestSample": "快速鍵與自動切換提示預覽",
+  "hwReadFailedDesc": "已識別到裝置控制介面，但目前無法與硬體完成通訊。請關閉可能佔用 HID 介面的其他控制軟體（如官方網頁或用戶端），確認裝置處於 UAC 2.0 模式後點擊重新偵測。",
+  "hwReadFailedTitle": "無法讀取硬體控制狀態",
   "hwSaving": "寫入硬體中…",
   "imageTargetLabel": "套用到裝置",
   "importAutoEq": "匯入 AutoEQ",

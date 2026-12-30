@@ -664,8 +664,14 @@ fn match_fiio_spec(product: Option<&str>, hid: &HidDeviceInfo) -> Option<FiioMod
 
     spec.bcd_version = hid.version;
 
-    // Confirm this HID interface actually exposes the target report ID (skips media/consumer interfaces)
-    if !hid.output_report_ids.contains(&spec.report_id) {
+    // Confirm this HID interface is truly bidirectional and exposes the target report ID
+    // on both input and output pipes (skips media/consumer/output-only collections).
+    if hid.input_report_len < 8 || hid.output_report_len < 8 {
+        return None;
+    }
+    if !(hid.output_report_ids.contains(&spec.report_id)
+        && hid.input_report_ids.contains(&spec.report_id))
+    {
         spec.report_id = [7u8, 1u8, 2u8]
             .into_iter()
             .find(|id| hid.output_report_ids.contains(id) && hid.input_report_ids.contains(id))?;
@@ -679,6 +685,14 @@ pub struct FiioDriver {
     /// so `refresh_capabilities` keeps `hw_volume` and `fiio_vol_limit` slider bounds accurate.
     vol_steps_120: Mutex<HashMap<String, bool>>,
     seq: AtomicU16,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+struct QueryConfig {
+    report_id: u8,
+    timeout_ms: u64,
+    pacing_ms: u64,
 }
 
 impl FiioDriver {
@@ -711,18 +725,21 @@ impl FiioDriver {
     }
 
     #[cfg(windows)]
-    fn query(
+    fn query_matching(
         &self,
         ch: &crate::drivers::win_hid::HidChannel,
-        report_id: u8,
+        cfg: QueryConfig,
         cmd: u8,
         payload: &[u8],
-        timeout_ms: u64,
+        expected_sub: Option<u8>,
     ) -> Result<Vec<u8>, String> {
+        if cfg.pacing_ms > 0 {
+            thread::sleep(Duration::from_millis(cfg.pacing_ms));
+        }
         let pkt = build_fiio_packet_with_seq(false, self.next_seq(), cmd, payload);
-        ch.send_output_payload(report_id, &pkt, 600)?;
+        ch.send_output_payload(cfg.report_id, &pkt, 600)?;
 
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let deadline = Instant::now() + Duration::from_millis(cfg.timeout_ms);
         while Instant::now() < deadline {
             let rem = deadline
                 .saturating_duration_since(Instant::now())
@@ -732,16 +749,63 @@ impl FiioDriver {
                 continue;
             };
             // Win32 input report starts with report_id at rx[0], protocol header at rx[1..]
-            let body = if rx.first() == Some(&report_id) {
+            let body = if rx.first() == Some(&cfg.report_id) {
                 &rx[1..]
             } else {
                 &rx[..]
             };
-            if body.len() >= 8 && body[0] == GET_H1 && body[1] == GET_H2 && body[4] == cmd {
+            let sub_ok = expected_sub.is_none_or(|sub| body.get(6) == Some(&sub));
+            if body.len() >= 8 && body[0] == GET_H1 && body[1] == GET_H2 && body[4] == cmd && sub_ok
+            {
                 return Ok(body.to_vec());
             }
         }
         Err(format!("Timeout waiting for FiiO CMD 0x{cmd:02X}"))
+    }
+
+    #[cfg(windows)]
+    fn query_with_retry(
+        &self,
+        ch: &crate::drivers::win_hid::HidChannel,
+        cfg: QueryConfig,
+        cmd: u8,
+        payload: &[u8],
+        expected_sub: Option<u8>,
+        retries: usize,
+    ) -> Result<Vec<u8>, String> {
+        let mut last_err = String::new();
+        for attempt in 0..=retries {
+            if attempt > 0 {
+                thread::sleep(Duration::from_millis(50));
+            }
+            match self.query_matching(ch, cfg, cmd, payload, expected_sub) {
+                Ok(body) => return Ok(body),
+                Err(err) => last_err = err,
+            }
+        }
+        Err(last_err)
+    }
+
+    #[cfg(windows)]
+    fn query(
+        &self,
+        ch: &crate::drivers::win_hid::HidChannel,
+        report_id: u8,
+        cmd: u8,
+        payload: &[u8],
+        timeout_ms: u64,
+    ) -> Result<Vec<u8>, String> {
+        self.query_matching(
+            ch,
+            QueryConfig {
+                report_id,
+                timeout_ms,
+                pacing_ms: 0,
+            },
+            cmd,
+            payload,
+            None,
+        )
     }
 }
 
@@ -883,22 +947,45 @@ impl DacDriver for FiioDriver {
     fn read_state(&self, path: &str, caps: &DriverCapabilities) -> Result<HardwareState, String> {
         let spec = self.spec_for(path);
         let profile = spec.hw_profile;
+        let is_ka17 = profile == FiioHwProfile::Ka17;
+        // Official fiiocontrol.fiio.com paces KA17 queries explicitly (`Z3e[200]`) because
+        // KA17's MCU drops back-to-back zero-delay bursts; keep a light 15 ms gap + retry.
+        let pacing_ms: u64 = if is_ka17 { 15 } else { 0 };
+        let core_cfg = QueryConfig {
+            report_id: spec.report_id,
+            timeout_ms: if is_ka17 { 900 } else { 600 },
+            pacing_ms,
+        };
+        let aux_cfg = QueryConfig {
+            report_id: spec.report_id,
+            timeout_ms: if is_ka17 { 400 } else { 250 },
+            pacing_ms,
+        };
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
 
-        let firmware_version = self
-            .query(&ch, spec.report_id, CMD_FW_VERSION, &[], 300)
-            .ok()
-            .and_then(|b| parse_fiio_fw_version(&b))
-            .or_else(|| format_bcd_version(spec.bcd_version));
+        // KA17 reports firmware via USB `bcdDevice` and does not answer CMD_FW_VERSION (0x0B);
+        // skipping 0x0B avoids a guaranteed 300 ms timeout + CancelIo at the start of every probe.
+        let firmware_version = if is_ka17 {
+            format_bcd_version(spec.bcd_version)
+        } else {
+            self.query(&ch, spec.report_id, CMD_FW_VERSION, &[], 300)
+                .ok()
+                .and_then(|b| parse_fiio_fw_version(&b))
+                .or_else(|| format_bcd_version(spec.bcd_version))
+        };
 
         let preset_id = self
-            .query(&ch, spec.report_id, CMD_PRESET_SWITCH, &[], 600)
-            .ok()
-            .and_then(|b| b.get(6).copied())
-            .ok_or_else(|| {
-                "FiiO preset readback failed; refusing to guess the active slot".to_string()
+            .query_with_retry(&ch, core_cfg, CMD_PRESET_SWITCH, &[], None, 1)
+            .and_then(|b| {
+                b.get(6)
+                    .copied()
+                    .ok_or_else(|| "FiiO preset reply was truncated".to_string())
+            })
+            .map_err(|error| {
+                format!("FiiO preset readback failed ({error}); refusing to guess the active slot")
             })?;
         let peq_enabled = preset_id != spec.disabled_slot;
+        let on_user_slot = peq_enabled && spec.user_slots.contains(&preset_id);
         let peq_slot = if peq_enabled {
             preset_id
         } else {
@@ -906,13 +993,15 @@ impl DacDriver for FiioDriver {
         };
 
         let global_gain_db = if spec.has_global_gain {
-            let response = self
-                .query(&ch, spec.report_id, CMD_GLOBAL_GAIN, &[], 500)
-                .map_err(|error| format!("FiiO preamp readback failed: {error}"))?;
-            if response.len() < 8 {
-                return Err("FiiO preamp readback was truncated".to_string());
+            match self.query_with_retry(&ch, core_cfg, CMD_GLOBAL_GAIN, &[], None, 1) {
+                Ok(response) if response.len() >= 8 => decode_fiio_gain(response[6], response[7]),
+                Ok(_) if !on_user_slot => 0.0,
+                Ok(_) => return Err("FiiO preamp readback was truncated".to_string()),
+                // When PEQ is off (BYPASS) or on a read-only factory preset, keep hardware
+                // controls and the PEQ toggle accessible instead of discarding the whole state.
+                Err(_) if !on_user_slot => 0.0,
+                Err(error) => return Err(format!("FiiO preamp readback failed: {error}")),
             }
-            decode_fiio_gain(response[6], response[7])
         } else {
             0.0
         };
@@ -920,7 +1009,7 @@ impl DacDriver for FiioDriver {
         let mut extra_values = BTreeMap::new();
 
         let gain_mode = if profile.has_gain_mode() {
-            self.query(&ch, spec.report_id, CMD_GAIN_MODE, &[], 250)
+            self.query_matching(&ch, aux_cfg, CMD_GAIN_MODE, &[], None)
                 .ok()
                 .and_then(|b| b.get(6).copied())
                 .map(decode_fiio_gain_mode)
@@ -929,14 +1018,14 @@ impl DacDriver for FiioDriver {
         };
 
         let dac_filter = if profile.has_standard_5filter() {
-            self.query(&ch, spec.report_id, CMD_DAC_FILTER, &[], 250)
+            self.query_matching(&ch, aux_cfg, CMD_DAC_FILTER, &[], None)
                 .ok()
                 .and_then(|b| b.get(6).copied())
                 .and_then(decode_fiio_filter)
         } else {
             if profile.has_ess_filter_extra() {
                 if let Some(raw) = self
-                    .query(&ch, spec.report_id, CMD_DAC_FILTER, &[], 250)
+                    .query_matching(&ch, aux_cfg, CMD_DAC_FILTER, &[], None)
                     .ok()
                     .and_then(|b| b.get(6).copied())
                 {
@@ -947,7 +1036,7 @@ impl DacDriver for FiioDriver {
         };
 
         let dac_work_mode = if profile.has_dac_work_mode() {
-            self.query(&ch, spec.report_id, CMD_DAC_WORK_MODE, &[], 250)
+            self.query_matching(&ch, aux_cfg, CMD_DAC_WORK_MODE, &[], None)
                 .ok()
                 .and_then(|b| b.get(6).copied())
                 .map(decode_fiio_dac_work_mode)
@@ -956,7 +1045,7 @@ impl DacDriver for FiioDriver {
         };
 
         let dac_balance = if let Some(bal_max) = profile.balance_max() {
-            self.query(&ch, spec.report_id, CMD_VOL_BALANCE, &[], 250)
+            self.query_matching(&ch, aux_cfg, CMD_VOL_BALANCE, &[], None)
                 .ok()
                 .filter(|b| b.len() >= 8)
                 .map(|b| decode_fiio_balance_clamped(b[6], b[7], bal_max))
@@ -965,7 +1054,7 @@ impl DacDriver for FiioDriver {
         };
 
         let led_enabled = if profile.has_led_switch() {
-            self.query(&ch, spec.report_id, CMD_LED_LIGHT, &[], 250)
+            self.query_matching(&ch, aux_cfg, CMD_LED_LIGHT, &[], None)
                 .ok()
                 .and_then(|b| b.get(6).copied())
                 .map(|v| v != 0)
@@ -974,7 +1063,7 @@ impl DacDriver for FiioDriver {
         };
 
         let dre_enabled = if profile.has_dre_switch() {
-            self.query(&ch, spec.report_id, CMD_DRE, &[], 250)
+            self.query_matching(&ch, aux_cfg, CMD_DRE, &[], None)
                 .ok()
                 .and_then(|b| b.get(6).copied())
                 .map(|v| v != 0)
@@ -985,7 +1074,7 @@ impl DacDriver for FiioDriver {
         let mut steps_120 = None;
         if profile.has_vol_steps() {
             if let Some(v) = self
-                .query(&ch, spec.report_id, CMD_VOL_STEPS, &[], 250)
+                .query_matching(&ch, aux_cfg, CMD_VOL_STEPS, &[], None)
                 .ok()
                 .and_then(|b| b.get(6).copied())
             {
@@ -999,7 +1088,7 @@ impl DacDriver for FiioDriver {
         let max_vol = spec.max_hw_volume(steps_120);
         if profile.has_hw_volume() {
             if let Some(vol) = self
-                .query(&ch, spec.report_id, CMD_VOL_OUTPUT, &[], 250)
+                .query_matching(&ch, aux_cfg, CMD_VOL_OUTPUT, &[], None)
                 .ok()
                 .and_then(|b| b.get(6).copied())
                 .filter(|&v| v <= max_vol)
@@ -1009,7 +1098,7 @@ impl DacDriver for FiioDriver {
         }
         if profile.has_vol_limit() {
             if let Some(lim) = self
-                .query(&ch, spec.report_id, CMD_VOL_LIMIT, &[], 250)
+                .query_matching(&ch, aux_cfg, CMD_VOL_LIMIT, &[], None)
                 .ok()
                 .and_then(|b| b.get(6).copied())
                 .filter(|&v| v <= max_vol)
@@ -1019,7 +1108,7 @@ impl DacDriver for FiioDriver {
         }
 
         let read_byte = |cmd: u8| -> Option<i32> {
-            self.query(&ch, spec.report_id, cmd, &[], 250)
+            self.query_matching(&ch, aux_cfg, cmd, &[], None)
                 .ok()
                 .and_then(|b| b.get(6).copied())
                 .map(i32::from)
@@ -1070,7 +1159,7 @@ impl DacDriver for FiioDriver {
         }
 
         let count = self
-            .query(&ch, spec.report_id, CMD_FILTER_COUNT, &[], 500)
+            .query_with_retry(&ch, core_cfg, CMD_FILTER_COUNT, &[], None, 1)
             .ok()
             .and_then(|b| b.get(6).copied())
             .unwrap_or(caps.peq_bands)
@@ -1086,7 +1175,7 @@ impl DacDriver for FiioDriver {
                 bands.push(default_peq_band(i, fallback));
                 continue;
             }
-            match self.query(&ch, spec.report_id, CMD_FILTER_PARAMS, &[i], 500) {
+            match self.query_with_retry(&ch, core_cfg, CMD_FILTER_PARAMS, &[i], Some(i), 1) {
                 Ok(body) if body.len() >= 14 => {
                     bands.push(parse_fiio_band_with_spec(i, &body, &spec, fallback));
                 }
@@ -1096,7 +1185,7 @@ impl DacDriver for FiioDriver {
                 }
             }
         }
-        if !bands_complete {
+        if !bands_complete && on_user_slot {
             return Err(
                 "FiiO PEQ readback was incomplete; refusing to report a flat curve".to_string(),
             );
@@ -2061,8 +2150,17 @@ mod tests {
         ka17_hid.version = 0x0225;
         ka17_hid.usage_page = 0x0001;
         ka17_hid.usage = 0x0000;
+        ka17_hid.input_report_len = 33;
         ka17_hid.output_report_len = 33;
         assert!(!crate::drivers::is_standard_input_hid(&ka17_hid));
+
+        // Half-duplex (output-only) KA17 collection must be rejected so we never bind a write-only pipe.
+        let mut ka17_out_only = ka17_hid.clone();
+        ka17_out_only.input_report_ids.clear();
+        assert!(
+            FiioDriver::new().probe(&ka17_out_only).is_none(),
+            "output-only HID collection without input report ID 1 must not match"
+        );
 
         let drv = FiioDriver::new();
         let mut caps = drv.probe(&ka17_hid).expect("KA17 must probe on 0x0001/0x0000");
