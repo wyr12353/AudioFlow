@@ -77,6 +77,10 @@ const MAX_IMAGE_PIXELS: u64 = 64_000_000;
 
 fn parse_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.len() >= 24 {
+        let ihdr_len = u32::from_be_bytes(bytes[8..12].try_into().ok()?);
+        if ihdr_len != 13 || &bytes[12..16] != b"IHDR" {
+            return None;
+        }
         let width = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
         let height = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
         return Some((width, height));
@@ -148,10 +152,7 @@ fn parse_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-fn validate_image_dimensions(bytes: &[u8]) -> Result<(), String> {
-    let Some((width, height)) = parse_image_dimensions(bytes) else {
-        return Err("Image dimensions could not be validated".to_string());
-    };
+fn validate_image_dimensions_pair(width: u32, height: u32) -> Result<(), String> {
     if width == 0
         || height == 0
         || width > MAX_IMAGE_DIMENSION
@@ -163,6 +164,85 @@ fn validate_image_dimensions(bytes: &[u8]) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+fn validate_image_dimensions(bytes: &[u8]) -> Result<(), String> {
+    let Some((width, height)) = parse_image_dimensions(bytes) else {
+        return Err("Image dimensions could not be validated".to_string());
+    };
+    validate_image_dimensions_pair(width, height)
+}
+
+/// Parses image dimensions from an open file by reading only headers/markers
+/// (30 bytes for PNG/WebP, seeking across JPEG segments) so validating saved
+/// images never loads multi-megabyte files into memory.
+fn parse_image_dimensions_from_file(path: &Path, max_bytes: usize) -> Option<(u32, u32)> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = fs::File::open(path).ok()?;
+    let mut head = [0u8; 32];
+    let n = file.read(&mut head).ok()?;
+    let head = &head[..n];
+    detect_image_mime(head)?;
+    if head.starts_with(b"\x89PNG\r\n\x1a\n") || (n >= 12 && &head[0..4] == b"RIFF") {
+        return parse_image_dimensions(head);
+    }
+    // JPEG: seek across marker segments until SOF0..SOF15 (capped by file size).
+    if n >= 2 && head[0] == 0xFF && head[1] == 0xD8 {
+        file.seek(SeekFrom::Start(2)).ok()?;
+        let mut pos = 2u64;
+        let limit = max_bytes as u64;
+        for _ in 0..512 {
+            if pos + 4 > limit {
+                return None;
+            }
+            let mut b = [0u8; 1];
+            loop {
+                file.read_exact(&mut b).ok()?;
+                pos += 1;
+                if b[0] == 0xFF {
+                    break;
+                }
+                if pos >= limit {
+                    return None;
+                }
+            }
+            let mut marker = 0xFFu8;
+            while marker == 0xFF {
+                file.read_exact(&mut b).ok()?;
+                pos += 1;
+                marker = b[0];
+                if pos >= limit {
+                    return None;
+                }
+            }
+            match marker {
+                0xD8 | 0xD9 | 0x01 | 0xD0..=0xD7 => continue,
+                0xDA => return None,
+                _ => {}
+            }
+            let mut len_buf = [0u8; 2];
+            file.read_exact(&mut len_buf).ok()?;
+            pos += 2;
+            let seg_len = u16::from_be_bytes(len_buf) as u64;
+            if seg_len < 2 || pos + seg_len - 2 > limit {
+                return None;
+            }
+            if matches!(
+                marker,
+                0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+            ) && seg_len >= 7
+            {
+                let mut sof = [0u8; 5];
+                file.read_exact(&mut sof).ok()?;
+                let height = u16::from_be_bytes([sof[1], sof[2]]) as u32;
+                let width = u16::from_be_bytes([sof[3], sof[4]]) as u32;
+                return Some((width, height));
+            }
+            file.seek(SeekFrom::Current((seg_len - 2) as i64)).ok()?;
+            pos += seg_len - 2;
+        }
+    }
+    None
 }
 
 fn read_bounded_image(src_path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
@@ -180,6 +260,9 @@ fn read_bounded_image(src_path: &Path, max_bytes: usize) -> Result<Vec<u8>, Stri
             "Image file is too large (max {} MB)",
             max_bytes / (1024 * 1024)
         ));
+    }
+    if detect_image_mime(&bytes).is_none() {
+        return Err("Unsupported image format (use PNG, JPG, or WebP)".to_string());
     }
     validate_image_dimensions(&bytes)?;
     Ok(bytes)
@@ -218,17 +301,11 @@ fn valid_image_with_limit(path: &Path, max_bytes: usize) -> bool {
     let Ok(metadata) = fs::metadata(path) else {
         return false;
     };
-    if metadata.len() == 0 || metadata.len() > max_bytes as u64 {
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > max_bytes as u64 {
         return false;
     }
-    let Ok(mut file) = fs::File::open(path) else {
-        return false;
-    };
-    let mut header = [0u8; 12];
-    let Ok(read) = file.read(&mut header) else {
-        return false;
-    };
-    detect_image_mime(&header[..read]).is_some()
+    parse_image_dimensions_from_file(path, max_bytes)
+        .is_some_and(|(w, h)| validate_image_dimensions_pair(w, h).is_ok())
 }
 
 pub fn resolve_theme_image_path_in_dir(dir: &Path, item: &SavedThemeImage) -> Option<PathBuf> {
@@ -619,6 +696,56 @@ mod tests {
         let remaining = delete_theme_image_in_dir(&store_dir, &saved.id).unwrap();
         assert!(remaining.is_empty());
         assert!(resolve_theme_image_path_in_dir(&store_dir, &saved).is_none());
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn fake_png_header(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_vec();
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn image_dimension_validation_caps_pixels_and_requires_png_ihdr() {
+        assert!(validate_image_dimensions(&fake_png_header(7680, 4320)).is_ok()); // 8K wallpaper
+        assert!(validate_image_dimensions(&fake_png_header(8000, 8000)).is_ok());
+        assert!(validate_image_dimensions(&fake_png_header(8000, 8001)).is_err());
+        assert!(validate_image_dimensions(&fake_png_header(9000, 9000)).is_err());
+        assert!(validate_image_dimensions(&fake_png_header(0, 10)).is_err());
+        assert!(validate_image_dimensions(&fake_png_header(16_385, 1)).is_err());
+
+        let mut bad_chunk = fake_png_header(1, 1);
+        bad_chunk[12..16].copy_from_slice(b"IDAT");
+        assert!(parse_image_dimensions(&bad_chunk).is_none());
+        let mut bad_len = fake_png_header(1, 1);
+        bad_len[8..12].copy_from_slice(&12u32.to_be_bytes());
+        assert!(parse_image_dimensions(&bad_len).is_none());
+    }
+
+    #[test]
+    fn path_validation_rechecks_dimensions_and_format() {
+        let dir = std::env::temp_dir().join(format!(
+            "audioflow_device_image_validate_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let ok = dir.join("ok.png");
+        fs::write(&ok, fake_png_header(1, 1)).unwrap();
+        assert!(valid_image_with_limit(&ok, MAX_THEME_IMAGE_BYTES));
+
+        let too_big = dir.join("big.png");
+        fs::write(&too_big, fake_png_header(9000, 9000)).unwrap();
+        assert!(!valid_image_with_limit(&too_big, MAX_THEME_IMAGE_BYTES));
+
+        let not_image = dir.join("not.png");
+        fs::write(&not_image, b"plain text").unwrap();
+        assert!(!valid_image_with_limit(&not_image, MAX_THEME_IMAGE_BYTES));
 
         fs::remove_dir_all(dir).unwrap();
     }

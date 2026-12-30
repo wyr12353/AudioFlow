@@ -443,7 +443,7 @@ pub(super) fn render_peq_canvas(
         .when(view_mode == PeqViewMode::Response, |el| {
             el.cursor_crosshair()
         })
-        .on_scroll(move |ev, _, cx| {
+        .on_scroll(move |ev, window, cx| {
             // Only intercept wheel events when actively adjusting Q on the Response graph;
             // let page scroll pass through when PEQ is locked, busy, or in Deviation view.
             if view_mode != PeqViewMode::Response {
@@ -499,12 +499,16 @@ pub(super) fn render_peq_canvas(
             let caps_for_q = caps_wheel.clone();
             let handled = entity_wheel
                 .update(cx, |this, cx| {
-                    if this.peq_saving
-                        || this.switching_slot
-                        || this.peq_toggling_enabled
-                        || this.is_peq_locked()
-                    {
+                    if this.peq_edit_busy() {
                         return false;
+                    }
+                    if dy.abs() < 0.01 {
+                        // Trackpad sub-threshold gesture: swallow scroll over unlocked graph
+                        // without committing open inline edits or mutating Q until threshold crosses.
+                        return true;
+                    }
+                    if this.editing_band_cell.is_some() {
+                        this.commit_band_cell_edit(false, window, cx);
                     }
                     let Some(mut next) = this.active_peq_bands_cloned() else {
                         return false;
@@ -512,12 +516,6 @@ pub(super) fn render_peq_canvas(
                     if next.is_empty() {
                         return false;
                     }
-                    if dy.abs() < 0.01 {
-                        // Trackpad sub-threshold gesture: swallow scroll over unlocked graph
-                        // without mutating Q until threshold crosses.
-                        return true;
-                    }
-                    this.editing_band_cell = None;
                     let target_idx = hovered
                         .map(|(i, _)| i)
                         .unwrap_or_else(|| this.selected_band_idx.min(next.len() - 1));
@@ -568,7 +566,7 @@ pub(super) fn render_peq_canvas(
                 cx.stop_propagation();
             }
         })
-        .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+        .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
             if view_mode != PeqViewMode::Response {
                 return;
             }
@@ -605,6 +603,9 @@ pub(super) fn render_peq_canvas(
                         return;
                     }
                     this.close_all_popovers(cx);
+                    if this.editing_band_cell.is_some() {
+                        this.commit_band_cell_edit(false, window, cx);
+                    }
                     this.editing_band_cell = None;
                     this.selected_band_idx = idx;
                     this.band_node_context_menu = Some((

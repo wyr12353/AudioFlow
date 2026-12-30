@@ -202,6 +202,12 @@ impl UpdaterWindowView {
                         .await;
                     match relaunch_res {
                         Ok(()) => {
+                            let installer_path = args.installer_path.clone();
+                            cx.background_executor()
+                                .spawn(async move {
+                                    updater::cleanup_staging_after_install(&installer_path);
+                                })
+                                .await;
                             cx.update(|cx| cx.quit());
                         }
                         Err(err) => {

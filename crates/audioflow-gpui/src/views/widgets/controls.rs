@@ -7,11 +7,23 @@ pub fn segmented_option(
     active: bool,
     pal: &AppPalette,
 ) -> Stateful<Div> {
+    segmented_option_ex(id, label, active, false, false, pal)
+}
+
+/// Compact mini segmented control with optional disabled/dimmed styling that
+/// suppresses pointer cursor and hover/press feedback when disabled.
+pub fn segmented_option_ex(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    disabled: bool,
+    dim: bool,
+    pal: &AppPalette,
+) -> Stateful<Div> {
     let text_hover = pal.text_primary;
     let press_bg = pal.subtle_hover_bg();
     div()
         .id(id)
-        .cursor_pointer()
         .px(px(11.0))
         .py(px(5.0))
         .rounded(px(RADIUS_MINI))
@@ -20,8 +32,12 @@ pub fn segmented_option(
         } else {
             transparent_black()
         })
-        .hover(move |s| if active { s } else { s.text_color(text_hover) })
-        .active(move |s| if active { s } else { s.bg(press_bg) })
+        .when(!disabled, |el| {
+            el.cursor_pointer()
+                .hover(move |s| if active { s } else { s.text_color(text_hover) })
+                .active(move |s| if active { s } else { s.bg(press_bg) })
+        })
+        .when(disabled, |el| el.cursor_default().when(dim, |d| d.opacity(0.42)))
         .text_color(if active {
             pal.accent_contrast
         } else {

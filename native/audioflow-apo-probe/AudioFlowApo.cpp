@@ -40,7 +40,17 @@ constexpr uint32_t kProtocolMagic = 0x51454641;
 constexpr uint32_t kProtocolVersion = 5;
 constexpr size_t kMaxBands = 32;
 constexpr size_t kMaxIrBytes = 8 * 1024 * 1024;
+constexpr uint32_t kConvolverLatencyFrames = 256;
 constexpr uintptr_t kBypassTokenValue = 1;
+
+uint64_t Fnv1aBytesU64(const uint8_t *bytes, size_t length) {
+    uint64_t hash = 0xcbf29ce484222325ULL;
+    for (size_t index = 0; index < length; ++index) {
+        hash ^= static_cast<uint64_t>(bytes[index]);
+        hash *= 0x100000001b3ULL;
+    }
+    return hash == 0 ? 1ULL : hash;
+}
 
 struct SharedBand {
     uint32_t filterType;
@@ -463,6 +473,8 @@ public:
           channels_(0),
           bytesPerSample_(0),
           maxFrameCount_(0),
+          outputMaxFrameCount_(0),
+          silentTailSilentBlocks_(0),
           scratchA_(nullptr),
           scratchB_(nullptr),
           transitionOld_(nullptr),
@@ -471,6 +483,7 @@ public:
           transitionRemainingFrames_(0),
           appliedGeneration_(0),
           dspFormatSupported_(false),
+          convolverLatencyActive_(false),
           childApo_(nullptr),
           childRealTime_(nullptr),
           childConfiguration_(nullptr),
@@ -737,10 +750,12 @@ public:
             static_cast<long>(sharedGeneration));
 
         sampleRate_ = dspFormat.fFramesPerSecond;
+        outputMaxFrameCount_ = outputConnections[0]->u32MaxFrameCount;
         maxFrameCount_ = inputConnections[0]->u32MaxFrameCount;
-        if (outputConnections[0]->u32MaxFrameCount > maxFrameCount_) {
-            maxFrameCount_ = outputConnections[0]->u32MaxFrameCount;
+        if (outputMaxFrameCount_ > maxFrameCount_) {
+            maxFrameCount_ = outputMaxFrameCount_;
         }
+        silentTailSilentBlocks_ = 0;
         const size_t scratchSamples =
             static_cast<size_t>(maxFrameCount_) *
             static_cast<size_t>(channels_);
@@ -757,7 +772,13 @@ public:
 
         void *nextProcessor = nullptr;
         if (hasSharedConfig) {
-            nextProcessor = CreateProcessor(sharedData);
+            bool hasConvolver = false;
+            if (CreateProcessor(sharedData, &nextProcessor, &hasConvolver) !=
+                ProcessorBuildStatus::Error) {
+                convolverLatencyActive_.store(
+                    hasConvolver,
+                    std::memory_order_release);
+            }
         } else {
             AudioFlowDspBand band{};
             band.filter_type = 0;
@@ -825,10 +846,21 @@ public:
         if (!m_bIsLocked) {
             return APOERR_ALREADY_UNLOCKED;
         }
+        HNSTIME totalLatency = 0;
         if (childApo_ != nullptr) {
-            return childApo_->GetLatency(latency);
+            const HRESULT childResult = childApo_->GetLatency(&totalLatency);
+            if (FAILED(childResult)) {
+                return childResult;
+            }
         }
-        *latency = 0;
+        if (convolverLatencyActive_.load(std::memory_order_acquire) &&
+            sampleRate_ > 0.0f) {
+            const double convolverLatency100ns =
+                static_cast<double>(kConvolverLatencyFrames) * 10'000'000.0 /
+                static_cast<double>(sampleRate_);
+            totalLatency += static_cast<HNSTIME>(std::llround(convolverLatency100ns));
+        }
+        *latency = totalLatency;
         return S_OK;
     }
 
@@ -856,18 +888,24 @@ public:
                     outputCount,
                     outputConnections);
 
-                if (output->u32BufferFlags != BUFFER_VALID) {
-                    AdvanceSilentState(input->u32ValidFrameCount);
+                if (output->u32BufferFlags == BUFFER_VALID) {
+                    if (output->pBuffer != 0 &&
+                        output->u32ValidFrameCount != 0 &&
+                        dspFormatSupported_) {
+                        silentTailSilentBlocks_ = 0;
+                        auto *destination =
+                            reinterpret_cast<float *>(output->pBuffer);
+                        ProcessBuffer(destination, output->u32ValidFrameCount);
+                    }
                     return;
                 }
-
-                if (output->pBuffer != 0 &&
-                    output->u32ValidFrameCount != 0 &&
-                    dspFormatSupported_) {
-                    auto *destination =
-                        reinterpret_cast<float *>(output->pBuffer);
-                    ProcessBuffer(destination, output->u32ValidFrameCount);
+                if (output->u32BufferFlags == BUFFER_SILENT) {
+                    ProcessSilentInput(output->u32ValidFrameCount, output);
+                    return;
                 }
+                ResetDspState();
+                output->u32ValidFrameCount = 0;
+                output->u32BufferFlags = BUFFER_INVALID;
                 return;
             }
         }
@@ -893,6 +931,7 @@ public:
                         frameBytes);
             }
             if (dspFormatSupported_) {
+                silentTailSilentBlocks_ = 0;
                 ProcessBuffer(destination, input->u32ValidFrameCount);
             }
 
@@ -901,9 +940,7 @@ public:
             break;
         }
         case BUFFER_SILENT:
-            AdvanceSilentState(input->u32ValidFrameCount);
-            output->u32ValidFrameCount = input->u32ValidFrameCount;
-            output->u32BufferFlags = BUFFER_SILENT;
+            ProcessSilentInput(input->u32ValidFrameCount, output);
             break;
         case BUFFER_INVALID:
         default:
@@ -917,20 +954,85 @@ public:
 
 private:
 #pragma AVRT_CODE_BEGIN
-    void AdvanceSilentState(uint32_t frameCount) noexcept {
-        if (!dspFormatSupported_ || frameCount == 0 ||
-            frameCount > maxFrameCount_ || scratchA_ == nullptr) {
-            ResetDspState();
+    bool HasStatefulProcessor() const noexcept {
+        void *active = processor_.load(std::memory_order_acquire);
+        if (active != nullptr &&
+            active != reinterpret_cast<void *>(kBypassTokenValue)) {
+            return true;
+        }
+        if (transitionRemainingFrames_ > 0 &&
+            ((transitionOld_ != nullptr &&
+              transitionOld_ != reinterpret_cast<void *>(kBypassTokenValue)) ||
+             (transitionNew_ != nullptr &&
+              transitionNew_ != reinterpret_cast<void *>(kBypassTokenValue)))) {
+            return true;
+        }
+        return false;
+    }
+
+    void ProcessSilentInput(
+        uint32_t frameCount,
+        APO_CONNECTION_PROPERTY *output) noexcept {
+        constexpr uint32_t kSilentTailDecayBlocks = 4;
+        constexpr float kSilenceFloorPeak = 1e-6f; // -120 dBFS
+        const uint32_t maxRenderFrames =
+            outputMaxFrameCount_ > 0 && outputMaxFrameCount_ < maxFrameCount_
+                ? outputMaxFrameCount_
+                : maxFrameCount_;
+        const bool alreadyDecayed =
+            silentTailSilentBlocks_ >= kSilentTailDecayBlocks &&
+            transitionRemainingFrames_ == 0 &&
+            pendingProcessor_.load(std::memory_order_acquire) == nullptr;
+        const bool canRenderTail =
+            dspFormatSupported_ &&
+            !alreadyDecayed &&
+            frameCount != 0 &&
+            frameCount <= maxRenderFrames &&
+            channels_ != 0 &&
+            output != nullptr &&
+            output->pBuffer != 0 &&
+            HasStatefulProcessor();
+        if (!canRenderTail) {
+            // Cannot render the tail (or tail has decayed below -120 dBFS).
+            // Emit BUFFER_SILENT so Windows Audio Engine silent-stream power
+            // optimization and USB/Bluetooth idle standby work normally.
+            if (output != nullptr) {
+                output->u32ValidFrameCount = frameCount;
+                output->u32BufferFlags = BUFFER_SILENT;
+            }
             return;
         }
         const size_t sampleCount =
             static_cast<size_t>(frameCount) *
             static_cast<size_t>(channels_);
-        std::memset(scratchA_, 0, sampleCount * sizeof(float));
-        ProcessBuffer(scratchA_, frameCount);
+        // Zero and process directly in output->pBuffer so ProcessBuffer never
+        // aliases scratchA_ during a crossfade (avoids overlapping memcpy UB
+        // and eliminates an extra RT-thread memcpy).
+        auto *destination = reinterpret_cast<float *>(output->pBuffer);
+        std::memset(destination, 0, sampleCount * sizeof(float));
+        ProcessBuffer(destination, frameCount);
+
+        float peak = 0.0f;
+        for (size_t i = 0; i < sampleCount; ++i) {
+            const float mag = std::fabs(destination[i]);
+            if (mag > peak) {
+                peak = mag;
+            }
+        }
+        if (peak <= kSilenceFloorPeak && transitionRemainingFrames_ == 0) {
+            if (silentTailSilentBlocks_ < kSilentTailDecayBlocks) {
+                ++silentTailSilentBlocks_;
+            }
+        } else {
+            silentTailSilentBlocks_ = 0;
+        }
+
+        output->u32ValidFrameCount = frameCount;
+        output->u32BufferFlags = BUFFER_VALID;
     }
 
     void ResetDspState() noexcept {
+        silentTailSilentBlocks_ = 0;
         void *active = processor_.load(std::memory_order_acquire);
         if (active != nullptr &&
             active != reinterpret_cast<void *>(kBypassTokenValue)) {
@@ -970,9 +1072,20 @@ private:
         }
     }
 
-    void* CreateProcessor(const SharedEqData &sharedData) {
+    enum class ProcessorBuildStatus {
+        Active,
+        Bypass,
+        Error,
+    };
+
+    ProcessorBuildStatus CreateProcessor(
+        const SharedEqData &sharedData,
+        void **outProcessor,
+        bool *outHasConvolver) {
+        *outProcessor = nullptr;
+        *outHasConvolver = false;
         if (sampleRate_ == 0.0f || channels_ == 0) {
-            return nullptr;
+            return ProcessorBuildStatus::Bypass;
         }
         const bool eqActive = sharedData.enabled != 0;
         const bool convolverActive =
@@ -987,7 +1100,7 @@ private:
             (std::isfinite(sharedData.options.balanceDb) &&
              std::abs(sharedData.options.balanceDb) > 0.01);
         if (!eqActive && !extrasActive) {
-            return nullptr;
+            return ProcessorBuildStatus::Bypass;
         }
 
         // Snapshots live in a shared folder; never trust raw values from disk.
@@ -1050,24 +1163,45 @@ private:
                 ? static_cast<uint32_t>(kMaxBands)
                 : 0U,
             &dspOptions);
-        if (proc != nullptr && convolverActive) {
-            std::vector<uint8_t> irBytes;
-            if (TryReadEndpointIr(endpointGuid_, &irBytes)) {
-                const double mix = std::isfinite(sharedData.options.convolverMix)
-                                       ? std::clamp(sharedData.options.convolverMix, 0.0, 1.0)
-                                       : 1.0;
-                const double gainDb = std::isfinite(sharedData.options.convolverGainDb)
-                                          ? std::clamp(sharedData.options.convolverGainDb, -24.0, 24.0)
-                                          : 0.0;
-                audioflow_dsp_attach_convolver_wav(
-                    proc,
-                    irBytes.data(),
-                    irBytes.size(),
-                    mix,
-                    gainDb);
-            }
+        if (proc == nullptr) {
+            return ProcessorBuildStatus::Error;
         }
-        return proc;
+        if (convolverActive) {
+            std::vector<uint8_t> irBytes;
+            if (!TryReadEndpointIr(endpointGuid_, &irBytes)) {
+                AppendProbeLog(L"ConvolverIrReadFailed", 1);
+                audioflow_dsp_destroy(proc);
+                return ProcessorBuildStatus::Error;
+            }
+            const uint64_t actualHash =
+                Fnv1aBytesU64(irBytes.data(), irBytes.size());
+            if (actualHash != sharedData.options.convolverIrHash) {
+                AppendProbeLog(L"ConvolverIrHashMismatch", 1);
+                audioflow_dsp_destroy(proc);
+                return ProcessorBuildStatus::Error;
+            }
+            const double mix = std::isfinite(sharedData.options.convolverMix)
+                                   ? std::clamp(sharedData.options.convolverMix, 0.0, 1.0)
+                                   : 1.0;
+            const double gainDb = std::isfinite(sharedData.options.convolverGainDb)
+                                      ? std::clamp(sharedData.options.convolverGainDb, -24.0, 24.0)
+                                      : 0.0;
+            const uint32_t attachResult = audioflow_dsp_attach_convolver_wav(
+                proc,
+                irBytes.data(),
+                irBytes.size(),
+                mix,
+                gainDb);
+            if (attachResult == 0U) {
+                AppendProbeLog(L"ConvolverAttachFailed", 1);
+                audioflow_dsp_destroy(proc);
+                return ProcessorBuildStatus::Error;
+            }
+            AppendProbeLog(L"ConvolverAttached", 1);
+            *outHasConvolver = true;
+        }
+        *outProcessor = proc;
+        return ProcessorBuildStatus::Active;
     }
 
     void DrainRetired() noexcept {
@@ -1200,8 +1334,22 @@ private:
                 continue;
             }
 
-            void *prepared = CreateProcessor(data);
-            void *pending = prepared != nullptr
+            void *prepared = nullptr;
+            bool hasConvolver = false;
+            const ProcessorBuildStatus buildStatus =
+                CreateProcessor(data, &prepared, &hasConvolver);
+            if (buildStatus == ProcessorBuildStatus::Error) {
+                // Transient IR read/hash/attach error: keep the previous
+                // processor running and do not advance appliedGeneration_ so
+                // the next poll/notification retries cleanly instead of
+                // permanently bypassing PEQ/limiter.
+                DrainRetired();
+                continue;
+            }
+            convolverLatencyActive_.store(
+                hasConvolver,
+                std::memory_order_release);
+            void *pending = buildStatus == ProcessorBuildStatus::Active
                                 ? prepared
                                 : reinterpret_cast<void *>(
                                       kBypassTokenValue);
@@ -1368,6 +1516,7 @@ private:
 
     void DestroyProcessor() noexcept {
         controlRunning_.store(false, std::memory_order_release);
+        convolverLatencyActive_.store(false, std::memory_order_release);
         if (controlThread_.joinable()) {
             controlThread_.join();
         }
@@ -1426,6 +1575,8 @@ private:
     uint32_t channels_;
     uint32_t bytesPerSample_;
     uint32_t maxFrameCount_;
+    uint32_t outputMaxFrameCount_;
+    uint32_t silentTailSilentBlocks_;
     float *scratchA_;
     float *scratchB_;
     void *transitionOld_;
@@ -1436,6 +1587,7 @@ private:
     std::atomic<void *> retiredProcessors_[32]{};
     std::atomic<void *> overflowRetired_[64]{};
     bool dspFormatSupported_;
+    std::atomic<bool> convolverLatencyActive_;
     IAudioProcessingObject *childApo_;
     IAudioProcessingObjectRT *childRealTime_;
     IAudioProcessingObjectConfiguration *childConfiguration_;

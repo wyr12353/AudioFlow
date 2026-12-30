@@ -317,6 +317,31 @@ fn match_moondrop_variant(product: Option<&str>, hid: &HidDeviceInfo) -> Option<
     }
 }
 
+fn plain4b_preamp_query() -> [u8; 3] {
+    [MD_READ, MD_CMD_PRE_GAIN, 0]
+}
+
+fn collect_moondrop_bands<F, P>(
+    indices: impl Iterator<Item = u8>,
+    mut fallback: impl FnMut(u8) -> f32,
+    mut query: F,
+    mut parse: P,
+) -> Result<Vec<PeqBand>, String>
+where
+    F: FnMut(u8) -> Result<[u8; 64], String>,
+    P: FnMut(u8, &[u8; 64], f32) -> PeqBand,
+{
+    let mut bands = Vec::new();
+    for i in indices {
+        let fb = fallback(i);
+        let rx = query(i).map_err(|error| {
+            format!("Moondrop PEQ readback was incomplete at band {i}: {error}")
+        })?;
+        bands.push(parse(i, &rx, fb));
+    }
+    Ok(bands)
+}
+
 pub struct MoondropDriver {
     variants: Mutex<HashMap<String, MoondropVariant>>,
 }
@@ -569,7 +594,7 @@ impl DacDriver for MoondropDriver {
                         .map(|rx| format!("{}.{}.{}", rx[4], rx[5], rx[6]));
 
                 let global_gain_db =
-                    Self::query_4b(&ch, &[MD_READ, MD_CMD_PRE_GAIN], MD_CMD_PRE_GAIN, 400)
+                    Self::query_4b(&ch, &plain4b_preamp_query(), MD_CMD_PRE_GAIN, 400)
                         .map(|rx| {
                             let raw = i16::from_le_bytes([rx[4], rx[5]]);
                             ((raw as f32 / 256.0) * 10.0).round() / 10.0
@@ -577,30 +602,19 @@ impl DacDriver for MoondropDriver {
                         .map_err(|error| format!("Moondrop preamp readback failed: {error}"))?;
 
                 let count = band_count.min(caps.peq_bands);
-                let mut bands = Vec::with_capacity(count as usize);
-                let mut incomplete = false;
-                for i in 0..count {
-                    let fallback = default_band_freq(i as usize, count as usize);
-                    match Self::query_4b(
-                        &ch,
-                        &[MD_READ, MD_CMD_UPDATE_EQ, 2, 0, i],
-                        MD_CMD_UPDATE_EQ,
-                        450,
-                    ) {
-                        Ok(rx) => {
-                            bands.push(parse_moondrop_plain_band(i, &rx, payload_offset, fallback))
-                        }
-                        Err(_) => {
-                            incomplete = true;
-                            bands.push(default_peq_band(i, fallback));
-                        }
-                    }
-                }
-                if incomplete {
-                    // Returning a synthetic flat curve would overwrite the
-                    // user's real EQ on the next save.
-                    return Err("Moondrop PEQ readback was incomplete".to_string());
-                }
+                let bands = collect_moondrop_bands(
+                    0..count,
+                    |i| default_band_freq(i as usize, count as usize),
+                    |i| {
+                        Self::query_4b(
+                            &ch,
+                            &[MD_READ, MD_CMD_UPDATE_EQ, 2, 0, i],
+                            MD_CMD_UPDATE_EQ,
+                            450,
+                        )
+                    },
+                    |i, rx, fallback| parse_moondrop_plain_band(i, rx, payload_offset, fallback),
+                )?;
 
                 Ok(HardwareState {
                     firmware_version,
@@ -706,25 +720,27 @@ impl DacDriver for MoondropDriver {
                 .ok()
                 .map(|rx| rx[4] != 0);
 
-                let mut bands = Vec::with_capacity(caps.peq_bands as usize);
-                for i in 0..caps.peq_bands {
-                    let fallback = DEFAULT_BAND_FREQS[i as usize % DEFAULT_BAND_FREQS.len()];
-                    match Self::query_4b(
-                        &ch,
-                        &[MD_READ, MD_CMD_UPDATE_EQ, 0x18, 0x00, i, 0x00],
-                        MD_CMD_UPDATE_EQ,
-                        450,
-                    ) {
-                        Ok(rx) => bands.push(parse_moondrop_band_clamped(
+                let bands = collect_moondrop_bands(
+                    0..caps.peq_bands,
+                    |i| DEFAULT_BAND_FREQS[i as usize % DEFAULT_BAND_FREQS.len()],
+                    |i| {
+                        Self::query_4b(
+                            &ch,
+                            &[MD_READ, MD_CMD_UPDATE_EQ, 0x18, 0x00, i, 0x00],
+                            MD_CMD_UPDATE_EQ,
+                            450,
+                        )
+                    },
+                    |i, rx, fallback| {
+                        parse_moondrop_band_clamped(
                             i,
-                            &rx,
+                            rx,
                             gain_min as f32,
                             gain_max as f32,
                             fallback,
-                        )),
-                        Err(_) => bands.push(default_peq_band(i, fallback)),
-                    }
-                }
+                        )
+                    },
+                )?;
 
                 Ok(HardwareState {
                     firmware_version,
@@ -1259,6 +1275,39 @@ fn build_conexant_biquad_packet(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moondrop_plain_preamp_query_and_incomplete_band_reads_fail() {
+        assert_eq!(
+            plain4b_preamp_query(),
+            [MD_READ, MD_CMD_PRE_GAIN, 0],
+            "Plain4b preamp query must include LEN=0"
+        );
+
+        let err = collect_moondrop_bands(
+            0..3u8,
+            |_| 1000.0,
+            |i| {
+                if i == 1 {
+                    Err("timeout".to_string())
+                } else {
+                    Ok([0u8; 64])
+                }
+            },
+            |i, _rx, fallback| default_peq_band(i, fallback),
+        )
+        .expect_err("any failed band must return Err instead of a synthetic curve");
+        assert!(err.contains("incomplete"), "unexpected error: {err}");
+
+        let complete = collect_moondrop_bands(
+            0..3u8,
+            |_| 1000.0,
+            |_| Ok([0u8; 64]),
+            |i, _rx, fallback| default_peq_band(i, fallback),
+        )
+        .expect("all bands succeeded");
+        assert_eq!(complete.len(), 3);
+    }
 
     #[test]
     fn moondrop_and_conexant_packet_layout() {

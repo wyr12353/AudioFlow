@@ -215,10 +215,10 @@ pub fn decode_volume_raw(raw: u8) -> Option<u8> {
         .map(|level| level as u8)
 }
 
-/// Validates a 7-byte XuanRun EP0 reply. Accepts both `0xA1 0xA6` (standard ComTrue reply
-/// prefix, mirroring `0xA1 0xA5` on LUNA) and echoed `0xC1 0xA6` prefixes.
+/// Validates a 7-byte XuanRun EP0 reply. Only accepts the `0xA1 0xA6` reply prefix
+/// (mirroring `0xA1 0xA5` on LUNA); a `0xC1 0xA6` request echo is not a valid status reply.
 pub fn parse_reply_packet(rx: &[u8], expected_cmd: u8) -> Result<[u8; 7], String> {
-    if rx.len() != 7 || (rx[0] != 0xA1 && rx[0] != 0xC1) || rx[1] != 0xA6 || rx[2] != expected_cmd {
+    if rx.len() != 7 || rx[0] != 0xA1 || rx[1] != 0xA6 || rx[2] != expected_cmd {
         return Err(format!(
             "Unexpected Yunji XuanRun EP0 reply for cmd 0x{expected_cmd:02X} ({}B): {:02X?}",
             rx.len(),
@@ -624,17 +624,21 @@ mod tests {
 
     #[test]
     fn xuanrun_reply_parsers_and_probe_caps() {
-        // Accepts both A1 A6 (ComTrue reply) and C1 A6 (echoed header)
+        // Accepts A1 A6 (ComTrue reply)
         let a1 = parse_reply_packet(&[0xA1, 0xA6, 0xA2, 0x00, 80, 0, 5], 0xA2).unwrap();
         assert_eq!(parse_vol_balance_reply(&a1), (Some(20), -5));
 
-        let c1 = parse_reply_packet(&[0xC1, 0xA6, 0xA3, 0x04, 0x01, 0x02, 0x00], 0xA3).unwrap();
+        let a1_status =
+            parse_reply_packet(&[0xA1, 0xA6, 0xA3, 0x04, 0x01, 0x02, 0x00], 0xA3).unwrap();
         assert_eq!(
-            parse_status_reply(&c1),
+            parse_status_reply(&a1_status),
             (Some(DacFilter::NonOS), GainMode::High, false, true)
         );
 
-        // Rejects LUNA's A5 prefix, mismatched cmd, and truncated replies
+        // Rejects echoed request header (C1 A6, including all-zero status echo), LUNA's A5
+        // prefix, mismatched cmd, and truncated replies.
+        assert!(parse_reply_packet(&[0xC1, 0xA6, 0xA3, 0x04, 0x01, 0x02, 0x00], 0xA3).is_err());
+        assert!(parse_reply_packet(&[0xC1, 0xA6, 0xA3, 0x00, 0x00, 0x00, 0x00], 0xA3).is_err());
         assert!(parse_reply_packet(&[0xA1, 0xA5, 0xA3, 0, 0, 0, 0], 0xA3).is_err());
         assert!(parse_reply_packet(&[0xA1, 0xA6, 0xA2, 0, 0, 0, 0], 0xA3).is_err());
         assert!(parse_reply_packet(&[0xA1, 0xA6, 0xA3, 0], 0xA3).is_err());

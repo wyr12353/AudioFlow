@@ -317,7 +317,7 @@ impl Render for AudioFlowApp {
         });
 
         let page_stage = if let Some((tr, sample)) = active_page_transition {
-            let outgoing = (sample.out_opacity > 0.005).then(|| {
+            let outgoing = (sample.out_opacity > crate::anim::PAGE_MOUNT_THRESHOLD).then(|| {
                 let layer =
                     self.render_page_layer(tr.from, &pal, None, true, true, false, window, cx);
                 div()
@@ -332,7 +332,7 @@ impl Render for AudioFlowApp {
                     .child(layer)
                     .child(div().absolute().inset_0().occlude())
             });
-            let incoming = (sample.in_opacity > 0.005).then(|| {
+            let incoming = (sample.in_opacity > crate::anim::PAGE_MOUNT_THRESHOLD).then(|| {
                 let layer = self.render_page_layer(
                     tr.to,
                     &pal,

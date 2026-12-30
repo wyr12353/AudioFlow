@@ -105,6 +105,7 @@ mod win_impl {
         base_y: i32,
         reduce_motion: bool,
         last_drawn_alpha: Option<u8>,
+        composite_error_logged: bool,
     }
 
     struct PreviousHud {
@@ -461,7 +462,7 @@ mod win_impl {
         if !force && hud.last_drawn_alpha == Some(alpha) {
             return;
         }
-        unsafe {
+        let result = unsafe {
             let screen_dc = GetDC(None);
             if screen_dc.0.is_null() {
                 return;
@@ -488,7 +489,7 @@ mod win_impl {
                 SourceConstantAlpha: alpha,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
-            let _ = UpdateLayeredWindow(
+            let result = UpdateLayeredWindow(
                 hwnd,
                 Some(screen_dc),
                 Some(&pt_dst),
@@ -502,8 +503,26 @@ mod win_impl {
             SelectObject(mem_dc, old_obj);
             let _ = DeleteDC(mem_dc);
             ReleaseDC(None, screen_dc);
+            result
+        };
+        match result {
+            Ok(()) => {
+                hud.last_drawn_alpha = Some(alpha);
+                hud.composite_error_logged = false;
+            }
+            Err(error) => {
+                // Leave last_drawn_alpha untouched so the next tick retries,
+                // but log once per failure streak instead of spamming at 60 Hz.
+                if !hud.composite_error_logged {
+                    hud.composite_error_logged = true;
+                    logger::record(
+                        "WARN",
+                        "hud",
+                        &format!("UpdateLayeredWindow failed: {error}"),
+                    );
+                }
+            }
         }
-        hud.last_drawn_alpha = Some(alpha);
     }
 
     fn show_next_hud(hwnd: HWND, msg: HudMessage) {
@@ -605,6 +624,7 @@ mod win_impl {
             base_y,
             reduce_motion,
             last_drawn_alpha: None,
+            composite_error_logged: false,
         };
 
         let init_alpha = (start_alpha * 255.0).round().clamp(1.0, 255.0) as u8;

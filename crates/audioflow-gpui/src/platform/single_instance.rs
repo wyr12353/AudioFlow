@@ -24,6 +24,7 @@ impl SingleInstanceGuard {
         };
         use windows::Win32::System::Threading::{
             CreateEventW, CreateMutexW, OpenEventW, SetEvent, EVENT_MODIFY_STATE,
+            SYNCHRONIZATION_SYNCHRONIZE,
         };
         use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
 
@@ -31,20 +32,48 @@ impl SingleInstanceGuard {
         const WAKE_EVENT_NAME: windows::core::PCWSTR = w!("Local\\AudioFlow_ShowWindow_Event");
 
         unsafe {
+            // Create/open the wake event before the mutex so a second instance
+            // that detects the mutex can always signal the first instance, even
+            // if the first instance is still starting up. Request SYNCHRONIZE too
+            // so the primary instance can WaitForSingleObject on the handle.
+            let wake_event_handle = CreateEventW(None, false, false, WAKE_EVENT_NAME)
+                .ok()
+                .or_else(|| {
+                    OpenEventW(
+                        EVENT_MODIFY_STATE | SYNCHRONIZATION_SYNCHRONIZE,
+                        false,
+                        WAKE_EVENT_NAME,
+                    )
+                    .ok()
+                });
+
             SetLastError(NO_ERROR);
-            let mutex = CreateMutexW(None, false, MUTEX_NAME).ok()?;
+            let mutex = match CreateMutexW(None, false, MUTEX_NAME) {
+                Ok(handle) => handle,
+                Err(_) => {
+                    if let Some(evt) = wake_event_handle {
+                        let _ = CloseHandle(evt);
+                    }
+                    return None;
+                }
+            };
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 let _ = CloseHandle(mutex);
                 if !start_minimized {
                     let _ = AllowSetForegroundWindow(ASFW_ANY);
-                    if let Ok(evt) = OpenEventW(EVENT_MODIFY_STATE, false, WAKE_EVENT_NAME) {
+                    let evt = wake_event_handle.or_else(|| {
+                        OpenEventW(EVENT_MODIFY_STATE, false, WAKE_EVENT_NAME).ok()
+                    });
+                    if let Some(evt) = evt {
                         let _ = SetEvent(evt);
                         let _ = CloseHandle(evt);
                     }
+                } else if let Some(evt) = wake_event_handle {
+                    let _ = CloseHandle(evt);
                 }
                 return None;
             }
-            let wake_event = CreateEventW(None, false, false, WAKE_EVENT_NAME)
+            let wake_event = wake_event_handle
                 .map(|h| h.0 as isize)
                 .unwrap_or(0);
             Some(Self {

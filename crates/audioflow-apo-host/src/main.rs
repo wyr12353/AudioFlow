@@ -4,11 +4,12 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use audioflow_apo_protocol::{
-    compact_endpoint_guid, snapshot_path, SharedEqSnapshot, APO_RUNTIME_REG_PATH,
-    HEARTBEAT_STALE_SECS, PROTOCOL_VERSION,
+    compact_endpoint_guid, heartbeat_fresh, snapshot_path, SharedEqSnapshot, APO_RUNTIME_REG_PATH,
+    PROTOCOL_VERSION,
 };
 
 const STARTUP_VALUE_NAME: &str = "AudioFlowApoHost";
+const MAX_HOLD_MILLISECONDS: u64 = 300_000;
 
 #[cfg(windows)]
 mod windows_runtime {
@@ -204,14 +205,18 @@ fn probe_audio_graph_until(
                 client
                     .Start()
                     .map_err(|error| format!("IAudioClient::Start failed: {error}"))?;
-                let deadline = Instant::now() + max_hold;
+                let start = Instant::now();
+                let deadline = start.checked_add(max_hold);
                 let mut satisfied = false;
                 loop {
                     if is_done() {
                         satisfied = true;
                         break;
                     }
-                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    let remaining = match deadline {
+                        Some(deadline) => deadline.saturating_duration_since(Instant::now()),
+                        None => max_hold.saturating_sub(start.elapsed()),
+                    };
                     if remaining.is_zero() {
                         break;
                     }
@@ -246,7 +251,7 @@ fn endpoint_heartbeat_fresh(endpoint_id: &str) -> bool {
             .duration_since(SystemTime::UNIX_EPOCH)
             .map(|duration| duration.as_secs())
             .unwrap_or(0);
-        heartbeat_fresh_at(Some(heartbeat), now)
+        heartbeat_fresh(Some(heartbeat), now)
     }
     #[cfg(not(windows))]
     {
@@ -255,8 +260,8 @@ fn endpoint_heartbeat_fresh(endpoint_id: &str) -> bool {
     }
 }
 
-fn heartbeat_fresh_at(heartbeat: Option<u64>, now: u64) -> bool {
-    heartbeat.is_some_and(|heartbeat| now.saturating_sub(heartbeat) <= HEARTBEAT_STALE_SECS)
+fn hold_duration_from_millis(milliseconds: u64) -> Duration {
+    Duration::from_millis(milliseconds.min(MAX_HOLD_MILLISECONDS))
 }
 
 fn endpoint_engine_ready(endpoint_id: &str) -> bool {
@@ -373,7 +378,7 @@ fn main() {
                 .ok_or_else(|| "--hold-endpoint requires milliseconds".to_string())?
                 .parse::<u64>()
                 .map_err(|error| error.to_string())?;
-            probe_audio_graph(&endpoint_id, Duration::from_millis(milliseconds))
+            probe_audio_graph(&endpoint_id, hold_duration_from_millis(milliseconds))
         })(),
         None | Some("--help") => {
             eprintln!(
@@ -397,9 +402,13 @@ mod tests {
 
     #[test]
     fn heartbeat_window_and_endpoint_id_parsing() {
-        assert!(heartbeat_fresh_at(Some(100), 100 + HEARTBEAT_STALE_SECS));
-        assert!(!heartbeat_fresh_at(Some(100), 100 + HEARTBEAT_STALE_SECS + 1));
-        assert!(!heartbeat_fresh_at(None, 100));
+        let stale = audioflow_apo_protocol::HEARTBEAT_STALE_SECS;
+        assert!(heartbeat_fresh(Some(100), 100 + stale));
+        assert!(!heartbeat_fresh(Some(100), 100 + stale + 1));
+        assert!(!heartbeat_fresh(None, 100));
+        assert!(heartbeat_fresh(Some(102), 100));
+        assert!(!heartbeat_fresh(Some(103), 100));
+        assert!(!heartbeat_fresh(Some(u64::MAX), 100));
         let endpoint = "{0.0.0.00000000}.{EE4B0538-6E62-4EEB-BB22-B1DA3CAF8F37}";
         assert_eq!(
             compact_endpoint_guid(endpoint).as_deref(),
@@ -413,5 +422,21 @@ mod tests {
         assert!(protocol_version_matches(Some(PROTOCOL_VERSION)));
         assert!(!protocol_version_matches(Some(PROTOCOL_VERSION - 1)));
         assert!(!protocol_version_matches(None));
+    }
+
+    #[test]
+    fn hold_duration_is_capped_to_bound() {
+        assert_eq!(
+            hold_duration_from_millis(500),
+            Duration::from_millis(500)
+        );
+        assert_eq!(
+            hold_duration_from_millis(MAX_HOLD_MILLISECONDS),
+            Duration::from_millis(MAX_HOLD_MILLISECONDS)
+        );
+        assert_eq!(
+            hold_duration_from_millis(u64::MAX),
+            Duration::from_millis(MAX_HOLD_MILLISECONDS)
+        );
     }
 }

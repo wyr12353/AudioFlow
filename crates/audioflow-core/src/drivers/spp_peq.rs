@@ -1449,22 +1449,26 @@ fn extract_fiio_spp_frame_consumed(
     expected_cmd2: u8,
 ) -> Option<(usize, Vec<u8>)> {
     let mut i = 0usize;
-    while i + 7 <= buf.len() {
+    while i + 6 <= buf.len() {
         if buf[i] != 0xF1 || buf[i + 1] != 0x10 {
             i += 1;
             continue;
         }
-        let expected = u16::from_be_bytes([buf[i + 2], buf[i + 3]]) as usize;
-        if expected < 7 {
+        let total = u16::from_be_bytes([buf[i + 2], buf[i + 3]]) as usize;
+        if !(7..=512).contains(&total) {
             i += 1;
             continue;
         }
-        if i + expected > buf.len() {
-            i += 1;
-            continue;
+        if i + total > buf.len() {
+            // Half-received frame: wait for the rest instead of scanning inside its payload.
+            return None;
         }
-        if buf[i + 4] == expected_cmd1 && buf[i + 5] == expected_cmd2 {
-            return Some((i + expected, buf[i..i + expected].to_vec()));
+        if buf[i + total - 1] == 0xFF {
+            if buf[i + 4] == expected_cmd1 && buf[i + 5] == expected_cmd2 {
+                return Some((i + total, buf[i..i + total].to_vec()));
+            }
+            i += total;
+            continue;
         }
         i += 1;
     }
@@ -1607,18 +1611,7 @@ const NOTHING_RSP_EQ_VALUES: u16 = 16461;
 pub const NOTHING_WRITABLE_HW_SLOT: u8 = 5;
 
 pub fn nothing_crc16(data: &[u8]) -> u16 {
-    let mut crc: u16 = 0xFFFF;
-    for &b in data {
-        crc ^= b as u16;
-        for _ in 0..8 {
-            if (crc & 1) != 0 {
-                crc = (crc >> 1) ^ 0xA001;
-            } else {
-                crc >>= 1;
-            }
-        }
-    }
-    crc
+    crate::drivers::crc16_modbus(data)
 }
 
 pub fn build_nothing_packet(cmd: u16, op_id: u8, payload: &[u8]) -> Vec<u8> {
@@ -1665,9 +1658,24 @@ pub fn encode_nothing_eq_payload(profile_idx: u8, bands: &[PeqBand], preamp_db: 
     out
 }
 
+fn nothing_frame_is_valid(frame: &[u8]) -> bool {
+    if frame.len() < 10 || frame[..3] != [0x55, 0x60, 0x01] {
+        return false;
+    }
+    let plen = frame[5] as usize;
+    if frame.len() != 10 + plen {
+        return false;
+    }
+    let crc = nothing_crc16(&frame[..frame.len() - 2]).to_le_bytes();
+    frame[frame.len() - 2] == crc[0] && frame[frame.len() - 1] == crc[1]
+}
+
 pub fn parse_nothing_eq_values_frame(frame: &[u8]) -> Result<(f32, Vec<PeqBand>), String> {
-    if frame.len() < 14 || frame[0] != 0x55 {
+    if frame.len() < 16 || frame[..3] != [0x55, 0x60, 0x01] {
         return Err("Nothing: EQ values frame too short".to_string());
+    }
+    if !nothing_frame_is_valid(frame) {
+        return Err("Nothing: EQ values frame failed CRC16 check".to_string());
     }
     let cmd = u16::from_le_bytes([frame[3], frame[4]]);
     if cmd != NOTHING_RSP_EQ_VALUES {
@@ -1746,17 +1754,58 @@ pub fn validate_nothing_writable_slot(hw_slot: u8) -> Result<(), String> {
     Ok(())
 }
 
-fn extract_nothing_frame_range(buf: &[u8]) -> Option<(usize, usize)> {
-    for i in 0..buf.len().saturating_sub(9) {
-        if buf[i] == 0x55 {
-            let plen = buf[i + 5] as usize;
-            let total = 10 + plen;
-            if buf.len() >= i + total {
-                return Some((i, i + total));
+fn extract_nothing_frame_range_for(
+    buf: &[u8],
+    expected_cmd: Option<u16>,
+) -> Option<(usize, usize)> {
+    let mut i = 0usize;
+    while i + 10 <= buf.len() {
+        if buf[i] != 0x55 || buf[i + 1] != 0x60 || buf[i + 2] != 0x01 {
+            i += 1;
+            continue;
+        }
+        let plen = buf[i + 5] as usize;
+        let total = 10 + plen;
+        if i + total > buf.len() {
+            // Incomplete candidate: wait for more bytes instead of scanning into its payload.
+            return None;
+        }
+        let frame = &buf[i..i + total];
+        if !nothing_frame_is_valid(frame) {
+            i += 1;
+            continue;
+        }
+        if let Some(expect) = expected_cmd {
+            let cmd = u16::from_le_bytes([frame[3], frame[4]]);
+            if cmd != expect {
+                i += total;
+                continue;
             }
         }
+        return Some((i, i + total));
     }
     None
+}
+
+pub fn extract_nothing_frame_range(buf: &[u8]) -> Option<(usize, usize)> {
+    extract_nothing_frame_range_for(buf, None)
+}
+
+pub fn parse_nothing_eq_mode_frame(frame: &[u8]) -> Result<u8, String> {
+    if frame.len() < 11 || frame[..3] != [0x55, 0x60, 0x01] {
+        return Err(format!(
+            "Nothing: invalid EQ mode response ({} bytes)",
+            frame.len()
+        ));
+    }
+    if !nothing_frame_is_valid(frame) {
+        return Err("Nothing: EQ mode frame failed CRC16 check".to_string());
+    }
+    let cmd = u16::from_le_bytes([frame[3], frame[4]]);
+    if cmd != NOTHING_RSP_EQ_MODE {
+        return Err(format!("Nothing: unexpected response command {cmd}"));
+    }
+    Ok(frame[8])
 }
 
 pub struct NothingHeadphoneDriver {
@@ -1780,11 +1829,18 @@ impl NothingHeadphoneDriver {
         self.op_counter.fetch_add(1, Ordering::Relaxed)
     }
 
-    fn exchange(&self, ch: &SerialChannel, cmd: u16, payload: &[u8]) -> Result<Vec<u8>, String> {
+    fn exchange(
+        &self,
+        ch: &SerialChannel,
+        cmd: u16,
+        payload: &[u8],
+        expected_rsp: Option<u16>,
+    ) -> Result<Vec<u8>, String> {
         let tx = build_nothing_packet(cmd, self.next_op_id(), payload);
         ch.write_all(&tx)?;
         ch.read_until_extract(3000, |buf| {
-            extract_nothing_frame_range(buf).map(|(start, end)| (end, buf[start..end].to_vec()))
+            extract_nothing_frame_range_for(buf, expected_rsp)
+                .map(|(start, end)| (end, buf[start..end].to_vec()))
         })
     }
 }
@@ -1832,17 +1888,21 @@ impl DacDriver for NothingHeadphoneDriver {
 
     fn read_state(&self, path: &str, _caps: &DriverCapabilities) -> Result<HardwareState, String> {
         let ch = SerialChannel::open_path(path, NOTHING_BAUD)?;
-        let mode_resp = self.exchange(&ch, NOTHING_CMD_READ_EQ_MODE, &[])?;
-        let hw_slot = if mode_resp.len() >= 9
-            && u16::from_le_bytes([mode_resp[3], mode_resp[4]]) == NOTHING_RSP_EQ_MODE
-        {
-            mode_resp[8]
-        } else {
-            NOTHING_WRITABLE_HW_SLOT
-        };
+        let mode_resp = self.exchange(
+            &ch,
+            NOTHING_CMD_READ_EQ_MODE,
+            &[],
+            Some(NOTHING_RSP_EQ_MODE),
+        )?;
+        let hw_slot = parse_nothing_eq_mode_frame(&mode_resp)?;
 
         let (global_gain_db, bands) = if hw_slot == NOTHING_WRITABLE_HW_SLOT {
-            let eq_resp = self.exchange(&ch, NOTHING_CMD_READ_EQ_VALUES, &[0x00])?;
+            let eq_resp = self.exchange(
+                &ch,
+                NOTHING_CMD_READ_EQ_VALUES,
+                &[0x00],
+                Some(NOTHING_RSP_EQ_VALUES),
+            )?;
             parse_nothing_eq_values_frame(&eq_resp)?
         } else {
             let flat = (0..NOTHING_NUM_BANDS)
@@ -1889,10 +1949,7 @@ impl DacDriver for NothingHeadphoneDriver {
         validate_nothing_writable_slot(slot)?;
         let ch = SerialChannel::open_path(path, NOTHING_BAUD)?;
         let payload = encode_nothing_eq_payload(0, bands, global_gain_db);
-        let resp = self.exchange(&ch, NOTHING_CMD_SET_CUSTOM_EQ, &payload)?;
-        if resp.len() < 8 {
-            return Err("Nothing Headphone (1): no ACK after writing Custom EQ".to_string());
-        }
+        let _resp = self.exchange(&ch, NOTHING_CMD_SET_CUSTOM_EQ, &payload, None)?;
         Ok(())
     }
 
@@ -2126,6 +2183,98 @@ mod tests {
         assert!((decoded[0].freq - 2400.0).abs() < 1.0);
         assert!((decoded[0].q - 3.15).abs() < 0.01);
         assert_eq!(decoded[0].filter_type, FilterType::HSQ);
+    }
+
+    #[test]
+    fn fiio_spp_extractor_validates_terminator_and_waits_for_partial_frames() {
+        let frame = build_fiio_spp_packet(0x03, 0x0D, &[0x01, 0x00, 0x09]);
+        assert_eq!(*frame.last().unwrap(), 0xFF);
+
+        // Leading garbage before a valid frame
+        let mut buf = vec![0x00, 0xAA, 0x11];
+        buf.extend_from_slice(&frame);
+        let (consumed, got) = extract_fiio_spp_frame_consumed(&buf, 0x03, 0x0D).unwrap();
+        assert_eq!(got, frame);
+        assert_eq!(consumed, buf.len());
+
+        // Frame with wrong terminator is skipped; following valid frame is not swallowed.
+        let mut bad_end = frame.clone();
+        let last = bad_end.len() - 1;
+        bad_end[last] = 0x00;
+        let mut buf = bad_end.clone();
+        buf.extend_from_slice(&frame);
+        let (consumed, got) = extract_fiio_spp_frame_consumed(&buf, 0x03, 0x0D).unwrap();
+        assert_eq!(got, frame);
+        assert_eq!(consumed, buf.len());
+        assert!(extract_fiio_spp_frame_consumed(&bad_end, 0x03, 0x0D).is_none());
+
+        // Valid frame for another command is skipped as a whole.
+        let other = build_fiio_spp_packet(0x03, 0x01, &[0x01]);
+        let mut buf = other.clone();
+        buf.extend_from_slice(&frame);
+        let (consumed, got) = extract_fiio_spp_frame_consumed(&buf, 0x03, 0x0D).unwrap();
+        assert_eq!(got, frame);
+        assert_eq!(consumed, buf.len());
+
+        // Half-received frame waits instead of scanning inside its payload for a fake header.
+        let payload = vec![0xAB; 30];
+        let full = build_fiio_spp_packet(0x03, 0x0D, &payload);
+        let fake_inner = build_fiio_spp_packet(0x03, 0x0D, &[0x01]);
+        let mut partial_with_fake = full[..8].to_vec();
+        partial_with_fake.extend_from_slice(&fake_inner);
+        assert!(
+            extract_fiio_spp_frame_consumed(&partial_with_fake, 0x03, 0x0D).is_none(),
+            "must wait for the rest of the outer frame"
+        );
+        assert!(extract_fiio_spp_frame_consumed(&full[..10], 0x03, 0x0D).is_none());
+        let (consumed, got) = extract_fiio_spp_frame_consumed(&full, 0x03, 0x0D).unwrap();
+        assert_eq!(got, full);
+        assert_eq!(consumed, full.len());
+    }
+
+    #[test]
+    fn nothing_frame_extraction_validates_header_crc_and_command() {
+        let mode = build_nothing_packet(NOTHING_RSP_EQ_MODE, 1, &[5]);
+        let values = build_nothing_packet(NOTHING_RSP_EQ_VALUES, 2, &[0, 0, 0, 0, 0, 0]);
+        assert!(nothing_frame_is_valid(&mode));
+        assert!(nothing_frame_is_valid(&values));
+
+        // Sticky packets: expected command selects the matching frame.
+        let mut stream = Vec::new();
+        stream.extend_from_slice(&mode);
+        stream.extend_from_slice(&values);
+        let (s, e) = extract_nothing_frame_range_for(&stream, Some(NOTHING_RSP_EQ_VALUES)).unwrap();
+        assert_eq!(&stream[s..e], values.as_slice());
+        let (s, e) = extract_nothing_frame_range_for(&stream, Some(NOTHING_RSP_EQ_MODE)).unwrap();
+        assert_eq!((s, e), (0, mode.len()));
+
+        // Bad magic candidate is skipped.
+        let mut bad_magic = vec![0x55, 0x61, 0x01];
+        bad_magic.extend_from_slice(&mode[3..]);
+        let mut buf = bad_magic.clone();
+        buf.extend_from_slice(&mode);
+        let (s, e) = extract_nothing_frame_range_for(&buf, Some(NOTHING_RSP_EQ_MODE)).unwrap();
+        assert_eq!(s, bad_magic.len());
+        assert_eq!(&buf[s..e], mode.as_slice());
+
+        // Bad CRC candidate is skipped without swallowing a following valid frame.
+        let mut bad_crc = mode.clone();
+        let last = bad_crc.len() - 1;
+        bad_crc[last] ^= 0xFF;
+        assert!(!nothing_frame_is_valid(&bad_crc));
+        let mut buf = bad_crc.clone();
+        buf.extend_from_slice(&values);
+        let (s, e) = extract_nothing_frame_range_for(&buf, Some(NOTHING_RSP_EQ_VALUES)).unwrap();
+        assert_eq!(s, bad_crc.len());
+        assert_eq!(&buf[s..e], values.as_slice());
+
+        // Wrong command is skipped when a specific response command is expected.
+        assert!(
+            extract_nothing_frame_range_for(&mode, Some(NOTHING_RSP_EQ_VALUES)).is_none()
+        );
+        assert!(parse_nothing_eq_mode_frame(&values).is_err());
+        assert_eq!(parse_nothing_eq_mode_frame(&mode).unwrap(), 5);
+        assert!(parse_nothing_eq_values_frame(&bad_crc).is_err());
     }
 
     #[test]

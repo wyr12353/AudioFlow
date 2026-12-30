@@ -560,6 +560,15 @@ mod win_impl {
         Ok(out)
     }
 
+    fn validate_mix_channels(mix_channels: u16, target_channels: u16) -> Result<(), String> {
+        if mix_channels != target_channels {
+            return Err(format!(
+                "Current mix format has {mix_channels} channel(s), but the target format requires {target_channels}; channel count cannot be changed by SetDeviceFormat"
+            ));
+        }
+        Ok(())
+    }
+
     pub fn set_device_format(endpoint_id: &str, format: AudioFormat) -> Result<(), String> {
         if !(1..=8).contains(&format.channels)
             || !matches!(format.bit_depth, 16 | 24 | 32)
@@ -606,17 +615,24 @@ mod win_impl {
                     hr_mix.0
                 ));
             }
+            let _mix_guard = CoTaskMemGuard(mix_ptr);
 
+            // The current mix format supplies the channel layout/mask that
+            // SetDeviceFormat preserves; only sample rate and average byte rate
+            // follow the target format. Refuse a channel-count mismatch instead
+            // of silently passing an old channel layout to the new target.
+            validate_mix_channels((*mix_ptr).nChannels, format.channels)?;
             (*mix_ptr).nSamplesPerSec = format.sample_rate;
             (*mix_ptr).nAvgBytesPerSec = format.sample_rate * ((*mix_ptr).nBlockAlign as u32);
 
+            // IPolicyConfig::SetDeviceFormat(pszDeviceName, pEndpointFormat, pMixFormat):
+            // arg 2 is the desired hardware endpoint format, arg 3 is the engine mix format.
             let hr_set = ((*(*policy.0).vtbl).set_device_format)(
                 policy.0 as *mut c_void,
                 PCWSTR(wide_id.as_ptr()),
                 &target_ext.Format as *const WAVEFORMATEX,
                 mix_ptr as *const WAVEFORMATEX,
             );
-            CoTaskMemFree(Some(mix_ptr as *const _));
 
             if hr_set.is_err() {
                 return Err(format!(
@@ -924,6 +940,14 @@ mod win_impl {
             })
             .join()
             .expect("worker thread panicked");
+        }
+
+        #[test]
+        fn mix_format_channel_mismatch_is_rejected() {
+            assert!(validate_mix_channels(2, 2).is_ok());
+            let err = validate_mix_channels(2, 6).expect_err("channel mismatch must fail");
+            assert!(err.contains("2 channel"), "{err}");
+            assert!(err.contains("6"), "{err}");
         }
     }
 }

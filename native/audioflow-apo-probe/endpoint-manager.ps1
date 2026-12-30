@@ -1,5 +1,5 @@
 param(
-    [ValidateSet("List", "Status", "Install", "InstallBest", "Restore", "RestoreAll", "UninstallEngine")]
+    [ValidateSet("List", "Status", "Install", "InstallBest", "Restore", "RestoreAll", "UninstallEngine", "RefreshEngine")]
     [string]$Action = "List",
     [string]$EndpointGuid,
     [string]$DllPath = "",
@@ -104,6 +104,21 @@ function Install-ProtectedApoDll {
         }
     }
     return $target
+}
+
+function Assert-VcRuntimePresent {
+    $system32 = Join-Path $env:SystemRoot "System32"
+    $missingVcRuntime = @(
+        @("VCRUNTIME140.dll", "VCRUNTIME140_1.dll", "MSVCP140.dll") |
+            Where-Object {
+                -not (Test-Path -LiteralPath (Join-Path $system32 $_))
+            }
+    )
+    if ($missingVcRuntime.Count -gt 0) {
+        $vcArch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "ARM64" } else { "x64" }
+        throw ("AudioFlow DSP requires the Microsoft Visual C++ 2015-2022 Redistributable ($vcArch). Missing: " +
+            ($missingVcRuntime -join ", "))
+    }
 }
 $SlotDefinitions = [ordered]@{
     LFX = @{
@@ -263,9 +278,14 @@ function Restore-ProtectedAudioDgIfUnused {
     } else {
         0
     }
-    if ($remaining -eq 0) {
-        Restore-ProtectedAudioDgCompatibility | Out-Null
+    if ($remaining -ne 0) {
+        return
     }
+    $bound = @(Get-AudioFlowBoundEndpoints)
+    if ($bound.Count -ne 0) {
+        return
+    }
+    Restore-ProtectedAudioDgCompatibility | Out-Null
 }
 
 function Open-RegistryKey {
@@ -277,9 +297,14 @@ function Open-RegistryKey {
     )
 
     $subKeyPath = $Path -replace '^HKLM:\\', ''
+    $permCheck = if ($Rights -eq [Security.AccessControl.RegistryRights]::ReadKey) {
+        [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadSubTree
+    } else {
+        [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree
+    }
     $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
         $subKeyPath,
-        [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,
+        $permCheck,
         $Rights)
     if ($null -eq $key) {
         throw "Registry key not found: $Path"
@@ -357,6 +382,20 @@ function Invoke-RegServer {
         -Wait -PassThru -WindowStyle Hidden
     if ($process.ExitCode -ne 0) {
         throw "regsvr32 failed with exit code $($process.ExitCode)"
+    }
+}
+
+function Get-RegisteredApoDllPath {
+    $inprocRegistration = Join-Path "HKLM:\SOFTWARE\Classes\CLSID\$OurClsid" "InprocServer32"
+    if (-not (Test-Path -LiteralPath $inprocRegistration)) {
+        return $null
+    }
+    $key = Open-RegistryKey -Path $inprocRegistration `
+        -Rights ([Security.AccessControl.RegistryRights]::ReadKey)
+    try {
+        return [string]$key.GetValue("")
+    } finally {
+        $key.Close()
     }
 }
 
@@ -454,6 +493,74 @@ function Remove-AudioFlowSlots {
     return $removed
 }
 
+function Get-AudioFlowBoundEndpoints {
+    if (-not (Test-Path -LiteralPath $RenderRoot)) {
+        return @()
+    }
+    $bound = @()
+    foreach ($entry in @(Get-ChildItem -LiteralPath $RenderRoot `
+                -ErrorAction SilentlyContinue)) {
+        $endpointKey = Join-Path $RenderRoot $entry.PSChildName
+        $fxPath = Join-Path $endpointKey "FxProperties"
+        if (-not (Test-Path -LiteralPath $fxPath)) {
+            continue
+        }
+        $slots = @(Get-AudioFlowSlotNames -FxPath $fxPath)
+        if ($slots.Count -gt 0) {
+            $bound += [pscustomobject]@{
+                EndpointGuid = $entry.PSChildName
+                FxPath = $fxPath
+                SlotNames = $slots
+            }
+        }
+    }
+    return $bound
+}
+
+function Remove-AudioFlowSlotsVerified {
+    param([Parameter(Mandatory)][string]$FxPath)
+    if (-not (Test-Path -LiteralPath $FxPath)) {
+        return $false
+    }
+    $removed = Remove-AudioFlowSlots -FxPath $FxPath
+    $remaining = @(Get-AudioFlowSlotNames -FxPath $FxPath)
+    if ($remaining.Count -gt 0) {
+        throw ("Failed to remove AudioFlow APO slots (" +
+            ($remaining -join ", ") + ") from $FxPath")
+    }
+    return $removed
+}
+
+function Remove-AllAudioFlowBindings {
+    $removedEndpoints = @()
+    $failures = @()
+    foreach ($binding in @(Get-AudioFlowBoundEndpoints)) {
+        try {
+            if (Remove-AudioFlowSlotsVerified -FxPath $binding.FxPath) {
+                $removedEndpoints += $binding.EndpointGuid
+            }
+        } catch {
+            $failures += "$($binding.EndpointGuid): $($_.Exception.Message)"
+        }
+    }
+    $remaining = @(Get-AudioFlowBoundEndpoints)
+    if ($remaining.Count -gt 0) {
+        $remainingIds = @($remaining |
+            ForEach-Object { $_.EndpointGuid }) -join ", "
+        $detail = if ($failures.Count -gt 0) {
+            " ($($failures -join "; "))"
+        } else {
+            ""
+        }
+        throw "Failed to remove AudioFlow APO bindings from endpoints: $remainingIds$detail"
+    }
+    if ($failures.Count -gt 0) {
+        Write-Warning ("AudioFlow binding cleanup reported errors but no bindings remain: " +
+            ($failures -join "; "))
+    }
+    return $removedEndpoints
+}
+
 function Remove-EmptyAudioFlowRoots {
     foreach ($root in @(
             $BackupRoot,
@@ -475,20 +582,25 @@ function Invoke-EngineTeardownIfUnused {
     if ($remaining.Count -gt 0) {
         return
     }
+    # A binding can outlive its backup (interrupted install, failed rollback).
+    # Never unregister the CLSID while any endpoint still points at it.
+    try {
+        $removedBindings = @(Remove-AllAudioFlowBindings)
+    } catch {
+        throw ("Refusing to unregister the AudioFlow APO while endpoint bindings could not be removed: " +
+            $_.Exception.Message)
+    }
+    if ($removedBindings.Count -gt 0) {
+        Write-Host ("Removed orphan AudioFlow APO bindings from " +
+            ($removedBindings -join ", "))
+    }
     $comRegistration = "HKLM:\SOFTWARE\Classes\CLSID\$OurClsid"
     $engineRegistration =
         "HKLM:\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\$OurClsid"
-    $inprocRegistration = Join-Path $comRegistration "InprocServer32"
-    $dllToUnregister = $FallbackDllPath
-    if ([string]::IsNullOrWhiteSpace($dllToUnregister) -and
-        (Test-Path -LiteralPath $inprocRegistration)) {
-        $inprocKey = Open-RegistryKey -Path $inprocRegistration `
-            -Rights ([Security.AccessControl.RegistryRights]::ReadKey)
-        try {
-            $dllToUnregister = [string]$inprocKey.GetValue("")
-        } finally {
-            $inprocKey.Close()
-        }
+    # Prefer the live registered DLL path over a potentially stale backup DllPath.
+    $dllToUnregister = Get-RegisteredApoDllPath
+    if ([string]::IsNullOrWhiteSpace($dllToUnregister)) {
+        $dllToUnregister = $FallbackDllPath
     }
     $isRegistered = (Test-Path -LiteralPath $comRegistration) -or
         (Test-Path -LiteralPath $engineRegistration)
@@ -756,7 +868,14 @@ function Bind-Endpoint {
             ((Test-Path -LiteralPath $comRegistration) -or
              (Test-Path -LiteralPath $engineRegistration))) {
             try {
-                Invoke-RegServer -Path $ResolvedDll -Unregister
+                $remainingBindings = @(Get-AudioFlowBoundEndpoints)
+                if ($remainingBindings.Count -eq 0) {
+                    Invoke-RegServer -Path $ResolvedDll -Unregister
+                } else {
+                    $remainingIds = @($remainingBindings |
+                        ForEach-Object { $_.EndpointGuid }) -join ", "
+                    Write-Warning "Kept the AudioFlow APO registration because endpoint bindings remain: $remainingIds"
+                }
             } catch {
                 Write-Warning "DLL unregister failed: $($_.Exception.Message)"
             }
@@ -872,8 +991,20 @@ if ($Action -eq "RestoreAll") {
     } else {
         0
     }
+    $boundEndpoints = @()
+    $bindingProbeFailed = $false
+    try {
+        $boundEndpoints = @(Get-AudioFlowBoundEndpoints)
+    } catch {
+        $bindingProbeFailed = $true
+    }
+    $hasProtectedAudioDgBackup = Test-Path -LiteralPath $ProtectedAudioDgBackup
+    $hasRegistration = (Test-Path -LiteralPath "HKLM:\SOFTWARE\Classes\CLSID\$OurClsid") -or
+        (Test-Path -LiteralPath "HKLM:\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\$OurClsid")
     if (-not (Test-Administrator)) {
-        if ($backupCount -eq 0) {
+        if ($backupCount -eq 0 -and -not $bindingProbeFailed -and
+            $boundEndpoints.Count -eq 0 -and -not $hasProtectedAudioDgBackup -and
+            -not $hasRegistration) {
             return
         }
         $powershell = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -907,15 +1038,26 @@ if ($Action -eq "RestoreAll") {
             throw ("Failed to restore some AudioFlow endpoints: " + ($restoreFailures -join "; "))
         }
     }
+    try {
+        $removedBindings = @(Remove-AllAudioFlowBindings)
+    } catch {
+        throw ("Failed to clean up orphan AudioFlow APO bindings: " +
+            $_.Exception.Message)
+    }
+    if ($removedBindings.Count -gt 0) {
+        Write-Host ("Removed orphan AudioFlow APO bindings from " +
+            ($removedBindings -join ", "))
+    }
     $remainingBackups = if (Test-Path -LiteralPath $BackupRoot) {
         @(Get-ChildItem -LiteralPath $BackupRoot -ErrorAction SilentlyContinue).Count
     } else {
         0
     }
-    if ($remainingBackups -eq 0) {
-        Restore-ProtectedAudioDgCompatibility | Out-Null
+    $remainingBindings = @(Get-AudioFlowBoundEndpoints)
+    if ($remainingBackups -eq 0 -and $remainingBindings.Count -eq 0) {
+        Invoke-EngineTeardownIfUnused
     }
-    if ($RestartAudio -and $restoredAny) {
+    if ($RestartAudio -and ($restoredAny -or $removedBindings.Count -gt 0)) {
         Restart-AudioGraph
     }
     return
@@ -949,21 +1091,21 @@ if ($Action -eq "UninstallEngine") {
         throw ("Refusing to remove the AudioFlow DSP engine while endpoints could not be restored: " +
             ($restoreFailures -join "; "))
     }
+    try {
+        $removedBindings = @(Remove-AllAudioFlowBindings)
+    } catch {
+        throw ("Refusing to remove the AudioFlow DSP engine while endpoint bindings could not be removed: " +
+            $_.Exception.Message)
+    }
+    if ($removedBindings.Count -gt 0) {
+        Write-Host ("Removed orphan AudioFlow APO bindings from " +
+            ($removedBindings -join ", "))
+    }
 
     $comRegistration = "HKLM:\SOFTWARE\Classes\CLSID\$OurClsid"
     $engineRegistration =
         "HKLM:\SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\$OurClsid"
-    $inprocRegistration = Join-Path $comRegistration "InprocServer32"
-    $dllPath = $null
-    if (Test-Path -LiteralPath $inprocRegistration) {
-        $key = Open-RegistryKey -Path $inprocRegistration `
-            -Rights ([Security.AccessControl.RegistryRights]::ReadKey)
-        try {
-            $dllPath = [string]$key.GetValue("")
-        } finally {
-            $key.Close()
-        }
-    }
+    $dllPath = Get-RegisteredApoDllPath
     if (-not [string]::IsNullOrWhiteSpace($dllPath) -and
         (Test-Path -LiteralPath $dllPath -PathType Leaf)) {
         Invoke-RegServer -Path $dllPath -Unregister
@@ -989,6 +1131,76 @@ if ($Action -eq "UninstallEngine") {
     if ($RestartAudio) {
         Restart-AudioGraph
     }
+    return
+}
+
+if ($Action -eq "RefreshEngine") {
+    if (-not [Environment]::Is64BitProcess) {
+        throw "Run this script from 64-bit PowerShell"
+    }
+    if (-not (Test-Administrator)) {
+        throw "RefreshEngine requires an elevated 64-bit PowerShell process"
+    }
+    $hasBackups = if (Test-Path -LiteralPath $BackupRoot) {
+        @(Get-ChildItem -LiteralPath $BackupRoot -ErrorAction SilentlyContinue).Count -gt 0
+    } else {
+        $false
+    }
+    $hasBindings = @(Get-AudioFlowBoundEndpoints).Count -gt 0
+    if (-not ($hasBackups -or $hasBindings)) {
+        Write-Host "No active AudioFlow endpoint backups or bindings; nothing to refresh"
+        return
+    }
+    if ([string]::IsNullOrWhiteSpace($DllPath)) {
+        throw "-DllPath is required for RefreshEngine"
+    }
+    if ($ExpectedDllSha256 -notmatch '^[0-9a-fA-F]{64}$') {
+        throw "An expected SHA-256 digest is required to refresh the AudioFlow APO DLL"
+    }
+    if (-not (Test-Path -LiteralPath $DllPath -PathType Leaf)) {
+        throw "APO DLL not found: $DllPath"
+    }
+    $currentRegistered = Get-RegisteredApoDllPath
+    if (-not [string]::IsNullOrWhiteSpace($currentRegistered) -and
+        (Test-Path -LiteralPath $currentRegistered -PathType Leaf)) {
+        $currentHash = (Get-FileHash -LiteralPath $currentRegistered -Algorithm SHA256).Hash
+        if ([string]::Equals($currentHash, $ExpectedDllSha256, [StringComparison]::OrdinalIgnoreCase)) {
+            Write-Host "AudioFlow DSP engine registration already matches $ExpectedDllSha256"
+            return
+        }
+    }
+    $resolvedSource = (Resolve-Path -LiteralPath $DllPath).Path
+    Assert-VcRuntimePresent
+    $resolvedDll = Install-ProtectedApoDll -SourcePath $resolvedSource `
+        -ExpectedSha256 $ExpectedDllSha256
+    Invoke-RegServer -Path $resolvedDll
+    $registeredDll = Get-RegisteredApoDllPath
+    if ([string]::IsNullOrWhiteSpace($registeredDll) -or
+        -not [string]::Equals(
+            $registeredDll,
+            $resolvedDll,
+            [StringComparison]::OrdinalIgnoreCase)) {
+        throw ("The AudioFlow APO registration does not point to the refreshed DLL (got '$registeredDll', expected '$resolvedDll')")
+    }
+    if (-not (Test-Path -LiteralPath $registeredDll -PathType Leaf)) {
+        throw "The registered AudioFlow APO DLL was not found after refresh: $registeredDll"
+    }
+    $registeredHash = (Get-FileHash -LiteralPath $registeredDll -Algorithm SHA256).Hash
+    if (-not [string]::Equals(
+            $registeredHash,
+            $ExpectedDllSha256,
+            [StringComparison]::OrdinalIgnoreCase)) {
+        throw ("The registered AudioFlow APO DLL failed its integrity check after refresh (got $registeredHash)")
+    }
+    if (Test-Path -LiteralPath $BackupRoot) {
+        foreach ($entry in @(Get-ChildItem -LiteralPath $BackupRoot -ErrorAction SilentlyContinue)) {
+            Set-ItemProperty -LiteralPath $entry.PSPath -Name "DllPath" -Value $resolvedDll -ErrorAction SilentlyContinue
+        }
+    }
+    if ($RestartAudio) {
+        Restart-AudioGraph
+    }
+    Write-Host "Refreshed the AudioFlow DSP engine registration to $resolvedDll"
     return
 }
 
@@ -1069,23 +1281,12 @@ if ($Action -eq "Install" -or $Action -eq "InstallBest") {
     if (-not (Test-Path -LiteralPath $resolvedDll -PathType Leaf)) {
         throw "APO DLL not found: $resolvedDll"
     }
-    $system32 = Join-Path $env:SystemRoot "System32"
-    $missingVcRuntime = @(
-        @("VCRUNTIME140.dll", "VCRUNTIME140_1.dll", "MSVCP140.dll") |
-            Where-Object {
-                -not (Test-Path -LiteralPath (Join-Path $system32 $_))
-            }
-    )
-    if ($missingVcRuntime.Count -gt 0) {
-        $vcArch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "ARM64" } else { "x64" }
-        throw ("AudioFlow DSP requires the Microsoft Visual C++ 2015-2022 Redistributable ($vcArch). Missing: " +
-            ($missingVcRuntime -join ", "))
-    }
+    Assert-VcRuntimePresent
     $resolvedProbe = Resolve-ProbePath
     $resolvedDll = Install-ProtectedApoDll `
         -SourcePath $resolvedDll -ExpectedSha256 $ExpectedDllSha256
     $rebootRequired = Enable-ProtectedAudioDgCompatibility
-    if (-not $backupExists -and (Remove-AudioFlowSlots -FxPath $fxPath)) {
+    if (-not $backupExists -and (Remove-AudioFlowSlotsVerified -FxPath $fxPath)) {
         Write-Host "Removed orphan AudioFlow APO binding before install"
     }
     if ($backupExists) {
@@ -1257,7 +1458,7 @@ if ($Action -eq "Restore") {
     if (-not $backupExists) {
         # The binding can outlive its backup if an install was interrupted
         # between writing FxProperties and persisting the backup.
-        if (-not (Remove-AudioFlowSlots -FxPath $fxPath)) {
+        if (-not (Remove-AudioFlowSlotsVerified -FxPath $fxPath)) {
             throw "No AudioFlow backup exists for endpoint $normalizedGuid"
         }
         Clear-EndpointRuntime
@@ -1291,7 +1492,7 @@ if ($Action -eq "Restore") {
 
     $dllState = Get-RegistryValueState -Path $backupPath -Name "DllPath"
     Remove-BackingEndpoint -BackupPath $backupPath -FxPath $fxPath
-    Remove-AudioFlowSlots -FxPath $fxPath | Out-Null
+    Remove-AudioFlowSlotsVerified -FxPath $fxPath | Out-Null
     Clear-EndpointRuntime
     Invoke-EngineTeardownIfUnused -FallbackDllPath $(if ($dllState.Exists) { [string]$dllState.Value } else { "" })
     Write-Host "Restored endpoint $normalizedGuid"

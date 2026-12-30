@@ -324,11 +324,16 @@ const REFRESH_TURN_SECS: f32 = 0.72;
 pub const PAGE_TRANSITION_MS: u64 = 210;
 const PAGE_IN_OFFSET_PX: f32 = 20.0;
 const PAGE_OUT_OFFSET_PX: f32 = 12.0;
-/// Outgoing page clears completely within the first 25% (~52ms) before the
-/// incoming page mounts, ensuring zero visual overlap and a clean single-layer
-/// concave corner fillet on every frame of the transition.
+/// Outgoing page clears completely within the first 25% (~52ms); the incoming
+/// page starts at the same point, preserving the existing single-axis handoff
+/// and clean single-layer concave corner fillet on every frame. A brief low
+/// opacity floor keeps the outgoing page mounted across the seam so no frame
+/// can flash empty chrome between the two phases.
 const PAGE_OUT_END_T: f32 = 0.25;
 const PAGE_IN_START_T: f32 = 0.25;
+const PAGE_SEAM_FLOOR_OPACITY: f32 = 0.02;
+/// Minimum opacity above which a page-transition layer is mounted in `render.rs`.
+pub const PAGE_MOUNT_THRESHOLD: f32 = 0.005;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageTransitionDir {
@@ -377,12 +382,18 @@ impl PageTransition {
         let out_t = (raw_t / PAGE_OUT_END_T).clamp(0.0, 1.0);
         let out_eased = ease_out(out_t);
         let out_offset_x = -sign * PAGE_OUT_OFFSET_PX * out_eased;
-        let out_opacity = (1.0 - out_eased).clamp(0.0, 1.0);
+        let mut out_opacity = (1.0 - out_eased).clamp(0.0, 1.0);
 
         let in_t = ((raw_t - PAGE_IN_START_T) / (1.0 - PAGE_IN_START_T)).clamp(0.0, 1.0);
         let in_motion = ease_out(in_t);
         let in_offset_x = sign * PAGE_IN_OFFSET_PX * (1.0 - in_motion);
         let in_opacity = ease_out((in_t / 0.62).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+        // Keep a barely visible ghost of the outgoing page until the incoming
+        // layer has passed the render mount threshold, without shifting either
+        // phase's timing curve or creating meaningful visual overlap.
+        if in_opacity <= PAGE_MOUNT_THRESHOLD {
+            out_opacity = out_opacity.max(PAGE_SEAM_FLOOR_OPACITY);
+        }
         PageTransitionSample {
             out_offset_x,
             out_opacity,
@@ -1362,6 +1373,13 @@ mod tests {
             assert!(
                 overlap <= 0.05,
                 "pages visually overlapped at {}ms: out={} in={}",
+                ms,
+                s.out_opacity,
+                s.in_opacity
+            );
+            assert!(
+                s.out_opacity > 0.005 || s.in_opacity > 0.005,
+                "transition flashed empty chrome at {}ms: out={} in={}",
                 ms,
                 s.out_opacity,
                 s.in_opacity

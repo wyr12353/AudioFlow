@@ -576,10 +576,10 @@ pub(super) fn render_band_table(
                         .items_center()
                         .justify_center()
                         .gap(px(4.0))
-                        .child(
-                            div()
+                        .child({
+                            let solo_busy = app.peq_edit_busy();
+                            let solo = div()
                                 .id(SharedString::from(format!("b-solo-{idx}")))
-                                .cursor_pointer()
                                 .w(px(26.0))
                                 .h(px(26.0))
                                 .rounded(px(RADIUS_CHECK))
@@ -587,14 +587,6 @@ pub(super) fn render_band_table(
                                     pal.warn
                                 } else {
                                     transparent_black()
-                                })
-                                .hover({
-                                    let h = if is_solo { pal.warn } else { pal.bg_elevated };
-                                    move |s| s.bg(h)
-                                })
-                                .active({
-                                    let a = pal.bg_elevated_hover;
-                                    move |s| if is_solo { s } else { s.bg(a) }
                                 })
                                 .flex()
                                 .items_center()
@@ -611,16 +603,32 @@ pub(super) fn render_band_table(
                                 } else {
                                     t(lang, "soloBand")
                                 }))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    if this.editing_band_cell.is_some() {
-                                        this.commit_band_cell_edit(false, window, cx);
-                                    }
-                                    this.toggle_band_solo(idx, cx);
-                                }))
-                                .child("S"),
-                        )
+                                .child("S");
+                            if solo_busy {
+                                let dim_solo = !app.is_peq_locked();
+                                solo.cursor_default().when(dim_solo, |el| el.opacity(0.42))
+                            } else {
+                                solo.cursor_pointer()
+                                    .hover({
+                                        let h = if is_solo { pal.warn } else { pal.bg_elevated };
+                                        move |s| s.bg(h)
+                                    })
+                                    .active({
+                                        let a = pal.bg_elevated_hover;
+                                        move |s| if is_solo { s } else { s.bg(a) }
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        if this.editing_band_cell.is_some() {
+                                            this.commit_band_cell_edit(false, window, cx);
+                                        }
+                                        this.toggle_band_solo(idx, cx);
+                                    }))
+                            }
+                        })
                         .child(
                             div()
                                 .id(SharedString::from(format!("b-zero-{idx}")))

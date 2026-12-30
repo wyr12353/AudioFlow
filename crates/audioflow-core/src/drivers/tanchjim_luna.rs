@@ -165,9 +165,18 @@ pub fn encode_balance(balance: i8) -> (u8, u8) {
     }
 }
 
-/// Decodes `A1 A5 A2` balance bytes (`rx[6]` = L attenuation, `rx[5]` = R attenuation).
+/// Decodes `A1 A5 A2` balance bytes (`rx[5]` = L attenuation, `rx[6]` = R attenuation).
 pub fn decode_balance(bal_l: u8, bal_r: u8) -> i8 {
     (bal_l as i16 - bal_r as i16).clamp(-BALANCE_MAX_STEPS as i16, BALANCE_MAX_STEPS as i16) as i8
+}
+
+/// Parses the `0xA2` readback payload: `rx[3]` is not the volume table byte;
+/// `rx[4]` = volume register, `rx[5]` = L attenuation, `rx[6]` = R attenuation.
+pub fn parse_vol_balance_reply(rx: &[u8; 7]) -> (Option<u8>, i8) {
+    (
+        decode_volume_raw(rx[4]),
+        decode_balance(rx[5], rx[6]),
+    )
 }
 
 pub fn encode_volume_level(level: u8) -> u8 {
@@ -581,15 +590,12 @@ impl DacDriver for TanchjimLunaDriver {
             .ok()
             .map(|rx| format!("V{}", rx[3]));
 
-        let volume_balance = query(build_cmd(CMD_GET_VOL_BAL, 0, 0)).ok();
-        let dac_balance = volume_balance
-            .as_ref()
-            .map(|rx| decode_balance(rx[6], rx[5]));
+        let vol_bal = query(build_cmd(CMD_GET_VOL_BAL, 0, 0))
+            .ok()
+            .map(|rx| parse_vol_balance_reply(&rx));
+        let dac_balance = vol_bal.map(|(_, bal)| bal);
         let mut extra_values = std::collections::BTreeMap::new();
-        if let Some(level) = volume_balance
-            .as_ref()
-            .and_then(|rx| decode_volume_raw(rx[3]))
-        {
+        if let Some(level) = vol_bal.and_then(|(lvl, _)| lvl) {
             extra_values.insert("hw_volume".to_string(), i32::from(level));
         }
 
@@ -805,5 +811,31 @@ mod tests {
             [0xC1, 0xA5, 0x04, 0x00, 0, 0, 0]
         );
         assert_eq!(decode_volume_raw(0xFE), None);
+    }
+
+    #[test]
+    fn luna_vol_balance_reply_uses_rx4_volume_and_rx5_rx6_balance() {
+        // Round-trip every balance step through encode -> A1 A5 A2 readback layout.
+        for bal in -BALANCE_MAX_STEPS..=BALANCE_MAX_STEPS {
+            let (l, r) = encode_balance(bal);
+            for level in [0u8, 1, 30, 60] {
+                let raw = encode_volume_level(level);
+                // rx[3] deliberately holds a non-table byte; volume must come from rx[4].
+                let rx = [0xA1, 0xA5, 0xA2, 0xFE, raw, l, r];
+                let (vol, decoded) = parse_vol_balance_reply(&rx);
+                assert_eq!(vol, Some(level), "balance {bal} level {level}");
+                assert_eq!(decoded, bal, "balance {bal} level {level}");
+            }
+        }
+
+        // Counterexample: valid table byte in rx[3] must NOT be treated as volume.
+        let raw = encode_volume_level(42);
+        let rx = [0xA1, 0xA5, 0xA2, raw, 0xFE, 0, 0];
+        assert_eq!(parse_vol_balance_reply(&rx).0, None);
+        // Valid volume in rx[4] with non-table rx[3] still decodes.
+        let rx = [0xA1, 0xA5, 0xA2, 0xFE, raw, 12, 0];
+        assert_eq!(parse_vol_balance_reply(&rx), (Some(42), 12));
+        let rx = [0xA1, 0xA5, 0xA2, 0xFE, raw, 0, 12];
+        assert_eq!(parse_vol_balance_reply(&rx), (Some(42), -12));
     }
 }

@@ -10,6 +10,68 @@ use crate::model::{
 };
 use crate::process_watcher::sanitize_trigger_processes;
 
+/// Upper bound for an imported backup JSON text before parsing. Keeps a
+/// malformed or hostile file from being fully buffered/deserialized in memory.
+pub const MAX_BACKUP_JSON_BYTES: usize = 64 * 1024 * 1024;
+const MAX_BACKUP_PROFILES: usize = 2_000;
+const MAX_BACKUP_HEADPHONES: usize = 2_000;
+const MAX_BACKUP_THEME_IMAGES: usize = 24;
+const MAX_BACKUP_IMAGE_BASE64_BYTES: usize = 16 * 1024 * 1024;
+const MAX_BACKUP_TOTAL_IMAGE_BASE64_BYTES: usize = 48 * 1024 * 1024;
+const MAX_SETTINGS_MAP_ENTRIES: usize = 512;
+const MAX_SETTINGS_VEC_ENTRIES: usize = 1024;
+const MAX_SETTINGS_KEY_CHARS: usize = 256;
+const MAX_SETTINGS_VALUE_CHARS: usize = 96;
+
+fn trim_opt_bounded(value: &mut Option<String>, max_chars: usize) {
+    *value = value
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(max_chars).collect());
+}
+
+fn sanitize_bounded_map(
+    map: &mut std::collections::HashMap<String, String>,
+    key_max: usize,
+    val_max: usize,
+    allow_empty_val: bool,
+) {
+    let mut entries: Vec<(String, String)> = std::mem::take(map)
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let k: String = k.trim().chars().take(key_max).collect();
+            let v: String = v.trim().chars().take(val_max).collect();
+            (!k.is_empty() && (allow_empty_val || !v.is_empty())).then_some((k, v))
+        })
+        .collect();
+    if entries.len() > MAX_SETTINGS_MAP_ENTRIES {
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        entries.truncate(MAX_SETTINGS_MAP_ENTRIES);
+    }
+    *map = entries.into_iter().collect();
+}
+
+fn validate_backup_theme_images(images: &[BackupThemeImage]) -> Result<(), String> {
+    if images.len() > MAX_BACKUP_THEME_IMAGES {
+        return Err("Backup contains too many theme images".to_string());
+    }
+    let mut total_image_base64 = 0usize;
+    for image in images {
+        if image.data_base64.len() > MAX_BACKUP_IMAGE_BASE64_BYTES {
+            return Err(format!(
+                "Backup image '{}' is too large before decoding",
+                image.name
+            ));
+        }
+        total_image_base64 = total_image_base64.saturating_add(image.data_base64.len());
+        if total_image_base64 > MAX_BACKUP_TOTAL_IMAGE_BASE64_BYTES {
+            return Err("Backup theme images exceed the total size limit".to_string());
+        }
+    }
+    Ok(())
+}
+
 /// Stable FNV-1a hash used for cache file names and non-VID/PID device keys.
 pub(crate) fn fnv1a_hex(input: &str) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
@@ -183,23 +245,16 @@ pub fn sanitize_settings(settings: &mut AppSettings) {
     ) {
         settings.accent_color = "blue".to_string();
     }
-    settings.active_theme_image_id = settings
-        .active_theme_image_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.chars().take(96).collect());
+    trim_opt_bounded(&mut settings.active_theme_image_id, 96);
     // Preserve empty-string values in `device_image_ids`: an empty string is the
     // documented sentinel explicitly selecting built-in default artwork over legacy
     // or global theme fallbacks.
-    settings.device_image_ids = std::mem::take(&mut settings.device_image_ids)
-        .into_iter()
-        .filter_map(|(device_key, image_id)| {
-            let device_key = device_key.trim().chars().take(64).collect::<String>();
-            let image_id = image_id.trim().chars().take(96).collect::<String>();
-            (!device_key.is_empty()).then_some((device_key, image_id))
-        })
-        .collect();
+    sanitize_bounded_map(
+        &mut settings.device_image_ids,
+        MAX_SETTINGS_KEY_CHARS,
+        96,
+        true,
+    );
     settings.volume_step_percent = match settings.volume_step_percent {
         1 | 2 | 5 => settings.volume_step_percent,
         v if v <= 1 => 1,
@@ -207,25 +262,51 @@ pub fn sanitize_settings(settings: &mut AppSettings) {
         _ => 5,
     };
     settings.hud_duration_ms = settings.hud_duration_ms.clamp(800, 5000);
-    let trimmed_target = settings.peq_default_target_preset.trim();
+    let trimmed_target: String = settings
+        .peq_default_target_preset
+        .trim()
+        .chars()
+        .take(64)
+        .collect();
     if trimmed_target.is_empty() {
         settings.peq_default_target_preset = "none".to_string();
-    } else if trimmed_target.len() != settings.peq_default_target_preset.len() {
-        settings.peq_default_target_preset = trimmed_target.to_string();
+    } else if trimmed_target != settings.peq_default_target_preset {
+        settings.peq_default_target_preset = trimmed_target;
     }
-    settings.device_aliases.retain(|k, v| {
-        let trimmed = v.trim();
-        !k.trim().is_empty() && !trimmed.is_empty()
-    });
-    for v in settings.device_aliases.values_mut() {
-        *v = v.trim().chars().take(64).collect();
-    }
-    settings.active_headphone_ids.retain(|k, v| {
-        !k.trim().is_empty() && !v.trim().is_empty()
-    });
-    settings.hidden_device_keys.retain(|k| !k.trim().is_empty());
+    sanitize_bounded_map(
+        &mut settings.device_aliases,
+        MAX_SETTINGS_KEY_CHARS,
+        64,
+        false,
+    );
+    sanitize_bounded_map(
+        &mut settings.active_headphone_ids,
+        MAX_SETTINGS_KEY_CHARS,
+        MAX_SETTINGS_VALUE_CHARS,
+        false,
+    );
+    settings.hidden_device_keys = std::mem::take(&mut settings.hidden_device_keys)
+        .into_iter()
+        .filter_map(|device_key| {
+            let device_key: String = device_key
+                .trim()
+                .chars()
+                .take(MAX_SETTINGS_KEY_CHARS)
+                .collect();
+            (!device_key.is_empty()).then_some(device_key)
+        })
+        .collect();
     settings.hidden_device_keys.sort();
     settings.hidden_device_keys.dedup();
+    settings.hidden_device_keys.truncate(MAX_SETTINGS_VEC_ENTRIES);
+    trim_opt_bounded(
+        &mut settings.fallback_output_device_key,
+        MAX_SETTINGS_KEY_CHARS,
+    );
+    trim_opt_bounded(&mut settings.fallback_output_device_name, 128);
+    if let Some(bounds) = settings.window_bounds.as_mut() {
+        trim_opt_bounded(&mut bounds.display_uuid, 64);
+    }
     if settings.update_channel != "stable" && settings.update_channel != "prerelease" {
         settings.update_channel = "stable".to_string();
     }
@@ -388,6 +469,27 @@ pub fn sanitize_headphone(hp: &mut HeadphonePreset) {
 }
 
 pub fn sanitize_profile(profile: &mut SceneProfile) {
+    profile.id = profile.id.trim().chars().take(96).collect();
+    if profile.id.is_empty() {
+        static FALLBACK_PROFILE_SEQ: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(1);
+        let seq = FALLBACK_PROFILE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        profile.id = format!("profile-{ts}-{seq}");
+    }
+    profile.name = profile.name.trim().chars().take(128).collect();
+    if profile.name.is_empty() {
+        profile.name = "Profile".to_string();
+    }
+    profile.device_key = profile
+        .device_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(|key| key.chars().take(256).collect());
     profile.volume = profile
         .volume
         .filter(|volume| volume.is_finite())
@@ -398,6 +500,15 @@ pub fn sanitize_profile(profile: &mut SceneProfile) {
             && (8_000..=768_000).contains(&format.sample_rate)
     });
     if let Some(hardware) = profile.hardware.as_mut() {
+        let mut clean_extra = std::collections::BTreeMap::new();
+        for (key, value) in std::mem::take(&mut hardware.extra_values) {
+            let key: String = key.trim().chars().take(64).collect();
+            if key.is_empty() || clean_extra.len() >= 64 {
+                continue;
+            }
+            clean_extra.insert(key, value);
+        }
+        hardware.extra_values = clean_extra;
         if hardware.global_gain_db.is_finite() {
             hardware.global_gain_db = hardware.global_gain_db.clamp(-24.0, 24.0);
         } else {
@@ -428,6 +539,30 @@ pub fn sanitize_profile(profile: &mut SceneProfile) {
     profile.trigger_processes =
         sanitize_trigger_processes(std::mem::take(&mut profile.trigger_processes));
     sanitize_hotkey(&mut profile.hotkey);
+}
+
+/// Ensures all scene profiles carry unique non-empty trimmed IDs after loading or import.
+pub fn deduplicate_profile_ids(profiles: &mut [SceneProfile]) {
+    let mut seen = std::collections::HashSet::with_capacity(profiles.len());
+    for profile in profiles.iter_mut() {
+        sanitize_profile(profile);
+        if seen.insert(profile.id.clone()) {
+            continue;
+        }
+        let base = profile.id.clone();
+        let mut suffix = 2u32;
+        loop {
+            let suffix_str = format!("-{suffix}");
+            let max_base = 96usize.saturating_sub(suffix_str.len());
+            let prefix: String = base.chars().take(max_base).collect();
+            let candidate = format!("{prefix}{suffix_str}");
+            if seen.insert(candidate.clone()) {
+                profile.id = candidate;
+                break;
+            }
+            suffix += 1;
+        }
+    }
 }
 
 pub struct SettingsLoadOutcome {
@@ -640,7 +775,18 @@ fn export_backup_json_with_images(
     serde_json::to_string_pretty(&backup).map_err(|e| e.to_string())
 }
 
+fn validate_backup_text_size(len: usize) -> Result<(), String> {
+    if len > MAX_BACKUP_JSON_BYTES {
+        return Err(format!(
+            "Backup file is too large ({len} bytes, limit {} MB)",
+            MAX_BACKUP_JSON_BYTES / (1024 * 1024)
+        ));
+    }
+    Ok(())
+}
+
 pub fn parse_backup_json(text: &str) -> Result<ConfigBackup, String> {
+    validate_backup_text_size(text.len())?;
     let mut backup: ConfigBackup =
         serde_json::from_str(text).map_err(|e| format!("Invalid backup file: {e}"))?;
     if backup.version == 0 || backup.version > 3 {
@@ -649,32 +795,26 @@ pub fn parse_backup_json(text: &str) -> Result<ConfigBackup, String> {
             backup.version
         ));
     }
-    if backup.profiles.len() > 2_000 {
+    if backup.profiles.len() > MAX_BACKUP_PROFILES {
         return Err("Backup contains too many profiles".to_string());
     }
-    if backup.headphones.len() > 2_000 {
+    if backup.headphones.len() > MAX_BACKUP_HEADPHONES {
         return Err("Backup contains too many headphone presets".to_string());
     }
-    sanitize_settings(&mut backup.settings);
-    for profile in &mut backup.profiles {
-        sanitize_profile(profile);
+    validate_backup_theme_images(&backup.theme_images)?;
+    for image in &mut backup.theme_images {
+        image.id = image.id.trim().chars().take(96).collect();
+        image.name = image.name.trim().chars().take(128).collect();
     }
+    sanitize_settings(&mut backup.settings);
+    deduplicate_profile_ids(&mut backup.profiles);
     deduplicate_headphone_ids(&mut backup.headphones);
     Ok(backup)
 }
 
 pub fn restore_backup_images(backup: &mut ConfigBackup) -> Result<(), String> {
-    const MAX_BACKUP_IMAGE_BASE64_BYTES: usize = 16 * 1024 * 1024;
-    if backup.theme_images.len() > 24 {
-        return Err("Backup contains too many theme images".to_string());
-    }
+    validate_backup_theme_images(&backup.theme_images)?;
     for image in &backup.theme_images {
-        if image.data_base64.len() > MAX_BACKUP_IMAGE_BASE64_BYTES {
-            return Err(format!(
-                "Backup image '{}' is too large before decoding",
-                image.name
-            ));
-        }
         let bytes = base64_decode(&image.data_base64)
             .map_err(|error| format!("Invalid backup image '{}': {error}", image.name))?;
         let (saved, remapped_from) =
@@ -796,9 +936,8 @@ pub fn load_profiles_with_recovery() -> ProfilesLoadOutcome {
     let path = app_data_dir().join("profiles.json");
     let (loaded, warning) = recover_json_file::<Vec<SceneProfile>>(&path, "profiles");
     let mut profiles = loaded.unwrap_or_default();
-    for profile in &mut profiles {
-        sanitize_profile(profile);
-    }
+    profiles.truncate(MAX_BACKUP_PROFILES);
+    deduplicate_profile_ids(&mut profiles);
     ProfilesLoadOutcome { profiles, warning }
 }
 
@@ -1949,6 +2088,163 @@ Filter 4: ON HPQ Fc 25 Hz Q 0.71
             portable
         ));
         assert!(!autostart_value_matches_exe("", installed));
+    }
+
+    #[test]
+    fn backup_parser_rejects_oversized_text_before_deserializing() {
+        let err = parse_backup_json(&"x".repeat(MAX_BACKUP_JSON_BYTES + 1)).unwrap_err();
+        assert!(err.contains("too large"), "{err}");
+        assert!(validate_backup_text_size(MAX_BACKUP_JSON_BYTES).is_ok());
+        assert!(validate_backup_text_size(MAX_BACKUP_JSON_BYTES + 1).is_err());
+    }
+
+    #[test]
+    fn sanitize_settings_bounds_collection_sizes_and_strings() {
+        let mut settings = AppSettings::default();
+        for i in 0..600 {
+            settings
+                .device_aliases
+                .insert(format!("key-{i}"), "A".repeat(100));
+            settings
+                .active_headphone_ids
+                .insert(format!("key-{i}"), "h".repeat(200));
+            settings
+                .device_image_ids
+                .insert(format!("key-{i}"), "i".repeat(200));
+        }
+        settings.hidden_device_keys = (0..1_200)
+            .map(|i| format!("{i}-{}", "k".repeat(300)))
+            .collect();
+        settings.fallback_output_device_key = Some(format!("  {}  ", "k".repeat(300)));
+        settings.fallback_output_device_name = Some(format!("  {}N  ", " ".repeat(100)));
+        settings.peq_default_target_preset = format!("  {}  ", "p".repeat(100));
+        settings.window_bounds = Some(crate::model::WindowBounds {
+            x: 0,
+            y: 0,
+            width: 800,
+            height: 600,
+            maximized: false,
+            display_uuid: Some("u".repeat(100)),
+        });
+
+        sanitize_settings(&mut settings);
+        assert_eq!(settings.device_aliases.len(), MAX_SETTINGS_MAP_ENTRIES);
+        assert_eq!(
+            settings.active_headphone_ids.len(),
+            MAX_SETTINGS_MAP_ENTRIES
+        );
+        assert_eq!(settings.device_image_ids.len(), MAX_SETTINGS_MAP_ENTRIES);
+        assert!(settings
+            .device_aliases
+            .values()
+            .all(|value| value.chars().count() <= 64));
+        assert!(settings
+            .active_headphone_ids
+            .values()
+            .all(|value| value.chars().count() <= MAX_SETTINGS_VALUE_CHARS));
+        assert!(settings.hidden_device_keys.len() <= MAX_SETTINGS_VEC_ENTRIES);
+        assert!(settings
+            .hidden_device_keys
+            .iter()
+            .all(|key| key.chars().count() <= MAX_SETTINGS_KEY_CHARS && key.trim() == key));
+        assert_eq!(
+            settings
+                .fallback_output_device_key
+                .as_deref()
+                .map(|value| value.chars().count()),
+            Some(MAX_SETTINGS_KEY_CHARS)
+        );
+        assert_eq!(
+            settings.fallback_output_device_name.as_deref(),
+            Some("N")
+        );
+        assert_eq!(
+            settings.peq_default_target_preset,
+            "p".repeat(64)
+        );
+        assert_eq!(
+            settings
+                .window_bounds
+                .as_ref()
+                .and_then(|bounds| bounds.display_uuid.as_deref())
+                .map(|uuid| uuid.chars().count()),
+            Some(64)
+        );
+    }
+
+    #[test]
+    fn profiles_trim_ids_dedupe_and_bound_strings_and_extra_values() {
+        let make_profile = |id: &str, name: &str| SceneProfile {
+            id: id.into(),
+            name: name.into(),
+            device_key: Some(format!("  {}  ", "d".repeat(300))),
+            auto_apply_on_connect: false,
+            audio_format: None,
+            hardware: Some(crate::model::HardwareSnapshot {
+                peq_enabled: true,
+                global_gain_db: 0.0,
+                bands: Vec::new(),
+                gain_mode: None,
+                dac_filter: None,
+                dac_work_mode: None,
+                dac_balance: None,
+                mic_gain_db: None,
+                led_enabled: None,
+                dre_enabled: None,
+                depop_enabled: None,
+                extra_values: (0..100i32)
+                    .map(|i| (format!("{i}-{}", "k".repeat(100)), i))
+                    .collect(),
+                dual_channel_peq: false,
+                bands_right: Vec::new(),
+            }),
+            volume: None,
+            trigger_processes: Vec::new(),
+            trigger_foreground_only: false,
+            hotkey: None,
+        };
+        let mut profiles = vec![
+            make_profile("  dup  ", &"n".repeat(300)),
+            make_profile("dup", "Second"),
+            make_profile("   ", "Third"),
+        ];
+        deduplicate_profile_ids(&mut profiles);
+        assert_eq!(profiles[0].id, "dup");
+        assert_eq!(profiles[1].id, "dup-2");
+        assert!(profiles[2].id.starts_with("profile-"));
+        assert!(profiles
+            .iter()
+            .all(|profile| !profile.id.is_empty() && profile.id.chars().count() <= 96));
+        assert_eq!(profiles[0].name.chars().count(), 128);
+        assert_eq!(
+            profiles[0].device_key.as_deref().unwrap().chars().count(),
+            256
+        );
+        let extra = &profiles[0].hardware.as_ref().unwrap().extra_values;
+        assert_eq!(extra.len(), 64);
+        assert!(extra.keys().all(|key| key.chars().count() <= 64));
+
+        let backup = ConfigBackup {
+            version: 3,
+            settings: AppSettings::default(),
+            profiles: vec![make_profile("same", "A"), make_profile(" same ", "B")],
+            headphones: Vec::new(),
+            theme_images: Vec::new(),
+        };
+        let parsed = parse_backup_json(&serde_json::to_string(&backup).unwrap()).unwrap();
+        assert_eq!(parsed.profiles[0].id, "same");
+        assert_eq!(parsed.profiles[1].id, "same-2");
+
+        let mut too_many_images = backup;
+        too_many_images.theme_images = (0..=MAX_BACKUP_THEME_IMAGES)
+            .map(|i| BackupThemeImage {
+                id: format!("img-{i}"),
+                name: "image".into(),
+                data_base64: String::new(),
+            })
+            .collect();
+        let err = parse_backup_json(&serde_json::to_string(&too_many_images).unwrap()).unwrap_err();
+        assert!(err.contains("too many theme images"), "{err}");
     }
 
     #[test]

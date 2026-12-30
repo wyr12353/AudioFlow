@@ -327,7 +327,6 @@ pub fn thumbnail_render_image(path: &Path) -> Option<Arc<RenderImage>> {
 struct BackdropCache {
     atmospheres: HashMap<bool, ImmersiveBackdropTextures>,
     custom_photos: HashMap<(PathBuf, bool, u32), Arc<RenderImage>>,
-    bottom_colors: HashMap<usize, Option<gpui_kit::Hsla>>,
     bento_spotlights: HashMap<bool, Arc<RenderImage>>,
     app_icon: Option<Arc<RenderImage>>,
 }
@@ -378,7 +377,6 @@ pub fn invalidate_custom_photo(path: &Path) {
                 true
             }
         });
-        cache.bottom_colors.clear();
     });
     reset_preload_for_invalidation(Some(path));
 }
@@ -389,7 +387,6 @@ pub fn invalidate_all_custom_photos() {
         for (_, img) in cache.custom_photos.drain() {
             retire_image(img);
         }
-        cache.bottom_colors.clear();
     });
     reset_preload_for_invalidation(None);
 }
@@ -403,37 +400,23 @@ pub fn release_background_caches() -> Vec<Arc<RenderImage>> {
 }
 
 pub fn opaque_image_bottom_color(img: &RenderImage) -> Option<gpui_kit::Hsla> {
-    let key = img as *const RenderImage as usize;
-    CACHE.with(|cell| {
-        let mut cache = cell.borrow_mut();
-        if let Some(&hit) = cache.bottom_colors.get(&key) {
-            return hit;
+    let size = img.size(0);
+    let width = size.width.0.max(1) as usize;
+    let height = size.height.0.max(1) as usize;
+    let bytes = img.as_bytes(0)?;
+    let x = width / 2;
+    let y = height.saturating_sub(TEXTURE_PAD as usize + 1);
+    let index = (y * width + x) * 4;
+    let pixel = bytes.get(index..index + 4)?;
+    Some(
+        gpui_kit::Rgba {
+            r: pixel[2] as f32 / 255.0,
+            g: pixel[1] as f32 / 255.0,
+            b: pixel[0] as f32 / 255.0,
+            a: pixel[3] as f32 / 255.0,
         }
-        let color = (|| {
-            let size = img.size(0);
-            let width = size.width.0.max(1) as usize;
-            let height = size.height.0.max(1) as usize;
-            let bytes = img.as_bytes(0)?;
-            let x = width / 2;
-            let y = height.saturating_sub(TEXTURE_PAD as usize + 1);
-            let index = (y * width + x) * 4;
-            let pixel = bytes.get(index..index + 4)?;
-            Some(
-                gpui_kit::Rgba {
-                    r: pixel[2] as f32 / 255.0,
-                    g: pixel[1] as f32 / 255.0,
-                    b: pixel[0] as f32 / 255.0,
-                    a: pixel[3] as f32 / 255.0,
-                }
-                .into(),
-            )
-        })();
-        if cache.bottom_colors.len() >= 32 {
-            cache.bottom_colors.clear();
-        }
-        cache.bottom_colors.insert(key, color);
-        color
-    })
+        .into(),
+    )
 }
 
 /// Returns cached silky-smooth Immersive backdrop + its real Gaussian-blurred

@@ -147,12 +147,16 @@ pub fn parse_fr_table(text: &str) -> Result<Vec<(f64, f64)>, String> {
         {
             continue;
         }
-        // Split on comma, semicolon, tab, or whitespace
-        let mut nums = trimmed
+        // Split on comma, semicolon, tab, or whitespace. Require the first two
+        // tokens to be numeric so numbers inside comments/headers are not
+        // misidentified as measurements.
+        let mut tokens = trimmed
             .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
-            .filter(|s| !s.is_empty())
-            .filter_map(|s| s.parse::<f64>().ok());
-        let (Some(freq), Some(db)) = (nums.next(), nums.next()) else {
+            .filter(|s| !s.is_empty());
+        let (Some(freq_tok), Some(db_tok)) = (tokens.next(), tokens.next()) else {
+            continue;
+        };
+        let (Ok(freq), Ok(db)) = (freq_tok.parse::<f64>(), db_tok.parse::<f64>()) else {
             continue;
         };
         if freq.is_finite() && db.is_finite() && (10.0..=24_000.0).contains(&freq) {
@@ -163,16 +167,19 @@ pub fn parse_fr_table(text: &str) -> Result<Vec<(f64, f64)>, String> {
         return Err("FR data has fewer than 8 valid (frequency, dB) points".to_string());
     }
     pts.sort_by(|a, b| a.0.total_cmp(&b.0));
-    // Deduplicate identical frequencies by averaging
+    // Deduplicate identical frequencies by averaging all duplicates (running mean).
     let mut dedup: Vec<(f64, f64)> = Vec::with_capacity(pts.len());
+    let mut duplicate_count = 0u32;
     for (f, db) in pts {
         if let Some(last) = dedup.last_mut() {
             if (last.0 - f).abs() < 1e-4 {
-                last.1 = 0.5 * (last.1 + db);
+                duplicate_count = duplicate_count.saturating_add(1);
+                last.1 += (db - last.1) / f64::from(duplicate_count);
                 continue;
             }
         }
         dedup.push((f, db));
+        duplicate_count = 1;
     }
     Ok(dedup)
 }
@@ -335,6 +342,23 @@ fn weighted_sse_zero_bias(total_eq: &[f64], desired: &[f64], weights: &[f64]) ->
     sse
 }
 
+fn sanitize_fit_range(
+    fit_min_hz: Option<f32>,
+    fit_max_hz: Option<f32>,
+) -> Result<(f64, f64), String> {
+    let min = match fit_min_hz {
+        Some(value) if value.is_finite() => f64::from(value),
+        Some(_) => return Err("fitMinHz must be a finite frequency".to_string()),
+        None => 20.0,
+    };
+    let max = match fit_max_hz {
+        Some(value) if value.is_finite() => f64::from(value),
+        Some(_) => return Err("fitMaxHz must be a finite frequency".to_string()),
+        None => 10_000.0,
+    };
+    Ok((min, max))
+}
+
 fn fit_peq_from_desired_grid(
     desired_unclamped: &[f64],
     req: &EqFitRequest,
@@ -357,8 +381,10 @@ fn fit_peq_from_desired_grid(
         10.0
     };
     let q_min = 0.4_f64.min(q_max);
-    let fit_min = (req.fit_min_hz.unwrap_or(20.0) as f64).clamp(20.0, 1000.0);
-    let fit_max = (req.fit_max_hz.unwrap_or(10_000.0) as f64).clamp(2000.0, 20_000.0);
+    let (fit_min_raw, fit_max_raw) = sanitize_fit_range(req.fit_min_hz, req.fit_max_hz)
+        .unwrap_or((20.0, 16_000.0));
+    let fit_min = fit_min_raw.clamp(20.0, 1000.0);
+    let fit_max = fit_max_raw.clamp(2000.0, 20_000.0);
 
     let grid = sample_freqs();
     let sample_rate = normalized_sample_rate(req.sample_rate);
@@ -645,6 +671,7 @@ fn fit_peq_from_desired_grid(
 
 /// Fit parametric EQ filters to match `measured_csv` onto `target_preset` / `target_csv`.
 pub fn fit_peq_from_fr(req: &EqFitRequest) -> Result<EqFitResult, String> {
+    sanitize_fit_range(req.fit_min_hz, req.fit_max_hz)?;
     let grid = sample_freqs();
     let measured_tbl = parse_fr_table(&req.measured_csv)?;
     let measured_norm = resample_and_normalize(&measured_tbl, grid);
@@ -827,12 +854,20 @@ pub fn refit_peq_bands_for_device(
         sample_rate: sr,
         shelf_slope,
     };
-    let (mut bands, rec_preamp, _rmse_before, rmse_after) =
+    let (mut bands, _rec_preamp, _rmse_before, rmse_after) =
         fit_peq_from_desired_grid(&source_curve.total_db, &req, true);
     for (i, b) in bands.iter_mut().enumerate() {
         caps.normalize_band_limits(i, b);
     }
-    let preamp = crate::biquad::clamp_global_gain_db(rec_preamp, Some(caps));
+    // Preserve the source curve's absolute level, including its preamp, while
+    // never allowing the refitted bands to push the output above 0 dBFS.
+    let fitted_curve = compute_combined_curve_at(&bands, sr, shelf_slope);
+    let fitted_peak = fitted_curve.max_positive_db;
+    let source_preamp = f64::from(finite_or(source_preamp_db, 0.0));
+    let level_matched_preamp = source_curve.max_positive_db + source_preamp - fitted_peak;
+    let anti_clip_preamp = -fitted_peak.ceil();
+    let combined_preamp = level_matched_preamp.min(anti_clip_preamp) as f32;
+    let preamp = crate::biquad::clamp_global_gain_db(combined_preamp, Some(caps));
     RefitResult {
         bands,
         recommended_preamp_db: preamp,
@@ -1018,5 +1053,109 @@ mod tests {
         assert!(!pass.refitted, "compatible target should not trigger refit");
         assert_eq!(pass.bands.len(), 7);
         assert_eq!(pass.bands[0].filter_type, FilterType::LSQ);
+    }
+
+    #[test]
+    fn refit_preserves_source_preamp_headroom_without_raising_output_peak() {
+        let source = vec![
+            PeqBand { index: 0, enabled: true, filter_type: FilterType::LSQ, freq: 85.0, gain: 4.5, q: 0.71 },
+            PeqBand { index: 1, enabled: true, filter_type: FilterType::PK, freq: 180.0, gain: -2.0, q: 1.4 },
+            PeqBand { index: 2, enabled: true, filter_type: FilterType::PK, freq: 650.0, gain: 1.5, q: 1.8 },
+            PeqBand { index: 3, enabled: true, filter_type: FilterType::PK, freq: 1800.0, gain: -3.2, q: 2.2 },
+            PeqBand { index: 4, enabled: true, filter_type: FilterType::PK, freq: 3400.0, gain: 3.8, q: 2.5 },
+            PeqBand { index: 5, enabled: true, filter_type: FilterType::PK, freq: 5800.0, gain: -4.0, q: 3.5 },
+            PeqBand { index: 6, enabled: true, filter_type: FilterType::HSQ, freq: 9500.0, gain: 2.5, q: 0.71 },
+        ];
+        let mut caps = crate::soft_eq::soft_eq_capabilities();
+        caps.peq_bands = 5;
+        caps.filter_types = vec![FilterType::PK];
+        caps.is_software_eq = false;
+        caps.peq_uses_soft_eq = false;
+
+        let zero = refit_peq_bands_for_device(&source, 0.0, &caps, 48_000.0);
+        let neg20 = refit_peq_bands_for_device(&source, -20.0, &caps, 48_000.0);
+        let neg30 = refit_peq_bands_for_device(&source, -30.0, &caps, 48_000.0);
+        assert!(zero.refitted && neg20.refitted && neg30.refitted);
+        assert!(
+            (neg30.recommended_preamp_db - neg20.recommended_preamp_db + 10.0).abs() < 0.2,
+            "extra source preamp must carry through after refit, got {} vs {}",
+            neg30.recommended_preamp_db,
+            neg20.recommended_preamp_db
+        );
+        let peak_of = |res: &RefitResult| {
+            crate::biquad::compute_combined_curve_at(&res.bands, 48_000.0, caps.shelf_q_is_slope)
+                .max_positive_db
+                + f64::from(res.recommended_preamp_db)
+        };
+        let source_peak = crate::biquad::compute_combined_curve_at(&source, 48_000.0, false)
+            .max_positive_db;
+        let zero_peak = peak_of(&zero);
+        let neg20_peak = peak_of(&neg20);
+        assert!(zero_peak <= 0.05, "fitted peak should not clip: {zero_peak}");
+        assert!(
+            (neg20_peak - (source_peak - 20.0)).abs() < 0.2,
+            "refit should preserve source level: got {neg20_peak}, source total {}",
+            source_peak - 20.0
+        );
+        assert!(neg20_peak < -15.0, "20 dB source headroom must be retained: {neg20_peak}");
+
+        let clamped = refit_peq_bands_for_device(&source, -500.0, &caps, 48_000.0);
+        let (min_gain, _) = crate::biquad::global_gain_range(Some(&caps));
+        assert!(clamped.recommended_preamp_db >= min_gain);
+    }
+
+    #[test]
+    fn fr_parser_ignores_comment_numbers_and_averages_duplicate_frequencies() {
+        let text = "\
+* header 999 123
+// comment 500 600
+Smooth 1/12 700 800
+20,80
+20,82
+20,84
+40,81
+80,82
+200,80
+500,79
+1000,80
+3000,85
+8000,78
+";
+        let pts = parse_fr_table(text).unwrap();
+        assert_eq!(pts.len(), 8);
+        assert!((pts[0].0 - 20.0).abs() < 1e-9);
+        assert!((pts[0].1 - 82.0).abs() < 1e-9, "mean of 80,82,84 = 82");
+        assert!(!pts.iter().any(|(f, _)| *f > 9000.0));
+    }
+
+    #[test]
+    fn fit_rejects_non_finite_frequency_range() {
+        let mut csv = String::from("frequency,raw\n");
+        for (i, f) in [20.0, 40.0, 80.0, 200.0, 500.0, 1000.0, 3000.0, 8000.0]
+            .into_iter()
+            .enumerate()
+        {
+            csv.push_str(&format!("{f},{}\n", i as f64));
+        }
+        let base_req = |fit_min_hz, fit_max_hz| EqFitRequest {
+            measured_csv: csv.clone(),
+            measured_label: None,
+            target_preset: "flat".into(),
+            target_csv: None,
+            target_label: None,
+            max_bands: 4,
+            gain_min: -12.0,
+            gain_max: 12.0,
+            q_max: 10.0,
+            allow_shelves: true,
+            fit_min_hz,
+            fit_max_hz,
+            sample_rate: 48_000.0,
+            shelf_slope: false,
+        };
+        let err = fit_peq_from_fr(&base_req(Some(f32::NAN), Some(10_000.0))).unwrap_err();
+        assert!(err.contains("fitMinHz"), "{err}");
+        let err = fit_peq_from_fr(&base_req(Some(20.0), Some(f32::INFINITY))).unwrap_err();
+        assert!(err.contains("fitMaxHz"), "{err}");
     }
 }

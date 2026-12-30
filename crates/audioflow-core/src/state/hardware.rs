@@ -10,6 +10,17 @@ use crate::{audio_win, logger, native_apo};
 
 use super::{lock_unpoison, validate_peq_parameters, AppState, ResolvedDriver};
 
+/// Pure safe-volume clamp decision used by hotplug handling. It only ever lowers
+/// the volume to `cap`, and never changes mute state.
+fn plan_safe_volume_clamp(current_volume: f32, volume_known: bool, cap: f32) -> Option<f32> {
+    if volume_known && current_volume.is_finite() && cap.is_finite() {
+        let cap = cap.clamp(0.0, 1.0);
+        (current_volume > cap + 0.0001).then_some(cap)
+    } else {
+        None
+    }
+}
+
 impl AppState {
     pub fn refresh_native_apo_status(&self) -> bool {
         let installed = native_apo::engine_status().installed;
@@ -711,16 +722,54 @@ impl AppState {
     }
 
     pub fn restore_factory_settings(&self, endpoint_id: &str) -> Result<(), String> {
+        // Invalidate any in-flight RAM preview before waiting for the endpoint lock
+        // so a preview that started earlier cannot land after the factory reset.
+        self.peq_epochs.invalidate_endpoint(endpoint_id);
         let (_topology, endpoint_lock) = self.device_io.begin_endpoint(endpoint_id);
         let _endpoint_guard = lock_unpoison(&endpoint_lock);
         let resolved = self.resolve_driver(endpoint_id)?;
         let lock = self.registry.device_lock(&resolved.hid_path);
         let _guard = lock_unpoison(&lock);
+        self.peq_epochs.invalidate_endpoint(endpoint_id);
         resolved
             .driver
             .restore_factory_settings(&resolved.hid_path)?;
+        self.peq_epochs.invalidate_endpoint(endpoint_id);
+        self.peq_epochs.take_live_preview(endpoint_id);
         self.mark_manual_device_change(endpoint_id);
         Ok(())
+    }
+
+    /// Atomically lowers an endpoint's system volume to `cap` under the endpoint
+    /// I/O lock, reading the live cached volume/mute state first. It never raises
+    /// the volume and never writes mute, so a user's recent volume reduction or
+    /// mute is preserved when hotplug connect actions run against a stale snapshot.
+    pub fn clamp_endpoint_volume_to_cap(
+        &self,
+        endpoint_id: &str,
+        cap: f32,
+    ) -> Result<Option<f32>, String> {
+        if !cap.is_finite() {
+            return Err("Invalid non-finite safe volume cap".to_string());
+        }
+        let (_topology, endpoint_lock) = self.device_io.begin_endpoint(endpoint_id);
+        let _endpoint_guard = lock_unpoison(&endpoint_lock);
+        let (current_volume, volume_known) = lock_unpoison(&self.devices)
+            .iter()
+            .find(|device| device.endpoint_id == endpoint_id)
+            .map(|device| (device.volume, device.volume_known))
+            .ok_or_else(|| "Device not found".to_string())?;
+        let Some(target_volume) = plan_safe_volume_clamp(current_volume, volume_known, cap) else {
+            return Ok(None);
+        };
+        audio_win::set_endpoint_volume(endpoint_id, target_volume)?;
+        self.mutate_device(endpoint_id, |device| {
+            device.volume = target_volume;
+            device.volume_known = true;
+        });
+        self.sync_soft_eq_volume(endpoint_id, target_volume);
+        self.mark_manual_volume_change(endpoint_id);
+        Ok(Some(target_volume))
     }
 
     pub fn apply_peq_ram(
@@ -987,5 +1036,32 @@ impl AppState {
             ..Default::default()
         };
         self.apply_hardware_patch(endpoint_id, &patch).map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_volume_clamp_only_lowers_and_never_changes_mute() {
+        assert_eq!(plan_safe_volume_clamp(0.9, true, 0.6), Some(0.6));
+        assert_eq!(plan_safe_volume_clamp(0.6, true, 0.6), None);
+        assert_eq!(plan_safe_volume_clamp(0.3, true, 0.6), None);
+        assert_eq!(plan_safe_volume_clamp(0.9, false, 0.6), None);
+        assert_eq!(plan_safe_volume_clamp(f32::NAN, true, 0.6), None);
+        assert_eq!(plan_safe_volume_clamp(0.9, true, f32::NAN), None);
+    }
+
+    #[test]
+    fn factory_restore_invalidation_clears_live_preview_epoch_state() {
+        let tracker = crate::state::PeqEpochTracker::default();
+        let (epoch, _gen) = tracker.register_ram_write("ep-1", None).expect("epoch");
+        tracker.mark_live_preview("ep-1");
+        assert!(tracker.has_live_preview("ep-1"));
+        let next_epoch = tracker.invalidate_endpoint("ep-1");
+        assert_ne!(next_epoch, epoch);
+        assert!(tracker.take_live_preview("ep-1"));
+        assert!(!tracker.has_live_preview("ep-1"));
     }
 }

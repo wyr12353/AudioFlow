@@ -59,8 +59,8 @@ pub struct Legacy41Group3 {
 }
 
 /// Parses Legacy41 `sendCommand(255, 3)` reply (`pkt[3] == 0x23`):
-/// - UA6: `pkt[5] > 0` => Dual DAC (`ClassH`), else Single (`ClassAB`)
-/// - UA6 II: `pkt[4] > 0` => Dual DAC (`ClassH`), else Single (`ClassAB`)
+/// - UA6: `pkt[4] > 0` => Dual DAC (`ClassH`), else Single (`ClassAB`)
+/// - UA6 II: `pkt[5] > 0` => Dual DAC (`ClassH`), else Single (`ClassAB`)
 /// - UA7 / ONIX XI2: `pkt[6] == 1` => Transistor (`ClassH`), `0` => Tube (`ClassAB`); `pkt[7] == 1` => DRE ON
 pub fn parse_legacy41_group3(pkt: &[u8], model: Legacy41Model) -> Option<Legacy41Group3> {
     if !matches!(
@@ -71,7 +71,7 @@ pub fn parse_legacy41_group3(pkt: &[u8], model: Legacy41Model) -> Option<Legacy4
     }
     match model {
         Legacy41Model::Ua6 => Some(Legacy41Group3 {
-            work_mode: Some(if pkt[5] > 0 {
+            work_mode: Some(if pkt[4] > 0 {
                 DacWorkMode::ClassH
             } else {
                 DacWorkMode::ClassAB
@@ -79,7 +79,7 @@ pub fn parse_legacy41_group3(pkt: &[u8], model: Legacy41Model) -> Option<Legacy4
             dre_enabled: None,
         }),
         Legacy41Model::Ua6II => Some(Legacy41Group3 {
-            work_mode: Some(if pkt[4] > 0 {
+            work_mode: Some(if pkt[5] > 0 {
                 DacWorkMode::ClassH
             } else {
                 DacWorkMode::ClassAB

@@ -361,7 +361,11 @@ pub(super) fn render_updates(
                 IconName::ShieldCheck,
                 pal.accent_soft,
                 pal.accent,
-                t(lang, "updateModalVerifying"),
+                if is_canceling {
+                    t(lang, "updateCanceling")
+                } else {
+                    t(lang, "updateModalVerifying")
+                },
             ),
             "launching" => (
                 IconName::Sparkles,
@@ -379,7 +383,11 @@ pub(super) fn render_updates(
                 IconName::Download,
                 pal.accent_soft,
                 pal.accent,
-                t(lang, "updateModalPreparing"),
+                if is_canceling {
+                    t(lang, "updateCanceling")
+                } else {
+                    t(lang, "updateModalPreparing")
+                },
             ),
         };
 
@@ -478,7 +486,8 @@ pub(super) fn render_updates(
             ),
         ];
 
-        let can_cancel = matches!(stage, "preparing" | "downloading") && !is_canceling;
+        let can_cancel =
+            matches!(stage, "preparing" | "downloading" | "verifying") && !is_canceling;
         let show_pct = !is_error && !indeterminate;
 
         let mut card = card_box_plain(pal)

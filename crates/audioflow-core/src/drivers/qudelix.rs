@@ -191,7 +191,7 @@ impl DacDriver for QudelixDriver {
         Self::send_cmd(&ch, cfg, CMD_REQ_DEV_STATUS, &[0x04])?;
         Self::send_cmd(&ch, cfg, CMD_REQ_EQ_PRESET, &[0x03])?;
 
-        let mut assembler = QudelixPresetAssembler::new();
+        let mut assembler = QudelixPresetAssembler::for_bands(cfg.bands as usize);
         let deadline = Instant::now() + Duration::from_millis(1600);
         let mut preset_buf = None;
         while Instant::now() < deadline {
@@ -207,11 +207,12 @@ impl DacDriver for QudelixDriver {
                 break;
             }
         }
+        let Some(preset_buf) = preset_buf else {
+            return Err("Qudelix preset read timed out or was incomplete".to_string());
+        };
 
-        let (global_gain_db, mut bands) = preset_buf
-            .as_deref()
-            .map(|buf| parse_user_eq_preset_v3_bands(buf, cfg.bands as usize))
-            .unwrap_or_else(|| (0.0, Vec::new()));
+        let (global_gain_db, mut bands) =
+            parse_user_eq_preset_v3_bands(&preset_buf, cfg.bands as usize);
 
         while bands.len() < cfg.bands as usize {
             let idx = bands.len();
@@ -400,19 +401,55 @@ pub fn encode_qudelix_band_param(band: &PeqBand) -> [u8; 10] {
     ]
 }
 
+const PRESET_BUF_LEN: usize = 256;
+
 /// Reassembles segmented `RspEqPreset (0x0128)` packets into the V3 preset bitstream
-/// (88 bytes for 5K/5K+ 10-band, up to 168+ bytes for T71 20-band).
+/// (at least 88 bytes for 5K/5K+ 10-band, at least 168 bytes for T71 20-band).
 pub struct QudelixPresetAssembler {
-    buf: [u8; 256],
-    max_end: usize,
+    buf: [u8; PRESET_BUF_LEN],
+    total_pkts: u8,
+    received: u16,
+    covered: [u64; PRESET_BUF_LEN / 64],
+    expected_bytes: usize,
 }
 
 impl QudelixPresetAssembler {
-    pub fn new() -> Self {
+    pub fn new(expected_bytes: usize) -> Self {
         Self {
-            buf: [0u8; 256],
-            max_end: 0,
+            buf: [0u8; PRESET_BUF_LEN],
+            total_pkts: 0,
+            received: 0,
+            covered: [0u64; PRESET_BUF_LEN / 64],
+            expected_bytes: expected_bytes.clamp(1, PRESET_BUF_LEN),
         }
+    }
+
+    pub fn for_bands(bands: usize) -> Self {
+        Self::new(if bands >= 20 { 168 } else { 88 })
+    }
+
+    fn reset(&mut self) {
+        self.buf = [0u8; PRESET_BUF_LEN];
+        self.total_pkts = 0;
+        self.received = 0;
+        self.covered = [0u64; PRESET_BUF_LEN / 64];
+    }
+
+    fn mark_covered(&mut self, start: usize, end: usize) {
+        for byte in start..end {
+            self.covered[byte / 64] |= 1u64 << (byte % 64);
+        }
+    }
+
+    fn covered_prefix(&self) -> usize {
+        let mut len = 0usize;
+        for byte in 0..PRESET_BUF_LEN {
+            if (self.covered[byte / 64] & (1u64 << (byte % 64))) == 0 {
+                break;
+            }
+            len += 1;
+        }
+        len
     }
 
     pub fn feed_report(&mut self, rx: &[u8]) -> Option<Vec<u8>> {
@@ -438,16 +475,33 @@ impl QudelixPresetAssembler {
         }
         let total_pkts = d[1] >> 4;
         let pkt_idx = d[1] & 0x0F;
+        if total_pkts == 0 || pkt_idx == 0 || pkt_idx > total_pkts {
+            return None;
+        }
         let offset = u16::from_be_bytes([d[4], d[5]]) as usize;
         let chunk = &d[6..];
-        let end = offset.saturating_add(chunk.len());
-        if end <= self.buf.len() {
-            self.buf[offset..end].copy_from_slice(chunk);
-            self.max_end = self.max_end.max(end);
+        let end = offset.checked_add(chunk.len())?;
+        if end > PRESET_BUF_LEN {
+            return None;
         }
-        if pkt_idx == total_pkts {
-            let out_len = self.max_end.max(88).min(self.buf.len());
-            return Some(self.buf[..out_len].to_vec());
+        if self.total_pkts != 0 && self.total_pkts != total_pkts {
+            // A fresh transfer with a different packet count must reset instead of
+            // permanently wedging the assembler.
+            self.reset();
+        }
+        self.total_pkts = total_pkts;
+        self.buf[offset..end].copy_from_slice(chunk);
+        self.mark_covered(offset, end);
+        self.received |= 1u16 << (pkt_idx - 1);
+
+        let full_mask = (1u16 << total_pkts) - 1;
+        if self.received == full_mask {
+            let prefix = self.covered_prefix();
+            if prefix >= self.expected_bytes {
+                let out = self.buf[..prefix].to_vec();
+                self.reset();
+                return Some(out);
+            }
         }
         None
     }
@@ -557,6 +611,125 @@ mod tests {
                 buf[byte_idx] |= 1u8 << bit_idx;
             }
         }
+    }
+
+    fn preset_frame(pkt_idx: u8, total_pkts: u8, offset: usize, chunk: &[u8]) -> Vec<u8> {
+        let mut d = vec![GROUP_USR, (total_pkts << 4) | (pkt_idx & 0x0F), 0, 0];
+        d.extend_from_slice(&(offset as u16).to_be_bytes());
+        d.extend_from_slice(chunk);
+        let len = (2 + d.len()) as u8;
+        let mut rep = vec![
+            REPORT_ID_RX_PRIMARY,
+            len,
+            (CMD_RSP_EQ_PRESET >> 8) as u8,
+            CMD_RSP_EQ_PRESET as u8,
+        ];
+        rep.extend_from_slice(&d);
+        rep
+    }
+
+    #[test]
+    fn qudelix_assembler_reassembles_out_of_order_and_resets() {
+        let data: Vec<u8> = (0..88u16).map(|i| (i as u8).wrapping_mul(3)).collect();
+        let mut asm = QudelixPresetAssembler::new(88);
+
+        // Out-of-order fragments must not complete until the missing one arrives.
+        assert!(asm
+            .feed_report(&preset_frame(3, 3, 64, &data[64..88]))
+            .is_none());
+        assert!(asm
+            .feed_report(&preset_frame(1, 3, 0, &data[0..32]))
+            .is_none());
+        let full = asm
+            .feed_report(&preset_frame(2, 3, 32, &data[32..64]))
+            .expect("all fragments received");
+        assert_eq!(full, data);
+
+        // After completion the assembler resets: a duplicate old fragment starts a new transfer.
+        assert!(asm
+            .feed_report(&preset_frame(1, 3, 0, &data[0..32]))
+            .is_none());
+    }
+
+    #[test]
+    fn qudelix_assembler_rejects_missing_duplicate_and_bad_frames() {
+        let data: Vec<u8> = (0..88u16).map(|i| (i as u8).wrapping_add(1)).collect();
+        let mut asm = QudelixPresetAssembler::new(88);
+
+        // Missing fragment: 1 and 3 arrive, 2 never does.
+        assert!(asm
+            .feed_report(&preset_frame(1, 3, 0, &data[0..32]))
+            .is_none());
+        assert!(asm
+            .feed_report(&preset_frame(3, 3, 64, &data[64..88]))
+            .is_none());
+
+        // Duplicate retransmission is idempotent and must not complete early.
+        assert!(asm
+            .feed_report(&preset_frame(1, 3, 0, &data[0..32]))
+            .is_none());
+
+        // Bad frames: total=0, pkt_idx=0, pkt_idx>total, offset overflow, wrong cmd.
+        assert!(asm
+            .feed_report(&preset_frame(1, 0, 0, &data[0..8]))
+            .is_none());
+        assert!(asm
+            .feed_report(&preset_frame(0, 3, 0, &data[0..8]))
+            .is_none());
+        assert!(asm
+            .feed_report(&preset_frame(4, 3, 0, &data[0..8]))
+            .is_none());
+        assert!(asm
+            .feed_report(&preset_frame(2, 3, 250, &data[0..16]))
+            .is_none());
+        let mut wrong_cmd = preset_frame(2, 3, 32, &data[32..64]);
+        wrong_cmd[2] = 0x02;
+        assert!(asm.feed_report(&wrong_cmd).is_none());
+
+        // The missing valid fragment still completes the original transfer.
+        let full = asm
+            .feed_report(&preset_frame(2, 3, 32, &data[32..64]))
+            .expect("valid transfer completes despite bad/duplicate frames");
+        assert_eq!(full, data);
+    }
+
+    #[test]
+    fn qudelix_assembler_enforces_expected_length_for_5k_and_t71() {
+        // Full fragment mask but covered bytes only 64 < 88 must not complete.
+        let data: Vec<u8> = (0..88u16).map(|i| i as u8).collect();
+        let mut short = QudelixPresetAssembler::new(88);
+        assert!(short
+            .feed_report(&preset_frame(1, 2, 0, &data[0..32]))
+            .is_none());
+        assert!(short
+            .feed_report(&preset_frame(2, 2, 32, &data[32..64]))
+            .is_none());
+
+        // T71 requires 168 bytes: 88 covered with all packets is still incomplete.
+        let t71: Vec<u8> = (0..168u16).map(|i| (i as u8).wrapping_mul(5)).collect();
+        let mut t71_short = QudelixPresetAssembler::new(168);
+        assert!(t71_short
+            .feed_report(&preset_frame(1, 2, 0, &t71[0..44]))
+            .is_none());
+        assert!(t71_short
+            .feed_report(&preset_frame(2, 2, 44, &t71[44..88]))
+            .is_none());
+
+        let mut t71_asm = QudelixPresetAssembler::new(168);
+        assert!(t71_asm
+            .feed_report(&preset_frame(2, 4, 48, &t71[48..96]))
+            .is_none());
+        assert!(t71_asm
+            .feed_report(&preset_frame(4, 4, 144, &t71[144..168]))
+            .is_none());
+        assert!(t71_asm
+            .feed_report(&preset_frame(1, 4, 0, &t71[0..48]))
+            .is_none());
+        let full = t71_asm
+            .feed_report(&preset_frame(3, 4, 96, &t71[96..144]))
+            .expect("T71 168-byte preset completes");
+        assert_eq!(full.len(), 168);
+        assert_eq!(full, t71);
     }
 
     #[test]

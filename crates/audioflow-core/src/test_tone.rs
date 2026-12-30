@@ -49,6 +49,45 @@ fn db_to_linear(db: f32) -> f32 {
     10.0_f32.powf(clamped / 20.0)
 }
 
+/// Selects the output device index by WASAPI endpoint ID.
+///
+/// When a target endpoint was explicitly requested, it must be present: we never
+/// silently fall back to the Windows default output. Only when no target is set
+/// do we pick the default endpoint (if it appears in the enumerated list).
+fn select_output_device_index(
+    endpoint_ids: &[Option<String>],
+    target_endpoint_id: Option<&str>,
+    default_endpoint_id: Option<&str>,
+) -> Result<Option<usize>, String> {
+    match target_endpoint_id {
+        Some(target) => endpoint_ids
+            .iter()
+            .position(|id| {
+                id.as_deref()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(target))
+            })
+            .map(Some)
+            .ok_or_else(|| {
+                format!("Selected output device is no longer available: {target}")
+            }),
+        None => Ok(default_endpoint_id.and_then(|default_id| {
+            endpoint_ids.iter().position(|id| {
+                id.as_deref()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(default_id))
+            })
+        })),
+    }
+}
+
+fn mark_stream_failed(params: &SharedParams, stream_broken: &AtomicBool) {
+    params.playing.store(false, Ordering::Release);
+    stream_broken.store(true, Ordering::Release);
+}
+
+fn consume_stream_broken(stream_broken: &AtomicBool) -> bool {
+    stream_broken.swap(false, Ordering::AcqRel)
+}
+
 fn generate_pink_buffer(sample_rate: u32, seconds: usize) -> Vec<f32> {
     let len = (sample_rate as usize * seconds).max(1);
     let mut data = vec![0.0_f32; len];
@@ -216,7 +255,8 @@ impl SynthState {
 pub struct TestToneEngine {
     params: Arc<SharedParams>,
     stream: Arc<Mutex<Option<Stream>>>,
-    preferred_device_name: Option<String>,
+    stream_broken: Arc<AtomicBool>,
+    preferred_endpoint_id: Option<String>,
 }
 
 impl Default for TestToneEngine {
@@ -236,20 +276,23 @@ impl TestToneEngine {
                 level_linear_bits: AtomicU32::new(db_to_linear(-24.0).to_bits()),
             }),
             stream: Arc::new(Mutex::new(None)),
-            preferred_device_name: None,
+            stream_broken: Arc::new(AtomicBool::new(false)),
+            preferred_endpoint_id: None,
         }
     }
 
-    /// Routes the test tone to the selected endpoint instead of always using
-    /// the Windows default output. Matching is by friendly name because CPAL
-    /// exposes device names rather than WASAPI endpoint IDs.
-    pub fn set_output_device(&mut self, name: Option<String>) {
-        if self.preferred_device_name == name {
+    /// Routes the test tone to the selected WASAPI endpoint instead of always
+    /// using the Windows default output. CPAL 0.18 exposes the raw IMMDevice ID
+    /// through `DeviceTrait::id()` (`DeviceId::id()`), so matching by endpoint ID
+    /// is exact and unambiguous even when friendly names collide.
+    pub fn set_output_device(&mut self, endpoint_id: Option<String>) {
+        if self.preferred_endpoint_id == endpoint_id {
             return;
         }
-        self.preferred_device_name = name;
+        self.preferred_endpoint_id = endpoint_id;
         self.params.playing.store(false, Ordering::Relaxed);
         self.params.playback_epoch.fetch_add(1, Ordering::SeqCst);
+        self.stream_broken.store(false, Ordering::Release);
         if let Some(stream) = crate::state::lock_unpoison(&self.stream).take() {
             let _ = stream.pause();
             drop(stream);
@@ -261,29 +304,44 @@ impl TestToneEngine {
     }
 
     fn ensure_stream(&mut self) -> Result<(), String> {
-        if crate::state::lock_unpoison(&self.stream).is_some() {
+        if consume_stream_broken(&self.stream_broken) {
+            if let Some(stream) = crate::state::lock_unpoison(&self.stream).take() {
+                let _ = stream.pause();
+                drop(stream);
+            }
+        } else if crate::state::lock_unpoison(&self.stream).is_some() {
             return Ok(());
         }
         let host = cpal::default_host();
-        let device = self
-            .preferred_device_name
-            .as_deref()
-            .and_then(|name| {
-                let devices: Vec<_> = host.output_devices().ok()?.collect();
-                // Prefer an exact (case-insensitive) name match; only fall back
-                // to a substring match if no device matches exactly.
-                let index = devices
-                    .iter()
-                    .position(|candidate| candidate.to_string().eq_ignore_ascii_case(name))
-                    .or_else(|| {
-                        devices
-                            .iter()
-                            .position(|candidate| candidate.to_string().contains(name))
-                    })?;
-                devices.into_iter().nth(index)
-            })
-            .or_else(|| host.default_output_device())
-            .ok_or_else(|| "No audio output device found".to_string())?;
+        let device = if self.preferred_endpoint_id.is_none() {
+            host.default_output_device()
+                .ok_or_else(|| "No audio output device found".to_string())?
+        } else {
+            let devices: Vec<_> = host
+                .output_devices()
+                .map_err(|e| format!("Failed to enumerate audio output devices: {e}"))?
+                .collect();
+            let endpoint_ids: Vec<Option<String>> = devices
+                .iter()
+                .map(|device| device.id().ok().map(|id| id.id().to_string()))
+                .collect();
+            let default_device = host.default_output_device();
+            let default_endpoint_id = default_device
+                .as_ref()
+                .and_then(|device| device.id().ok())
+                .map(|id| id.id().to_string());
+            match select_output_device_index(
+                &endpoint_ids,
+                self.preferred_endpoint_id.as_deref(),
+                default_endpoint_id.as_deref(),
+            )? {
+                Some(index) => devices
+                    .into_iter()
+                    .nth(index)
+                    .ok_or_else(|| "No audio output device found".to_string())?,
+                None => default_device.ok_or_else(|| "No audio output device found".to_string())?,
+            }
+        };
         let supported = device
             .default_output_config()
             .map_err(|e| format!("Failed to query output config: {e}"))?;
@@ -294,7 +352,10 @@ impl TestToneEngine {
         let params = Arc::clone(&self.params);
         let mut synth = SynthState::new(sample_rate);
 
-        let err_fn = |err| {
+        let err_params = Arc::clone(&self.params);
+        let err_broken = Arc::clone(&self.stream_broken);
+        let err_fn = move |err| {
+            mark_stream_failed(&err_params, &err_broken);
             crate::logger::record("WARN", "test_tone", &format!("audio stream error: {err}"));
         };
 
@@ -473,5 +534,49 @@ mod tests {
         }
         assert!(synth.current_freq.is_finite());
         assert!(synth.phase.is_finite());
+    }
+
+    #[test]
+    fn output_device_selection_matches_endpoint_id_and_never_falls_back_for_missing_target() {
+        let ids = vec![
+            Some("endpoint-a".to_string()),
+            None,
+            Some("Endpoint-B".to_string()),
+        ];
+        assert_eq!(
+            select_output_device_index(&ids, Some("endpoint-b"), None).unwrap(),
+            Some(2)
+        );
+        let err = select_output_device_index(&ids, Some("endpoint-missing"), Some("endpoint-a"))
+            .expect_err("explicit target must not fall back to default");
+        assert!(err.contains("endpoint-missing"), "{err}");
+
+        assert_eq!(
+            select_output_device_index(&ids, None, Some("ENDPOINT-A")).unwrap(),
+            Some(0)
+        );
+        assert_eq!(
+            select_output_device_index(&ids, None, Some("missing-default")).unwrap(),
+            None
+        );
+        assert_eq!(select_output_device_index(&ids, None, None).unwrap(), None);
+        assert!(select_output_device_index(&[], Some("endpoint-a"), None).is_err());
+    }
+
+    #[test]
+    fn stream_failure_marks_broken_and_clears_playing_once() {
+        let params = SharedParams {
+            playing: AtomicBool::new(true),
+            playback_epoch: AtomicU64::new(1),
+            mode: AtomicU8::new(TestToneMode::Sine as u8),
+            freq_hz_bits: AtomicU32::new(1000.0_f32.to_bits()),
+            level_linear_bits: AtomicU32::new(db_to_linear(-24.0).to_bits()),
+        };
+        let broken = AtomicBool::new(false);
+        mark_stream_failed(&params, &broken);
+        assert!(!params.playing.load(Ordering::Acquire));
+        assert!(broken.load(Ordering::Acquire));
+        assert!(consume_stream_broken(&broken));
+        assert!(!consume_stream_broken(&broken));
     }
 }

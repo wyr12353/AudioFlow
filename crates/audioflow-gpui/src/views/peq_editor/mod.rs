@@ -33,6 +33,7 @@ use crate::views::widgets::{
     animated_pill_segmented,
     animated_toggle_switch, animated_toggle_switch_visual, card_box, check_box,
     format_control_option_label, frosted_popover_box, interactive_slider_opts, lucide_icon, pill,
+    segmented_option_ex,
     pill_with_icon, segmented_container, segmented_option, soft_eq_status_badge, text_tooltip,
 };
 
@@ -151,6 +152,18 @@ fn subtle_tool_btn(
     active: bool,
     pal: &AppPalette,
 ) -> Stateful<Div> {
+    subtle_tool_btn_ex(id, icon, label, active, false, false, pal)
+}
+
+fn subtle_tool_btn_ex(
+    id: impl Into<ElementId>,
+    icon: Option<IconName>,
+    label: SharedString,
+    active: bool,
+    disabled: bool,
+    dim: bool,
+    pal: &AppPalette,
+) -> Stateful<Div> {
     let bg = if active {
         pal.accent
     } else {
@@ -173,21 +186,24 @@ fn subtle_tool_btn(
     };
     div()
         .id(id)
-        .cursor_pointer()
         .h(px(32.0))
         .px(px(10.0))
         .flex_shrink_0()
         .rounded(px(RADIUS_CONTROL))
         .bg(bg)
-        .hover(move |s| s.bg(hover).text_color(fg_hover))
-        .active({
-            let a = if active {
-                pal.accent.opacity(0.84)
-            } else {
-                pal.bg_elevated_hover
-            };
-            move |s| s.bg(a)
+        .when(!disabled, |el| {
+            el.cursor_pointer()
+                .hover(move |s| s.bg(hover).text_color(fg_hover))
+                .active({
+                    let a = if active {
+                        pal.accent.opacity(0.84)
+                    } else {
+                        pal.bg_elevated_hover
+                    };
+                    move |s| s.bg(a)
+                })
         })
+        .when(disabled, |el| el.cursor_default().when(dim, |d| d.opacity(0.42)))
         .border_1()
         .border_color(if active {
             transparent_black()
@@ -1105,6 +1121,7 @@ pub fn render(
     // Card Row 3: Exact `.peq-tools-bar` (bg-canvas, radius 12px, padding 9px 14px)
     let ab_label = t(lang, "abCompareLabel");
     let flat_b_label = t(lang, "abLoadFlatB");
+    let edit_busy = app.peq_edit_busy();
     let eq_loud_label: SharedString = if comp_db.abs() > 0.05 {
         format!(
             "{} ({} {comp_db:+.1} dB)",
@@ -1142,25 +1159,39 @@ pub fn render(
                         .text_color(pal.text_secondary)
                         .child(ab_label),
                 )
-                .child(
-                    segmented_container(pal)
-                        .child(
-                            segmented_option("ab-a", "A", app.ab_slot == AbSlot::A, pal).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.select_ab_slot(AbSlot::A, cx);
-                                }),
-                            ),
-                        )
-                        .child(
-                            segmented_option("ab-b", "B", app.ab_slot == AbSlot::B, pal).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.select_ab_slot(AbSlot::B, cx);
-                                }),
-                            ),
-                        ),
-                )
-                .child(
-                    subtle_tool_btn(
+                .child({
+                    let dim_busy = edit_busy && !peq_locked;
+                    let ab_a = segmented_option_ex(
+                        "ab-a",
+                        "A",
+                        app.ab_slot == AbSlot::A,
+                        edit_busy,
+                        dim_busy,
+                        pal,
+                    )
+                    .when(!edit_busy, |el| {
+                        el.on_click(cx.listener(|this, _, _, cx| {
+                            this.select_ab_slot(AbSlot::A, cx);
+                        }))
+                    });
+                    let ab_b = segmented_option_ex(
+                        "ab-b",
+                        "B",
+                        app.ab_slot == AbSlot::B,
+                        edit_busy,
+                        dim_busy,
+                        pal,
+                    )
+                    .when(!edit_busy, |el| {
+                        el.on_click(cx.listener(|this, _, _, cx| {
+                            this.select_ab_slot(AbSlot::B, cx);
+                        }))
+                    });
+                    segmented_container(pal).child(ab_a).child(ab_b)
+                })
+                .child({
+                    let dim_busy = edit_busy && !peq_locked;
+                    subtle_tool_btn_ex(
                         "ab-copy",
                         Some(IconName::Copy),
                         if app.ab_slot == AbSlot::A {
@@ -1169,22 +1200,39 @@ pub fn render(
                             "B→A".into()
                         },
                         false,
+                        edit_busy,
+                        dim_busy,
                         pal,
                     )
                     .tooltip(text_tooltip(t(lang, "abCopyToOther")))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.copy_ab_to_other(cx);
-                    })),
-                )
-                .child(
-                    subtle_tool_btn("ab-flat-b", None, flat_b_label, false, pal).on_click(
-                        cx.listener(|this, _, _, cx| {
+                    .when(!edit_busy, |el| {
+                        el.on_click(cx.listener(|this, _, _, cx| {
+                            this.copy_ab_to_other(cx);
+                        }))
+                    })
+                })
+                .child({
+                    let dim_busy = edit_busy && !peq_locked;
+                    subtle_tool_btn_ex(
+                        "ab-flat-b",
+                        None,
+                        flat_b_label,
+                        false,
+                        edit_busy,
+                        dim_busy,
+                        pal,
+                    )
+                    .when(!edit_busy, |el| {
+                        el.on_click(cx.listener(|this, _, _, cx| {
                             this.flat_b_slot(cx);
-                        }),
-                    ),
-                )
+                        }))
+                    })
+                })
                 .child(if peq_locked {
                     animated_toggle_switch_visual("ab-loudness", app.loudness_match, &app.anim, pal)
+                } else if edit_busy {
+                    animated_toggle_switch_visual("ab-loudness", app.loudness_match, &app.anim, pal)
+                        .opacity(0.5)
                 } else {
                     animated_toggle_switch(
                         "ab-loudness",
@@ -1206,70 +1254,76 @@ pub fn render(
                 )
                 .when(caps.supports_dual_channel_peq(), |el| {
                     let is_dual = draft.dual_channel_peq;
+                    let dim_busy = edit_busy && !peq_locked;
+                    let ch_link = segmented_option_ex(
+                        "ch-link",
+                        "L+R",
+                        !is_dual || app.peq_channel_edit == PeqChannelEdit::Linked,
+                        edit_busy,
+                        dim_busy,
+                        pal,
+                    )
+                    .when(!edit_busy, |el| {
+                        el.on_click(cx.listener(|this, _, _, cx| {
+                            this.set_peq_channel_edit(PeqChannelEdit::Linked, cx);
+                        }))
+                    });
+                    let ch_left = segmented_option_ex(
+                        "ch-left",
+                        "L",
+                        is_dual && app.peq_channel_edit == PeqChannelEdit::Left,
+                        edit_busy,
+                        dim_busy,
+                        pal,
+                    )
+                    .when(!edit_busy, |el| {
+                        el.on_click(cx.listener(|this, _, _, cx| {
+                            this.set_peq_channel_edit(PeqChannelEdit::Left, cx);
+                        }))
+                    });
+                    let ch_right = segmented_option_ex(
+                        "ch-right",
+                        "R",
+                        is_dual && app.peq_channel_edit == PeqChannelEdit::Right,
+                        edit_busy,
+                        dim_busy,
+                        pal,
+                    )
+                    .when(!edit_busy, |el| {
+                        el.on_click(cx.listener(|this, _, _, cx| {
+                            this.set_peq_channel_edit(PeqChannelEdit::Right, cx);
+                        }))
+                    });
                     el.child(toolbar_divider(pal, 16.0))
                         .child(
-                        segmented_container(pal)
-                            .child(
-                                segmented_option(
-                                    "ch-link",
-                                    "L+R",
-                                    !is_dual || app.peq_channel_edit == PeqChannelEdit::Linked,
-                                    pal,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.set_peq_channel_edit(PeqChannelEdit::Linked, cx);
-                                    },
-                                )),
-                            )
-                            .child(
-                                segmented_option(
-                                    "ch-left",
-                                    "L",
-                                    is_dual && app.peq_channel_edit == PeqChannelEdit::Left,
-                                    pal,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.set_peq_channel_edit(PeqChannelEdit::Left, cx);
-                                    },
-                                )),
-                            )
-                            .child(
-                                segmented_option(
-                                    "ch-right",
-                                    "R",
-                                    is_dual && app.peq_channel_edit == PeqChannelEdit::Right,
-                                    pal,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.set_peq_channel_edit(PeqChannelEdit::Right, cx);
-                                    },
-                                )),
-                            ),
-                    )
-                    .when(is_dual, |el2| {
-                        let copy_l_to_r = app.peq_channel_edit != PeqChannelEdit::Right;
-                        el2.child(
-                            subtle_tool_btn(
-                                "ch-copy-lr",
-                                Some(IconName::Copy),
-                                if copy_l_to_r {
-                                    "L→R".into()
-                                } else {
-                                    "R→L".into()
-                                },
-                                false,
-                                pal,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.copy_dual_channel_bands(copy_l_to_r, cx);
-                                },
-                            )),
+                            segmented_container(pal)
+                                .child(ch_link)
+                                .child(ch_left)
+                                .child(ch_right),
                         )
-                    })
+                        .when(is_dual, |el2| {
+                            let copy_l_to_r = app.peq_channel_edit != PeqChannelEdit::Right;
+                            el2.child(
+                                subtle_tool_btn_ex(
+                                    "ch-copy-lr",
+                                    Some(IconName::Copy),
+                                    if copy_l_to_r {
+                                        "L→R".into()
+                                    } else {
+                                        "R→L".into()
+                                    },
+                                    false,
+                                    edit_busy,
+                                    dim_busy,
+                                    pal,
+                                )
+                                .when(!edit_busy, |el| {
+                                    el.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.copy_dual_channel_bands(copy_l_to_r, cx);
+                                    }))
+                                }),
+                            )
+                        })
                 }),
         )
         .child(

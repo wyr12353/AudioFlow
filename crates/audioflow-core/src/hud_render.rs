@@ -152,6 +152,15 @@ fn resolve_flat_palette(kind: HudNoticeKind, accent_name: &str, dark: bool) -> F
     }
 }
 
+fn backdrop_has_exact_len(backdrop: &HudBackdrop) -> bool {
+    backdrop.width > 0
+        && backdrop.height > 0
+        && (backdrop.width as usize)
+            .checked_mul(backdrop.height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .is_some_and(|expected| backdrop.bgra.len() == expected)
+}
+
 fn downsample_backdrop(backdrop: &HudBackdrop, out_w: u32, out_h: u32) -> Vec<[u8; 3]> {
     let mut out = vec![[0u8; 3]; (out_w * out_h) as usize];
     if backdrop.width == 0 || backdrop.height == 0 || out_w == 0 || out_h == 0 {
@@ -851,12 +860,10 @@ fn render_hud_bitmap_inner(
     let badge_slot_w = 68.0 * scale;
     let badge_text_max_w = 54.0 * scale;
 
-    let mut engine = lock_unpoison(text_engine());
-    let engine = &mut *engine;
-
     let (badge_fit, badge_text_w, badge_pill_w) = if let Some(b) = badge_text {
+        let mut badge_guard = lock_unpoison(text_engine());
         let (fit, width) = truncate_to_width(
-            &mut engine.font_system,
+            &mut badge_guard.font_system,
             b,
             badge_text_max_w,
             badge_font,
@@ -887,9 +894,7 @@ fn render_hud_bitmap_inner(
     } else {
         (250, 251, 253)
     };
-    if let Some(backdrop) = backdrop.filter(|b| {
-        b.width > 0 && b.height > 0 && b.bgra.len() >= (b.width as usize * b.height as usize * 4)
-    }) {
+    if let Some(backdrop) = backdrop.filter(|b| backdrop_has_exact_len(b)) {
         let mut mask = Pixmap::new(width, height)?;
         fill_path(&mut mask, &card, Color::from_rgba8(255, 255, 255, 255));
         paint_frosted_capsule(&mut pixmap, &mask, backdrop, scale, opts.dark, tint);
@@ -1041,6 +1046,8 @@ fn render_hud_bitmap_inner(
     } else {
         TextColor::rgba(78, 88, 104, 255)
     };
+    let mut engine_guard = lock_unpoison(text_engine());
+    let engine = &mut *engine_guard;
     let (title_fit, _) = truncate_to_width(
         &mut engine.font_system,
         title_text,
@@ -1070,19 +1077,21 @@ fn render_hud_bitmap_inner(
             title_col,
         );
 
-        // Fixed percentage slot width ("100%") so the volume bar never jitters across 9% <-> 10% <-> 100%
-        let pct_slot_w = measure_single_line(
-            &mut engine.font_system,
-            "100%",
-            vol_pct_font,
-            Weight::SEMIBOLD,
-        );
+        // Fixed percentage slot width ("100%") so the volume bar never jitters across 9% <-> 10% <-> 100%,
+        // while still reserving enough room if the rendered value is wider than "100%".
         let pct_w = measure_single_line(
             &mut engine.font_system,
             sub_text,
             vol_pct_font,
             Weight::SEMIBOLD,
         );
+        let pct_slot_w = measure_single_line(
+            &mut engine.font_system,
+            "100%",
+            vol_pct_font,
+            Weight::SEMIBOLD,
+        )
+        .max(pct_w);
         let pct_gap = 9.0 * scale;
         let track_w = (text_max_w - pct_slot_w - pct_gap).max(56.0 * scale);
         let track_h = 6.0 * scale;
@@ -1207,6 +1216,7 @@ fn render_hud_bitmap_inner(
         );
     }
 
+    drop(engine_guard);
     let mut bgra = Vec::with_capacity((width * height * 4) as usize);
     for px in pixmap.pixels() {
         bgra.push(px.blue());
@@ -1364,6 +1374,62 @@ mod tests {
         assert_eq!(first.bgra[3], 0);
         let center = (((first.height / 2) * first.width + first.width / 2) * 4) as usize;
         assert_eq!(first.bgra[center + 3], 255);
+    }
+
+    #[test]
+    fn backdrop_length_validation_rejects_mismatched_and_overflowing_buffers() {
+        let valid = HudBackdrop {
+            width: 2,
+            height: 2,
+            bgra: vec![0; 16],
+        };
+        assert!(backdrop_has_exact_len(&valid));
+        assert!(!backdrop_has_exact_len(&HudBackdrop {
+            width: 2,
+            height: 2,
+            bgra: vec![0; 15],
+        }));
+        assert!(!backdrop_has_exact_len(&HudBackdrop {
+            width: 2,
+            height: 2,
+            bgra: vec![0; 17],
+        }));
+        assert!(!backdrop_has_exact_len(&HudBackdrop {
+            width: 0,
+            height: 2,
+            bgra: Vec::new(),
+        }));
+        assert!(!backdrop_has_exact_len(&HudBackdrop {
+            width: u32::MAX,
+            height: u32::MAX,
+            bgra: Vec::new(),
+        }));
+    }
+
+    #[test]
+    fn volume_bar_renders_100_percent_and_ignores_invalid_backdrop() {
+        let opts = HudRenderOptions {
+            title: "AudioFlow".into(),
+            subtitle: "100%".into(),
+            badge: Some("VOL".into()),
+            kind: HudNoticeKind::Volume,
+            dark: true,
+            dpi_scale: 1.5,
+            accent_color: "blue".into(),
+        };
+        let bmp = render_hud_bitmap_with_backdrop(
+            &opts,
+            Some(&HudBackdrop {
+                width: 2,
+                height: 2,
+                bgra: vec![0; 3],
+            }),
+        )
+        .expect("100% volume HUD should render with fallback surface");
+        assert_eq!(bmp.bgra.len(), (bmp.width * bmp.height * 4) as usize);
+        for chunk in bmp.bgra.as_chunks::<4>().0 {
+            assert!(chunk[0] <= chunk[3] && chunk[1] <= chunk[3] && chunk[2] <= chunk[3]);
+        }
     }
 
     #[test]

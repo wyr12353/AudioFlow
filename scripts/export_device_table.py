@@ -102,8 +102,8 @@ def load_models() -> list[dict[str, Any]]:
 
 
 def format_peq_bands(variants: list[dict[str, Any]]) -> int | str:
-    bands = sorted({int(v["peq_bands"]) for v in variants})
-    if bands == [0]:
+    bands = sorted({int(v.get("peq_bands") or 0) for v in variants})
+    if not bands or bands == [0]:
         return "—"
     if len(bands) == 1:
         return bands[0]
@@ -111,9 +111,30 @@ def format_peq_bands(variants: list[dict[str, Any]]) -> int | str:
 
 
 def format_verification(variants: list[dict[str, Any]]) -> str:
+    if not variants:
+        return "—"
     order = {"hardware_verified": 0, "protocol_only": 1, "unverified": 2}
-    best = min((v["verification"] for v in variants), key=lambda k: order.get(k, 99))
+    best = min(
+        (v.get("verification") or "unverified" for v in variants),
+        key=lambda k: order.get(k, 99),
+    )
     return VERIFICATION_LABELS.get(best, best)
+
+
+def write_text_safe_cell(cell: Any, value: Any) -> None:
+    """Write a cell value while preventing spreadsheet formula injection.
+
+    openpyxl treats strings starting with '=' as formulas, and Excel/Calc can
+    evaluate formula prefixes preceded by whitespace/control characters or when
+    re-edited. Force string data type and quotePrefix on any risky leading text.
+    """
+    cell.value = value
+    if isinstance(value, str) and value and (
+        value[0] in ("=", "+", "-", "@", "\t", "\r", "\n")
+        or value.lstrip(" \t\r\n").startswith(("=", "+", "-", "@"))
+    ):
+        cell.data_type = "s"
+        cell.quotePrefix = True
 
 
 def export_workbook(out_path: Path) -> tuple[int, int]:
@@ -150,11 +171,17 @@ def export_workbook(out_path: Path) -> tuple[int, int]:
     brands: set[str] = set()
     for row_idx, model in enumerate(models, start=2):
         brands.add(model["brand"])
-        variants = model["variants"]
+        variants = model.get("variants", [])
         transports = " / ".join(
-            dict.fromkeys(TRANSPORT_LABELS.get(v["transport"], v["transport"]) for v in variants)
-        )
-        drivers = " / ".join(dict.fromkeys(v["driver_id"] for v in variants))
+            dict.fromkeys(
+                TRANSPORT_LABELS.get(v.get("transport", ""), v.get("transport", ""))
+                for v in variants
+                if v.get("transport")
+            )
+        ) or "—"
+        drivers = " / ".join(
+            dict.fromkeys(v["driver_id"] for v in variants if v.get("driver_id"))
+        ) or "—"
         row_values = [
             model["id"],
             model["brand"],
@@ -167,7 +194,8 @@ def export_workbook(out_path: Path) -> tuple[int, int]:
             format_verification(variants),
         ]
         for col_idx, (val, (_t, _w, align)) in enumerate(zip(row_values, columns), start=1):
-            cell = ws.cell(row=row_idx, column=col_idx, value=val)
+            cell = ws.cell(row=row_idx, column=col_idx)
+            write_text_safe_cell(cell, val)
             color = XL_MUTED if col_idx == 1 else XL_INK
             font_name = "Consolas" if col_idx in (1, 8) else "微软雅黑"
             cell.font = Font(name=font_name, size=10, color=color)

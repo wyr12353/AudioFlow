@@ -216,7 +216,10 @@ impl AudioFlowApp {
             self.navigate_to(ActivePage::Settings, cx);
             return;
         }
-        if (key == "f5" && !ctrl && !alt) || (ctrl && !alt && key == "r") {
+        let platform = ev.keystroke.modifiers.platform;
+        if (key == "f5" && !ctrl && !alt && !platform)
+            || (ctrl && !alt && !platform && key == "r")
+        {
             self.refresh_devices(cx);
             return;
         }
@@ -226,7 +229,6 @@ impl AudioFlowApp {
             return;
         }
 
-        let platform = ev.keystroke.modifiers.platform;
         if ctrl && !alt && !platform && !shift && key == "c" {
             self.copy_peq_to_clipboard(cx);
             return;
@@ -262,7 +264,10 @@ impl AudioFlowApp {
             }
         }
 
-        if !ctrl && !alt {
+        if !ctrl && !alt && !platform {
+            if self.peq_edit_busy() {
+                return;
+            }
             match key {
                 "space" => {
                     let target = match self.ab_slot {

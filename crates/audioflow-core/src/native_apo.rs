@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -87,6 +88,36 @@ fn fnv1a_bytes_u64(bytes: &[u8]) -> u64 {
     if hash == 0 { 1 } else { hash }
 }
 
+fn read_ir_file_bounded(wav_path: &Path) -> Result<Vec<u8>, String> {
+    let max_bytes = audioflow_dsp::convolver::MAX_IR_BYTES;
+    let file = std::fs::File::open(wav_path)
+        .map_err(|e| format!("Failed to open WAV IR file: {e}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("Failed to read WAV IR metadata: {e}"))?;
+    if !meta.is_file() {
+        return Err("WAV IR path is not a regular file".to_string());
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(format!(
+            "WAV IR file exceeds {} MB limit",
+            max_bytes / (1024 * 1024)
+        ));
+    }
+    let mut bytes = Vec::new();
+    let mut limited = file.take(max_bytes as u64 + 1);
+    limited
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Failed to read WAV IR file: {e}"))?;
+    if bytes.len() > max_bytes {
+        return Err(format!(
+            "WAV IR file exceeds {} MB limit",
+            max_bytes / (1024 * 1024)
+        ));
+    }
+    Ok(bytes)
+}
+
 /// Validates a WAV impulse response file, copies it into both the shared APO
 /// `irs/` directory (readable by `audiodg.exe`) and a local persistent backup
 /// under `<app_data_dir>/irs/`, returning `(display_name, hash, ir_info)`.
@@ -94,16 +125,7 @@ pub fn install_convolver_ir(
     endpoint_guid: &str,
     wav_path: &Path,
 ) -> Result<(String, u64, audioflow_dsp::convolver::WavIrInfo), String> {
-    let meta = std::fs::metadata(wav_path)
-        .map_err(|e| format!("Failed to read WAV IR metadata: {e}"))?;
-    if meta.len() as usize > audioflow_dsp::convolver::MAX_IR_BYTES {
-        return Err(format!(
-            "WAV IR file exceeds {} MB limit",
-            audioflow_dsp::convolver::MAX_IR_BYTES / (1024 * 1024)
-        ));
-    }
-    let bytes = std::fs::read(wav_path)
-        .map_err(|e| format!("Failed to read WAV IR file: {e}"))?;
+    let bytes = read_ir_file_bounded(wav_path)?;
     let info = audioflow_dsp::convolver::validate_wav_ir(&bytes)?;
     let hash = fnv1a_bytes_u64(&bytes);
     let display_name = wav_path
@@ -501,17 +523,185 @@ fn registered_dll_exists(path: &str) -> bool {
     }
 }
 
+#[cfg(windows)]
+fn registry_subkeys(subkey: &str) -> Vec<String> {
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
+    };
+
+    let subkey_wide = subkey.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+    let mut key = HKEY(std::ptr::null_mut());
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(subkey_wide.as_ptr()),
+            None,
+            KEY_READ,
+            &mut key,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Vec::new();
+    }
+    let mut names = Vec::new();
+    let mut index = 0_u32;
+    loop {
+        let mut buffer = [0_u16; 256];
+        let mut length = buffer.len() as u32;
+        let status = unsafe {
+            RegEnumKeyExW(
+                key,
+                index,
+                Some(PWSTR(buffer.as_mut_ptr())),
+                &mut length,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            break;
+        }
+        names.push(String::from_utf16_lossy(&buffer[..length as usize]));
+        index += 1;
+    }
+    let _ = unsafe { RegCloseKey(key) };
+    names
+}
+
+#[cfg(windows)]
+fn has_audioflow_bindings_or_backups() -> bool {
+    if !registry_subkeys("SOFTWARE\\AudioFlow\\ApoProbe\\Endpoints").is_empty() {
+        return true;
+    }
+    for endpoint in
+        registry_subkeys("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\Render")
+    {
+        let fx = format!(
+            "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\Render\\{endpoint}\\FxProperties"
+        );
+        if [MFX_VALUE, GFX_VALUE, LFX_VALUE, SFX_VALUE, EFX_VALUE]
+            .iter()
+            .any(|value_name| {
+                registry_string(&fx, Some(value_name))
+                    .is_some_and(|value| value.eq_ignore_ascii_case(APO_CLSID))
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn registered_dll_raw_path() -> Option<String> {
+    let subkey = format!("SOFTWARE\\Classes\\CLSID\\{APO_CLSID}\\InprocServer32");
+    registry_string(&subkey, None).filter(|path| !path.trim().is_empty())
+}
+
 pub fn registered_dll_path() -> Option<String> {
     #[cfg(windows)]
     {
-        let subkey = format!("SOFTWARE\\Classes\\CLSID\\{APO_CLSID}\\InprocServer32");
-        registry_string(&subkey, None).filter(|path| registered_dll_exists(path))
+        registered_dll_raw_path().filter(|path| registered_dll_exists(path))
     }
     #[cfg(not(windows))]
     {
         None
     }
 }
+
+#[cfg(any(windows, test))]
+fn refresh_attempt_key(expected_sha256: &str, registered_sha256: &str) -> String {
+    format!(
+        "{}|{}|{}",
+        crate::APP_VERSION,
+        expected_sha256.to_ascii_lowercase(),
+        registered_sha256.to_ascii_lowercase()
+    )
+}
+
+#[cfg(any(windows, test))]
+fn should_trigger_engine_refresh(
+    matches_current: bool,
+    has_bindings: bool,
+    attempted_key: Option<&str>,
+    current_key: &str,
+) -> bool {
+    !matches_current && has_bindings && attempted_key != Some(current_key)
+}
+
+#[cfg(windows)]
+pub fn maybe_refresh_engine_on_startup() {
+    if cfg!(debug_assertions) || cfg!(test) {
+        return;
+    }
+    static REFRESH_TRIGGERED: AtomicBool = AtomicBool::new(false);
+    if REFRESH_TRIGGERED.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(raw_path) = registered_dll_raw_path().filter(|p| !p.trim().is_empty()) else {
+        return;
+    };
+    let Some(expected_sha256) = engine_dll_path()
+        .as_deref()
+        .and_then(|path| verify_engine_dll(path).ok())
+    else {
+        return;
+    };
+    let registered_hash = cached_file_sha256_lower(Path::new(&raw_path)).ok();
+    let matches_current = registered_hash
+        .as_deref()
+        .is_some_and(|registered| expected_sha256.eq_ignore_ascii_case(registered));
+    if matches_current {
+        return;
+    }
+    let registered_key = registered_hash.as_deref().unwrap_or("unreadable");
+    let attempt_key = refresh_attempt_key(&expected_sha256, registered_key);
+    let marker = crate::storage::app_data_dir().join("apo-refresh-attempted");
+    let attempted = std::fs::read_to_string(&marker)
+        .ok()
+        .map(|value| value.trim().to_string());
+    if !should_trigger_engine_refresh(
+        matches_current,
+        has_audioflow_bindings_or_backups(),
+        attempted.as_deref(),
+        &attempt_key,
+    ) {
+        return;
+    }
+    if REFRESH_TRIGGERED
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    std::thread::spawn(move || match refresh_engine_after_update() {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&marker);
+            crate::logger::record(
+                "INFO",
+                "native_apo",
+                &format!(
+                    "Refreshed the AudioFlow DSP engine registration to {expected_sha256}"
+                ),
+            );
+        }
+        Err(error) => {
+            let _ = std::fs::write(&marker, &attempt_key);
+            crate::logger::record(
+                "WARN",
+                "native_apo",
+                &format!("Automatic APO engine refresh after update failed: {error}"),
+            );
+        }
+    });
+}
+
+#[cfg(not(windows))]
+pub fn maybe_refresh_engine_on_startup() {}
 
 pub fn engine_status() -> SoftEqEngineStatus {
     let dll_path = registered_dll_path();
@@ -546,12 +736,17 @@ fn heartbeat_valid_for_boot(heartbeat: Option<u64>, now_unix_secs: u64, uptime_s
     let Some(at) = heartbeat else {
         return false;
     };
-    if at == 0 {
+    if at == 0
+        || at > now_unix_secs.saturating_add(audioflow_apo_protocol::HEARTBEAT_FUTURE_TOLERANCE_SECS)
+    {
         return false;
     }
     let boot_unix_secs = now_unix_secs.saturating_sub(uptime_secs);
     at >= boot_unix_secs.saturating_sub(BOOT_HEARTBEAT_JITTER_SECS)
 }
+
+#[cfg(any(windows, test))]
+use audioflow_apo_protocol::heartbeat_fresh;
 
 pub fn endpoint_status(endpoint_id: &str, engine_installed: bool) -> SoftEqDeviceStatus {
     let Some(guid) = soft_eq::extract_endpoint_guid(endpoint_id) else {
@@ -613,8 +808,7 @@ pub fn endpoint_status(endpoint_id: &str, engine_installed: bool) -> SoftEqDevic
         // short `HEARTBEAT_STALE_SECS` gate for live telemetry (`LimiterGrMdb`)
         // and install-time activation probing.
         let heartbeat_since_boot = heartbeat_valid_for_boot(heartbeat, now, system_uptime_secs());
-        let heartbeat_fresh = heartbeat
-            .is_some_and(|at| now.saturating_sub(at) <= audioflow_apo_protocol::HEARTBEAT_STALE_SECS);
+        let heartbeat_is_fresh = heartbeat_fresh(heartbeat, now);
         let protocol_version =
             registry_dword(runtime_key, &format!("Endpoint.{compact}.ProtocolVersion"));
         let protocol_matches = protocol_version == Some(PROTOCOL_VERSION);
@@ -626,7 +820,7 @@ pub fn endpoint_status(endpoint_id: &str, engine_installed: bool) -> SoftEqDevic
             && protocol_matches;
         let child_apo_ok = registry_dword(runtime_key, &format!("Endpoint.{compact}.ChildOk"))
             .map(|value| value != 0);
-        let limiter_gr_mdb = if runtime_active && heartbeat_fresh {
+        let limiter_gr_mdb = if runtime_active && heartbeat_is_fresh {
             registry_dword(runtime_key, &format!("Endpoint.{compact}.LimiterGrMdb")).unwrap_or(0)
         } else {
             0
@@ -685,10 +879,7 @@ pub fn read_endpoint_limiter_gr_mdb(endpoint_id: &str) -> u32 {
         let protocol_ok =
             registry_dword(runtime_key, &format!("Endpoint.{compact}.ProtocolVersion"))
                 == Some(PROTOCOL_VERSION);
-        if !protocol_ok
-            || !heartbeat
-                .is_some_and(|at| now.saturating_sub(at) <= audioflow_apo_protocol::HEARTBEAT_STALE_SECS)
-        {
+        if !protocol_ok || !heartbeat_fresh(heartbeat, now) {
             return 0;
         }
         registry_dword(runtime_key, &format!("Endpoint.{compact}.LimiterGrMdb")).unwrap_or(0)
@@ -738,6 +929,39 @@ fn protected_apo_dir() -> PathBuf {
 
 fn file_sha256_lower(path: &Path) -> Result<String, String> {
     crate::updater::sha256_file_hex(path).map(|hash| hash.to_ascii_lowercase())
+}
+
+#[cfg(windows)]
+fn cached_file_sha256_lower(path: &Path) -> Result<String, String> {
+    use std::sync::{Mutex, OnceLock};
+
+    type FileHashCacheKey = (PathBuf, u64, u128);
+    type FileHashCache = Mutex<HashMap<FileHashCacheKey, String>>;
+    static CACHE: OnceLock<FileHashCache> = OnceLock::new();
+    let meta = std::fs::metadata(path).map_err(|error| error.to_string())?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let key = (path.to_path_buf(), meta.len(), modified);
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hash) = crate::state::lock_unpoison(cache).get(&key).cloned() {
+        return Ok(hash);
+    }
+    let hash = file_sha256_lower(path)?;
+    let mut cache = crate::state::lock_unpoison(cache);
+    if cache.len() >= 32 {
+        cache.clear();
+    }
+    cache.insert(key, hash.clone());
+    Ok(hash)
+}
+
+#[cfg(not(windows))]
+fn cached_file_sha256_lower(path: &Path) -> Result<String, String> {
+    file_sha256_lower(path)
 }
 
 /// Stages verified script bytes into a fresh user-private directory and returns
@@ -1144,21 +1368,48 @@ pub fn activate_endpoint_silent(endpoint_id: &str) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         use std::process::Stdio;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let status = Command::new(host)
+        let mut child = Command::new(host)
             .args(["--probe-endpoint", endpoint_id])
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status()
+            .spawn()
             .map_err(|error| format!("Failed to start silent endpoint activation: {error}"))?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(format!(
-                "Silent endpoint activation failed with exit code {:?}",
-                status.code()
-            ))
+        let started = std::time::Instant::now();
+        let timeout = std::time::Duration::from_secs(15);
+        let deadline = started.checked_add(timeout);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    return if status.success() {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "Silent endpoint activation failed with exit code {:?}",
+                            status.code()
+                        ))
+                    };
+                }
+                Ok(None) => {
+                    let timed_out = deadline
+                        .map(|deadline| std::time::Instant::now() >= deadline)
+                        .unwrap_or_else(|| started.elapsed() >= timeout);
+                    if timed_out {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err("Silent endpoint activation timed out".to_string());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "Failed to wait for silent endpoint activation: {error}"
+                    ));
+                }
+            }
         }
     }
     #[cfg(not(windows))]
@@ -1166,6 +1417,36 @@ pub fn activate_endpoint_silent(endpoint_id: &str) -> Result<(), String> {
         let _ = (host, endpoint_id);
         Err("Silent endpoint activation is only available on Windows".to_string())
     }
+}
+
+/// Re-registers the packaged APO DLL after an app update so endpoints that are
+/// still bound to the AudioFlow CLSID load the new engine instead of the old
+/// content-addressed DLL under `%ProgramData%\AudioFlow\APO`.
+pub fn refresh_engine_after_update() -> Result<(), String> {
+    let script = resource_path(
+        r"native\endpoint-manager.ps1",
+        r"native\audioflow-apo-probe\endpoint-manager.ps1",
+    )
+    .ok_or_else(|| "AudioFlow APO endpoint manager is not installed".to_string())?;
+    let dll = engine_dll_path()
+        .ok_or_else(|| "AudioFlow APO engine DLL is not installed".to_string())?;
+    let dll_sha256 = verify_engine_dll(&dll)?;
+    let arguments = vec![
+        "-Action".to_string(),
+        "RefreshEngine".to_string(),
+        "-DllPath".to_string(),
+        dll.display().to_string(),
+        "-ExpectedDllSha256".to_string(),
+        dll_sha256,
+        "-RestartAudio".to_string(),
+    ];
+    let exit_code = run_elevated_script(&script, &arguments)?;
+    crate::logger::record(
+        "INFO",
+        "native_apo",
+        &format!("endpoint manager action RefreshEngine completed (exit {exit_code})"),
+    );
+    Ok(())
 }
 
 pub fn uninstall_engine() -> Result<(), String> {
@@ -1424,9 +1705,52 @@ mod tests {
     }
 
     #[test]
+    fn refresh_trigger_requires_mismatch_bindings_and_no_prior_attempt() {
+        let key = refresh_attempt_key("AABB", "CCDD");
+        assert_eq!(key, format!("{}|aabb|ccdd", crate::APP_VERSION));
+        assert!(should_trigger_engine_refresh(false, true, None, &key));
+        assert!(!should_trigger_engine_refresh(true, true, None, &key));
+        assert!(!should_trigger_engine_refresh(false, false, None, &key));
+        assert!(!should_trigger_engine_refresh(
+            false,
+            true,
+            Some(&key),
+            &key
+        ));
+        assert!(should_trigger_engine_refresh(
+            false,
+            true,
+            Some("older-attempt"),
+            &key
+        ));
+    }
+
+    #[test]
+    fn endpoint_manager_exposes_orphan_cleanup_and_refresh_actions() {
+        let script = include_str!("../../../native/audioflow-apo-probe/endpoint-manager.ps1");
+        assert!(script.contains("function Get-AudioFlowBoundEndpoints"));
+        assert!(script.contains("function Remove-AudioFlowSlotsVerified"));
+        assert!(script.contains("function Remove-AllAudioFlowBindings"));
+        assert!(script.contains("\"RefreshEngine\""));
+        assert!(script.contains("if ($Action -eq \"RefreshEngine\")"));
+    }
+
+    #[test]
     fn heartbeat_boot_session_stays_active_when_idle_and_resets_after_reboot() {
         let boot = 1_798_577_661_u64;
         let now = boot + 7_200; // 2 hours after boot
+        // Obvious future timestamps are rejected, small clock skew is tolerated.
+        let future_tol = audioflow_apo_protocol::HEARTBEAT_FUTURE_TOLERANCE_SECS;
+        assert!(heartbeat_valid_for_boot(
+            Some(now + future_tol),
+            now,
+            7_200
+        ));
+        assert!(!heartbeat_valid_for_boot(
+            Some(now + future_tol + 1),
+            now,
+            7_200
+        ));
         // Heartbeat written 10 minutes ago (well beyond HEARTBEAT_STALE_SECS = 15)
         // must remain valid while the endpoint is idle in the same boot session.
         assert!(heartbeat_valid_for_boot(Some(now - 600), now, 7_200));
@@ -1446,6 +1770,52 @@ mod tests {
         assert!(!heartbeat_valid_for_boot(Some(boot - 3_600), now, 7_200));
         assert!(!heartbeat_valid_for_boot(Some(0), now, 7_200));
         assert!(!heartbeat_valid_for_boot(None, now, 7_200));
+    }
+
+    #[test]
+    fn heartbeat_freshness_rejects_stale_and_far_future_timestamps() {
+        let now = 1_800_000_000_u64;
+        assert!(heartbeat_fresh(Some(now), now));
+        assert!(heartbeat_fresh(
+            Some(now - audioflow_apo_protocol::HEARTBEAT_STALE_SECS),
+            now
+        ));
+        assert!(!heartbeat_fresh(
+            Some(now - audioflow_apo_protocol::HEARTBEAT_STALE_SECS - 1),
+            now
+        ));
+        let future_tol = audioflow_apo_protocol::HEARTBEAT_FUTURE_TOLERANCE_SECS;
+        assert!(heartbeat_fresh(Some(now + future_tol), now));
+        assert!(!heartbeat_fresh(
+            Some(now + future_tol + 1),
+            now
+        ));
+        assert!(!heartbeat_fresh(None, now));
+    }
+
+    #[test]
+    fn convolver_ir_bounded_read_rejects_oversized_and_directory_paths() {
+        let base = std::env::temp_dir().join(format!(
+            "audioflow-ir-bounded-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&base).expect("create temp dir");
+        let ok_path = base.join("small.wav");
+        std::fs::write(&ok_path, b"RIFF").expect("write small file");
+        assert_eq!(read_ir_file_bounded(&ok_path).expect("read small"), b"RIFF");
+        assert!(read_ir_file_bounded(&base).is_err());
+
+        let big_path = base.join("big.wav");
+        let big = std::fs::File::create(&big_path).expect("create big file");
+        big.set_len(audioflow_dsp::convolver::MAX_IR_BYTES as u64 + 1)
+            .expect("set big length");
+        drop(big);
+        assert!(read_ir_file_bounded(&big_path).is_err());
+        std::fs::remove_dir_all(base).expect("cleanup");
     }
 
     #[test]

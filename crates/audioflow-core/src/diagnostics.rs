@@ -133,35 +133,90 @@ fn redact_user_profile_paths(mut line: String) -> String {
     line
 }
 
+fn redact_vid_pid_serials(line: String) -> String {
+    let bytes = line.as_bytes();
+    let is_hex4 = |start: usize| {
+        start + 4 <= bytes.len() && bytes[start..start + 4].iter().all(u8::is_ascii_hexdigit)
+    };
+    let mut output = String::with_capacity(line.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if is_hex4(index)
+            && index + 9 < bytes.len()
+            && bytes[index + 4] == b':'
+            && is_hex4(index + 5)
+            && bytes[index + 9] == b':'
+        {
+            let serial_start = index + 10;
+            let mut end = serial_start;
+            while end < bytes.len() {
+                let ch = line[end..].chars().next().unwrap_or('\0');
+                if ch.is_whitespace()
+                    || matches!(
+                        ch,
+                        '"' | '\'' | ',' | ';' | ')' | ']' | '}' | '>' | '|' | '\\'
+                    )
+                {
+                    break;
+                }
+                end += ch.len_utf8();
+            }
+            if end > serial_start {
+                output.push_str(&line[index..serial_start]);
+                output.push_str("<redacted>");
+                index = end;
+                continue;
+            }
+        }
+        let ch = line[index..].chars().next().unwrap_or('\0');
+        output.push(ch);
+        index += ch.len_utf8();
+    }
+    output
+}
+
 pub fn sanitize_log_line(line: &str) -> String {
-    let line = redact_guids(line.to_string());
+    let line = redact_vid_pid_serials(line.to_string());
+    let line = redact_guids(line);
     let line = redact_device_paths(line);
     redact_user_profile_paths(line)
 }
 
+fn push_sensitive(sensitive: &mut Vec<String>, value: &str) {
+    if !value.trim().is_empty() && value.chars().count() >= 4 {
+        sensitive.push(value.to_string());
+    }
+}
+
+fn redact_sensitive_text(text: &str, sensitive: &[String]) -> String {
+    let mut line = text.to_string();
+    for secret in sensitive {
+        if !secret.is_empty() {
+            line = line.replace(secret, "<redacted>");
+        }
+    }
+    sanitize_log_line(&line)
+}
+
 pub fn diagnostics_report_json(diagnostics: &AppDiagnostics) -> String {
     let mut report = diagnostics.clone();
-    let mut sensitive = vec![report.data_dir.clone()];
+    let mut sensitive = Vec::new();
+    push_sensitive(&mut sensitive, &report.data_dir);
     for device in &report.devices {
-        sensitive.extend(
-            [
-                device.device_key.clone(),
-                device.endpoint_id.clone(),
-                device.serial.clone().unwrap_or_default(),
-                device.hid_path.clone().unwrap_or_default(),
-            ]
-            .into_iter()
-            .filter(|value| value.len() >= 4),
-        );
+        push_sensitive(&mut sensitive, &device.device_key);
+        push_sensitive(&mut sensitive, &device.endpoint_id);
+        if let Some(serial) = device.serial.as_deref() {
+            push_sensitive(&mut sensitive, serial);
+        }
+        if let Some(hid_path) = device.hid_path.as_deref() {
+            push_sensitive(&mut sensitive, hid_path);
+        }
     }
-    sensitive.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    sensitive.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     sensitive.dedup();
 
     for line in &mut report.recent_logs {
-        for secret in &sensitive {
-            *line = line.replace(secret, "<redacted>");
-        }
-        *line = sanitize_log_line(line);
+        *line = redact_sensitive_text(line, &sensitive);
     }
     report.data_dir = "<user data directory>".to_string();
     for device in &mut report.devices {
@@ -169,6 +224,29 @@ pub fn diagnostics_report_json(diagnostics: &AppDiagnostics) -> String {
         device.endpoint_id = "<redacted>".to_string();
         device.serial = None;
         device.hid_path = None;
+        device.name = redact_sensitive_text(&device.name, &sensitive);
+        device.manufacturer = device
+            .manufacturer
+            .as_deref()
+            .map(|value| redact_sensitive_text(value, &sensitive));
+        device.product = device
+            .product
+            .as_deref()
+            .map(|value| redact_sensitive_text(value, &sensitive));
+        device.hardware_read_error = device
+            .hardware_read_error
+            .as_deref()
+            .map(|value| redact_sensitive_text(value, &sensitive));
+        device.legacy_image_name = device
+            .legacy_image_name
+            .as_deref()
+            .map(|value| redact_sensitive_text(value, &sensitive));
+        if let Some(pnp) = device.usb_pnp.as_mut() {
+            pnp.product = pnp
+                .product
+                .as_deref()
+                .map(|value| redact_sensitive_text(value, &sensitive));
+        }
     }
     serde_json::to_string_pretty(&report).unwrap_or_default()
 }
@@ -972,5 +1050,80 @@ mod tests {
             diagnostics.devices[0].serial.as_deref(),
             Some("DAC-SERIAL-8472")
         );
+    }
+
+    #[test]
+    fn log_sanitizer_redacts_bare_vid_pid_serial_tokens() {
+        let sanitized = sanitize_log_line("device 1234:5678:SERIAL-ABC123 connected");
+        assert!(!sanitized.contains("SERIAL-ABC123"), "{sanitized}");
+        assert!(sanitized.contains("1234:5678:<redacted>"), "{sanitized}");
+        // Two-part VID:PID keys have no serial and are left intact.
+        assert_eq!(
+            sanitize_log_line("device 1234:5678 connected"),
+            "device 1234:5678 connected"
+        );
+    }
+
+    #[test]
+    fn sensitive_list_ignores_empty_and_short_values() {
+        let mut sensitive = Vec::new();
+        push_sensitive(&mut sensitive, "");
+        push_sensitive(&mut sensitive, "   ");
+        push_sensitive(&mut sensitive, "abc");
+        push_sensitive(&mut sensitive, "abcd");
+        assert_eq!(sensitive, vec!["abcd".to_string()]);
+    }
+
+    #[test]
+    fn diagnostics_report_sanitizes_hardware_read_error_and_removed_device_serials() {
+        let diagnostics = AppDiagnostics {
+            app_version: "0.5.0".into(),
+            data_dir: String::new(),
+            single_instance_active: false,
+            supported_drivers: Vec::new(),
+            devices: vec![UnifiedDevice {
+                device_key: "1234:5678:CURRENT-SERIAL".into(),
+                endpoint_id: r"\\?\SWD#MMDEVAPI#{endpoint}".into(),
+                name: "Test DAC".into(),
+                is_default: true,
+                volume: 0.5,
+                muted: false,
+                volume_known: true,
+                current_format: None,
+                supported_formats: Vec::new(),
+                vid: Some(0x1234),
+                pid: Some(0x5678),
+                manufacturer: Some("Maker C:\\Users\\alice\\secret".into()),
+                product: Some("Product 1234:5678:OLD-SERIAL".into()),
+                serial: Some("CURRENT-SERIAL".into()),
+                hid_path: Some(r"\\?\hid#vid_1234&pid_5678#INSTANCE-999".into()),
+                capabilities: None,
+                hardware: None,
+                hardware_read_error: Some(
+                    r"read failed at \\?\hid#vid_1234&pid_5678#INSTANCE-999 for C:\Users\alice\AppData 1234:5678:OLD-SERIAL"
+                        .into(),
+                ),
+                soft_eq_status: None,
+                art_kind: DeviceArtworkKind::Unknown,
+                legacy_image_name: None,
+                usb_pnp: None,
+                container_id: None,
+            }],
+            recent_logs: vec![
+                "removed device 1234:5678:REMOVED-SERIAL failed".into(),
+                r"probe C:\Users\alice\AppData 1234:5678:CURRENT-SERIAL".into(),
+            ],
+        };
+
+        let report = diagnostics_report_json(&diagnostics);
+        assert!(!report.contains("CURRENT-SERIAL"), "{report}");
+        assert!(!report.contains("OLD-SERIAL"), "{report}");
+        assert!(!report.contains("REMOVED-SERIAL"), "{report}");
+        assert!(!report.contains("INSTANCE-999"), "{report}");
+        assert!(!report.contains("alice"), "{report}");
+        assert!(!report.contains("1234:5678:OLD-SERIAL"), "{report}");
+        // Empty data_dir must not trigger per-character "<redacted>" expansion.
+        assert!(!report.contains("<redacted><redacted>"), "{report}");
+        assert!(report.contains("Test DAC"), "{report}");
     }
 }

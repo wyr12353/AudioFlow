@@ -382,6 +382,10 @@ impl VolumeWriteCoordinator {
     pub fn keep_worker_alive(&self, endpoint_id: &str) -> bool {
         self.queue.keep_worker_alive(endpoint_id)
     }
+
+    pub fn has_pending(&self) -> bool {
+        self.queue.has_pending()
+    }
 }
 
 pub fn apply_settings_atomic(

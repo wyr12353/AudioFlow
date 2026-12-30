@@ -157,6 +157,25 @@ impl AGenModel {
             _ => 12,
         }
     }
+
+    /// UA4 / ONIX Alpha XI1 have no hardware VOLUME command (`UA4Manager` has no VOLUME InfoType).
+    pub fn has_hw_volume(self) -> bool {
+        !matches!(
+            self,
+            Self::Ua1 | Self::Ua1Pro | Self::Ua2 | Self::Ua4 | Self::OnixXi1
+        )
+    }
+}
+
+/// Validates an A-Gen extra control before touching the device.
+pub fn validate_agen_extra_control(model: AGenModel, key: &str) -> Result<(), String> {
+    if key != "hw_volume" {
+        return Err(format!("Unsupported Shanling A-Gen extra control: {key}"));
+    }
+    if !model.has_hw_volume() {
+        return Err("Hardware volume is not supported on this Shanling model".to_string());
+    }
+    Ok(())
 }
 
 /// Computes `sum(bytes[0..6]) & 0xFF` checksum for Legacy A-Gen (`UA1` / `UA1 Pro` / `UA2`) 7B `C7 A5` frames.
@@ -363,11 +382,10 @@ impl DacDriver for ShanlingAGenDriver {
             has_dre_switch: false,
             has_depop_switch: false,
             peq_slots: Vec::new(),
-            extra_controls: if matches!(model, AGenModel::Ua1 | AGenModel::Ua1Pro | AGenModel::Ua2)
-            {
-                Vec::new()
-            } else {
+            extra_controls: if model.has_hw_volume() {
                 vec![ExtraControlSpec::hw_volume(0, 100, 1, 1.0, "")]
+            } else {
+                Vec::new()
             },
             is_software_eq: false,
             write_only: model.is_write_only(),
@@ -397,7 +415,8 @@ impl DacDriver for ShanlingAGenDriver {
                 let rx = win_libusb0::query_raw(path, &tx, 12, 50)?;
                 let (g, f, b) = parse_ua4_state(&rx)
                     .ok_or_else(|| format!("Unexpected UA4 EP0 reply: {rx:02X?}"))?;
-                (Some(g), Some(f), Some(b), Some(rx[1].min(100)))
+                // No hardware VOLUME command on UA4 / ONIX Alpha XI1.
+                (Some(g), Some(f), Some(b), None)
             }
             AGenModel::Ua5 => {
                 let tx = [0xC7, 0xA3, 0xF0, 0, 0, 0, 0];
@@ -487,22 +506,10 @@ impl DacDriver for ShanlingAGenDriver {
 
     #[cfg(windows)]
     fn set_extra_control(&self, path: &str, key: &str, value: i32) -> Result<(), String> {
-        if key != "hw_volume" {
-            return Err(format!("Unsupported Shanling A-Gen extra control: {key}"));
-        }
         let model = self.model_for(path);
-        if matches!(model, AGenModel::Ua1 | AGenModel::Ua1Pro | AGenModel::Ua2) {
-            return Err(
-                "Hardware volume is not supported on this legacy Shanling model".to_string(),
-            );
-        }
+        validate_agen_extra_control(model, key)?;
         let v = value.clamp(0, 100) as u8;
-        let frame: &[u8] = if matches!(model, AGenModel::Ua4 | AGenModel::OnixXi1) {
-            &[0xC7, 0xA3, 0x01, v, 0, 0, 0]
-        } else {
-            &[0xC7, 0xA3, 0x01, v, 0]
-        };
-        crate::drivers::tanchjim_luna::win_libusb0::send_raw(path, frame)
+        crate::drivers::tanchjim_luna::win_libusb0::send_raw(path, &[0xC7, 0xA3, 0x01, v, 0])
     }
 }
 
@@ -570,6 +577,57 @@ mod tests {
             parse_ua4_state(&[0, 50, 1, 3, (-7i8) as u8, 0, 0, 0, 0, 0, 0, 0]),
             Some((GainMode::High, DacFilter::SlowPC, -7))
         );
+    }
+
+    #[test]
+    fn agen_ua4_and_onix_xi1_have_no_hardware_volume() {
+        assert!(!AGenModel::Ua4.has_hw_volume());
+        assert!(!AGenModel::OnixXi1.has_hw_volume());
+        assert!(!AGenModel::Ua1.has_hw_volume());
+        assert!(!AGenModel::Ua1Pro.has_hw_volume());
+        assert!(!AGenModel::Ua2.has_hw_volume());
+        for model in [
+            AGenModel::Ua1s,
+            AGenModel::Ua1Plus,
+            AGenModel::Ua2Plus,
+            AGenModel::Ua3,
+            AGenModel::Ua5,
+            AGenModel::EarFunUa100,
+        ] {
+            assert!(model.has_hw_volume(), "{model:?} should keep hw_volume");
+        }
+
+        // Validation rejects hw_volume for UA4 / ONIX XI1 and unknown keys for all models.
+        for model in [AGenModel::Ua4, AGenModel::OnixXi1] {
+            assert!(validate_agen_extra_control(model, "hw_volume").is_err());
+            assert!(validate_agen_extra_control(model, "other").is_err());
+        }
+        assert!(validate_agen_extra_control(AGenModel::Ua5, "hw_volume").is_ok());
+        assert!(validate_agen_extra_control(AGenModel::Ua3, "hw_volume").is_ok());
+        assert!(validate_agen_extra_control(AGenModel::Ua5, "other").is_err());
+
+        let drv = ShanlingAGenDriver::new();
+        let make_hid = |vid, pid, product: &str, path: &str| HidDeviceInfo {
+            path: path.into(),
+            transport: TransportKind::LibUsb0,
+            vid,
+            pid,
+            product: Some(product.into()),
+            ..Default::default()
+        };
+        let ua4 = drv
+            .probe(&make_hid(0x20B1, 0x3026, "Shanling UA4", "libusb://ua4"))
+            .expect("UA4 probes");
+        assert!(ua4.extra_controls.is_empty(), "UA4 has no hw_volume control");
+        let xi1 = drv
+            .probe(&make_hid(0x26B6, 0x60C0, "ONIX Alpha XI1", "libusb://xi1"))
+            .expect("XI1 probes");
+        assert!(xi1.extra_controls.is_empty(), "XI1 has no hw_volume control");
+        let ua5 = drv
+            .probe(&make_hid(0x20B1, 0x302D, "Shanling UA5", "libusb://ua5"))
+            .expect("UA5 probes");
+        assert_eq!(ua5.extra_controls.len(), 1);
+        assert_eq!(ua5.extra_controls[0].key, "hw_volume");
     }
 
     #[test]

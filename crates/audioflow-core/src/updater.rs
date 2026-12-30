@@ -1,7 +1,8 @@
 use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 
@@ -10,6 +11,34 @@ use crate::model::UpdateCheckResult;
 pub const GITHUB_REPO_URL: &str = "https://github.com/wyr12353/AudioFlow";
 const REPO_SLUG: &str = "wyr12353/AudioFlow";
 pub const DOWNLOAD_CANCELED_ERR: &str = "__AUDIOFLOW_CANCELED__";
+const HTTP_TIMED_OUT_ERR: &str = "HTTP response timed out";
+const STAGING_DIR_PREFIX: &str = "audioflow-update-";
+const STALE_STAGING_MIN_AGE: Duration = Duration::from_secs(10 * 60);
+const STALE_STAGING_MAX_ENTRIES: usize = 64;
+
+/// Checks the durable wall-clock budget for an HTTP response read and the
+/// shared cancellation flag. Returns the remaining budget (when a deadline is
+/// configured) so callers can tighten individual receive timeouts.
+fn check_http_budget(
+    deadline: Option<Instant>,
+    cancel: Option<&AtomicBool>,
+    now: Instant,
+) -> Result<Option<Duration>, String> {
+    if cancel.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed)) {
+        return Err(DOWNLOAD_CANCELED_ERR.to_string());
+    }
+    match deadline {
+        Some(deadline) if now >= deadline => Err(HTTP_TIMED_OUT_ERR.to_string()),
+        Some(deadline) => Ok(Some(deadline.saturating_duration_since(now))),
+        None => Ok(None),
+    }
+}
+
+fn deadline_from_timeouts(timeouts: Option<RequestTimeouts>) -> Option<Instant> {
+    let total_ms = timeouts.map(|t| t.total_ms).unwrap_or(0);
+    (total_ms > 0)
+        .then(|| Instant::now() + Duration::from_millis(u64::from(total_ms)))
+}
 
 fn validate_pe_executable(path: &Path) -> Result<(), String> {
     use std::io::{Read, Seek, SeekFrom};
@@ -65,6 +94,9 @@ pub(crate) struct RequestTimeouts {
     pub connect_ms: i32,
     pub send_ms: i32,
     pub receive_ms: i32,
+    /// Overall wall-clock budget for text responses (0 = unlimited). Per-recv
+    /// timeouts alone do not bound a slow trickle because each chunk resets them.
+    pub total_ms: u32,
 }
 
 const UPDATE_CHECK_TIMEOUTS: RequestTimeouts = RequestTimeouts {
@@ -72,6 +104,7 @@ const UPDATE_CHECK_TIMEOUTS: RequestTimeouts = RequestTimeouts {
     connect_ms: 2500,
     send_ms: 3000,
     receive_ms: 4000,
+    total_ms: 12_000,
 };
 
 const UPDATE_DOWNLOAD_TIMEOUTS: RequestTimeouts = RequestTimeouts {
@@ -79,6 +112,17 @@ const UPDATE_DOWNLOAD_TIMEOUTS: RequestTimeouts = RequestTimeouts {
     connect_ms: 5000,
     send_ms: 8000,
     receive_ms: 20_000,
+    // Text reads (e.g. AutoEQ JSON) share this budget; binary installer
+    // downloads ignore total_ms and rely on the cancel flag instead.
+    total_ms: 60_000,
+};
+
+const UPDATE_CHECKSUM_TIMEOUTS: RequestTimeouts = RequestTimeouts {
+    resolve_ms: 4000,
+    connect_ms: 5000,
+    send_ms: 8000,
+    receive_ms: 4000,
+    total_ms: 45_000,
 };
 
 #[derive(Debug, Deserialize)]
@@ -371,21 +415,348 @@ pub fn check_for_updates(
     }
 }
 
-pub fn update_temp_path(asset_name: &str) -> PathBuf {
+fn sanitized_asset_file_name(asset_name: &str) -> String {
     let safe_name: String = asset_name
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
         .collect();
-    let final_name = if safe_name.to_ascii_lowercase().ends_with(".exe") {
+    if safe_name.to_ascii_lowercase().ends_with(".exe") {
         safe_name
     } else {
         "AudioFlow-update-setup.exe".to_string()
-    };
-    update_staging_dir().join(final_name)
+    }
 }
 
+fn unique_installer_file_name(asset_name: &str) -> String {
+    let base = sanitized_asset_file_name(asset_name);
+    let stem = if base.len() >= 4 && base[base.len() - 4..].eq_ignore_ascii_case(".exe") {
+        &base[..base.len() - 4]
+    } else {
+        &base
+    };
+    format!("{stem}-{}.exe", random_hex(6))
+}
+
+fn fill_random(buf: &mut [u8]) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Security::Cryptography::{
+            BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        };
+        let status = unsafe { BCryptGenRandom(None, buf, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+        if status.0 >= 0 {
+            return;
+        }
+    }
+    static FALLBACK_COUNTER: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(1);
+    let mut seed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+        ^ (u64::from(std::process::id()) << 32)
+        ^ FALLBACK_COUNTER
+            .fetch_add(1, AtomicOrdering::Relaxed)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    for byte in buf {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        *byte = seed as u8;
+    }
+}
+
+fn random_hex(byte_count: usize) -> String {
+    let mut buf = vec![0u8; byte_count];
+    fill_random(&mut buf);
+    let mut out = String::with_capacity(byte_count * 2);
+    for byte in buf {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn create_private_dir(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::{HLOCAL, LocalFree};
+        use windows::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+        use windows::Win32::Storage::FileSystem::CreateDirectoryW;
+
+        // Private DACL granting SYSTEM, Administrators, and Owner Full Access
+        // while blocking other local non-admin users.
+        let sddl = crate::drivers::win_hid::utf16_z(
+            "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)",
+        );
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        let converted = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(sddl.as_ptr()),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                None,
+            )
+        };
+        if converted.is_ok() {
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor.0,
+                bInheritHandle: false.into(),
+            };
+            let path_w = crate::drivers::win_hid::utf16_z(&path.to_string_lossy());
+            let result = unsafe { CreateDirectoryW(PCWSTR(path_w.as_ptr()), Some(&attributes)) };
+            unsafe {
+                let _ = LocalFree(Some(HLOCAL(descriptor.0)));
+            }
+            return result.map_err(|e| format!("Failed to create private staging directory: {e}"));
+        }
+    }
+    fs::create_dir(path).map_err(|e| format!("Failed to create staging directory: {e}"))
+}
+
+fn create_unique_staging_dir() -> Result<PathBuf, String> {
+    let root = std::env::temp_dir();
+    for _ in 0..8 {
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let name = format!(
+            "{STAGING_DIR_PREFIX}{}-{millis}-{}",
+            std::process::id(),
+            random_hex(8)
+        );
+        let dir = root.join(name);
+        match create_private_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(_) if dir.exists() => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err("Failed to allocate a unique update staging directory".to_string())
+}
+
+fn is_managed_staging_dir(dir: &Path) -> bool {
+    if dir
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if !name.starts_with(STAGING_DIR_PREFIX) {
+        return false;
+    }
+    dir.parent()
+        .is_some_and(|parent| parent.starts_with(std::env::temp_dir()))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateStaging {
+    dir: PathBuf,
+    installer_path: PathBuf,
+}
+
+impl UpdateStaging {
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn installer_path(&self) -> &Path {
+        &self.installer_path
+    }
+
+    /// Best-effort cleanup for a staging directory that has not been handed to
+    /// the updater helper yet.
+    pub fn cleanup(&self) {
+        cleanup_staging_dir(&self.dir);
+    }
+}
+
+/// Creates a fresh, private, randomly named staging directory under the user's
+/// temp folder for one update attempt. The installer file name also carries a
+/// random suffix so predictable paths are not reused.
+pub fn prepare_update_staging_dir(asset_name: &str) -> Result<UpdateStaging, String> {
+    let dir = create_unique_staging_dir()?;
+    let installer_path = dir.join(unique_installer_file_name(asset_name));
+    Ok(UpdateStaging {
+        dir,
+        installer_path,
+    })
+}
+
+/// Removes a managed staging directory (and its contents) created by
+/// `prepare_update_staging_dir`. Refuses to touch unrelated paths.
+pub fn cleanup_staging_dir(dir: &Path) {
+    if !is_managed_staging_dir(dir) {
+        return;
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Compatibility helper for older callers: returns a path inside a unique
+/// per-process staging directory. New code should call
+/// `prepare_update_staging_dir` once per update attempt.
+pub fn update_temp_path(asset_name: &str) -> PathBuf {
+    static COMPAT_STAGING: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let staging = COMPAT_STAGING.get_or_init(|| {
+        create_unique_staging_dir().unwrap_or_else(|_| update_staging_dir())
+    });
+    staging.join(sanitized_asset_file_name(asset_name))
+}
+
+/// Legacy fixed location retained only for best-effort cleanup of leftovers
+/// created by older builds. New staging never writes here.
 pub fn update_staging_dir() -> PathBuf {
     std::env::temp_dir().join("AudioFlow").join("updates")
+}
+
+fn replace_file_atomic(src: &Path, dest: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::{
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        };
+        let src_w = crate::drivers::win_hid::utf16_z(&src.to_string_lossy());
+        let dest_w = crate::drivers::win_hid::utf16_z(&dest.to_string_lossy());
+        unsafe {
+            MoveFileExW(
+                PCWSTR(src_w.as_ptr()),
+                PCWSTR(dest_w.as_ptr()),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        }
+        .map_err(|e| format!("atomic replace failed: {e}"))
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(src, dest).map_err(|e| format!("atomic replace failed: {e}"))
+    }
+}
+
+fn unique_partial_path(dest: &Path) -> PathBuf {
+    let mut name = dest
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| "download".into());
+    name.push(format!(".{}.dlpart", random_hex(6)));
+    dest.with_file_name(name)
+}
+
+/// Deletes a staging directory only if its helper binary (and other files) can
+/// actually be removed. Running helpers keep the file locked, so we check them
+/// first and abort before touching the installer needed for retry.
+fn try_remove_stale_staging_dir(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    let entries: Vec<_> = entries.flatten().collect();
+    for entry in &entries {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("audioflow-updater-") && name.ends_with(".exe") {
+            let path = entry.path();
+            if fs::remove_file(&path).is_err() && path.exists() {
+                return false;
+            }
+        }
+    }
+    for entry in entries {
+        let path = entry.path();
+        let removed = if path.is_dir() {
+            fs::remove_dir_all(&path).is_ok()
+        } else {
+            fs::remove_file(&path).is_ok() || !path.exists()
+        };
+        if !removed {
+            return false;
+        }
+    }
+    fs::remove_dir(dir).is_ok()
+}
+
+fn cleanup_stale_staging_dirs_in(
+    root: &Path,
+    min_age: Duration,
+    max_entries: usize,
+    current_pid: u32,
+    mut pid_is_alive: impl FnMut(u32) -> bool,
+) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    let now = SystemTime::now();
+    let max_scan = max_entries.saturating_mul(64).max(4_096);
+    let mut matched = 0usize;
+    for (scanned, entry) in entries.flatten().enumerate() {
+        if scanned >= max_scan || matched >= max_entries {
+            break;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix(STAGING_DIR_PREFIX) else {
+            continue;
+        };
+        matched += 1;
+        let Some(pid) = rest.split('-').next().and_then(|p| p.parse::<u32>().ok()) else {
+            continue;
+        };
+        if pid == current_pid || pid_is_alive(pid) {
+            continue;
+        }
+        let too_young = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_none_or(|age| age < min_age);
+        if too_young {
+            continue;
+        }
+        let _ = try_remove_stale_staging_dir(&entry.path());
+    }
+}
+
+#[cfg(windows)]
+fn process_is_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    const STILL_ACTIVE: u32 = 259;
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut code = 0u32;
+        let alive = GetExitCodeProcess(handle, &mut code).is_ok() && code == STILL_ACTIVE;
+        let _ = CloseHandle(handle);
+        alive
+    }
+}
+
+#[cfg(not(windows))]
+fn process_is_alive(_pid: u32) -> bool {
+    false
 }
 
 fn source_label(url: &str) -> String {
@@ -455,14 +826,25 @@ pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
 }
 
 /// Fetches `SHA256SUMS.txt` from the official GitHub release.
-fn fetch_checksum_text(url: &str, current_version: &str) -> Result<String, String> {
+fn fetch_checksum_text(
+    url: &str,
+    current_version: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<String, String> {
     http_get_url_text(
         url,
         "text/plain",
         current_version,
-        Some(UPDATE_CHECK_TIMEOUTS),
+        Some(UPDATE_CHECKSUM_TIMEOUTS),
+        cancel,
     )
-    .map_err(|error| format!("{}: {error}", source_label(url)))
+    .map_err(|error| {
+        if error == DOWNLOAD_CANCELED_ERR {
+            error
+        } else {
+            format!("{}: {error}", source_label(url))
+        }
+    })
 }
 
 /// Verifies a downloaded update installer against `SHA256SUMS.txt` (fail-closed).
@@ -475,44 +857,70 @@ pub fn verify_update_checksum(
     checksum_url: Option<&str>,
     current_version: &str,
 ) -> Result<String, String> {
-    let Some(url) = checksum_url.filter(|u| !u.trim().is_empty()) else {
-        let _ = fs::remove_file(dest);
-        return Err(
-            "Release did not provide SHA256SUMS.txt; aborted installer execution for security"
-                .to_string(),
-        );
+    verify_update_checksum_cancellable(dest, asset_name, checksum_url, current_version, None)
+}
+
+/// Cancellable variant of `verify_update_checksum`. Returns `DOWNLOAD_CANCELED_ERR`
+/// when `cancel` is set, and always deletes the downloaded installer on any failure.
+pub fn verify_update_checksum_cancellable(
+    dest: &Path,
+    asset_name: &str,
+    checksum_url: Option<&str>,
+    current_version: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<String, String> {
+    let is_canceled = || cancel.is_some_and(|flag| flag.load(AtomicOrdering::Acquire));
+    let verify = || -> Result<String, String> {
+        if is_canceled() {
+            return Err(DOWNLOAD_CANCELED_ERR.to_string());
+        }
+        let Some(url) = checksum_url.filter(|u| !u.trim().is_empty()) else {
+            return Err(
+                "Release did not provide SHA256SUMS.txt; aborted installer execution for security"
+                    .to_string(),
+            );
+        };
+        if !is_trusted_release_url(url) {
+            return Err("Checksum URL is outside the trusted GitHub release origin".to_string());
+        }
+        #[cfg(windows)]
+        let sums_text = fetch_checksum_text(url, current_version, cancel).map_err(|error| {
+            if error == DOWNLOAD_CANCELED_ERR || is_canceled() {
+                DOWNLOAD_CANCELED_ERR.to_string()
+            } else {
+                format!("Failed to fetch SHA256SUMS.txt for installer verification: {error}")
+            }
+        })?;
+        #[cfg(not(windows))]
+        let sums_text: String = {
+            let _ = (current_version, cancel);
+            return Err("Update verification is only supported on Windows".to_string());
+        };
+        if is_canceled() {
+            return Err(DOWNLOAD_CANCELED_ERR.to_string());
+        }
+        let Some(expected) = parse_sha256sums_entry(&sums_text, asset_name) else {
+            return Err(format!(
+                "SHA256SUMS.txt does not contain a checksum entry for {asset_name}"
+            ));
+        };
+        if is_canceled() {
+            return Err(DOWNLOAD_CANCELED_ERR.to_string());
+        }
+        let actual = sha256_file_hex(dest)?;
+        if is_canceled() {
+            return Err(DOWNLOAD_CANCELED_ERR.to_string());
+        }
+        if actual != expected {
+            return Err(format!(
+                "Installer SHA-256 checksum mismatch (expected {expected}, got {actual})"
+            ));
+        }
+        Ok(actual)
     };
-    if !is_trusted_release_url(url) {
+    verify().inspect_err(|_| {
         let _ = fs::remove_file(dest);
-        return Err("Checksum URL is outside the trusted GitHub release origin".to_string());
-    }
-    #[cfg(windows)]
-    let sums_text = fetch_checksum_text(url, current_version).map_err(|e| {
-        let _ = fs::remove_file(dest);
-        format!("Failed to fetch SHA256SUMS.txt for installer verification: {e}")
-    })?;
-    #[cfg(not(windows))]
-    let sums_text = {
-        let _ = current_version;
-        let _ = fs::remove_file(dest);
-        return Err("Update verification is only supported on Windows".to_string());
-    };
-    let Some(expected) = parse_sha256sums_entry(&sums_text, asset_name) else {
-        let _ = fs::remove_file(dest);
-        return Err(format!(
-            "SHA256SUMS.txt does not contain a checksum entry for {asset_name}"
-        ));
-    };
-    let actual = sha256_file_hex(dest).inspect_err(|_| {
-        let _ = fs::remove_file(dest);
-    })?;
-    if actual != expected {
-        let _ = fs::remove_file(dest);
-        return Err(format!(
-            "Installer SHA-256 checksum mismatch (expected {expected}, got {actual})"
-        ));
-    }
-    Ok(actual)
+    })
 }
 
 pub const SELF_UPDATE_UI_ARG: &str = "--self-update-ui";
@@ -697,33 +1105,86 @@ pub fn launch_update_installer(
         .map_err(|error| format!("Failed to start the installer: {error}"))
 }
 
-/// Copies the current `audioflow.exe` to a uniquely named temporary helper
-/// (`audioflow-updater.exe`) so Inno Setup's `taskkill /F /IM audioflow.exe`
+/// Copies the current `audioflow.exe` to a randomly named helper inside an
+/// existing private staging directory so Inno Setup's `taskkill /F /IM audioflow.exe`
 /// never kills our custom installer UI and the target executable is unlocked.
-pub fn stage_self_updater_copy() -> Result<PathBuf, String> {
+pub fn stage_self_updater_copy_in(staging_dir: &Path) -> Result<PathBuf, String> {
     let current_exe = std::env::current_exe()
         .map_err(|e| format!("Failed to locate current executable: {e}"))?;
-    let staging = update_staging_dir();
-    fs::create_dir_all(&staging)
-        .map_err(|e| format!("Failed to prepare update staging directory: {e}"))?;
-    let dest = staging.join(SELF_UPDATER_EXE_NAME);
-    let _ = fs::remove_file(&dest);
-    fs::copy(&current_exe, &dest)
+    if !staging_dir.exists() {
+        create_private_dir(staging_dir)?;
+    }
+    let dest = staging_dir.join(format!("audioflow-updater-{}.exe", random_hex(6)));
+    let temp = staging_dir.join(format!(".helper-{}.tmp", random_hex(6)));
+    fs::copy(&current_exe, &temp)
         .map_err(|e| format!("Failed to stage self-updater window binary: {e}"))?;
+    if let Err(error) = replace_file_atomic(&temp, &dest) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("Failed to stage self-updater window binary: {error}"));
+    }
     Ok(dest)
 }
 
-/// Best-effort cleanup of the temporary `audioflow-updater.exe` left behind
-/// after a previous self-update finishes launching the new version.
-pub fn cleanup_stale_self_updater() {
-    let helper = update_staging_dir().join(SELF_UPDATER_EXE_NAME);
-    if helper.exists() {
-        let _ = fs::remove_file(helper);
+/// Compatibility helper: creates a fresh private staging directory and copies
+/// the updater helper binary into it.
+pub fn stage_self_updater_copy() -> Result<PathBuf, String> {
+    let staging = create_unique_staging_dir()?;
+    match stage_self_updater_copy_in(&staging) {
+        Ok(path) => Ok(path),
+        Err(error) => {
+            cleanup_staging_dir(&staging);
+            Err(error)
+        }
     }
 }
 
-/// Re-verifies the installer, stages `audioflow-updater.exe`, and launches
-/// AudioFlow's custom-drawn installer window which drives Inno Setup silently.
+/// Best-effort, bounded cleanup of staging directories left behind by previous
+/// self-updates. Only directories with our unique prefix are considered, the
+/// current process's directory and directories belonging to live processes are
+/// skipped, and entries must be older than `STALE_STAGING_MIN_AGE`.
+pub fn cleanup_stale_self_updater() {
+    // Remove a legacy fixed helper if an older build left one behind.
+    let legacy_helper = update_staging_dir().join(SELF_UPDATER_EXE_NAME);
+    if legacy_helper.exists() {
+        let _ = fs::remove_file(legacy_helper);
+    }
+    cleanup_stale_staging_dirs_in(
+        &std::env::temp_dir(),
+        STALE_STAGING_MIN_AGE,
+        STALE_STAGING_MAX_ENTRIES,
+        std::process::id(),
+        process_is_alive,
+    );
+}
+
+/// Removes the installer and any partial/temporary files from a staging
+/// directory after a successful install. The helper binary itself is still
+/// running from this directory, so the directory is only removed if it is
+/// already empty; any remaining helper is reclaimed by stale cleanup on the
+/// next app startup.
+pub fn cleanup_staging_after_install(installer_path: &Path) {
+    let Some(dir) = installer_path.parent() else {
+        return;
+    };
+    if !is_managed_staging_dir(dir) {
+        return;
+    }
+    let _ = fs::remove_file(installer_path);
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.contains(".dlpart") || name.ends_with(".tmp") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    let _ = fs::remove_dir(dir);
+}
+
+/// Re-verifies the installer, stages the updater helper into the same private
+/// staging directory, and launches AudioFlow's custom-drawn installer window
+/// which drives Inno Setup silently.
 pub fn launch_self_update_ui(
     installer_path: &Path,
     expected_sha256: &str,
@@ -733,18 +1194,23 @@ pub fn launch_self_update_ui(
     verify_installer_before_exec(installer_path, expected_sha256)?;
     let current_exe = std::env::current_exe()
         .map_err(|e| format!("Failed to locate current executable: {e}"))?;
-    let install_dir = current_exe
-        .parent()
-        .map(Path::to_path_buf)
-        .or_else(|| {
-            std::env::var_os("LOCALAPPDATA")
-                .map(PathBuf::from)
-                .map(|d| d.join("AudioFlow"))
-        })
+    // The installer always installs into the default per-user directory
+    // (`%LOCALAPPDATA%\AudioFlow`, see installer/audioflow.iss), even when the
+    // currently running binary was launched from a legacy or custom folder.
+    let install_dir = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|d| d.join("AudioFlow"))
+        .or_else(|| current_exe.parent().map(Path::to_path_buf))
         .ok_or_else(|| "Failed to determine AudioFlow install directory".to_string())?;
-    let helper = stage_self_updater_copy()?;
+    let installer_dir = installer_path
+        .parent()
+        .filter(|dir| is_managed_staging_dir(dir));
+    let helper = match installer_dir {
+        Some(dir) => stage_self_updater_copy_in(dir)?,
+        None => stage_self_updater_copy()?,
+    };
     let pid = std::process::id().to_string();
-    std::process::Command::new(&helper)
+    match std::process::Command::new(&helper)
         .arg(SELF_UPDATE_UI_ARG)
         .arg("--installer")
         .arg(installer_path)
@@ -759,8 +1225,18 @@ pub fn launch_self_update_ui(
         .arg("--parent-pid")
         .arg(&pid)
         .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Failed to launch update installer window: {e}"))
+    {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            let _ = fs::remove_file(&helper);
+            if installer_dir.is_none() {
+                if let Some(dir) = helper.parent() {
+                    cleanup_staging_dir(dir);
+                }
+            }
+            Err(format!("Failed to launch update installer window: {error}"))
+        }
+    }
 }
 
 /// Maps Inno Setup 6 exit codes into clear human-readable diagnostics.
@@ -771,7 +1247,7 @@ pub fn describe_inno_exit_code(code: Option<i32>) -> String {
         Some(3) => "Fatal error preparing the next installation step (exit code 3)".to_string(),
         Some(4) => "Fatal error during installation (exit code 4)".to_string(),
         Some(6) => "Setup process was forcibly terminated (exit code 6)".to_string(),
-        Some(7) => "Preparation failed — close any audio apps using AudioFlow DSP and retry (exit code 7)".to_string(),
+        Some(7) => "Installation preparation failed or was cancelled (for example, administrator elevation was declined); approve elevation and retry (exit code 7)".to_string(),
         Some(8) => "A system restart is required before installation can complete (exit code 8)".to_string(),
         Some(other) => format!("Installer exited with code {other}"),
         None => "Installer terminated unexpectedly".to_string(),
@@ -818,23 +1294,97 @@ pub fn wait_for_process_exit(pid: u32, timeout: std::time::Duration) {
     }
 }
 
+#[cfg(windows)]
+fn registered_install_dir() -> Option<PathBuf> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+
+    let subkey = crate::drivers::win_hid::utf16_z("Software\\AudioFlow");
+    let value = crate::drivers::win_hid::utf16_z("InstallDir");
+    let mut size = 0u32;
+    unsafe {
+        let _ = RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR(value.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            Some(&mut size),
+        );
+    }
+    if size < 2 {
+        return None;
+    }
+    let mut buffer = vec![0u16; (size as usize).div_ceil(2)];
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR(value.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if result != ERROR_SUCCESS {
+        return None;
+    }
+    let text = String::from_utf16_lossy(&buffer);
+    let trimmed = text.trim_end_matches('\0').trim();
+    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+}
+
+#[cfg(not(windows))]
+fn registered_install_dir() -> Option<PathBuf> {
+    None
+}
+
+fn installed_app_candidates(
+    install_dir: &Path,
+    local_app_data: Option<&Path>,
+    registered_install_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    let mut push_unique = |path: PathBuf| {
+        if !candidates.contains(&path) {
+            candidates.push(path);
+        }
+    };
+    // Prefer the InstallDir recorded by Inno Setup (covers both default and
+    // custom /DIR= installs), then default %LOCALAPPDATA%\AudioFlow, then
+    // the caller-supplied fallback directory.
+    if let Some(registered) = registered_install_dir {
+        push_unique(registered.join("audioflow.exe"));
+    }
+    if let Some(local_app_data) = local_app_data {
+        push_unique(local_app_data.join("AudioFlow").join("audioflow.exe"));
+    }
+    push_unique(install_dir.join("audioflow.exe"));
+    candidates
+}
+
 /// Launches the newly installed `audioflow.exe` after silent installation succeeds.
 pub fn launch_installed_app(install_dir: &Path) -> Result<(), String> {
-    let exe = install_dir.join("audioflow.exe");
-    let target = if exe.exists() {
-        exe
-    } else if let Some(fallback) = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .map(|d| d.join("AudioFlow").join("audioflow.exe"))
-        .filter(|p| p.exists())
-    {
-        fallback
-    } else {
-        return Err(format!(
-            "Updated executable not found at {}",
-            exe.display()
-        ));
-    };
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let registered = registered_install_dir();
+    let candidates = installed_app_candidates(
+        install_dir,
+        local_app_data.as_deref(),
+        registered.as_deref(),
+    );
+    let target = candidates
+        .iter()
+        .find(|candidate| candidate.exists())
+        .cloned()
+        .ok_or_else(|| {
+            format!(
+                "Updated executable not found at {}",
+                install_dir.join("audioflow.exe").display()
+            )
+        })?;
     std::process::Command::new(&target)
         .spawn()
         .map(|_| ())
@@ -915,14 +1465,21 @@ fn http_get_url_text(
     accept: &str,
     current_version: &str,
     timeouts: Option<RequestTimeouts>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<String, String> {
     #[cfg(windows)]
     {
-        win_net::get_https_url_text_timed(url, accept, current_version, timeouts)
+        win_net::get_https_url_text_timed_cancellable(
+            url,
+            accept,
+            current_version,
+            timeouts,
+            cancel,
+        )
     }
     #[cfg(not(windows))]
     {
-        let _ = (url, accept, current_version, timeouts);
+        let _ = (url, accept, current_version, timeouts, cancel);
         Err("Update check is only supported on Windows".to_string())
     }
 }
@@ -1016,15 +1573,27 @@ mod win_net {
         Ok(hex)
     }
 
-    pub fn get_https_url_text_timed(
+    pub fn get_https_url_text_timed_cancellable(
         url: &str,
         accept: &str,
         version: &str,
         timeouts: Option<RequestTimeouts>,
+        cancel: Option<&AtomicBool>,
     ) -> Result<String, String> {
+        let deadline = deadline_from_timeouts(timeouts);
+        check_http_budget(deadline, cancel, Instant::now())?;
         let (host, port, path) = parse_https_url(url)?;
-        let resp =
-            get_https_text_with_etag_port_timed(host, port, path, accept, version, None, timeouts)?;
+        let resp = get_https_text_with_etag_port_timed(
+            host,
+            port,
+            path,
+            accept,
+            version,
+            None,
+            timeouts,
+            cancel,
+            deadline,
+        )?;
         Ok(resp.body)
     }
 
@@ -1210,6 +1779,7 @@ mod win_net {
         if_none_match: Option<&str>,
         timeouts: Option<RequestTimeouts>,
     ) -> Result<HttpTextResponse, String> {
+        let deadline = deadline_from_timeouts(timeouts);
         get_https_text_with_etag_port_timed(
             host,
             443,
@@ -1218,9 +1788,12 @@ mod win_net {
             version,
             if_none_match,
             timeouts,
+            None,
+            deadline,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn get_https_text_with_etag_port_timed(
         host: &str,
         port: u16,
@@ -1229,6 +1802,8 @@ mod win_net {
         version: &str,
         if_none_match: Option<&str>,
         timeouts: Option<RequestTimeouts>,
+        cancel: Option<&AtomicBool>,
+        deadline: Option<Instant>,
     ) -> Result<HttpTextResponse, String> {
         if accept
             .bytes()
@@ -1248,15 +1823,28 @@ mod win_net {
             }
         }
 
+        let remaining = check_http_budget(deadline, cancel, Instant::now())?;
+        let clamped_timeouts = match (timeouts, remaining) {
+            (Some(mut t), Some(rem)) => {
+                let rem_ms = rem.as_millis().clamp(1, i32::MAX as u128) as i32;
+                t.resolve_ms = t.resolve_ms.min(rem_ms);
+                t.connect_ms = t.connect_ms.min(rem_ms);
+                t.send_ms = t.send_ms.min(rem_ms);
+                t.receive_ms = t.receive_ms.min(rem_ms);
+                Some(t)
+            }
+            (t, _) => t,
+        };
         let conn = open_https_get(
             host,
             port,
             path,
             Some(&raw_headers),
             version,
-            timeouts,
+            clamped_timeouts,
             ("Network request failed", "Response failed"),
         )?;
+        check_http_budget(deadline, cancel, Instant::now())?;
         let h_request = conn.request.0;
         let status_code = conn.status_code;
 
@@ -1306,13 +1894,37 @@ mod win_net {
 
             let mut body = Vec::new();
             let mut chunk = vec![0u8; 16 * 1024];
+            let map_read_error = |error: windows::core::Error| -> String {
+                if cancel.is_some_and(|flag| flag.load(AtomicOrdering::Relaxed)) {
+                    return DOWNLOAD_CANCELED_ERR.to_string();
+                }
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    return HTTP_TIMED_OUT_ERR.to_string();
+                }
+                format!("Read failed: {error}")
+            };
             loop {
+                let remaining = check_http_budget(deadline, cancel, Instant::now())?;
+                // Tighten the per-receive timeout to the remaining overall budget so a
+                // stalled/trickling response cannot outlive the deadline by a full window.
+                if let (Some(remaining), Some(timeouts)) = (remaining, timeouts) {
+                    let max_receive_ms = u128::from(timeouts.receive_ms.max(1) as u32);
+                    let receive_ms = remaining.as_millis().min(max_receive_ms).max(1) as i32;
+                    let _ = WinHttpSetTimeouts(
+                        h_request,
+                        timeouts.resolve_ms,
+                        timeouts.connect_ms,
+                        timeouts.send_ms,
+                        receive_ms,
+                    );
+                }
                 let mut avail: u32 = 0;
                 WinHttpQueryDataAvailable(h_request, &mut avail)
-                    .map_err(|e| format!("Read failed: {e}"))?;
+                    .map_err(map_read_error)?;
                 if avail == 0 {
                     break;
                 }
+                check_http_budget(deadline, cancel, Instant::now())?;
                 let to_read = (avail as usize).min(chunk.len()) as u32;
                 let mut read: u32 = 0;
                 WinHttpReadData(
@@ -1321,10 +1933,11 @@ mod win_net {
                     to_read,
                     &mut read,
                 )
-                .map_err(|e| format!("Read failed: {e}"))?;
+                .map_err(map_read_error)?;
                 if read == 0 {
                     break;
                 }
+                check_http_budget(deadline, cancel, Instant::now())?;
                 if body.len().saturating_add(read as usize) > 8 * 1024 * 1024 {
                     return Err("HTTP response exceeded maximum allowed size (8 MB)".to_string());
                 }
@@ -1405,9 +2018,7 @@ mod win_net {
                 ));
             }
 
-            let mut tmp_os = dest.as_os_str().to_os_string();
-            tmp_os.push(".dlpart");
-            let tmp = PathBuf::from(tmp_os);
+            let tmp = unique_partial_path(dest);
             let mut file =
                 fs::File::create(&tmp).map_err(|e| format!("Failed creating update file: {e}"))?;
             let write_res = (|| -> Result<(), String> {
@@ -1462,8 +2073,10 @@ mod win_net {
                 return Err(e);
             }
 
-            let _ = fs::remove_file(dest);
-            fs::rename(&tmp, dest).map_err(|e| format!("Finalize update file failed: {e}"))?;
+            if let Err(error) = replace_file_atomic(&tmp, dest) {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("Finalize update file failed: {error}"));
+            }
             Ok(())
         }
     }
@@ -1761,10 +2374,231 @@ mod tests {
     fn describe_inno_exit_code_covers_known_and_unknown_codes() {
         assert!(describe_inno_exit_code(Some(2)).contains("canceled"));
         assert!(describe_inno_exit_code(Some(5)).contains("canceled"));
-        assert!(describe_inno_exit_code(Some(7)).contains("exit code 7"));
+        let code7 = describe_inno_exit_code(Some(7));
+        assert!(code7.contains("exit code 7"));
+        assert!(code7.contains("elevation") || code7.contains("preparation"));
+        assert!(!code7.contains("close any audio apps"));
         assert!(describe_inno_exit_code(Some(8)).contains("restart"));
         assert!(describe_inno_exit_code(Some(99)).contains("99"));
         assert!(describe_inno_exit_code(None).contains("unexpectedly"));
+    }
+
+    #[test]
+    fn installed_app_candidates_prefer_actual_install_dir_over_stale_dir() {
+        let stale = Path::new(r"C:\Legacy\AudioFlow");
+        let default = Path::new(r"C:\Users\demo\AppData\Local");
+        let custom = Path::new(r"D:\Apps\AudioFlow");
+        let candidates = installed_app_candidates(stale, Some(default), Some(custom));
+        assert_eq!(
+            candidates,
+            vec![
+                PathBuf::from(r"D:\Apps\AudioFlow\audioflow.exe"),
+                PathBuf::from(r"C:\Users\demo\AppData\Local\AudioFlow\audioflow.exe"),
+                PathBuf::from(r"C:\Legacy\AudioFlow\audioflow.exe"),
+            ]
+        );
+
+        let candidates = installed_app_candidates(stale, Some(default), None);
+        assert_eq!(
+            candidates.first(),
+            Some(&PathBuf::from(
+                r"C:\Users\demo\AppData\Local\AudioFlow\audioflow.exe"
+            ))
+        );
+        assert_eq!(
+            candidates.last(),
+            Some(&PathBuf::from(r"C:\Legacy\AudioFlow\audioflow.exe"))
+        );
+
+        let candidates = installed_app_candidates(stale, None, None);
+        assert_eq!(
+            candidates,
+            vec![PathBuf::from(r"C:\Legacy\AudioFlow\audioflow.exe")]
+        );
+    }
+
+    #[test]
+    fn http_read_budget_enforces_durable_deadline_and_cancel() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(5);
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            check_http_budget(Some(deadline), Some(&cancel), now).unwrap(),
+            Some(Duration::from_secs(5))
+        );
+
+        // Simulate a slow trickle: each recv advances time, but the overall
+        // deadline is fixed and must eventually time out.
+        let mut t = now;
+        let mut timed_out = false;
+        for _ in 0..10 {
+            t += Duration::from_secs(1);
+            match check_http_budget(Some(deadline), Some(&cancel), t) {
+                Ok(Some(remaining)) => assert!(remaining <= Duration::from_secs(5)),
+                Err(error) => {
+                    assert!(error.contains("timed out"), "{error}");
+                    timed_out = true;
+                    break;
+                }
+                Ok(None) => panic!("configured deadline must not disappear"),
+            }
+        }
+        assert!(timed_out, "a slow trickle must hit the overall deadline");
+        assert!(
+            (30_000..=60_000).contains(&UPDATE_CHECKSUM_TIMEOUTS.total_ms),
+            "checksum verification should have a 30-60s overall budget"
+        );
+
+        cancel.store(true, AtomicOrdering::Relaxed);
+        assert_eq!(
+            check_http_budget(Some(deadline), Some(&cancel), now).unwrap_err(),
+            DOWNLOAD_CANCELED_ERR
+        );
+        assert!(check_http_budget(None, None, now).unwrap().is_none());
+    }
+
+    #[test]
+    fn verify_update_checksum_cancellable_deletes_installer_and_returns_cancel_code() {
+        let staging = prepare_update_staging_dir("AudioFlow_1.0.0_x64-setup.exe").unwrap();
+        let dest = staging.installer_path().to_path_buf();
+        fs::write(&dest, b"partial download").unwrap();
+        let cancel = AtomicBool::new(true);
+        let error = verify_update_checksum_cancellable(
+            &dest,
+            "AudioFlow_1.0.0_x64-setup.exe",
+            Some("https://github.com/wyr12353/AudioFlow/releases/download/v1.0.0/SHA256SUMS.txt"),
+            "0.1.0",
+            Some(&cancel),
+        )
+        .unwrap_err();
+        assert_eq!(error, DOWNLOAD_CANCELED_ERR);
+        assert!(!dest.exists());
+        staging.cleanup();
+        assert!(!staging.dir().exists());
+    }
+
+    #[test]
+    fn verify_update_checksum_deletes_installer_when_checksum_missing() {
+        let staging = prepare_update_staging_dir("AudioFlow_1.0.0_x64-setup.exe").unwrap();
+        let dest = staging.installer_path().to_path_buf();
+        fs::write(&dest, b"partial download").unwrap();
+        let error = verify_update_checksum(&dest, "AudioFlow_1.0.0_x64-setup.exe", None, "0.1.0")
+            .unwrap_err();
+        assert!(error.contains("SHA256SUMS.txt"), "{error}");
+        assert!(!dest.exists());
+        staging.cleanup();
+    }
+
+    #[test]
+    fn update_staging_dirs_are_unique_and_managed() {
+        let first = prepare_update_staging_dir("AudioFlow_1.0.0_x64-setup.exe").unwrap();
+        let second = prepare_update_staging_dir("AudioFlow_1.0.0_x64-setup.exe").unwrap();
+        assert_ne!(first.dir(), second.dir());
+        assert_ne!(first.installer_path(), second.installer_path());
+        for staging in [&first, &second] {
+            assert!(staging.dir().is_dir());
+            assert!(staging.dir().starts_with(std::env::temp_dir()));
+            let name = staging.dir().file_name().unwrap().to_string_lossy();
+            assert!(name.starts_with(STAGING_DIR_PREFIX));
+            assert!(name.contains(&std::process::id().to_string()));
+            assert_eq!(staging.installer_path().parent(), Some(staging.dir()));
+            assert!(staging
+                .installer_path()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with(".exe"));
+        }
+        first.cleanup();
+        second.cleanup();
+        assert!(!first.dir().exists());
+        assert!(!second.dir().exists());
+    }
+
+    #[test]
+    fn atomic_replace_preserves_old_file_on_failure_and_replaces_on_success() {
+        let staging = prepare_update_staging_dir("AudioFlow_1.0.0_x64-setup.exe").unwrap();
+        let dest = staging.dir().join("target.exe");
+        fs::write(&dest, b"old").unwrap();
+        assert!(replace_file_atomic(&staging.dir().join("missing.tmp"), &dest).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"old");
+        let src = staging.dir().join("new.tmp");
+        fs::write(&src, b"new").unwrap();
+        replace_file_atomic(&src, &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"new");
+        assert!(!src.exists());
+        staging.cleanup();
+    }
+
+    #[test]
+    fn stale_staging_cleanup_skips_current_live_and_unrelated_dirs() {
+        let staging = prepare_update_staging_dir("AudioFlow_1.0.0_x64-setup.exe").unwrap();
+        let root = staging.dir().to_path_buf();
+        let current = root.join(format!(
+            "{STAGING_DIR_PREFIX}{}-1-aaaaaaaa",
+            std::process::id()
+        ));
+        let live = root.join(format!("{STAGING_DIR_PREFIX}424242-2-bbbbbbbb"));
+        let dead = root.join(format!("{STAGING_DIR_PREFIX}515151-3-cccccccc"));
+        let unrelated = root.join("unrelated-dir");
+        for dir in [&current, &live, &dead, &unrelated] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(dead.join("helper.exe"), b"x").unwrap();
+
+        cleanup_stale_staging_dirs_in(
+            &root,
+            Duration::ZERO,
+            64,
+            std::process::id(),
+            |pid| pid == 424242,
+        );
+
+        assert!(current.exists());
+        assert!(live.exists());
+        assert!(!dead.exists());
+        assert!(unrelated.exists());
+        cleanup_staging_dir(&root);
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn stale_staging_cleanup_is_bounded() {
+        let staging = prepare_update_staging_dir("AudioFlow_1.0.0_x64-setup.exe").unwrap();
+        let root = staging.dir().to_path_buf();
+        for i in 0..5u32 {
+            fs::create_dir_all(root.join(format!(
+                "{STAGING_DIR_PREFIX}{}-{i}-dddddddd",
+                600_000 + i
+            )))
+            .unwrap();
+        }
+        cleanup_stale_staging_dirs_in(&root, Duration::ZERO, 2, std::process::id(), |_| false);
+        let remaining = fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .count();
+        assert!(
+            remaining >= 3,
+            "bounded cleanup should leave most directories, remaining={remaining}"
+        );
+        cleanup_staging_dir(&root);
+    }
+
+    #[test]
+    fn cleanup_staging_dir_refuses_unmanaged_paths() {
+        let parent = std::env::temp_dir().join(format!(
+            "audioflow-unmanaged-test-{}-{}",
+            std::process::id(),
+            random_hex(4)
+        ));
+        fs::create_dir_all(&parent).unwrap();
+        let file = parent.join("keep.txt");
+        fs::write(&file, b"keep").unwrap();
+        cleanup_staging_dir(&parent);
+        assert!(parent.exists());
+        assert_eq!(fs::read(&file).unwrap(), b"keep");
+        let _ = fs::remove_dir_all(&parent);
     }
 
     #[test]

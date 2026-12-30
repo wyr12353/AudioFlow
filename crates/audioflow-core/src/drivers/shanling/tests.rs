@@ -104,6 +104,64 @@
     }
 
     #[test]
+    fn in_assembler_rejects_offset_gaps_and_total_len_mismatch() {
+        let make_pkt = |sub_type, is_last, total_len: i32, offset: i32, chunk: &[u8]| {
+            let mut p = [0u8; FRAME_SIZE];
+            p[1] = 0x55;
+            p[2] = 0xAA;
+            p[3] = DIR_IN;
+            p[4] = sub_type;
+            p[5] = is_last;
+            p[8..12].copy_from_slice(&total_len.to_le_bytes());
+            p[12..16].copy_from_slice(&offset.to_le_bytes());
+            p[16..18].copy_from_slice(&(chunk.len() as u16).to_le_bytes());
+            p[HEADER_LEN..HEADER_LEN + chunk.len()].copy_from_slice(chunk);
+            p
+        };
+
+        // Non-zero offset without an active session is rejected.
+        let mut asm = ShanlingAssembler::new();
+        assert!(asm
+            .feed_packet(&make_pkt(SUBTYPE_GRAPH_SNAPSHOT, 0, 6, 3, b"def"))
+            .is_none());
+
+        // Offset gap inside a session resets and rejects.
+        let mut asm = ShanlingAssembler::new();
+        assert!(asm
+            .feed_packet(&make_pkt(SUBTYPE_GRAPH_SNAPSHOT, 0, 9, 0, b"abc"))
+            .is_none());
+        assert!(asm
+            .feed_packet(&make_pkt(SUBTYPE_GRAPH_SNAPSHOT, 0, 9, 6, b"ghi"))
+            .is_none());
+        // Session was reset; a clean stream still assembles.
+        assert!(asm
+            .feed_packet(&make_pkt(SUBTYPE_GRAPH_SNAPSHOT, 0, 3, 0, b"abc"))
+            .is_none());
+        let (sub, full) = asm
+            .feed_packet(&make_pkt(SUBTYPE_GRAPH_SNAPSHOT, 1, 3, 0, b"abc"))
+            .expect("clean single-chunk packet");
+        assert_eq!((sub, full.as_slice()), (SUBTYPE_GRAPH_SNAPSHOT, b"abc".as_slice()));
+
+        // totalLen changing mid-session is rejected.
+        let mut asm = ShanlingAssembler::new();
+        assert!(asm
+            .feed_packet(&make_pkt(SUBTYPE_GRAPH_SNAPSHOT, 0, 6, 0, b"abc"))
+            .is_none());
+        assert!(asm
+            .feed_packet(&make_pkt(SUBTYPE_GRAPH_SNAPSHOT, 1, 7, 3, b"def"))
+            .is_none());
+
+        // Last chunk ending before totalLen is rejected instead of returning truncated data.
+        let mut asm = ShanlingAssembler::new();
+        assert!(asm
+            .feed_packet(&make_pkt(SUBTYPE_GRAPH_SNAPSHOT, 0, 6, 0, b"abc"))
+            .is_none());
+        assert!(asm
+            .feed_packet(&make_pkt(SUBTYPE_GRAPH_SNAPSHOT, 1, 6, 3, b"de"))
+            .is_none());
+    }
+
+    #[test]
     fn cbor_decoder_and_graph_snapshot_parse_eh50_payload() {
         // Build a CBOR map matching PeqGraphData:
         // { "device": { "firmwareVersion": "1.2.3" },
@@ -187,6 +245,71 @@
         assert_eq!(gain_to_hid(-15.0, lim.gain_min, lim.gain_max), -120);
         let cmd = format_set_band_command(&hw.bands[1], &lim);
         assert_eq!(cmd, "SET_NODE ID=uac_peq I=1 T=0 G=-25 F=1000 Q=150");
+    }
+
+    #[test]
+    fn set_result_applied_validation_requires_expected_key_and_value() {
+        let parse = |json: &str| parse_set_result(&serde_json::from_str(json).unwrap());
+
+        // I key: presence is required for band writes.
+        let band_ok = parse(r#"{"ok":true,"code":0,"applied":{"I":3}}"#);
+        assert!(band_ok.ok);
+        assert!(validate_set_result_applied(
+            &band_ok,
+            Some(AppliedExpectation { key: "I", value: None })
+        )
+        .is_ok());
+        let band_missing = parse(r#"{"ok":true,"code":0,"applied":{"E":1}}"#);
+        assert!(validate_set_result_applied(
+            &band_missing,
+            Some(AppliedExpectation { key: "I", value: None })
+        )
+        .is_err());
+        let no_applied = parse(r#"{"ok":true,"code":0}"#);
+        assert!(validate_set_result_applied(
+            &no_applied,
+            Some(AppliedExpectation { key: "I", value: None })
+        )
+        .is_err());
+
+        // E key: value must match the requested enable state.
+        let e_on = parse(r#"{"ok":true,"code":0,"applied":{"E":1}}"#);
+        assert!(validate_set_result_applied(
+            &e_on,
+            Some(AppliedExpectation { key: "E", value: Some(1) })
+        )
+        .is_ok());
+        assert!(validate_set_result_applied(
+            &e_on,
+            Some(AppliedExpectation { key: "E", value: Some(0) })
+        )
+        .is_err());
+        let e_off = parse(r#"{"ok":true,"code":0,"applied":{"E":0}}"#);
+        assert!(validate_set_result_applied(
+            &e_off,
+            Some(AppliedExpectation { key: "E", value: Some(0) })
+        )
+        .is_ok());
+        assert!(validate_set_result_applied(
+            &e_off,
+            Some(AppliedExpectation { key: "E", value: Some(1) })
+        )
+        .is_err());
+        // Boolean encoding is accepted as well.
+        let e_bool = parse(r#"{"ok":true,"code":0,"applied":{"E":true}}"#);
+        assert!(validate_set_result_applied(
+            &e_bool,
+            Some(AppliedExpectation { key: "E", value: Some(1) })
+        )
+        .is_ok());
+        // Missing key fails; no expectation always passes.
+        let empty = parse(r#"{"ok":true,"code":0,"applied":{}}"#);
+        assert!(validate_set_result_applied(
+            &empty,
+            Some(AppliedExpectation { key: "E", value: Some(1) })
+        )
+        .is_err());
+        assert!(validate_set_result_applied(&empty, None).is_ok());
     }
 
     #[test]
@@ -357,15 +480,26 @@
         assert_eq!(parse_bgen_group1(&[0xC7, 0xF1, 0, 0, 0, 0, 0, 0]), None);
 
         // Legacy41 group 3 parsing across UA6 / UA6 II / UA7 / ONIX XI2
-        let ua6_g3 = [0x01, 0xAA, 0x55, 35, 0, 1, 0, 0, 0];
+        // APK: UA6 reads pkt[4], UA6 II reads pkt[5] (swapped relative to the old mapping).
+        let ua6_g3 = [0x01, 0xAA, 0x55, 35, 1, 0, 0, 0, 0];
         assert_eq!(
             parse_legacy41_group3(&ua6_g3, Legacy41Model::Ua6),
             Some(Legacy41Group3 { work_mode: Some(DacWorkMode::ClassH), dre_enabled: None })
         );
-        let ua6ii_g3 = [0x01, 0xAA, 0x55, 35, 1, 0, 0, 0, 0];
+        let ua6_g3_reverse = [0x01, 0xAA, 0x55, 35, 0, 1, 0, 0, 0];
+        assert_eq!(
+            parse_legacy41_group3(&ua6_g3_reverse, Legacy41Model::Ua6),
+            Some(Legacy41Group3 { work_mode: Some(DacWorkMode::ClassAB), dre_enabled: None })
+        );
+        let ua6ii_g3 = [0x01, 0xAA, 0x55, 35, 0, 1, 0, 0, 0];
         assert_eq!(
             parse_legacy41_group3(&ua6ii_g3, Legacy41Model::Ua6II),
             Some(Legacy41Group3 { work_mode: Some(DacWorkMode::ClassH), dre_enabled: None })
+        );
+        let ua6ii_g3_reverse = [0x01, 0xAA, 0x55, 35, 1, 0, 0, 0, 0];
+        assert_eq!(
+            parse_legacy41_group3(&ua6ii_g3_reverse, Legacy41Model::Ua6II),
+            Some(Legacy41Group3 { work_mode: Some(DacWorkMode::ClassAB), dre_enabled: None })
         );
         let xi2_g3 = [0x01, 0xAA, 0x55, 35, 0, 0, 1, 1, 0];
         assert_eq!(

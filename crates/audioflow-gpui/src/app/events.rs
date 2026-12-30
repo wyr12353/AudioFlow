@@ -363,6 +363,8 @@ impl AudioFlowApp {
             *lock_unpoison(&self.state.selected_endpoint) = self.selected_endpoint_id.clone();
             self.active_profile_id = None;
             self.share_curve_label = None;
+            self.fit_request_seq = self.fit_request_seq.wrapping_add(1);
+            self.fit_running = false;
             self.fit_result = None;
             self.hero_media_hovered = false;
             self.editing_band_cell = None;
@@ -607,6 +609,8 @@ impl AudioFlowApp {
         self.clear_meter_views(cx);
         self.active_profile_id = None;
         self.share_curve_label = None;
+        self.fit_request_seq = self.fit_request_seq.wrapping_add(1);
+        self.fit_running = false;
         self.fit_result = None;
         self.hero_media_hovered = false;
         self.apply_default_target_preset();

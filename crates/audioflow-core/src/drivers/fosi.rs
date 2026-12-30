@@ -310,7 +310,8 @@ impl FosiDriver {
                 ch.send_output_payload(REPORT_ID, &fosi_cmd(CMD_SET_EQ_MODE, &[slot]), 600)
             }
             FosiModel::Zh1 => {
-                let frame = build_zh1_passthrough_frame(ZH1_PARAM_SET, ZH1_ADDR_PEQ_MODE, &[slot]);
+                let wire = encode_zh1_peq_mode_wire(slot)?;
+                let frame = build_zh1_passthrough_frame(ZH1_PARAM_SET, ZH1_ADDR_PEQ_MODE, &[wire]);
                 ch.send_output_payload(REPORT_ID, &frame, 600)
             }
             FosiModel::C1 | FosiModel::C3 => {
@@ -561,6 +562,40 @@ fn fosi_cmd(cmd: u8, args: &[u8]) -> [u8; 63] {
     build_xmos_77_cmd(cmd, args)
 }
 
+/// ZH1 `PEQ_MODE` wire values are 1-based (wire = slot + 1); wire 0 means
+/// EQ off / no mode and must never decode as slot 0. Documented custom slots
+/// are 6..=9, so slot 9 maps to wire 10.
+const ZH1_PEQ_MODE_WIRE_MIN: u8 = 1;
+const ZH1_PEQ_MODE_WIRE_MAX: u8 = 10;
+
+fn encode_zh1_peq_mode_wire(slot: u8) -> Result<u8, String> {
+    let wire = slot
+        .checked_add(1)
+        .ok_or_else(|| format!("Fosi ZH1 PEQ slot {slot} out of range"))?;
+    if !(ZH1_PEQ_MODE_WIRE_MIN..=ZH1_PEQ_MODE_WIRE_MAX).contains(&wire) {
+        return Err(format!(
+            "Fosi ZH1 PEQ slot {slot} out of range (wire {wire} not in {}..={})",
+            ZH1_PEQ_MODE_WIRE_MIN, ZH1_PEQ_MODE_WIRE_MAX
+        ));
+    }
+    Ok(wire)
+}
+
+fn decode_zh1_peq_mode_wire(wire: u8) -> Option<u8> {
+    (ZH1_PEQ_MODE_WIRE_MIN..=ZH1_PEQ_MODE_WIRE_MAX)
+        .contains(&wire)
+        .then(|| wire - 1)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Zh1ModeRead {
+    Slot(u8),
+    /// Wire value 0: PEQ off / no active mode (not slot 0, not a cached slot).
+    Off,
+    /// No valid response from the device.
+    Unknown,
+}
+
 /// Builds a 63-byte ZH1 MCU passthrough parameter frame (`55 AA 00 EE 39 10 <op> <addr> <len> [data...] <sum8>`).
 pub fn build_zh1_passthrough_frame(sub_cmd: u8, addr: u8, values: &[u8]) -> [u8; 63] {
     let mut frame = [0u8; 63];
@@ -639,6 +674,12 @@ fn fosi_enable_ack_matches(body: &[u8], expected: bool) -> bool {
     body.len() >= 5
         && body[1] == CMD_SET_EQ_ENABLE
         && (body[3] == u8::from(expected) || body[2] != 0)
+}
+
+/// Parses a `0x9E` GET EQ enable response (`[0x77, 0x9E, enable, mode]`).
+pub fn parse_fosi_enable_status(raw: &[u8]) -> Option<(bool, u8)> {
+    let body = normalize_fosi_report(raw)?;
+    (body.len() >= 4 && body[1] == CMD_GET_EQ_ENABLE).then(|| (body[2] == 1, body[3]))
 }
 
 fn validate_fosi_enable_ack_for(raw: &[u8], expected_enabled: Option<bool>) -> Result<(), String> {
@@ -744,53 +785,52 @@ impl DacDriver for FosiDriver {
         let firmware_version = read_fosi_firmware_version(&ch);
 
         if model.is_fps_peq() {
-            let live_mods = read_fosi_fps_module_enable(&ch);
-            let eq_en = live_mods.map(|(_, _, e)| e).unwrap_or(1);
-            let reported_mode = read_fosi_fps_eq_mode(&ch);
-            let active_slot = {
-                let mut guard = lock_unpoison(&self.devices);
-                let meta = guard.entry(path.to_ascii_lowercase()).or_default();
-                meta.model = model;
-                if let Some((drc_en, fps_en, _)) = live_mods {
-                    meta.fps_modules = Some((drc_en, fps_en));
-                }
-                meta.band_count = Some(10);
-                if let Some(m) = reported_mode.filter(|&m| is_fosi_custom_mode(m, model, None)) {
-                    meta.slot = Some(m);
-                    m
-                } else {
-                    meta.slot
-                        .filter(|&s| is_fosi_custom_mode(s, model, None))
-                        .unwrap_or(FPS_CUSTOM_SLOT_MIN)
-                }
+            let (drc_en, fps_en, eq_en) = read_fosi_fps_module_enable(&ch)
+                .ok_or_else(|| "Unable to read Fosi FPS module enable state (0xB6)".to_string())?;
+            let reported_slot = read_fosi_fps_eq_mode(&ch)
+                .ok_or_else(|| "Unable to read Fosi FPS active EQ mode (0xB8)".to_string())?;
+            let meta = self.meta_for(path);
+            let active_slot = if is_fosi_custom_mode(reported_slot, model, None) {
+                reported_slot
+            } else {
+                meta.slot
+                    .filter(|&s| is_fosi_custom_mode(s, model, None))
+                    .unwrap_or(0)
             };
 
             let (pg_min, pg_max) = model.pre_gain_range_db();
-            let global_gain_db = read_fosi_fps_pre_gain(&ch, active_slot)
-                .map(|g| g.clamp(pg_min, pg_max))
-                .unwrap_or(0.0);
+            let global_gain_db = match read_fosi_fps_pre_gain(&ch, active_slot) {
+                Some(gain) => gain.clamp(pg_min, pg_max),
+                None if model == FosiModel::C3 => 0.0,
+                None => {
+                    return Err(format!(
+                        "Unable to read Fosi FPS pre-gain (0xC7) for mode {active_slot}"
+                    ));
+                }
+            };
 
             let mut bands = Vec::with_capacity(10);
-            let mut bands_complete = true;
             for i in 0..10u8 {
-                let req = fosi_cmd(CMD_FPS_GET_EQ_BAND, &[i, active_slot]);
-                let parsed = query_fosi_feature(&ch, &req, true, 300, |b| {
-                    b.len() >= 18 && b[1] == CMD_FPS_GET_EQ_BAND && b[2] == i && b[3] == active_slot
-                })
-                .and_then(|raw| parse_fosi_fps_band(&raw, i, active_slot));
-                if let Some(band) = parsed {
-                    bands.push(band);
-                    thread::sleep(Duration::from_millis(12));
-                    continue;
-                }
-                bands_complete = false;
-                bands.push(fosi_fps_default_band(i));
+                let Some(band) = read_fosi_fps_band(&ch, active_slot, i) else {
+                    return Err(
+                        "Fosi FPS PEQ readback was incomplete; refusing to report a flat curve"
+                            .to_string(),
+                    );
+                };
+                bands.push(band);
+                thread::sleep(Duration::from_millis(12));
             }
-            if !bands_complete {
-                return Err(
-                    "Fosi FPS PEQ readback was incomplete; refusing to report a flat curve"
-                        .to_string(),
-                );
+
+            // Update cached state only after the full readback succeeded.
+            {
+                let mut guard = lock_unpoison(&self.devices);
+                let meta = guard.entry(path.to_ascii_lowercase()).or_default();
+                meta.model = model;
+                meta.fps_modules = Some((drc_en, fps_en));
+                meta.band_count = Some(10);
+                if is_fosi_custom_mode(reported_slot, model, None) {
+                    meta.slot = Some(reported_slot);
+                }
             }
 
             return Ok(HardwareState {
@@ -808,66 +848,79 @@ impl DacDriver for FosiDriver {
             .unwrap_or(48_000.0);
         let mode_count = read_fosi_mode_count(&ch, model);
 
-        // Query EQ enable status & active preset mode (0x9E: [0x77, 0x9E, enable, mode])
-        let (peq_enabled, mut reported_mode) =
-            query_fosi_feature(&ch, &fosi_cmd(CMD_GET_EQ_ENABLE, &[]), true, 350, |b| {
-                b.len() >= 4 && b[1] == CMD_GET_EQ_ENABLE
-            })
-            .and_then(|raw| {
-                let b = normalize_fosi_report(&raw)?;
-                if b.len() >= 4 && b[1] == CMD_GET_EQ_ENABLE {
-                    Some((b[2] == 1, Some(b[3])))
-                } else {
-                    None
-                }
-            })
-            .unwrap_or((true, None));
+        // Query EQ enable status & active preset mode (0x9E: [0x77, 0x9E, enable, mode]).
+        // Use the model's command transport (Feature Report on DS3, Output Report on ZH1/ZH3)
+        // with fallback so DS3 firmware that answers 0x9E on Feature Reports stays readable.
+        let use_output_9e = model.uses_output_report_commands();
+        let (mut peq_enabled, mode_from_enable) = query_fosi_feature(
+            &ch,
+            &fosi_cmd(CMD_GET_EQ_ENABLE, &[]),
+            use_output_9e,
+            350,
+            |b| b.len() >= 4 && b[1] == CMD_GET_EQ_ENABLE,
+        )
+        .or_else(|| {
+            query_fosi_feature(
+                &ch,
+                &fosi_cmd(CMD_GET_EQ_ENABLE, &[]),
+                !use_output_9e,
+                250,
+                |b| b.len() >= 4 && b[1] == CMD_GET_EQ_ENABLE,
+            )
+        })
+        .and_then(|raw| parse_fosi_enable_status(&raw))
+        .ok_or_else(|| "Fosi EQ enable status (0x9E) read failed".to_string())?;
+        let mut reported_mode = Some(mode_from_enable);
 
         // ZH3 reads active mode via `0x8B [0xFF]`; ZH1 reads via `55 AA` passthrough `PEQ_MODE (0x08)`.
+        let mut zh1_mode_off = false;
         match model {
             FosiModel::Zh3 => {
-                if let Some(m) = read_zh3_current_mode(&ch) {
-                    reported_mode = Some(m);
-                }
+                let mode = read_zh3_current_mode(&ch)
+                    .ok_or_else(|| "Fosi ZH3 active mode (0x8B) read failed".to_string())?;
+                reported_mode = Some(mode);
             }
-            FosiModel::Zh1 => {
-                if let Some(m) = read_zh1_current_mode(&ch) {
-                    reported_mode = Some(m);
+            FosiModel::Zh1 => match read_zh1_current_mode(&ch) {
+                Zh1ModeRead::Slot(mode) => reported_mode = Some(mode),
+                Zh1ModeRead::Off => {
+                    zh1_mode_off = true;
+                    peq_enabled = false;
+                    reported_mode = None;
                 }
-            }
+                Zh1ModeRead::Unknown => {
+                    return Err("Fosi ZH1 active mode (PEQ_MODE) read failed".to_string());
+                }
+            },
             FosiModel::Ds3 | FosiModel::C1 | FosiModel::C3 => {}
         }
 
         // read_state must stay side-effect free: never switch the active preset
         // while polling. A built-in (non-custom) preset stays selected; readback
         // uses the cached custom slot until the user explicitly picks a slot.
-        let (active_slot, band_count) = {
-            let mut guard = lock_unpoison(&self.devices);
-            let meta = guard.entry(path.to_ascii_lowercase()).or_default();
-            meta.model = model;
-            if let Some(mc) = mode_count {
-                meta.mode_count = Some(mc);
-            }
-            let effective_mc = meta.mode_count;
-            let active_slot = if let Some(mode) =
-                reported_mode.filter(|&m| is_fosi_custom_mode(m, model, effective_mc))
-            {
-                meta.slot = Some(mode);
-                mode
-            } else {
-                meta.slot
-                    .filter(|&s| is_fosi_custom_mode(s, model, effective_mc))
-                    .unwrap_or_else(|| resolve_fosi_custom_slot(0, model, effective_mc))
-            };
-            let band_count = fosi_eq_band_count_for_model(
-                model,
-                active_slot,
-                effective_mc,
-                firmware_version.as_deref(),
-            );
-            meta.band_count = Some(band_count);
-            (active_slot, band_count)
+        let meta = self.meta_for(path);
+        let effective_mc = mode_count.or(meta.mode_count);
+        // `Some(Some(slot))` sets the cached slot, `Some(None)` clears it (ZH1 wire 0),
+        // `None` leaves the cached slot untouched (built-in preset stays selected).
+        let mut cache_slot_update: Option<Option<u8>> = None;
+        let active_slot = if zh1_mode_off {
+            cache_slot_update = Some(None);
+            resolve_fosi_custom_slot(0, model, effective_mc)
+        } else if let Some(mode) =
+            reported_mode.filter(|&m| is_fosi_custom_mode(m, model, effective_mc))
+        {
+            cache_slot_update = Some(Some(mode));
+            mode
+        } else {
+            meta.slot
+                .filter(|&s| is_fosi_custom_mode(s, model, effective_mc))
+                .unwrap_or_else(|| resolve_fosi_custom_slot(0, model, effective_mc))
         };
+        let band_count = fosi_eq_band_count_for_model(
+            model,
+            active_slot,
+            effective_mc,
+            firmware_version.as_deref(),
+        );
 
         let mut bands = Vec::with_capacity(band_count as usize);
         for i in 0..band_count {
@@ -893,6 +946,22 @@ impl DacDriver for FosiDriver {
             };
             bands.push(band);
             thread::sleep(Duration::from_millis(15));
+        }
+
+        // Cache updates only after every read succeeded.
+        {
+            let mut guard = lock_unpoison(&self.devices);
+            let meta = guard.entry(path.to_ascii_lowercase()).or_default();
+            meta.model = model;
+            if let Some(mc) = mode_count {
+                meta.mode_count = Some(mc);
+            }
+            meta.band_count = Some(band_count);
+            match cache_slot_update {
+                Some(Some(slot)) => meta.slot = Some(slot),
+                Some(None) => meta.slot = None,
+                None => {}
+            }
         }
 
         Ok(HardwareState {
@@ -928,17 +997,46 @@ impl DacDriver for FosiDriver {
                 thread::sleep(Duration::from_millis(20));
 
                 let (pg_min, pg_max) = model.pre_gain_range_db();
-                let pre_gain_pkt =
-                    encode_fosi_fps_pre_gain(preset, global_gain_db.clamp(pg_min, pg_max));
+                let target_gain = if global_gain_db.is_finite() {
+                    global_gain_db.clamp(pg_min, pg_max)
+                } else {
+                    0.0
+                };
+                let pre_gain_pkt = encode_fosi_fps_pre_gain(preset, target_gain);
                 ch.send_output_payload(REPORT_ID, &pre_gain_pkt, 600)?;
                 thread::sleep(Duration::from_millis(15));
-
-                for (i, band) in bands.iter().take(10).enumerate() {
-                    let pkt = encode_fosi_fps_band(i as u8, band);
-                    ch.send_output_payload(REPORT_ID, &pkt, 600)?;
-                    thread::sleep(Duration::from_millis(15));
+                if let Some(read_gain) = read_fosi_fps_pre_gain(&ch, preset) {
+                    if !fps_pre_gain_matches(target_gain, read_gain) {
+                        return Err(format!(
+                            "Fosi FPS pre-gain readback mismatch (wrote {target_gain}, read {read_gain})"
+                        ));
+                    }
+                } else if model != FosiModel::C3 {
+                    return Err(format!(
+                        "Fosi FPS pre-gain (0xC7) readback failed for mode {preset}"
+                    ));
                 }
 
+                for (i, band) in bands.iter().take(10).enumerate() {
+                    let idx = i as u8;
+                    let pkt = encode_fosi_fps_band(idx, band);
+                    ch.send_output_payload(REPORT_ID, &pkt, 600)?;
+                    thread::sleep(Duration::from_millis(15));
+                    let actual = read_fosi_fps_band(&ch, preset, idx).ok_or_else(|| {
+                        format!(
+                            "Fosi FPS band {idx} (0xBA) readback failed for mode {preset}"
+                        )
+                    })?;
+                    let expected = sanitize_fosi_fps_band(idx, band);
+                    if !fps_band_matches(&expected, &actual) {
+                        return Err(format!(
+                            "Fosi FPS band {idx} readback mismatch (wrote {:?}, read {:?})",
+                            expected, actual
+                        ));
+                    }
+                }
+
+                // Only cache the active slot after every write was verified.
                 lock_unpoison(&self.devices)
                     .entry(path.to_ascii_lowercase())
                     .or_default()
@@ -1216,33 +1314,47 @@ fn read_zh3_current_mode(ch: &crate::drivers::win_hid::HidChannel) -> Option<u8>
 }
 
 #[cfg(windows)]
-fn read_zh1_current_mode(ch: &crate::drivers::win_hid::HidChannel) -> Option<u8> {
+fn decode_zh1_peq_mode_frame(raw: &[u8]) -> Option<Zh1ModeRead> {
+    let (addr, vals) = parse_zh1_passthrough_frame(raw)?;
+    if addr != ZH1_ADDR_PEQ_MODE {
+        return None;
+    }
+    let wire = *vals.first()?;
+    Some(match decode_zh1_peq_mode_wire(wire) {
+        Some(slot) => Zh1ModeRead::Slot(slot),
+        None if wire == 0 => Zh1ModeRead::Off,
+        None => Zh1ModeRead::Unknown,
+    })
+}
+
+#[cfg(windows)]
+fn read_zh1_current_mode(ch: &crate::drivers::win_hid::HidChannel) -> Zh1ModeRead {
     let req = build_zh1_passthrough_frame(ZH1_PARAM_GET, ZH1_ADDR_PEQ_MODE, &[0]);
-    ch.send_output_payload(REPORT_ID, &req, 600).ok()?;
+    if ch.send_output_payload(REPORT_ID, &req, 600).is_err() {
+        return Zh1ModeRead::Unknown;
+    }
     let deadline = std::time::Instant::now() + Duration::from_millis(350);
     while std::time::Instant::now() < deadline {
         let rem = deadline
             .saturating_duration_since(std::time::Instant::now())
             .as_millis()
             .max(1) as u32;
-        if let Ok(Some(rx)) = ch.read_input_until(rem) {
-            if let Some((addr, vals)) = parse_zh1_passthrough_frame(&rx) {
-                if addr == ZH1_ADDR_PEQ_MODE {
-                    return vals.first().copied();
+        match ch.read_input_until(rem) {
+            Ok(Some(rx)) => {
+                if let Some(mode) = decode_zh1_peq_mode_frame(&rx) {
+                    return mode;
                 }
             }
-        } else {
-            break;
+            Ok(None) => {}
+            Err(_) => break,
         }
     }
     if let Ok(raw) = ch.get_feature_report(REPORT_ID) {
-        if let Some((addr, vals)) = parse_zh1_passthrough_frame(&raw) {
-            if addr == ZH1_ADDR_PEQ_MODE {
-                return vals.first().copied();
-            }
+        if let Some(mode) = decode_zh1_peq_mode_frame(&raw) {
+            return mode;
         }
     }
-    None
+    Zh1ModeRead::Unknown
 }
 
 #[cfg(windows)]
@@ -1268,6 +1380,22 @@ fn read_fosi_fps_eq_mode(ch: &crate::drivers::win_hid::HidChannel) -> Option<u8>
     } else {
         None
     }
+}
+
+#[cfg(windows)]
+fn read_fosi_fps_band(
+    ch: &crate::drivers::win_hid::HidChannel,
+    mode: u8,
+    index: u8,
+) -> Option<PeqBand> {
+    let raw = query_fosi_feature(
+        ch,
+        &fosi_cmd(CMD_FPS_GET_EQ_BAND, &[index, mode]),
+        true,
+        350,
+        |b| b.len() >= 18 && b[1] == CMD_FPS_GET_EQ_BAND && b[2] == index && b[3] == mode,
+    )?;
+    parse_fosi_fps_band(&raw, index, mode)
 }
 
 #[cfg(windows)]
@@ -1330,16 +1458,45 @@ pub fn decode_fosi_fps_filter_type(code: u8) -> FilterType {
     }
 }
 
+fn sanitize_fosi_fps_band(index: u8, band: &PeqBand) -> PeqBand {
+    let default_freq = FOSI_FPS_DEFAULT_FREQS_10
+        .get(usize::from(index))
+        .copied()
+        .unwrap_or(1_000.0);
+    PeqBand {
+        index,
+        enabled: band.enabled,
+        filter_type: band.filter_type,
+        freq: if band.freq.is_finite() {
+            band.freq.clamp(20.0, 20_000.0)
+        } else {
+            default_freq
+        },
+        q: if band.q.is_finite() {
+            band.q.clamp(0.1, 10.0)
+        } else {
+            FOSI_FPS_DEFAULT_Q
+        },
+        gain: if band.gain.is_finite() {
+            band.gain.clamp(-12.0, 12.0)
+        } else {
+            0.0
+        },
+    }
+}
+
 pub fn encode_fosi_fps_band(index: u8, band: &PeqBand) -> [u8; 63] {
+    let index = index.min(9);
+    let band = sanitize_fosi_fps_band(index, band);
     let mut pkt = [0u8; 63];
     pkt[0] = HEADER;
     pkt[1] = CMD_FPS_SET_EQ_BAND;
-    pkt[2] = index.min(9);
+    pkt[2] = index;
     pkt[3] = u8::from(band.enabled);
     pkt[4] = encode_fosi_fps_filter_type(band.filter_type);
-    pkt[5..9].copy_from_slice(&band.freq.clamp(20.0, 20_000.0).to_le_bytes());
-    pkt[9..13].copy_from_slice(&band.q.clamp(0.1, 10.0).to_le_bytes());
-    pkt[13..17].copy_from_slice(&band.gain.clamp(-12.0, 12.0).to_le_bytes());
+    pkt[5..9].copy_from_slice(&band.freq.to_le_bytes());
+    pkt[9..13].copy_from_slice(&band.q.to_le_bytes());
+    pkt[13..17].copy_from_slice(&band.gain.to_le_bytes());
     pkt
 }
 
@@ -1357,7 +1514,11 @@ pub fn parse_fosi_fps_band(raw: &[u8], expected_idx: u8, expected_mode: u8) -> O
     let q = f32::from_le_bytes([body[10], body[11], body[12], body[13]]);
     let gain = f32::from_le_bytes([body[14], body[15], body[16], body[17]]);
     if !freq.is_finite() || !q.is_finite() || !gain.is_finite() || freq < 10.0 {
-        return Some(fosi_fps_default_band(expected_idx));
+        // Preserve the reported enabled flag: a disabled band with a malformed
+        // float payload must never come back as enabled=true.
+        let mut fallback = fosi_fps_default_band(expected_idx);
+        fallback.enabled = enabled;
+        return Some(fallback);
     }
     Some(PeqBand {
         index: expected_idx,
@@ -1369,7 +1530,25 @@ pub fn parse_fosi_fps_band(raw: &[u8], expected_idx: u8, expected_mode: u8) -> O
     })
 }
 
+fn fps_band_matches(expected: &PeqBand, actual: &PeqBand) -> bool {
+    if expected.enabled != actual.enabled {
+        return false;
+    }
+    if !expected.enabled {
+        return true;
+    }
+    expected.filter_type == actual.filter_type
+        && (expected.freq - actual.freq).abs() <= 0.5
+        && (expected.q - actual.q).abs() <= 0.02
+        && (expected.gain - actual.gain).abs() <= 0.02
+}
+
+fn fps_pre_gain_matches(expected: f32, actual: f32) -> bool {
+    (expected - actual).abs() <= 0.05
+}
+
 pub fn encode_fosi_fps_pre_gain(mode: u8, gain_db: f32) -> [u8; 63] {
+    let gain_db = if gain_db.is_finite() { gain_db } else { 0.0 };
     let mut pkt = [0u8; 63];
     pkt[0] = HEADER;
     pkt[1] = CMD_FPS_SET_PRE_GAIN;
@@ -2025,5 +2204,114 @@ mod tests {
         drv.refresh_capabilities("hid://unknown", &mut fresh_caps);
         assert_eq!(fresh_caps.peq_bands, 0);
         assert!(fresh_caps.peq_slots.is_empty());
+    }
+
+    #[test]
+    fn zh1_peq_mode_wire_uses_slot_plus_one_and_wire0_is_not_slot0() {
+        for slot in [6u8, 8, 9] {
+            let wire = encode_zh1_peq_mode_wire(slot).unwrap();
+            assert_eq!(wire, slot + 1);
+            assert_eq!(decode_zh1_peq_mode_wire(wire), Some(slot));
+        }
+        assert_eq!(encode_zh1_peq_mode_wire(0), Ok(1));
+        assert_eq!(decode_zh1_peq_mode_wire(0), None);
+        assert_eq!(decode_zh1_peq_mode_wire(11), None);
+        assert_eq!(decode_zh1_peq_mode_wire(255), None);
+        assert!(encode_zh1_peq_mode_wire(10).is_err());
+        assert!(encode_zh1_peq_mode_wire(255).is_err());
+
+        let wire = encode_zh1_peq_mode_wire(9).unwrap();
+        let frame = build_zh1_passthrough_frame(ZH1_PARAM_SET, ZH1_ADDR_PEQ_MODE, &[wire]);
+        let (addr, vals) = parse_zh1_passthrough_frame(&frame).unwrap();
+        assert_eq!(addr, ZH1_ADDR_PEQ_MODE);
+        assert_eq!(vals, vec![10]);
+
+        let off = build_zh1_passthrough_frame(ZH1_PARAM_SET, ZH1_ADDR_PEQ_MODE, &[0]);
+        let (_, vals) = parse_zh1_passthrough_frame(&off).unwrap();
+        assert_eq!(vals, vec![0]);
+        assert_eq!(decode_zh1_peq_mode_wire(vals[0]), None);
+    }
+
+    #[test]
+    fn fps_disabled_band_with_nan_never_becomes_enabled() {
+        let mut rx = vec![0u8; 64];
+        rx[0] = REPORT_ID;
+        rx[1] = HEADER;
+        rx[2] = CMD_FPS_GET_EQ_BAND;
+        rx[3] = 3;
+        rx[4] = 0;
+        rx[5] = 0; // enabled = false
+        rx[6] = FPS_FT_PEAKING;
+        rx[7..11].copy_from_slice(&f32::NAN.to_le_bytes());
+        rx[11..15].copy_from_slice(&f32::NAN.to_le_bytes());
+        rx[15..19].copy_from_slice(&f32::NAN.to_le_bytes());
+        let parsed = parse_fosi_fps_band(&rx, 3, 0).expect("disabled malformed band parses");
+        assert!(!parsed.enabled);
+        assert_eq!(parsed.freq, FOSI_FPS_DEFAULT_FREQS_10[3]);
+
+        rx[5] = 1;
+        let parsed = parse_fosi_fps_band(&rx, 3, 0).unwrap();
+        assert!(parsed.enabled);
+
+        let nan_band = PeqBand {
+            index: 2,
+            enabled: true,
+            filter_type: FilterType::PK,
+            freq: f32::NAN,
+            gain: f32::NAN,
+            q: f32::NAN,
+        };
+        let tx = encode_fosi_fps_band(2, &nan_band);
+        assert!(f32::from_le_bytes(tx[5..9].try_into().unwrap()).is_finite());
+        assert!(f32::from_le_bytes(tx[9..13].try_into().unwrap()).is_finite());
+        assert!(f32::from_le_bytes(tx[13..17].try_into().unwrap()).is_finite());
+    }
+
+    #[test]
+    fn fosi_enable_status_parse_requires_valid_0x9e_response() {
+        assert_eq!(
+            parse_fosi_enable_status(&[REPORT_ID, HEADER, CMD_GET_EQ_ENABLE, 0, 6]),
+            Some((false, 6))
+        );
+        assert_eq!(
+            parse_fosi_enable_status(&[HEADER, CMD_GET_EQ_ENABLE, 1, 9]),
+            Some((true, 9))
+        );
+        assert_eq!(
+            parse_fosi_enable_status(&[REPORT_ID, HEADER, CMD_SET_EQ_ENABLE, 0, 1, 6]),
+            None
+        );
+        assert_eq!(
+            parse_fosi_enable_status(&[REPORT_ID, HEADER, CMD_GET_EQ_ENABLE, 0]),
+            None
+        );
+    }
+
+    #[test]
+    fn fps_readback_comparison_helpers() {
+        let expected = PeqBand {
+            index: 1,
+            enabled: true,
+            filter_type: FilterType::LSQ,
+            freq: 100.0,
+            gain: -3.0,
+            q: 0.8,
+        };
+        let actual = PeqBand {
+            freq: 100.2,
+            ..expected.clone()
+        };
+        assert!(fps_band_matches(&expected, &actual));
+
+        let mut wrong_gain = expected.clone();
+        wrong_gain.gain = -2.0;
+        assert!(!fps_band_matches(&expected, &wrong_gain));
+
+        let mut wrong_enabled = expected.clone();
+        wrong_enabled.enabled = false;
+        assert!(!fps_band_matches(&expected, &wrong_enabled));
+
+        assert!(fps_pre_gain_matches(-6.0, -6.01));
+        assert!(!fps_pre_gain_matches(-6.0, -5.0));
     }
 }

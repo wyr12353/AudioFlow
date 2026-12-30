@@ -8,6 +8,10 @@ use super::{hardware_states_match_for_sync, lock_unpoison, AppState};
 /// 60 s) but never every 250 ms tick.
 const LIVE_SYNC_FAILURE_RETRY: Duration = Duration::from_secs(5);
 
+fn live_sync_failure_deadline(now: Instant) -> Instant {
+    now + LIVE_SYNC_FAILURE_RETRY
+}
+
 impl AppState {
     pub fn set_live_sync_window_visible(&self, visible: bool) {
         let was_visible = self
@@ -50,11 +54,13 @@ impl AppState {
         }
     }
 
-    fn record_live_sync_failure(&self, endpoint_id: &str, now: Instant) {
+    fn record_live_sync_failure(&self, endpoint_id: &str) {
+        // Capture the retry deadline when the failure is recorded, not from the
+        // `now` sampled before a potentially slow I/O read.
         lock_unpoison(&self.live_sync_state)
             .entry(endpoint_id.to_string())
             .or_default()
-            .retry_at = Some(now + LIVE_SYNC_FAILURE_RETRY);
+            .retry_at = Some(live_sync_failure_deadline(Instant::now()));
     }
 
     fn record_live_sync_result(
@@ -199,7 +205,7 @@ impl AppState {
             if full_due {
                 let Ok(mut actual) = resolved.driver.read_state(&resolved.hid_path, &resolved.caps)
                 else {
-                    self.record_live_sync_failure(&endpoint_id, now);
+                    self.record_live_sync_failure(&endpoint_id);
                     continue;
                 };
                 if is_peq_preview_active() {
@@ -246,7 +252,7 @@ impl AppState {
                 .driver
                 .read_live_controls_snapshot(&resolved.hid_path, &resolved.caps)
             else {
-                self.record_live_sync_failure(&endpoint_id, now);
+                self.record_live_sync_failure(&endpoint_id);
                 continue;
             };
             let update_res = {
@@ -341,5 +347,15 @@ mod tests {
             AppState::adaptive_live_interval(Duration::from_millis(800), true, 12, true),
             Duration::from_millis(400)
         );
+    }
+
+    #[test]
+    fn failure_deadline_is_relative_to_recording_instant() {
+        let stale_read_start = Instant::now();
+        std::thread::sleep(Duration::from_millis(5));
+        let recorded = Instant::now();
+        let deadline = live_sync_failure_deadline(recorded);
+        assert!(deadline >= recorded + LIVE_SYNC_FAILURE_RETRY);
+        assert!(deadline > live_sync_failure_deadline(stale_read_start));
     }
 }

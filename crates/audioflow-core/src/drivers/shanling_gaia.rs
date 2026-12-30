@@ -148,7 +148,11 @@ pub struct GaiaAck {
     pub data: Vec<u8>,
 }
 
-fn parse_gaia_ack_consumed(buf: &[u8], expected_cmd: u16) -> Option<(usize, GaiaAck)> {
+fn parse_gaia_ack_consumed_where(
+    buf: &[u8],
+    expected_cmd: u16,
+    mut accept: impl FnMut(&GaiaAck) -> bool,
+) -> Option<(usize, GaiaAck)> {
     let target = expected_cmd | GAIA_ACK_MASK;
     let mut i = 0usize;
     while i + 8 <= buf.len() {
@@ -168,20 +172,68 @@ fn parse_gaia_ack_consumed(buf: &[u8], expected_cmd: u16) -> Option<(usize, Gaia
         if i + frame_len > buf.len() {
             break;
         }
+        if has_checksum {
+            // APK `GaiaPacketBREDR.buildBytes`: XOR of SOF..payload (excludes only checksum byte).
+            let expected = buf[i..i + frame_len - 1]
+                .iter()
+                .fold(0u8, |acc, &b| acc ^ b);
+            if buf[i + frame_len - 1] != expected {
+                i += 1;
+                continue;
+            }
+        }
         let cmd = u16::from_be_bytes([buf[i + 6], buf[i + 7]]);
         if cmd == target && payload_len >= 1 {
             let status = buf[i + 8];
             let data = buf[i + 9..i + 8 + payload_len].to_vec();
-            return Some((i + frame_len, GaiaAck { cmd, status, data }));
+            let ack = GaiaAck { cmd, status, data };
+            if accept(&ack) {
+                return Some((i + frame_len, ack));
+            }
+            i += frame_len;
+            continue;
         }
         i += frame_len;
     }
     None
 }
 
+fn parse_gaia_ack_consumed(buf: &[u8], expected_cmd: u16) -> Option<(usize, GaiaAck)> {
+    parse_gaia_ack_consumed_where(buf, expected_cmd, |_| true)
+}
+
 /// Extracts all GAIA v2 ACK packets matching `expected_cmd` (or any ACK if `None`) from a byte stream.
 pub fn parse_gaia_ack(buf: &[u8], expected_cmd: u16) -> Option<GaiaAck> {
     parse_gaia_ack_consumed(buf, expected_cmd).map(|(_, ack)| ack)
+}
+
+/// Extracts a `GET_EQ_PARAM` ACK whose payload matches `expected_bank` and `expected_param_id`.
+/// Late ACKs for a previous band are skipped instead of being decoded as the next band.
+fn parse_gaia_eq_param_ack_consumed(
+    buf: &[u8],
+    expected_bank: u8,
+    expected_param_id: u8,
+) -> Option<(usize, GaiaAck)> {
+    parse_gaia_ack_consumed_where(buf, CMD_GET_EQ_PARAM, |ack| {
+        parse_gaia_eq_param_ack(ack, expected_bank, expected_param_id).is_some()
+    })
+}
+
+/// Decodes a `GET_EQ_PARAM` ACK only when its bank/param_id match the requested band.
+pub fn parse_gaia_eq_param_ack(
+    ack: &GaiaAck,
+    expected_bank: u8,
+    expected_param_id: u8,
+) -> Option<f32> {
+    if ack.cmd != (CMD_GET_EQ_PARAM | GAIA_ACK_MASK)
+        || ack.status != GAIA_STATUS_SUCCESS
+        || ack.data.len() < 4
+        || ack.data[0] != expected_bank
+        || ack.data[1] != expected_param_id
+    {
+        return None;
+    }
+    Some(decode_gaia_gain_db(ack.data[2], ack.data[3]))
 }
 
 /// Encodes gain in dB (`-12.0..=12.0`) to GAIA 1/60 dB signed big-endian `i16`.
@@ -297,6 +349,25 @@ impl ShanlingGaiaDriver {
             ));
         }
         Ok(ack)
+    }
+
+    fn exchange_eq_param(
+        ch: &SerialChannel,
+        bank: u8,
+        param_id: u8,
+        timeout: Duration,
+    ) -> Result<GaiaAck, String> {
+        let pkt = build_gaia_packet(CMD_GET_EQ_PARAM, &[bank, param_id]);
+        ch.write_all(&pkt)?;
+        ch.read_until_extract(timeout.as_millis() as u64, |buf| {
+            parse_gaia_eq_param_ack_consumed(buf, bank, param_id)
+        })
+        .map_err(|_| {
+            format!(
+                "GAIA timeout waiting for ACK 0x{:04X} (bank {bank}, param 0x{param_id:02X})",
+                CMD_GET_EQ_PARAM | GAIA_ACK_MASK
+            )
+        })
     }
 }
 
@@ -417,15 +488,15 @@ impl DacDriver for ShanlingGaiaDriver {
         let mut bands = cached_bands;
         for (idx, band) in bands.iter_mut().enumerate() {
             let param_id = (((idx as u8) + 1) << 4) | PARAM_TYPE_GAIN;
-            if let Ok(ack) = Self::exchange(
+            if let Ok(ack) = Self::exchange_eq_param(
                 &ch,
-                CMD_GET_EQ_PARAM,
-                &[USER_EQ_BANK, param_id],
+                USER_EQ_BANK,
+                param_id,
                 Duration::from_millis(250),
             ) {
-                if ack.status == GAIA_STATUS_SUCCESS && ack.data.len() >= 4 {
-                    // ACK payload: [status, bank, param_id, gain_hi, gain_lo] -> data[2..4]
-                    band.gain = decode_gaia_gain_db(ack.data[2], ack.data[3]);
+                // ACK payload: [status, bank, param_id, gain_hi, gain_lo] -> data[2..4]
+                if let Some(gain) = parse_gaia_eq_param_ack(&ack, USER_EQ_BANK, param_id) {
+                    band.gain = gain;
                 }
             }
         }
@@ -659,6 +730,69 @@ mod tests {
         assert_eq!(ack.status, GAIA_STATUS_SUCCESS);
         assert_eq!(ack.data, vec![0x01, 0x12, 0x01, 0x68]);
         assert!((decode_gaia_gain_db(ack.data[2], ack.data[3]) - 6.0).abs() < 1e-3);
+    }
+
+    fn gaia_ack_frame(cmd: u16, payload: &[u8], checksum: bool) -> Vec<u8> {
+        let mut out = vec![
+            GAIA_SOF,
+            GAIA_VERSION_V1,
+            u8::from(checksum),
+            payload.len() as u8,
+        ];
+        out.extend_from_slice(&GAIA_VENDOR_CSR.to_be_bytes());
+        out.extend_from_slice(&(cmd | GAIA_ACK_MASK).to_be_bytes());
+        out.extend_from_slice(payload);
+        if checksum {
+            let xor = out.iter().fold(0u8, |acc, &b| acc ^ b);
+            out.push(xor);
+        }
+        out
+    }
+
+    #[test]
+    fn gaia_eq_param_ack_requires_matching_bank_and_param_id() {
+        // Late ACK for band 1 (param 0x12, +6 dB) followed by correct ACK for band 2 (param 0x22, -3 dB).
+        let late = gaia_ack_frame(CMD_GET_EQ_PARAM, &[0x00, USER_EQ_BANK, 0x12, 0x01, 0x68], false);
+        let current = gaia_ack_frame(
+            CMD_GET_EQ_PARAM,
+            &[0x00, USER_EQ_BANK, 0x22, 0xFF, 0x4C],
+            false,
+        );
+        let mut stream = late.clone();
+        stream.extend_from_slice(&current);
+
+        let (consumed, ack) =
+            parse_gaia_eq_param_ack_consumed(&stream, USER_EQ_BANK, 0x22).expect("current ack");
+        assert_eq!(consumed, stream.len());
+        assert_eq!(ack.data, vec![USER_EQ_BANK, 0x22, 0xFF, 0x4C]);
+        assert!((parse_gaia_eq_param_ack(&ack, USER_EQ_BANK, 0x22).unwrap() + 3.0).abs() < 1e-3);
+        // A late ACK must not decode as the next band.
+        assert!(parse_gaia_eq_param_ack(&ack, USER_EQ_BANK, 0x12).is_none());
+        assert!(parse_gaia_eq_param_ack(&ack, 0x02, 0x22).is_none());
+
+        let late_ack = parse_gaia_ack(&late, CMD_GET_EQ_PARAM).unwrap();
+        assert!(parse_gaia_eq_param_ack(&late_ack, USER_EQ_BANK, 0x22).is_none());
+        // Wrong status is rejected too.
+        let err_ack = GaiaAck {
+            cmd: CMD_GET_EQ_PARAM | GAIA_ACK_MASK,
+            status: 0x01,
+            data: vec![USER_EQ_BANK, 0x22, 0x00, 0x00],
+        };
+        assert!(parse_gaia_eq_param_ack(&err_ack, USER_EQ_BANK, 0x22).is_none());
+    }
+
+    #[test]
+    fn gaia_ack_checksum_xor_is_validated_when_flag_set() {
+        let payload = [0x00, USER_EQ_BANK, 0x12, 0x01, 0x68];
+        let framed = gaia_ack_frame(CMD_GET_EQ_PARAM, &payload, true);
+        let ack = parse_gaia_ack(&framed, CMD_GET_EQ_PARAM).expect("valid checksum ack");
+        assert_eq!(ack.status, 0x00);
+        assert_eq!(ack.data, vec![USER_EQ_BANK, 0x12, 0x01, 0x68]);
+
+        let mut bad = framed.clone();
+        let last = bad.len() - 1;
+        bad[last] ^= 0xFF;
+        assert!(parse_gaia_ack(&bad, CMD_GET_EQ_PARAM).is_none());
     }
 
     #[test]

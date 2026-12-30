@@ -140,6 +140,8 @@ pub struct ShanlingAssembler {
     buf: Vec<u8>,
     session_sub_type: u8,
     active: bool,
+    total_len: usize,
+    next_offset: usize,
 }
 
 impl ShanlingAssembler {
@@ -148,7 +150,17 @@ impl ShanlingAssembler {
             buf: Vec::new(),
             session_sub_type: 0,
             active: false,
+            total_len: 0,
+            next_offset: 0,
         }
+    }
+
+    fn reset(&mut self) {
+        self.buf.clear();
+        self.session_sub_type = 0;
+        self.active = false;
+        self.total_len = 0;
+        self.next_offset = 0;
     }
 
     pub fn feed_packet(&mut self, pkt: &[u8]) -> Option<(u8, Vec<u8>)> {
@@ -164,23 +176,60 @@ impl ShanlingAssembler {
         }
 
         let is_last = pkt[5];
-        let offset = i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]);
+        let total_len_i32 = i32::from_le_bytes([pkt[8], pkt[9], pkt[10], pkt[11]]);
+        let offset_i32 = i32::from_le_bytes([pkt[12], pkt[13], pkt[14], pkt[15]]);
         let chunk_len = u16::from_le_bytes([pkt[16], pkt[17]]) as usize;
+        if total_len_i32 < 0 || offset_i32 < 0 {
+            self.reset();
+            return None;
+        }
+        let total_len = total_len_i32 as usize;
+        let offset = offset_i32 as usize;
+        if total_len > MAX_ASSEMBLER_BYTES {
+            self.reset();
+            return None;
+        }
 
-        if self.active && (offset == 0 || sub_type != self.session_sub_type) {
+        let new_session = !self.active || offset == 0 || sub_type != self.session_sub_type;
+        if new_session {
+            // Starting mid-stream (non-zero offset without an active session) cannot be reassembled.
+            if offset != 0 {
+                self.reset();
+                return None;
+            }
             self.buf.clear();
+            self.active = true;
+            self.session_sub_type = sub_type;
+            self.total_len = total_len;
+            self.next_offset = 0;
+        } else if total_len != self.total_len {
+            self.reset();
+            return None;
         }
-        self.active = true;
-        self.session_sub_type = sub_type;
 
-        let n = chunk_len.min(pkt.len().saturating_sub(HEADER_LEN));
-        if n > 0 && self.buf.len().saturating_add(n) <= MAX_ASSEMBLER_BYTES {
-            self.buf.extend_from_slice(&pkt[HEADER_LEN..HEADER_LEN + n]);
+        if offset != self.next_offset {
+            self.reset();
+            return None;
         }
+
+        let avail = pkt.len().saturating_sub(HEADER_LEN);
+        if chunk_len > avail || offset.saturating_add(chunk_len) > total_len {
+            self.reset();
+            return None;
+        }
+        if chunk_len > 0 {
+            self.buf
+                .extend_from_slice(&pkt[HEADER_LEN..HEADER_LEN + chunk_len]);
+        }
+        self.next_offset = offset + chunk_len;
 
         if is_last == 1 {
-            self.active = false;
+            if self.next_offset != self.total_len || self.buf.len() != self.total_len {
+                self.reset();
+                return None;
+            }
             let full = std::mem::take(&mut self.buf);
+            self.reset();
             return Some((sub_type, full));
         }
         None
@@ -279,6 +328,63 @@ pub(super) fn parse_set_result(v: &Value) -> SetNodeAck {
         applied,
         detail,
     }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct AppliedExpectation<'a> {
+    pub(super) key: &'a str,
+    pub(super) value: Option<i64>,
+}
+
+fn applied_value_matches(v: &Value, expected: i64) -> bool {
+    if let Some(n) = v.as_i64() {
+        return n == expected;
+    }
+    if let Some(b) = v.as_bool() {
+        return b == (expected != 0);
+    }
+    if let Some(s) = v.as_str() {
+        if let Ok(n) = s.parse::<i64>() {
+            return n == expected;
+        }
+        return (expected != 0 && s.eq_ignore_ascii_case("true"))
+            || (expected == 0 && s.eq_ignore_ascii_case("false"));
+    }
+    false
+}
+
+/// Validates that a successful `SET_RESULT` actually applied the expected key
+/// (`I` for a band write, `E` for node enable/disable) and, when requested, the expected value.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn validate_set_result_applied(
+    res: &SetNodeAck,
+    expect: Option<AppliedExpectation<'_>>,
+) -> Result<(), String> {
+    let Some(expect) = expect else {
+        return Ok(());
+    };
+    let Some(applied) = res.applied.as_ref() else {
+        return Err(format!(
+            "Shanling device acknowledged but returned no `applied` parameters (expected `{}`)",
+            expect.key
+        ));
+    };
+    let Some(value) = applied.get(expect.key) else {
+        return Err(format!(
+            "Shanling device acknowledged but `applied` is missing `{}`",
+            expect.key
+        ));
+    };
+    if let Some(expected) = expect.value {
+        if !applied_value_matches(value, expected) {
+            return Err(format!(
+                "Shanling device applied `{}`={} (expected {expected})",
+                expect.key, value
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(windows)]

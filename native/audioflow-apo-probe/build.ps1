@@ -14,11 +14,44 @@ $targetArch = if ($Arch -eq "auto") { $hostArch } else { $Arch }
 $isCross = $targetArch -ne $hostArch
 $rustTarget = if ($targetArch -eq "arm64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
 
+function Get-CargoTargetDir {
+    param([string]$WorkspaceRoot)
+    Push-Location $WorkspaceRoot
+    $prevEap = $ErrorActionPreference
+    try {
+        # PowerShell 5.1 treats redirected native stderr as a terminating error
+        # when ErrorActionPreference is "Stop".
+        $ErrorActionPreference = "Continue"
+        $metadata = & cargo metadata --format-version 1 --no-deps 2>$null
+        if ($LASTEXITCODE -eq 0 -and $metadata) {
+            $json = ($metadata -join "`n")
+            if (-not [string]::IsNullOrWhiteSpace($json)) {
+                $parsed = $json | ConvertFrom-Json
+                if ($parsed.target_directory) {
+                    return [string]$parsed.target_directory
+                }
+            }
+        }
+    } catch {
+    } finally {
+        $ErrorActionPreference = $prevEap
+        Pop-Location
+    }
+    if ($env:CARGO_TARGET_DIR) {
+        if ([System.IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) {
+            return $env:CARGO_TARGET_DIR
+        }
+        return (Join-Path $WorkspaceRoot $env:CARGO_TARGET_DIR)
+    }
+    return (Join-Path $WorkspaceRoot "target")
+}
+
 $workspace = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$targetDir = Get-CargoTargetDir $workspace
 $outputDir = Join-Path $PSScriptRoot "build"
 New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
 
-$cargoArguments = @("build", "-p", "audioflow-dsp")
+$cargoArguments = @("build", "-p", "audioflow-dsp", "--target-dir", $targetDir)
 if ($Configuration -eq "Release") {
     $cargoArguments += "--release"
 }
@@ -67,9 +100,9 @@ $vcvarsArg = if ($targetArch -eq "arm64") {
 
 $targetProfile = if ($Configuration -eq "Debug") { "debug" } else { "release" }
 $rustLib = if ($isCross) {
-    Join-Path $workspace "target\$rustTarget\$targetProfile\audioflow_dsp.lib"
+    Join-Path $targetDir "$rustTarget\$targetProfile\audioflow_dsp.lib"
 } else {
-    Join-Path $workspace "target\$targetProfile\audioflow_dsp.lib"
+    Join-Path $targetDir "$targetProfile\audioflow_dsp.lib"
 }
 if (-not (Test-Path -LiteralPath $rustLib -PathType Leaf)) {
     throw "Compiled Rust DSP static library was not found: $rustLib"

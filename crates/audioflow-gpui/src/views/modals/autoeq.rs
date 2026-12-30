@@ -79,7 +79,8 @@ pub(super) fn render_autoeq_modal(
                     )
                     .child(
                         action_btn("aeq-save-exp", t(lang, "saveTxtFile"), true, pal).on_click(
-                            cx.listener(move |_this, _, _, cx| {
+                            cx.listener(move |this, _, _, cx| {
+                                let modal_gen = this.modal_gen();
                                 let dialog = rfd::FileDialog::new()
                                     .add_filter("AutoEQ Text", &["txt"])
                                     .set_file_name("AudioFlow-PEQ.txt");
@@ -87,7 +88,18 @@ pub(super) fn render_autoeq_modal(
                                 file_dialog::save_file(cx, dialog, move |this, p, cx| {
                                     match std::fs::write(&p, &save_txt) {
                                         Ok(()) => {
-                                            this.close_modal(cx);
+                                            this.close_modal_if(
+                                                modal_gen,
+                                                |modal| {
+                                                    matches!(
+                                                        modal,
+                                                        ActiveModal::AutoEq(
+                                                            AutoEqModalMode::Export
+                                                        )
+                                                    )
+                                                },
+                                                cx,
+                                            );
                                             this.notify(t(this.lang(), "toastExported"), false, cx);
                                         }
                                         Err(e) => this.notify(
@@ -454,6 +466,7 @@ pub(super) fn render_autoeq_modal(
                                 .pr(px(10.0))
                                 .overflow_y_smooth_scrollbar()
                                 .id("aeq-results-scroll")
+                                .reset_on_change(app.autoeq_results_gen)
                                 .scrollbar_compact()
                                 .scrollbar_inset_y(px(6.0))
                                 .scrollbar_right(px(2.0)),

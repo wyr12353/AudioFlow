@@ -447,8 +447,11 @@ impl AudioFlowApp {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    storage::read_text_file_bounded(&path.display().to_string(), 512 * 1024 * 1024)
-                        .and_then(|txt| storage::parse_backup_json(&txt))
+                    storage::read_text_file_bounded(
+                        &path.display().to_string(),
+                        storage::MAX_BACKUP_JSON_BYTES as u64,
+                    )
+                    .and_then(|txt| storage::parse_backup_json(&txt))
                         .and_then(|mut backup| {
                             let image_snapshot = device_images::theme_library_snapshot()?;
                             let result = (|| {
@@ -1266,6 +1269,7 @@ impl AudioFlowApp {
                 })
                 .collect::<String>()
         );
+        let modal_gen = self.modal_gen();
         let dialog = rfd::FileDialog::new()
             .add_filter("PNG Image", &["png"])
             .set_file_name(&default_name);
@@ -1287,7 +1291,11 @@ impl AudioFlowApp {
                     this.share_card_saving = false;
                     match res {
                         Ok(_p) => {
-                            this.close_modal(cx);
+                            this.close_modal_if(
+                                modal_gen,
+                                |modal| matches!(modal, ActiveModal::ShareCard),
+                                cx,
+                            );
                             this.notify(t(this.lang(), "toastPngSaved"), false, cx);
                         }
                         Err(e) => this.notify(e, true, cx),
@@ -1533,45 +1541,58 @@ impl AudioFlowApp {
                                 message: msg,
                             }));
                     };
-                    let res = (|| -> Result<(PathBuf, String), String> {
-                        let dest = updater::update_temp_path(&asset);
-                        emit("downloading", 0, upd.asset_size, None);
-                        let mut last_emit = std::time::Instant::now()
-                            .checked_sub(Duration::from_secs(1))
-                            .unwrap_or_else(std::time::Instant::now);
-                        let mut last_dl = 0u64;
-                        let mut last_total = upd.asset_size;
-                        updater::download_update_installer_cancellable(
-                            &url,
-                            &dest,
-                            audioflow_core::APP_VERSION,
-                            Some(&cancel_bg),
-                            |dl, tot| {
-                                last_dl = dl;
-                                let eff_total = if tot > 0 { tot } else { upd.asset_size };
-                                last_total = eff_total;
-                                if dl == 0
-                                    || (eff_total > 0 && dl >= eff_total)
-                                    || last_emit.elapsed() >= Duration::from_millis(120)
-                                {
-                                    last_emit = std::time::Instant::now();
-                                    emit("downloading", dl, eff_total, None);
-                                }
-                            },
-                        )?;
-                        if cancel_bg.load(Ordering::Acquire) {
-                            let _ = std::fs::remove_file(&dest);
-                            return Err(updater::DOWNLOAD_CANCELED_ERR.to_string());
+                    let res = (|| -> Result<(updater::UpdateStaging, String), String> {
+                        let staging = updater::prepare_update_staging_dir(&asset)?;
+                        let dest = staging.installer_path().to_path_buf();
+                        let verified = (|| -> Result<String, String> {
+                            emit("downloading", 0, upd.asset_size, None);
+                            let mut last_emit = std::time::Instant::now()
+                                .checked_sub(Duration::from_secs(1))
+                                .unwrap_or_else(std::time::Instant::now);
+                            let mut last_dl = 0u64;
+                            let mut last_total = upd.asset_size;
+                            updater::download_update_installer_cancellable(
+                                &url,
+                                &dest,
+                                audioflow_core::APP_VERSION,
+                                Some(&cancel_bg),
+                                |dl, tot| {
+                                    last_dl = dl;
+                                    let eff_total = if tot > 0 { tot } else { upd.asset_size };
+                                    last_total = eff_total;
+                                    if dl == 0
+                                        || (eff_total > 0 && dl >= eff_total)
+                                        || last_emit.elapsed() >= Duration::from_millis(120)
+                                    {
+                                        last_emit = std::time::Instant::now();
+                                        emit("downloading", dl, eff_total, None);
+                                    }
+                                },
+                            )?;
+                            if cancel_bg.load(Ordering::Acquire) {
+                                return Err(updater::DOWNLOAD_CANCELED_ERR.to_string());
+                            }
+                            emit("verifying", last_dl, last_total, None);
+                            let verified_sha256 = updater::verify_update_checksum_cancellable(
+                                &dest,
+                                &asset,
+                                sha_url.as_deref(),
+                                audioflow_core::APP_VERSION,
+                                Some(&cancel_bg),
+                            )?;
+                            if cancel_bg.load(Ordering::Acquire) {
+                                return Err(updater::DOWNLOAD_CANCELED_ERR.to_string());
+                            }
+                            emit("launching", last_dl, last_total, None);
+                            Ok(verified_sha256)
+                        })();
+                        match verified {
+                            Ok(verified_sha256) => Ok((staging, verified_sha256)),
+                            Err(error) => {
+                                staging.cleanup();
+                                Err(error)
+                            }
                         }
-                        emit("verifying", last_dl, last_total, None);
-                        let verified_sha256 = updater::verify_update_checksum(
-                            &dest,
-                            &asset,
-                            sha_url.as_deref(),
-                            audioflow_core::APP_VERSION,
-                        )?;
-                        emit("launching", last_dl, last_total, None);
-                        Ok((dest, verified_sha256))
                     })();
                     if let Err(ref error) = res {
                         if error != updater::DOWNLOAD_CANCELED_ERR {
@@ -1581,7 +1602,7 @@ impl AudioFlowApp {
                     res
                 })
                 .await;
-            let (installer_path, verified_sha256) = match res {
+            let (staging, verified_sha256) = match res {
                 Ok(result) => result,
                 Err(error) => {
                     let _ = this.update(cx, |this, cx| {
@@ -1608,12 +1629,18 @@ impl AudioFlowApp {
                 .spawn(async move { persist_latest_settings(&save_state) })
                 .await;
             if let Err(error) = save_result {
+                let staging_dir = staging.dir().to_path_buf();
+                cx.background_executor()
+                    .spawn(async move { updater::cleanup_staging_dir(&staging_dir) })
+                    .detach();
                 let _ = this.update(cx, |this, cx| {
                     this.finish_update_with_error(error, cx);
                 });
                 return;
             }
 
+            let installer_path = staging.installer_path().to_path_buf();
+            let staging_dir = staging.dir().to_path_buf();
             let launch_ver = target_version.clone();
             let launch_result = cx
                 .background_executor()
@@ -1633,6 +1660,9 @@ impl AudioFlowApp {
                     cx.update(|cx| cx.quit());
                 }
                 Err(error) => {
+                    cx.background_executor()
+                        .spawn(async move { updater::cleanup_staging_dir(&staging_dir) })
+                        .detach();
                     let _ = this.update(cx, |this, cx| {
                         this.finish_update_with_error(error, cx);
                     });

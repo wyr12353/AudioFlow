@@ -239,7 +239,7 @@ impl ShanlingDriver {
         &self,
         ch: &crate::drivers::win_hid::HidChannel,
         cmd: &str,
-        expect_applied_key: Option<&str>,
+        expect_applied: Option<AppliedExpectation<'_>>,
     ) -> Result<(), String> {
         for attempt in 0..=MAX_BUSY_RETRIES {
             self.write_text_frames(ch, cmd, MSG_TYPE_SET_NODE)?;
@@ -247,15 +247,7 @@ impl ShanlingDriver {
                 Ok(val) => {
                     let res = parse_set_result(&val);
                     if res.ok {
-                        if let Some(key) = expect_applied_key {
-                            if let Some(applied) = res.applied {
-                                if applied.is_empty() {
-                                    return Err(format!(
-                                        "Shanling device acknowledged `{cmd}` but applied no parameters (expected `{key}`)"
-                                    ));
-                                }
-                            }
-                        }
+                        validate_set_result_applied(&res, expect_applied)?;
                         return Ok(());
                     }
                     if res.code == CODE_BUSY_RETRY && attempt < MAX_BUSY_RETRIES {
@@ -273,11 +265,9 @@ impl ShanlingDriver {
                             .unwrap_or_default()
                     ));
                 }
-                Err(_) => {
-                    // Per §2.9: ACK timeout logs/moves on instead of deadlocking subsequent commands
-                    if attempt == 0 {
-                        return Ok(());
-                    }
+                Err(e) => {
+                    // A timeout is never a successful write: fail so callers keep their old cache.
+                    return Err(format!("Shanling `{cmd}` ACK timeout: {e}"));
                 }
             }
         }
@@ -476,7 +466,14 @@ impl DacDriver for ShanlingDriver {
                 continue;
             }
             let cmd = format_set_band_command(band, &limits);
-            self.send_set_node_checked(&ch, &cmd, Some("I"))?;
+            self.send_set_node_checked(
+                &ch,
+                &cmd,
+                Some(AppliedExpectation {
+                    key: "I",
+                    value: None,
+                }),
+            )?;
             if let Some(slot_ref) = next_cached.get_mut(idx) {
                 *slot_ref = band.clone();
             }
@@ -515,7 +512,14 @@ impl DacDriver for ShanlingDriver {
     fn set_peq_enabled(&self, path: &str, _slot: u8, enabled: bool) -> Result<(), String> {
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
         let cmd = format!("SET_NODE ID=uac_peq E={}", if enabled { 1 } else { 0 });
-        self.send_set_node_checked(&ch, &cmd, Some("E"))?;
+        self.send_set_node_checked(
+            &ch,
+            &cmd,
+            Some(AppliedExpectation {
+                key: "E",
+                value: Some(enabled as i64),
+            }),
+        )?;
         let mut guard = lock_unpoison(&self.cache);
         let entry = guard.entry(path.to_ascii_lowercase()).or_default();
         entry.peq_enabled = Some(enabled);

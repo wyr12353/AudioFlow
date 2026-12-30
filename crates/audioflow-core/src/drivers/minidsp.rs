@@ -25,11 +25,16 @@ pub const MINIDSP_VID: u16 = 0x2752;
 const REPORT_ID: u8 = 0x00;
 const NUM_BANDS: u8 = 10;
 
-// Shared symbol addresses for 2x4 HD, DDRC-24, Flex, and Flex DL (verified from minidsp-rs codegen)
+// 2x4 HD / Flex symbol addresses (verified from minidsp-rs codegen)
 const ADDR_IN1_GAIN: u16 = 26;
 const ADDR_IN2_GAIN: u16 = 27;
 const ADDR_PEQ_IN1_BASE: u16 = 8280;
 const ADDR_PEQ_IN2_BASE: u16 = 8330;
+// DDRC-24 / Flex DL symbol addresses (minidsp-rs `device/{ddrc24,flexdl}.rs`)
+const ADDR_DDRC_IN1_GAIN: u16 = 34;
+const ADDR_DDRC_IN2_GAIN: u16 = 138;
+const ADDR_DDRC_PEQ_IN1_BASE: u16 = 46;
+const ADDR_DDRC_PEQ_IN2_BASE: u16 = 150;
 const PEQ_STRIDE: u16 = 5;
 
 // EEPROM addresses (`protocol/src/eeprom.rs`)
@@ -49,15 +54,68 @@ const CMD_SET_SOURCE: u8 = 0x34;
 const CMD_DIRAC_BYPASS: u8 = 0x3F;
 const CMD_SET_VOLUME: u8 = 0x42;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct MiniDspMeta {
     sample_rate_hz: f64,
+    in1_gain: u16,
+    in2_gain: u16,
+    peq_in1_base: u16,
+    peq_in2_base: u16,
+}
+
+impl MiniDspMeta {
+    fn hd_flex() -> Self {
+        Self {
+            sample_rate_hz: 96_000.0,
+            in1_gain: ADDR_IN1_GAIN,
+            in2_gain: ADDR_IN2_GAIN,
+            peq_in1_base: ADDR_PEQ_IN1_BASE,
+            peq_in2_base: ADDR_PEQ_IN2_BASE,
+        }
+    }
+
+    fn ddrc_flex_dl() -> Self {
+        Self {
+            sample_rate_hz: 48_000.0,
+            in1_gain: ADDR_DDRC_IN1_GAIN,
+            in2_gain: ADDR_DDRC_IN2_GAIN,
+            peq_in1_base: ADDR_DDRC_PEQ_IN1_BASE,
+            peq_in2_base: ADDR_DDRC_PEQ_IN2_BASE,
+        }
+    }
 }
 
 impl Default for MiniDspMeta {
     fn default() -> Self {
-        Self {
-            sample_rate_hz: 96_000.0,
+        Self::hd_flex()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MiniDspExpect {
+    /// Unary writes answer with an empty ACK.
+    EmptyAck,
+    /// Query commands answer with a frame whose first payload byte is the command id.
+    Cmd(u8),
+    /// `SetConfig` answers with `ConfigChanged` (`0xAB`) on hardware, or an empty ACK on mocks.
+    EmptyAckOrConfigChanged,
+}
+
+const RESP_CONFIG_CHANGED: u8 = 0xAB;
+
+/// Classifies one unframed miniDSP reply against the expected response kind.
+fn classify_minidsp_response(unframed: &[u8], expect: MiniDspExpect) -> Option<Vec<u8>> {
+    match expect {
+        MiniDspExpect::EmptyAck => unframed.is_empty().then(Vec::new),
+        MiniDspExpect::Cmd(cmd) => {
+            (unframed.first() == Some(&cmd)).then(|| unframed.to_vec())
+        }
+        MiniDspExpect::EmptyAckOrConfigChanged => {
+            if unframed.is_empty() || unframed.first() == Some(&RESP_CONFIG_CHANGED) {
+                Some(unframed.to_vec())
+            } else {
+                None
+            }
         }
     }
 }
@@ -73,18 +131,18 @@ impl MiniDspDriver {
         }
     }
 
-    fn sample_rate_for(&self, path: &str) -> f64 {
+    fn meta_for(&self, path: &str) -> MiniDspMeta {
         lock_unpoison(&self.meta)
             .get(&path.to_ascii_lowercase())
-            .map(|m| m.sample_rate_hz)
-            .unwrap_or(96_000.0)
+            .copied()
+            .unwrap_or_default()
     }
 
     #[cfg(windows)]
     fn exchange(
         ch: &crate::drivers::win_hid::HidChannel,
         payload: &[u8],
-        expect_cmd: Option<u8>,
+        expect: MiniDspExpect,
         timeout_ms: u64,
     ) -> Result<Vec<u8>, String> {
         let framed = minidsp_frame(payload);
@@ -102,21 +160,12 @@ impl MiniDspDriver {
             let Some(unframed) = minidsp_unframe(&rx) else {
                 continue;
             };
-            match expect_cmd {
-                None => {
-                    if unframed.is_empty() {
-                        return Ok(Vec::new());
-                    }
-                }
-                Some(cmd) => {
-                    if unframed.first() == Some(&cmd) {
-                        return Ok(unframed.to_vec());
-                    }
-                }
+            if let Some(matched) = classify_minidsp_response(unframed, expect) {
+                return Ok(matched);
             }
         }
         Err(format!(
-            "miniDSP HID timeout waiting for cmd {expect_cmd:?}"
+            "miniDSP HID timeout waiting for response {expect:?}"
         ))
     }
 }
@@ -143,7 +192,7 @@ impl DacDriver for MiniDspDriver {
         if hid.vid != MINIDSP_VID {
             return None;
         }
-        if hid.output_report_len < 64 && hid.input_report_len < 64 {
+        if hid.output_report_len < 64 || hid.input_report_len < 64 {
             return None;
         }
 
@@ -158,17 +207,16 @@ impl DacDriver for MiniDspDriver {
             "miniDSP HID (10B Biquad)"
         };
 
-        let init_sr = if prod_up.contains("DDRC") || prod_up.contains("DIRAC") {
-            48_000.0
+        let is_ddrc_family = prod_up.contains("DDRC")
+            || prod_up.contains("DIRAC")
+            || prod_up.contains("FLEX DL")
+            || prod_up.contains("FLEXDL");
+        let init_meta = if is_ddrc_family {
+            MiniDspMeta::ddrc_flex_dl()
         } else {
-            96_000.0
+            MiniDspMeta::hd_flex()
         };
-        lock_unpoison(&self.meta).insert(
-            hid.path.to_ascii_lowercase(),
-            MiniDspMeta {
-                sample_rate_hz: init_sr,
-            },
-        );
+        lock_unpoison(&self.meta).insert(hid.path.to_ascii_lowercase(), init_meta);
 
         let is_flex = prod_up.contains("FLEX");
         let flex_sources = [
@@ -251,32 +299,35 @@ impl DacDriver for MiniDspDriver {
     fn read_state(&self, path: &str, caps: &DriverCapabilities) -> Result<HardwareState, String> {
         let ch = crate::drivers::win_hid::HidChannel::open(path)?;
 
-        let (fw_str, hw_id) = Self::exchange(&ch, &[CMD_READ_HW_ID], Some(CMD_READ_HW_ID), 450)
-            .ok()
-            .filter(|r| r.len() >= 4)
-            .map(|r| {
-                (
-                    Some(format!("FW {}.{} (HW {})", r[1], r[2], r[3])),
-                    Some(r[3]),
-                )
-            })
-            .unwrap_or((None, None));
+        let (fw_str, hw_id) = Self::exchange(
+            &ch,
+            &[CMD_READ_HW_ID],
+            MiniDspExpect::Cmd(CMD_READ_HW_ID),
+            450,
+        )
+        .ok()
+        .filter(|r| r.len() >= 4)
+        .map(|r| {
+            (
+                Some(format!("FW {}.{} (HW {})", r[1], r[2], r[3])),
+                Some(r[3]),
+            )
+        })
+        .unwrap_or((None, None));
 
         let dsp_ver = Self::exchange(
             &ch,
             &build_read_memory(EEPROM_DSP_VERSION, 1),
-            Some(CMD_READ_MEMORY),
+            MiniDspExpect::Cmd(CMD_READ_MEMORY),
             350,
         )
         .ok()
         .and_then(|r| r.get(3).copied());
 
+        let mut meta = self.meta_for(path);
         if let (Some(hw), Some(ver)) = (hw_id, dsp_ver) {
-            let sr = resolve_minidsp_sample_rate(hw, ver);
-            lock_unpoison(&self.meta).insert(
-                path.to_ascii_lowercase(),
-                MiniDspMeta { sample_rate_hz: sr },
-            );
+            meta = resolve_minidsp_meta(hw, ver);
+            lock_unpoison(&self.meta).insert(path.to_ascii_lowercase(), meta);
         }
 
         // MasterStatus block: 0xFFD8 (preset), 0xFFD9 (source), 0xFFDA (vol), 0xFFDB (mute), 0xFFE0 (dirac bypass)
@@ -284,7 +335,7 @@ impl DacDriver for MiniDspDriver {
         let peq_slot = match Self::exchange(
             &ch,
             &build_read_memory(EEPROM_PRESET, 9),
-            Some(CMD_READ_MEMORY),
+            MiniDspExpect::Cmd(CMD_READ_MEMORY),
             400,
         ) {
             Ok(r) if r.len() >= 12 => {
@@ -309,8 +360,8 @@ impl DacDriver for MiniDspDriver {
 
         let global_gain_db = Self::exchange(
             &ch,
-            &build_read_floats(ADDR_IN1_GAIN, 1),
-            Some(CMD_READ_FLOATS),
+            &build_read_floats(meta.in1_gain, 1),
+            MiniDspExpect::Cmd(CMD_READ_FLOATS),
             350,
         )
         .ok()
@@ -378,16 +429,26 @@ impl DacDriver for MiniDspDriver {
     ) -> Result<(), String> {
         #[cfg(windows)]
         {
-            let sr = self.sample_rate_for(path);
+            let meta = self.meta_for(path);
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
 
             let g = global_gain_db.clamp(-12.0, 12.0);
-            Self::exchange(&ch, &build_write_f32(ADDR_IN1_GAIN, g), None, 400)?;
-            Self::exchange(&ch, &build_write_f32(ADDR_IN2_GAIN, g), None, 400)?;
+            Self::exchange(
+                &ch,
+                &build_write_f32(meta.in1_gain, g),
+                MiniDspExpect::EmptyAck,
+                400,
+            )?;
+            Self::exchange(
+                &ch,
+                &build_write_f32(meta.in2_gain, g),
+                MiniDspExpect::EmptyAck,
+                400,
+            )?;
 
             for (base, chan_bands) in [
-                (ADDR_PEQ_IN1_BASE, left_bands),
-                (ADDR_PEQ_IN2_BASE, right_bands),
+                (meta.peq_in1_base, left_bands),
+                (meta.peq_in2_base, right_bands),
             ] {
                 for i in 0..NUM_BANDS as usize {
                     let (coeffs, bypassed) = match chan_bands.get(i) {
@@ -397,15 +458,25 @@ impl DacDriver for MiniDspDriver {
                                 b.gain.clamp(-12.0, 12.0) as f64,
                                 b.q.clamp(0.1, 20.0) as f64,
                                 b.filter_type,
-                                sr,
+                                meta.sample_rate_hz,
                             ),
                             false,
                         ),
                         _ => ([1.0f32, 0.0, 0.0, 0.0, 0.0], true),
                     };
                     let addr = base + (i as u16) * PEQ_STRIDE;
-                    Self::exchange(&ch, &build_write_biquad(addr, coeffs), None, 400)?;
-                    Self::exchange(&ch, &build_biquad_bypass(addr, bypassed), None, 400)?;
+                    Self::exchange(
+                        &ch,
+                        &build_write_biquad(addr, coeffs),
+                        MiniDspExpect::EmptyAck,
+                        400,
+                    )?;
+                    Self::exchange(
+                        &ch,
+                        &build_biquad_bypass(addr, bypassed),
+                        MiniDspExpect::EmptyAck,
+                        400,
+                    )?;
                 }
             }
             Ok(())
@@ -429,12 +500,18 @@ impl DacDriver for MiniDspDriver {
     fn set_peq_enabled(&self, path: &str, _slot: u8, enabled: bool) -> Result<(), String> {
         #[cfg(windows)]
         {
+            let meta = self.meta_for(path);
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
             let bypassed = !enabled;
             for i in 0..NUM_BANDS as u16 {
-                for base in [ADDR_PEQ_IN1_BASE, ADDR_PEQ_IN2_BASE] {
+                for base in [meta.peq_in1_base, meta.peq_in2_base] {
                     let addr = base + i * PEQ_STRIDE;
-                    Self::exchange(&ch, &build_biquad_bypass(addr, bypassed), None, 400)?;
+                    Self::exchange(
+                        &ch,
+                        &build_biquad_bypass(addr, bypassed),
+                        MiniDspExpect::EmptyAck,
+                        400,
+                    )?;
                 }
             }
             Ok(())
@@ -460,7 +537,12 @@ impl DacDriver for MiniDspDriver {
         #[cfg(windows)]
         {
             let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-            Self::exchange(&ch, &payload, None, 600).map(|_| ())
+            let expect = if key == "minidsp_preset" {
+                MiniDspExpect::EmptyAckOrConfigChanged
+            } else {
+                MiniDspExpect::EmptyAck
+            };
+            Self::exchange(&ch, &payload, expect, 600).map(|_| ())
         }
         #[cfg(not(windows))]
         {
@@ -470,13 +552,19 @@ impl DacDriver for MiniDspDriver {
     }
 }
 
+/// Resolves DSP sample rate and symbol addresses from `(hw_id, dsp_version)` per
+/// `minidsp-rs/protocol/src/device/probe.rs` (`(10,101)` = DDRC-24, `(27,105)` = Flex DL).
+fn resolve_minidsp_meta(hw_id: u8, dsp_version: u8) -> MiniDspMeta {
+    match (hw_id, dsp_version) {
+        (10, 100) | (27, 100) => MiniDspMeta::hd_flex(), // 2x4 HD, Flex (non-Dirac)
+        (10, 101) | (27, 101) | (27, 105) => MiniDspMeta::ddrc_flex_dl(), // DDRC-24, Flex DL (Dirac)
+        _ => MiniDspMeta::hd_flex(),
+    }
+}
+
 /// Resolves internal DSP sample rate from `(hw_id, dsp_version)` per `minidsp-rs/protocol/src/device/probe.rs`.
 pub fn resolve_minidsp_sample_rate(hw_id: u8, dsp_version: u8) -> f64 {
-    match (hw_id, dsp_version) {
-        (10, 100) | (27, 100) => 96_000.0, // 2x4 HD, Flex (non-Dirac)
-        (10, 101) | (27, _) => 48_000.0,   // DDRC-24, Flex DL (Dirac)
-        _ => 96_000.0,
-    }
+    resolve_minidsp_meta(hw_id, dsp_version).sample_rate_hz
 }
 
 /// Frames a miniDSP command: `[len = payload.len() + 1, payload..., checksum]`.
@@ -489,17 +577,21 @@ pub fn minidsp_frame(payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Extracts payload from a miniDSP HID input report (stripping optional leading Report ID `0x00`).
+/// Extracts payload from a miniDSP HID input report (stripping optional leading Report ID `0x00`)
+/// and verifies the trailing additive checksum byte.
 pub fn minidsp_unframe(rx: &[u8]) -> Option<&[u8]> {
-    // A valid miniDSP frame length is always >= 1, so a leading 0x00 is always the HID Report ID
-    // (on both 64-byte and 65-byte input descriptors).
     let body = if rx.first() == Some(&REPORT_ID) {
         &rx[1..]
     } else {
         rx
     };
     let len = *body.first()? as usize;
-    if len == 0 || body.len() < len {
+    // `len` covers the length byte, payload and trailing checksum byte: full frame is `len + 1` bytes.
+    if len == 0 || body.len() < len + 1 {
+        return None;
+    }
+    let expected_csum = (body[..len].iter().map(|&b| b as u32).sum::<u32>() & 0xFF) as u8;
+    if body[len] != expected_csum {
         return None;
     }
     Some(&body[1..len])
@@ -573,10 +665,135 @@ mod tests {
         let framed = minidsp_frame(&[0x05, 0xFF, 0xDA, 0x02]);
         assert_eq!(framed, vec![5, 0x05, 0xFF, 0xDA, 0x02, 229]);
 
+        // Valid checksum = (0x03 + 0x01 + 0x02) & 0xFF = 0x06.
         assert_eq!(
-            minidsp_unframe(&[0x03, 0x01, 0x02, 0xFF, 0xFF]),
+            minidsp_unframe(&[0x03, 0x01, 0x02, 0x06, 0xFF]),
             Some(&[0x01, 0x02][..])
         );
+        // Length must cover the checksum byte too (`len + 1` total bytes), and bad checksum is rejected.
+        assert_eq!(minidsp_unframe(&[0x03, 0x01, 0x02, 0x06]), Some(&[0x01, 0x02][..]));
+        assert_eq!(minidsp_unframe(&[0x03, 0x01, 0x02, 0xFF]), None);
+        assert_eq!(minidsp_unframe(&[0x03, 0x01, 0x02]), None);
+        assert_eq!(minidsp_unframe(&[0x00, 0x03, 0x01, 0x02, 0x06, 0xFF]), Some(&[0x01, 0x02][..]));
+        assert_eq!(minidsp_unframe(&[]), None);
+    }
+
+    #[test]
+    fn minidsp_response_classification_accepts_config_changed_and_empty_ack() {
+        assert_eq!(
+            classify_minidsp_response(&[], MiniDspExpect::EmptyAck),
+            Some(Vec::new())
+        );
+        assert_eq!(
+            classify_minidsp_response(&[0x05], MiniDspExpect::EmptyAck),
+            None
+        );
+        assert_eq!(
+            classify_minidsp_response(&[0x31, 1, 2, 10], MiniDspExpect::Cmd(0x31)),
+            Some(vec![0x31, 1, 2, 10])
+        );
+        assert_eq!(
+            classify_minidsp_response(&[0x14, 0, 26], MiniDspExpect::Cmd(0x31)),
+            None
+        );
+        // SetConfig: ConfigChanged (0xAB) must be accepted instead of timing out.
+        assert_eq!(
+            classify_minidsp_response(&[0xAB], MiniDspExpect::EmptyAckOrConfigChanged),
+            Some(vec![0xAB])
+        );
+        assert_eq!(
+            classify_minidsp_response(&[], MiniDspExpect::EmptyAckOrConfigChanged),
+            Some(Vec::new())
+        );
+        assert_eq!(
+            classify_minidsp_response(&[0x05], MiniDspExpect::EmptyAckOrConfigChanged),
+            None
+        );
+    }
+
+    #[test]
+    fn minidsp_meta_address_table_matches_models() {
+        let cases = [
+            // (hw_id, dsp_version, sr, in1, in2, peq1, peq2)
+            (10, 100, 96_000.0, 26, 27, 8280, 8330), // 2x4 HD
+            (10, 101, 48_000.0, 34, 138, 46, 150),   // DDRC-24
+            (27, 100, 96_000.0, 26, 27, 8280, 8330), // Flex
+            (27, 105, 48_000.0, 34, 138, 46, 150),   // Flex DL
+        ];
+        for (hw, ver, sr, in1, in2, peq1, peq2) in cases {
+            let meta = resolve_minidsp_meta(hw, ver);
+            assert_eq!(meta.sample_rate_hz, sr, "sr for ({hw},{ver})");
+            assert_eq!(meta.in1_gain, in1, "in1 for ({hw},{ver})");
+            assert_eq!(meta.in2_gain, in2, "in2 for ({hw},{ver})");
+            assert_eq!(meta.peq_in1_base, peq1, "peq1 for ({hw},{ver})");
+            assert_eq!(meta.peq_in2_base, peq2, "peq2 for ({hw},{ver})");
+            assert_eq!(resolve_minidsp_sample_rate(hw, ver), sr);
+        }
+        assert_eq!(MiniDspMeta::default(), MiniDspMeta::hd_flex());
+    }
+
+    #[test]
+    fn minidsp_probe_rejects_short_report_either_direction() {
+        let drv = MiniDspDriver::new();
+        let mut hid = HidDeviceInfo {
+            path: "hid://minidsp_short".into(),
+            transport: crate::drivers::TransportKind::Hid,
+            vid: MINIDSP_VID,
+            pid: 0x0044,
+            version: 0,
+            manufacturer: Some("miniDSP".into()),
+            product: Some("miniDSP Flex".into()),
+            serial: None,
+            container_id: None,
+            bt_service_uuid: None,
+            usage_page: 0xFF00,
+            usage: 1,
+            input_report_len: 64,
+            output_report_len: 64,
+            feature_report_len: 0,
+            input_report_ids: vec![0],
+            output_report_ids: vec![0],
+        };
+        assert!(drv.probe(&hid).is_some());
+        hid.input_report_len = 63;
+        assert!(drv.probe(&hid).is_none());
+        hid.input_report_len = 64;
+        hid.output_report_len = 63;
+        assert!(drv.probe(&hid).is_none());
+    }
+
+    #[test]
+    fn minidsp_probe_initializes_meta_from_product_name() {
+        let drv = MiniDspDriver::new();
+        let make = |product: &str| HidDeviceInfo {
+            path: format!("hid://{product}"),
+            transport: crate::drivers::TransportKind::Hid,
+            vid: MINIDSP_VID,
+            pid: 0x0044,
+            version: 0,
+            manufacturer: Some("miniDSP".into()),
+            product: Some(product.into()),
+            serial: None,
+            container_id: None,
+            bt_service_uuid: None,
+            usage_page: 0xFF00,
+            usage: 1,
+            input_report_len: 64,
+            output_report_len: 64,
+            feature_report_len: 0,
+            input_report_ids: vec![0],
+            output_report_ids: vec![0],
+        };
+        for (product, expected) in [
+            ("miniDSP 2x4 HD", MiniDspMeta::hd_flex()),
+            ("miniDSP Flex", MiniDspMeta::hd_flex()),
+            ("miniDSP DDRC-24", MiniDspMeta::ddrc_flex_dl()),
+            ("miniDSP Flex DL", MiniDspMeta::ddrc_flex_dl()),
+        ] {
+            let hid = make(product);
+            assert!(drv.probe(&hid).is_some(), "{product} should probe");
+            assert_eq!(drv.meta_for(&hid.path), expected, "{product} meta");
+        }
     }
 
     #[test]

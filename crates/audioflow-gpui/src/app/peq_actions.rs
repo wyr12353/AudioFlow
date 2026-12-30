@@ -24,6 +24,14 @@ impl AudioFlowApp {
             && self.draft_hw.as_ref().is_some_and(|h| !h.peq_enabled)
     }
 
+    pub fn peq_edit_busy(&self) -> bool {
+        self.is_peq_locked()
+            || self.peq_saving
+            || self.switching_slot
+            || self.peq_toggling_enabled
+            || self.hw_saving
+    }
+
     pub fn update_peq_bands(
         &mut self,
         next_bands: Vec<PeqBand>,
@@ -80,6 +88,9 @@ impl AudioFlowApp {
     }
 
     pub fn set_peq_channel_edit(&mut self, mode: PeqChannelEdit, cx: &mut Context<Self>) {
+        if self.peq_edit_busy() {
+            return;
+        }
         let supports_dual = self
             .active_device()
             .and_then(|d| d.capabilities.as_ref())
@@ -121,6 +132,9 @@ impl AudioFlowApp {
     }
 
     pub fn copy_dual_channel_bands(&mut self, left_to_right: bool, cx: &mut Context<Self>) {
+        if self.peq_edit_busy() {
+            return;
+        }
         let Some(draft) = self.draft_hw.as_mut() else {
             return;
         };
@@ -153,7 +167,7 @@ impl AudioFlowApp {
     }
 
     pub fn toggle_band_solo(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if self.is_peq_locked() {
+        if self.peq_edit_busy() {
             return;
         }
         if self.solo_band_idx == Some(idx) {
@@ -588,6 +602,9 @@ impl AudioFlowApp {
         if self.peq_saving || self.switching_slot || self.peq_toggling_enabled {
             return;
         }
+        if !self.is_peq_dirty() {
+            return;
+        }
         let Some(dev) = self.active_device().cloned() else {
             return;
         };
@@ -693,6 +710,66 @@ impl AudioFlowApp {
         .detach();
     }
 
+    fn quit_has_inflight_work(&self) -> bool {
+        self.busy
+            || self.data_operation_busy
+            || self.format_saving
+            || self.default_device_saving
+            || self.profile_applying
+            || self.profile_io_busy
+            || self.libusb0_busy
+            || self.hw_saving
+            || self.peq_saving
+            || self.switching_slot
+            || self.peq_toggling_enabled
+            || self.share_card_saving
+            || self.autoeq_applying_path.is_some()
+            || self.autoeq_pasting
+            || self.soft_dsp_pending.is_some()
+            || self.soft_dsp_timer_active
+            || self.pending_profile_apply.is_some()
+            || self.state.soft_eq_installing.load(Ordering::Acquire)
+            || self.state.soft_eq_activating.load(Ordering::Acquire)
+            || self.hw_queue.has_pending()
+            || self.peq_ram.has_pending()
+            || self.volume_queue.has_pending()
+    }
+
+    /// Keeps the app alive while any hardware, Flash, profile, or persistence
+    /// task is still in flight. The poll re-checks UI flags and shared core
+    /// atomics so every async completion path drains without adding ad-hoc
+    /// callbacks to each worker.
+    fn start_quit_drain_poll(&mut self, cx: &mut Context<Self>) {
+        if self.quit_drain_poll_active {
+            return;
+        }
+        self.quit_drain_poll_active = true;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let keep_waiting = this
+                .update(cx, |this, cx| {
+                    if !this.quit_pending {
+                        this.quit_drain_poll_active = false;
+                        return false;
+                    }
+                    if this.quit_has_inflight_work() {
+                        return true;
+                    }
+                    this.quit_drain_poll_active = false;
+                    this.quit_pending = false;
+                    this.request_quit(cx);
+                    false
+                })
+                .unwrap_or(false);
+            if !keep_waiting {
+                break;
+            }
+        })
+        .detach();
+    }
+
     pub fn request_quit(&mut self, cx: &mut Context<Self>) {
         if self.is_peq_dirty() || self.solo_band_idx.is_some() || self.quit_after_peq_save {
             self.reveal_window_pending = true;
@@ -703,9 +780,15 @@ impl AudioFlowApp {
     }
 
     pub fn finalize_quit(&mut self, cx: &mut Context<Self>) {
+        if self.quit_has_inflight_work() {
+            self.quit_pending = true;
+            self.start_quit_drain_poll(cx);
+            return;
+        }
         if self.state.settings_saved_revision.load(Ordering::Acquire)
             >= self.state.settings_revision.load(Ordering::Acquire)
         {
+            self.quit_pending = false;
             self.allow_quit.store(true, Ordering::Release);
             cx.quit();
             return;
@@ -724,7 +807,10 @@ impl AudioFlowApp {
                 this.quit_flushing_settings = false;
                 match result {
                     Ok(_) => this.finalize_quit(cx),
-                    Err(error) => this.notify(error, true, cx),
+                    Err(error) => {
+                        this.quit_pending = false;
+                        this.notify(error, true, cx);
+                    }
                 }
             });
         })
@@ -1247,6 +1333,9 @@ impl AudioFlowApp {
     }
 
     pub fn select_ab_slot(&mut self, target: AbSlot, cx: &mut Context<Self>) {
+        if self.peq_edit_busy() {
+            return;
+        }
         if target == self.ab_slot {
             return;
         }
@@ -1303,6 +1392,9 @@ impl AudioFlowApp {
     }
 
     pub fn copy_ab_to_other(&mut self, cx: &mut Context<Self>) {
+        if self.peq_edit_busy() {
+            return;
+        }
         if let Some(cur) = &self.draft_hw {
             self.ab_other = Some(PeqSlotSnapshot {
                 bands: cur.bands.clone(),
@@ -1317,6 +1409,9 @@ impl AudioFlowApp {
     }
 
     pub fn flat_b_slot(&mut self, cx: &mut Context<Self>) {
+        if self.peq_edit_busy() {
+            return;
+        }
         let Some(cur) = &self.draft_hw else {
             return;
         };
@@ -1488,6 +1583,7 @@ impl AudioFlowApp {
                     }
                 }
                 self.autoeq_results = autoeq_online::search_entries(&idx, "", 40);
+                self.autoeq_results_gen = self.autoeq_results_gen.wrapping_add(1);
             }
             if self.autoeq_results.is_empty() && !self.autoeq_syncing {
                 self.sync_autoeq_online(false, cx);
@@ -1523,6 +1619,7 @@ impl AudioFlowApp {
                             let index = lock_unpoison(&this.state.autoeq_index);
                             autoeq_online::search_entries(&index, &query, 40)
                         };
+                        this.autoeq_results_gen = this.autoeq_results_gen.wrapping_add(1);
                         this.autoeq_sync_info = Some(info);
                         if force {
                             let key = if updated {
@@ -1555,6 +1652,7 @@ impl AudioFlowApp {
                 }
                 let idx = lock_unpoison(&this.state.autoeq_index);
                 this.autoeq_results = autoeq_online::search_entries(&idx, &query, 50);
+                this.autoeq_results_gen = this.autoeq_results_gen.wrapping_add(1);
                 cx.notify();
             });
         })
@@ -1613,6 +1711,7 @@ impl AudioFlowApp {
         let gain_min = caps.as_ref().map(|c| c.peq_gain_min).unwrap_or(-12.0);
         let gain_max = caps.as_ref().map(|c| c.peq_gain_max).unwrap_or(12.0);
 
+        let modal_gen = self.modal_gen();
         self.autoeq_applying_path = Some(entry.rel_path.clone());
         cx.notify();
 
@@ -1650,6 +1749,9 @@ impl AudioFlowApp {
                 match res {
                     Ok((bands, preamp_db, refitted, rmse_db)) => {
                         if this.selected_endpoint_id.as_deref() == Some(target_endpoint_id.as_str())
+                            && this.modal_is_current(modal_gen, |modal| {
+                                matches!(modal, ActiveModal::AutoEq(AutoEqModalMode::Import))
+                            })
                             && !this.is_peq_locked()
                             && !this.peq_saving
                             && !this.switching_slot
@@ -1698,13 +1800,7 @@ impl AudioFlowApp {
     }
 
     pub fn apply_autoeq_text_str(&mut self, raw: &str, cx: &mut Context<Self>) {
-        if self.is_peq_locked()
-            || self.peq_saving
-            || self.switching_slot
-            || self.peq_toggling_enabled
-            || self.autoeq_pasting
-            || self.draft_hw.is_none()
-        {
+        if self.peq_edit_busy() || self.autoeq_pasting || self.draft_hw.is_none() {
             return;
         }
         let Some(target_endpoint_id) = self.selected_endpoint_id.clone() else {
@@ -1715,6 +1811,8 @@ impl AudioFlowApp {
         if self.autoeq_smart_refit {
             if let Some(c) = caps.clone() {
                 let raw_owned = raw.to_string();
+                let modal_gen = self.modal_gen;
+                let from_autoeq_modal = matches!(self.active_modal, ActiveModal::AutoEq(_));
                 self.autoeq_pasting = true;
                 cx.notify();
                 cx.spawn(async move |this, cx| {
@@ -1733,14 +1831,19 @@ impl AudioFlowApp {
                         .await;
                     let _ = this.update(cx, |this, cx| {
                         this.autoeq_pasting = false;
+                        if from_autoeq_modal
+                            && !this.modal_is_current(modal_gen, |m| {
+                                matches!(m, ActiveModal::AutoEq(_))
+                            })
+                        {
+                            cx.notify();
+                            return;
+                        }
                         match res {
                             Ok(fit) => {
                                 if this.selected_endpoint_id.as_deref()
                                     == Some(target_endpoint_id.as_str())
-                                    && !this.is_peq_locked()
-                                    && !this.peq_saving
-                                    && !this.switching_slot
-                                    && !this.peq_toggling_enabled
+                                    && !this.peq_edit_busy()
                                     && this.draft_hw.is_some()
                                 {
                                     let n = fit.bands.len();
@@ -1753,7 +1856,9 @@ impl AudioFlowApp {
                                     };
                                     this.update_peq_bands(fit.bands, explicit_gain, true, cx);
                                     this.sanitize_band_selection_after_history();
-                                    this.close_modal(cx);
+                                    if from_autoeq_modal {
+                                        this.close_modal(cx);
+                                    }
                                     if fit.refitted {
                                         let msg = t_fmt(
                                             this.lang(),
@@ -1876,6 +1981,9 @@ impl AudioFlowApp {
             shelf_slope: caps.as_ref().is_some_and(|c| c.uses_shelf_slope()),
         };
 
+        let target_endpoint_id = self.selected_endpoint_id.clone();
+        self.fit_request_seq = self.fit_request_seq.wrapping_add(1);
+        let request_seq = self.fit_request_seq;
         self.fit_running = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -1884,6 +1992,11 @@ impl AudioFlowApp {
                 .spawn(async move { eq_fit::fit_peq_from_fr(&req) })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if this.fit_request_seq != request_seq
+                    || this.selected_endpoint_id != target_endpoint_id
+                {
+                    return;
+                }
                 this.fit_running = false;
                 match res {
                     Ok(fit) => this.fit_result = Some(fit),

@@ -338,54 +338,110 @@ impl ToppingDriver {
     }
 
     #[cfg(windows)]
-    fn write_band_lr(
+    fn write_band_channels(
         ch: &crate::drivers::win_hid::HidChannel,
         spec: &ToppingSpec,
         idx: usize,
-        band: ToppingWireBand,
+        left: Option<ToppingWireBand>,
+        right: Option<ToppingWireBand>,
     ) -> Result<(), String> {
-        let base = 0x9000u16 | (((idx as u16) + 1) << 8);
-        for ch_off in [0u16, 5u16] {
-            Self::send_and_ack(
-                ch,
-                spec,
-                base | (1 + ch_off),
-                band.ftype,
+        for (ch_off, band) in [(0u16, left), (5u16, right)] {
+            let Some(band) = band else {
+                continue;
+            };
+            for (cmd, value) in topping_band_channel_commands(idx, &band, ch_off) {
+                Self::send_and_ack(ch, spec, cmd, value, PROTO_WRITE_NACK, 800)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Shared PEQ RAM writer. `right_bands == None` is a single-channel edit: only the
+    /// left channel commands (`ch_off = 0`) are sent so the device's independent right
+    /// channel is preserved. `Some` writes both channels independently.
+    #[cfg(windows)]
+    fn write_peq_channels(
+        &self,
+        path: &str,
+        slot: u8,
+        global_gain_db: f32,
+        left_bands: &[PeqBand],
+        right_bands: Option<&[PeqBand]>,
+    ) -> Result<(), String> {
+        let spec = self.spec_for(path);
+        let ch = crate::drivers::win_hid::HidChannel::open(path)?;
+        let max_slot = spec.max_slots.saturating_sub(1);
+
+        if spec.is_d900 {
+            let target_slot = slot.min(max_slot);
+            Self::send_frame_for(
+                &ch,
+                &spec,
+                CMD_SWITCH_MCU_CONFIG,
+                i32::from(target_slot),
                 PROTO_WRITE_NACK,
-                800,
             )?;
-            Self::send_and_ack(
-                ch,
-                spec,
-                base | (2 + ch_off),
-                band.freq,
-                PROTO_WRITE_NACK,
-                800,
-            )?;
-            Self::send_and_ack(
-                ch,
-                spec,
-                base | (3 + ch_off),
-                band.gain_raw,
-                PROTO_WRITE_NACK,
-                800,
-            )?;
-            Self::send_and_ack(
-                ch,
-                spec,
-                base | (4 + ch_off),
-                band.q_raw,
-                PROTO_WRITE_NACK,
-                800,
-            )?;
-            Self::send_and_ack(
-                ch,
-                spec,
-                base | (5 + ch_off),
-                band.enabled,
-                PROTO_WRITE_NACK,
-                800,
-            )?;
+            thread::sleep(Duration::from_millis(120));
+        } else if spec.profile_switch && slot <= max_slot {
+            let live =
+                Self::send_and_ack(&ch, &spec, CMD_CURRENT_CONFIG, 0, PROTO_READ_NACK, 350)
+                    .ok()
+                    .and_then(|f| decode_topping_current_config_slot(f.data, max_slot));
+            if live != Some(slot) {
+                Self::send_and_ack(
+                    &ch,
+                    &spec,
+                    CMD_SWITCH_MCU_CONFIG,
+                    i32::from(slot),
+                    PROTO_WRITE_NACK,
+                    800,
+                )?;
+                thread::sleep(Duration::from_millis(400));
+                let after =
+                    Self::send_and_ack(&ch, &spec, CMD_CURRENT_CONFIG, 0, PROTO_READ_NACK, 350)
+                        .ok()
+                        .and_then(|f| decode_topping_current_config_slot(f.data, max_slot));
+                if after != Some(slot) {
+                    return Err(format!(
+                        "Topping failed to activate config slot {slot} (active slot {:?})",
+                        after
+                    ));
+                }
+            }
+        }
+        Self::send_heartbeat(&ch, &spec);
+
+        let preamp_raw = encode_topping_preamp(global_gain_db);
+        Self::send_and_ack(&ch, &spec, CMD_PREAMP_L, preamp_raw, PROTO_WRITE_NACK, 800)?;
+        Self::send_and_ack(&ch, &spec, CMD_ENABLE_L, 1, PROTO_WRITE_NACK, 800)?;
+        Self::send_and_ack(&ch, &spec, CMD_PREAMP_R, preamp_raw, PROTO_WRITE_NACK, 800)?;
+        Self::send_and_ack(&ch, &spec, CMD_ENABLE_R, 1, PROTO_WRITE_NACK, 800)?;
+        Self::send_heartbeat(&ch, &spec);
+
+        for idx in 0..usize::from(spec.bands) {
+            let left_wire = left_bands
+                .get(idx)
+                .map(|band| topping_wire_band(band, &spec))
+                .unwrap_or_else(default_topping_wire_band);
+            // Missing right bands are skipped (not overwritten with a default) so the
+            // device keeps its existing right-channel filter.
+            let right_wire = right_bands
+                .and_then(|bands| bands.get(idx))
+                .map(|band| topping_wire_band(band, &spec));
+            Self::write_band_channels(&ch, &spec, idx, Some(left_wire), right_wire)?;
+            Self::send_heartbeat(&ch, &spec);
+        }
+        if spec.is_d900 {
+            // D900 firmware expects an 11th reserved flat disabled band (`idx = 10`)
+            // per official `home.toppingaudio.com` Module 89988.
+            let reserved = default_topping_wire_band();
+            let right_reserved = right_bands.map(|_| reserved);
+            Self::write_band_channels(&ch, &spec, 10, Some(reserved), right_reserved)?;
+            Self::send_heartbeat(&ch, &spec);
+            Self::send_and_ack(&ch, &spec, CMD_CONFIG_SWITCH, 0, PROTO_WRITE_NACK, 1000)?;
+        } else {
+            Self::send_and_ack(&ch, &spec, CMD_CONFIG_SWITCH, 0, PROTO_WRITE_NACK, 1000)?;
+            Self::send_frame_for(&ch, &spec, CMD_EQ_PREVIEW, 1, PROTO_WRITE_NACK)?;
         }
         Ok(())
     }
@@ -536,7 +592,7 @@ impl DacDriver for ToppingDriver {
         let mut d900_settings: Option<D900Settings> = None;
         let mut d900_settings_buf: BTreeMap<u8, u32> = BTreeMap::new();
         let mut current_cfg_raw: Option<i32> = None;
-        let mut live_slot: u8 = 0;
+        let mut live_slot: Option<u8> = None;
         let max_slot = spec.max_slots.saturating_sub(1);
         // Frames captured while `send_and_ack` awaits `0x1206` must not be lost: upstream
         // warns that `connectState` restarts the 0x1106 broadcast ~0.17 s later.
@@ -546,7 +602,7 @@ impl DacDriver for ToppingDriver {
             let _ = Self::send_frame_for(&ch, &spec, CMD_D900_GET_SETTINGS, 0, PROTO_READ_NACK);
             thread::sleep(Duration::from_millis(30));
         } else {
-            current_cfg_raw = Self::send_and_ack_stashing(
+            let current_cfg = Self::send_and_ack_stashing(
                 &ch,
                 &spec,
                 CMD_CURRENT_CONFIG,
@@ -555,32 +611,34 @@ impl DacDriver for ToppingDriver {
                 350,
                 Some(&mut upload_inbox),
             )
-            .ok()
-            .map(|f| f.data);
-            live_slot = current_cfg_raw
-                .filter(|&v| v >= 0 && v <= i32::from(max_slot))
-                .map(|v| v as u8)
-                .unwrap_or(0);
+            .map_err(|error| {
+                format!(
+                    "Topping active profile readback failed ({error}); refusing to assume profile 0"
+                )
+            })?;
+            current_cfg_raw = Some(current_cfg.data);
+            if current_cfg.data == -1 {
+                // `-1` means global PEQ is currently disabled; read profile 0 so
+                // controls and the PEQ toggle remain usable.
+                live_slot = Some(0);
+            } else {
+                live_slot = decode_topping_current_config_slot(current_cfg.data, max_slot);
+                if live_slot.is_none() {
+                    return Err(format!(
+                        "Topping active profile readback returned invalid slot {}",
+                        current_cfg.data
+                    ));
+                }
+            }
         }
         let _ = Self::send_frame_for(&ch, &spec, CMD_UPLOAD, 0, PROTO_READ_NACK);
 
         // Collect the exact live profile from the 0x1106 upload stream (indexed by true
         // profile ordinal), plus passive state broadcasts (DX1 II controls / 0x1204 / D900 0x710C).
         let mut upload = ToppingUploadAssembler::default();
-        let mut passive_filter: Option<DacFilter> = None;
-        let mut passive_gain: Option<GainMode> = None;
-        let mut passive_balance: Option<i8> = None;
+        let mut dx1_passive = Dx1PassiveState::default();
         let mut passive_eq_enabled: Option<bool> = None;
         let mut extra_values: BTreeMap<String, i32> = BTreeMap::new();
-        if spec.has_hw_controls {
-            extra_values.insert("dx1_output_route".to_string(), 0);
-            extra_values.insert("dx1_input_switch".to_string(), 0);
-            extra_values.insert("dx1_filter".to_string(), 0);
-            extra_values.insert("dx1_lineout_mode".to_string(), 0);
-            extra_values.insert("dx1_brightness".to_string(), 2);
-            extra_values.insert("dx1_auto_standby".to_string(), 1);
-            extra_values.insert("dx1_mute".to_string(), 0);
-        }
 
         let deadline = Instant::now() + Duration::from_millis(5500);
         let mut next_hb = Instant::now();
@@ -590,9 +648,11 @@ impl DacDriver for ToppingDriver {
                 if upload.malformed_header {
                     break;
                 }
-                if upload.profile(live_slot).is_some() && (!spec.is_d900 || d900_settings.is_some())
-                {
-                    break;
+                if let Some(slot) = live_slot {
+                    if upload.profile(slot).is_some() && (!spec.is_d900 || d900_settings.is_some())
+                    {
+                        break;
+                    }
                 }
                 continue;
             }
@@ -620,65 +680,23 @@ impl DacDriver for ToppingDriver {
             }
             if spec.is_d900 && frame.cmd == CMD_D900_GET_SETTINGS {
                 if let Some(parsed) = ingest_d900_settings_frame(&mut d900_settings_buf, frame) {
-                    live_slot = parsed.peq_index.min(max_slot);
+                    let slot = parsed.peq_index.min(max_slot);
+                    live_slot = Some(slot);
                     extra_values.insert("d900_output_type".to_string(), parsed.output_type);
                     extra_values.insert("d900_output_level".to_string(), parsed.output_level);
                     extra_values.insert("d900_polarity".to_string(), parsed.polarity);
                     extra_values.insert("d900_mute".to_string(), i32::from(parsed.muted));
                     d900_settings = Some(parsed);
-                    if upload.profile(live_slot).is_some() {
+                    if upload.profile(slot).is_some() {
                         break;
                     }
                 }
                 continue;
             }
-            if spec.has_hw_controls {
-                match frame.cmd {
-                    CMD_DX1_FILTER => {
-                        passive_filter = decode_topping_filter(frame.data);
-                        extra_values.insert("dx1_filter".to_string(), frame.data.clamp(0, 7));
-                        continue;
-                    }
-                    CMD_HIGH_GAIN => {
-                        passive_gain = Some(if frame.data == 1 {
-                            GainMode::High
-                        } else {
-                            GainMode::Low
-                        });
-                        continue;
-                    }
-                    CMD_CHANNEL_BAL => {
-                        passive_balance = Some(frame.data.clamp(-30, 30) as i8);
-                        continue;
-                    }
-                    CMD_DX1_OUTPUT_ROUTE => {
-                        extra_values.insert("dx1_output_route".to_string(), frame.data.clamp(0, 2));
-                        continue;
-                    }
-                    CMD_DX1_INPUT_SWITCH => {
-                        extra_values.insert("dx1_input_switch".to_string(), frame.data.clamp(0, 1));
-                        continue;
-                    }
-                    CMD_DX1_LINEOUT_MODE => {
-                        extra_values.insert("dx1_lineout_mode".to_string(), frame.data.clamp(0, 1));
-                        continue;
-                    }
-                    CMD_DX1_BRIGHTNESS => {
-                        extra_values.insert("dx1_brightness".to_string(), frame.data.clamp(0, 3));
-                        continue;
-                    }
-                    CMD_DX1_AUTO_STANDBY => {
-                        // Sent/reported inverted (+!enabled per toppingUsbHidHandler.js)
-                        extra_values
-                            .insert("dx1_auto_standby".to_string(), i32::from(frame.data == 0));
-                        continue;
-                    }
-                    CMD_DX1_MUTE => {
-                        extra_values.insert("dx1_mute".to_string(), i32::from(frame.data != 0));
-                        continue;
-                    }
-                    _ => {}
-                }
+            if spec.has_hw_controls
+                && ingest_dx1_passive_frame(&mut dx1_passive, &mut extra_values, frame)
+            {
+                continue;
             }
             if frame.cmd != CMD_UPLOAD {
                 continue;
@@ -689,14 +707,19 @@ impl DacDriver for ToppingDriver {
                 // immediately instead of waiting for the 5.5 s deadline.
                 break;
             }
-            if upload.profile(live_slot).is_some() && (!spec.is_d900 || d900_settings.is_some()) {
-                break;
+            if let Some(slot) = live_slot {
+                if upload.profile(slot).is_some() && (!spec.is_d900 || d900_settings.is_some()) {
+                    break;
+                }
             }
         }
 
         // Never substitute profile 0 (or another positional slot) for `live_slot`: doing so
         // would label a different profile's curve as the live profile and overwrite `live_slot`
         // on the next Save.
+        let live_slot = live_slot.ok_or_else(|| {
+            "Topping active profile is unknown; refusing to assume profile 0".to_string()
+        })?;
         let Some(words) = upload.profile(live_slot) else {
             return Err(format!(
                 "Topping PEQ readback did not capture live profile {live_slot}; refusing to substitute another profile or report defaults"
@@ -713,45 +736,31 @@ impl DacDriver for ToppingDriver {
             .copied()
             .ok_or_else(|| "Topping PEQ readback missing preamp word".to_string())?;
         let preamp = decode_topping_preamp(preamp_word);
-        let mut out = Vec::with_capacity(spec.bands as usize);
-        for i in 0..spec.bands {
-            let base = 8 + i * 3;
-            let packed = words
-                .get(&base)
-                .copied()
-                .ok_or_else(|| format!("Topping PEQ readback missing band {i} type/gain word"))?;
-            let freq = words
-                .get(&(base + 1))
-                .copied()
-                .ok_or_else(|| format!("Topping PEQ readback missing band {i} freq word"))?;
-            let q_raw = words
-                .get(&(base + 2))
-                .copied()
-                .ok_or_else(|| format!("Topping PEQ readback missing band {i} Q word"))?;
-            out.push(decode_topping_packed_band_with_limits(
-                i,
-                packed,
-                freq,
-                q_raw,
-                spec.freq_max,
-                spec.q_max,
-            ));
-        }
-        let (peq_enabled, global_gain_db, bands) = (enabled, preamp, out);
+        let (bands, bands_right_raw) =
+            decode_topping_profile_bands(words, spec.bands, spec.freq_max, spec.q_max)?;
+        let dual_channel_peq = bands != bands_right_raw;
+        let bands_right = if dual_channel_peq {
+            bands_right_raw
+        } else {
+            Vec::new()
+        };
+        let (peq_enabled, global_gain_db) = (enabled, preamp);
 
         Ok(HardwareState {
             peq_slot: live_slot,
             peq_enabled,
             global_gain_db,
             bands,
+            dual_channel_peq,
+            bands_right,
             gain_mode: if spec.has_hw_controls {
-                passive_gain.or(Some(GainMode::Low))
+                dx1_passive.gain_mode
             } else {
                 None
             },
-            dac_filter: passive_filter,
+            dac_filter: dx1_passive.filter,
             dac_balance: if spec.has_hw_controls {
-                passive_balance.or(Some(0))
+                dx1_passive.balance
             } else {
                 None
             },
@@ -774,118 +783,38 @@ impl DacDriver for ToppingDriver {
     ) -> Result<(), String> {
         #[cfg(windows)]
         {
-            let spec = self.spec_for(path);
-            let ch = crate::drivers::win_hid::HidChannel::open(path)?;
-            let max_slot = spec.max_slots.saturating_sub(1);
-
-            if spec.is_d900 {
-                let target_slot = slot.min(max_slot);
-                Self::send_frame_for(
-                    &ch,
-                    &spec,
-                    CMD_SWITCH_MCU_CONFIG,
-                    i32::from(target_slot),
-                    PROTO_WRITE_NACK,
-                )?;
-                thread::sleep(Duration::from_millis(120));
-            } else if spec.profile_switch && slot <= max_slot {
-                let live =
-                    Self::send_and_ack(&ch, &spec, CMD_CURRENT_CONFIG, 0, PROTO_READ_NACK, 350)
-                        .ok()
-                        .and_then(|f| {
-                            (0..=i32::from(max_slot))
-                                .contains(&f.data)
-                                .then_some(f.data)
-                        });
-                if live != Some(i32::from(slot)) {
-                    Self::send_and_ack(
-                        &ch,
-                        &spec,
-                        CMD_SWITCH_MCU_CONFIG,
-                        i32::from(slot),
-                        PROTO_WRITE_NACK,
-                        800,
-                    )?;
-                    thread::sleep(Duration::from_millis(400));
-                    let after =
-                        Self::send_and_ack(&ch, &spec, CMD_CURRENT_CONFIG, 0, PROTO_READ_NACK, 350)
-                            .ok()
-                            .and_then(|f| {
-                                (0..=i32::from(max_slot))
-                                    .contains(&f.data)
-                                    .then_some(f.data)
-                            });
-                    if after != Some(i32::from(slot)) {
-                        return Err(format!(
-                            "Topping failed to activate config slot {slot} (active slot {:?})",
-                            after
-                        ));
-                    }
-                }
-            }
-            Self::send_heartbeat(&ch, &spec);
-
-            let preamp_raw = encode_topping_preamp(global_gain_db);
-            Self::send_and_ack(&ch, &spec, CMD_PREAMP_L, preamp_raw, PROTO_WRITE_NACK, 800)?;
-            Self::send_and_ack(&ch, &spec, CMD_ENABLE_L, 1, PROTO_WRITE_NACK, 800)?;
-            Self::send_and_ack(&ch, &spec, CMD_PREAMP_R, preamp_raw, PROTO_WRITE_NACK, 800)?;
-            Self::send_and_ack(&ch, &spec, CMD_ENABLE_R, 1, PROTO_WRITE_NACK, 800)?;
-            Self::send_heartbeat(&ch, &spec);
-
-            for idx in 0..usize::from(spec.bands) {
-                let wire = if let Some(band) = bands.get(idx) {
-                    ToppingWireBand {
-                        ftype: match band.filter_type {
-                            FilterType::LP => 2,
-                            FilterType::HP => 3,
-                            FilterType::LSQ => 4,
-                            FilterType::HSQ => 5,
-                            FilterType::PK => 1,
-                        },
-                        freq: band.freq.round().clamp(20.0, spec.freq_max) as i32,
-                        gain_raw: (band.gain.clamp(-12.0, 12.0) * 10.0).round() as i32,
-                        q_raw: (band.q.clamp(0.1, spec.q_max) * 10000.0).round() as i32,
-                        enabled: i32::from(band.enabled),
-                    }
-                } else {
-                    ToppingWireBand {
-                        ftype: 1,
-                        freq: 1000,
-                        gain_raw: 0,
-                        q_raw: 7070,
-                        enabled: 0,
-                    }
-                };
-
-                Self::write_band_lr(&ch, &spec, idx, wire)?;
-                Self::send_heartbeat(&ch, &spec);
-            }
-            if spec.is_d900 {
-                // D900 firmware expects an 11th reserved flat disabled band (`idx = 10`) on L+R
-                // per official `home.toppingaudio.com` Module 89988.
-                Self::write_band_lr(
-                    &ch,
-                    &spec,
-                    10,
-                    ToppingWireBand {
-                        ftype: 1,
-                        freq: 1000,
-                        gain_raw: 0,
-                        q_raw: 7070,
-                        enabled: 0,
-                    },
-                )?;
-                Self::send_heartbeat(&ch, &spec);
-                Self::send_and_ack(&ch, &spec, CMD_CONFIG_SWITCH, 0, PROTO_WRITE_NACK, 1000)?;
-            } else {
-                Self::send_and_ack(&ch, &spec, CMD_CONFIG_SWITCH, 0, PROTO_WRITE_NACK, 1000)?;
-                Self::send_frame_for(&ch, &spec, CMD_EQ_PREVIEW, 1, PROTO_WRITE_NACK)?;
-            }
-            Ok(())
+            // Stereo-linked edit: Topping stores L and R independently, so write
+            // `bands` to both channels so the right channel never goes stale.
+            self.write_peq_channels(path, slot, global_gain_db, bands, Some(bands))
         }
         #[cfg(not(windows))]
         {
             let _ = (path, slot, global_gain_db, bands);
+            Err("Topping HID requires Windows".to_string())
+        }
+    }
+
+    fn apply_dual_peq_ram(
+        &self,
+        path: &str,
+        slot: u8,
+        global_gain_db: f32,
+        left_bands: &[PeqBand],
+        right_bands: &[PeqBand],
+    ) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            self.write_peq_channels(
+                path,
+                slot,
+                global_gain_db,
+                left_bands,
+                Some(right_bands),
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (path, slot, global_gain_db, left_bands, right_bands);
             Err("Topping HID requires Windows".to_string())
         }
     }
@@ -1064,8 +993,8 @@ impl DacDriver for ToppingDriver {
     }
 }
 
-#[cfg(windows)]
-#[derive(Debug, Clone, Copy)]
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ToppingWireBand {
     ftype: i32,
     freq: i32,
@@ -1074,12 +1003,114 @@ struct ToppingWireBand {
     enabled: i32,
 }
 
+#[cfg(any(windows, test))]
+fn default_topping_wire_band() -> ToppingWireBand {
+    ToppingWireBand {
+        ftype: 1,
+        freq: 1000,
+        gain_raw: 0,
+        q_raw: 7070,
+        enabled: 0,
+    }
+}
+
+#[cfg(any(windows, test))]
+fn topping_wire_band(band: &PeqBand, spec: &ToppingSpec) -> ToppingWireBand {
+    ToppingWireBand {
+        ftype: match band.filter_type {
+            FilterType::LP => 2,
+            FilterType::HP => 3,
+            FilterType::LSQ => 4,
+            FilterType::HSQ => 5,
+            FilterType::PK => 1,
+        },
+        freq: band.freq.round().clamp(20.0, spec.freq_max) as i32,
+        gain_raw: (band.gain.clamp(-12.0, 12.0) * 10.0).round() as i32,
+        q_raw: (band.q.clamp(0.1, spec.q_max) * 10000.0).round() as i32,
+        enabled: i32::from(band.enabled),
+    }
+}
+
+/// The 5 per-band commands for one channel. `ch_off = 0` targets the left channel
+/// (subcommands +1..+5) and `ch_off = 5` targets the right channel (+6..+10).
+#[cfg(any(windows, test))]
+fn topping_band_channel_commands(
+    idx: usize,
+    band: &ToppingWireBand,
+    ch_off: u16,
+) -> [(u16, i32); 5] {
+    let base = 0x9000u16 | (((idx as u16) + 1) << 8);
+    [
+        (base | (1 + ch_off), band.ftype),
+        (base | (2 + ch_off), band.freq),
+        (base | (3 + ch_off), band.gain_raw),
+        (base | (4 + ch_off), band.q_raw),
+        (base | (5 + ch_off), band.enabled),
+    ]
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ToppingFrame {
     pub total_len: u8,
     pub cur_frame: u8,
     pub cmd: u16,
     pub data: i32,
+}
+
+/// DX1 II passive state collected strictly from received `0x7xxx` broadcasts.
+/// Missing broadcasts stay `None` / absent from `extra_values` instead of being
+/// guessed as defaults and shown as real hardware values.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct Dx1PassiveState {
+    filter: Option<DacFilter>,
+    gain_mode: Option<GainMode>,
+    balance: Option<i8>,
+}
+
+#[cfg(any(windows, test))]
+fn ingest_dx1_passive_frame(
+    state: &mut Dx1PassiveState,
+    extra_values: &mut BTreeMap<String, i32>,
+    frame: ToppingFrame,
+) -> bool {
+    match frame.cmd {
+        CMD_DX1_FILTER => {
+            state.filter = decode_topping_filter(frame.data);
+            extra_values.insert("dx1_filter".to_string(), frame.data.clamp(0, 7));
+        }
+        CMD_HIGH_GAIN => {
+            state.gain_mode = Some(if frame.data == 1 {
+                GainMode::High
+            } else {
+                GainMode::Low
+            });
+        }
+        CMD_CHANNEL_BAL => {
+            state.balance = Some(frame.data.clamp(-30, 30) as i8);
+        }
+        CMD_DX1_OUTPUT_ROUTE => {
+            extra_values.insert("dx1_output_route".to_string(), frame.data.clamp(0, 2));
+        }
+        CMD_DX1_INPUT_SWITCH => {
+            extra_values.insert("dx1_input_switch".to_string(), frame.data.clamp(0, 1));
+        }
+        CMD_DX1_LINEOUT_MODE => {
+            extra_values.insert("dx1_lineout_mode".to_string(), frame.data.clamp(0, 1));
+        }
+        CMD_DX1_BRIGHTNESS => {
+            extra_values.insert("dx1_brightness".to_string(), frame.data.clamp(0, 3));
+        }
+        CMD_DX1_AUTO_STANDBY => {
+            // Sent/reported inverted (+!enabled per toppingUsbHidHandler.js)
+            extra_values.insert("dx1_auto_standby".to_string(), i32::from(frame.data == 0));
+        }
+        CMD_DX1_MUTE => {
+            extra_values.insert("dx1_mute".to_string(), i32::from(frame.data != 0));
+        }
+        _ => return false,
+    }
+    true
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1165,8 +1196,20 @@ pub fn build_topping_frame_ex(
     f
 }
 
+/// CRC-16/MODBUS (reflected poly 0xA001, init 0xFFFF) used by Topping frames.
+/// Covers body bytes `[2..=10]` (protocol type, frame len/index, cmd, data).
+pub fn topping_crc16_modbus(data: &[u8]) -> u16 {
+    crate::drivers::crc16_modbus(data)
+}
+
 pub fn parse_topping_frame(buf: &[u8]) -> Option<ToppingFrame> {
     if buf.len() < 15 || buf[0] != 0x22 || buf[1] != 0x33 || buf[13] != 0x66 || buf[14] != 0x77 {
+        return None;
+    }
+    // Received frames carry the device-computed CRC in bytes 11..12 (big-endian).
+    // Transmit frames keep 00 00 and are never parsed as received data.
+    let expected_crc = u16::from_be_bytes([buf[11], buf[12]]);
+    if expected_crc != topping_crc16_modbus(&buf[2..=10]) {
         return None;
     }
     Some(ToppingFrame {
@@ -1193,10 +1236,13 @@ fn valid_profile_count(value: i32) -> Option<usize> {
 /// - A 2-frame header (`total_len == 2`, `cur_frame == 0`) starts a fresh pass with
 ///   `data` profile count; `cur_frame == 1` metadata frame is ignored. A newer header
 ///   resets any partial pass (device re-sends header when `connectState` restarts).
-/// - Data profiles must be preceded by `cur_frame == 0` to open a new ordinal; joining
-///   mid-profile never creates a shifted/partial profile.
-/// - A profile is stored only if all `0..total_len` words are present. Dropped interior
-///   words discard only that ordinal and never shift subsequent ordinals.
+/// - Only `cur_frame == 0` opens a collectable profile block and a new ordinal.
+/// - Duplicate identical frames are ignored; a different frame with `cur_frame <= last`
+///   discards the current block and waits for the next `cur_frame == 0` instead of
+///   merging leftover words into a hybrid curve or shifting ordinals.
+/// - Missed-start blocks consume their true ordinal slot (header passes) so subsequent
+///   profiles never slide into earlier slots.
+/// - A profile is stored only if all `0..total_len` words are present.
 /// - `profile(slot)` never falls back to another ordinal. Headerless complete cycles
 ///   (legacy fallback) are only ever exposed as slot 0.
 #[derive(Default)]
@@ -1206,7 +1252,12 @@ struct ToppingUploadAssembler {
     next_ordinal: usize,
     profile_open: bool,
     last_cur_frame: Option<u8>,
+    last_frame_data: Option<i32>,
+    last_completed_frame: Option<(u8, i32)>,
     active_ordinal: Option<usize>,
+    skipping_block: bool,
+    skipping_valid: bool,
+    skipping_expected: Option<u8>,
     current: BTreeMap<u8, u32>,
     profiles: BTreeMap<usize, BTreeMap<u8, u32>>,
     headerless_profile: Option<BTreeMap<u8, u32>>,
@@ -1220,29 +1271,87 @@ impl ToppingUploadAssembler {
         self.next_ordinal = 0;
         self.profile_open = false;
         self.last_cur_frame = None;
+        self.last_frame_data = None;
+        self.last_completed_frame = None;
         self.active_ordinal = None;
+        self.skipping_block = false;
+        self.skipping_valid = false;
+        self.skipping_expected = None;
         self.current.clear();
         self.profiles.clear();
         self.headerless_profile = None;
         self.malformed_header = false;
     }
 
-    fn open_profile_block(&mut self, insert_first: Option<ToppingFrame>) {
+    fn open_profile_block(&mut self, first: ToppingFrame) {
         self.profile_open = true;
-        self.last_cur_frame = insert_first.as_ref().map(|f| f.cur_frame);
+        self.last_cur_frame = Some(first.cur_frame);
+        self.last_frame_data = Some(first.data);
+        self.last_completed_frame = None;
         self.current.clear();
+        self.skipping_block = false;
+        self.skipping_valid = false;
+        self.skipping_expected = None;
         self.active_ordinal = if self.header_seen {
-            // Even a missed-start block (`cur_frame` began > 0) consumes its true ordinal
-            // slot so subsequent profiles never slide into earlier ordinals.
             let ord = self.next_ordinal;
             self.next_ordinal += 1;
             Some(ord)
         } else {
             None
         };
-        if let Some(f) = insert_first {
-            self.current.insert(f.cur_frame, f.data as u32);
+        self.current.insert(first.cur_frame, first.data as u32);
+    }
+
+    fn start_skipping(&mut self, cur_frame: u8, total_len: u8, consume_ordinal_on_end: bool) {
+        self.skipping_block = true;
+        self.skipping_valid = consume_ordinal_on_end;
+        self.skipping_expected = consume_ordinal_on_end
+            .then(|| cur_frame.checked_add(1))
+            .flatten();
+        if consume_ordinal_on_end && usize::from(cur_frame) + 1 == usize::from(total_len) {
+            self.finish_skipped_block();
         }
+    }
+
+    fn finish_skipped_block(&mut self) {
+        // A skipped stream that reached its last frame was a missed-start profile;
+        // reserve its true ordinal slot so later profiles never slide.
+        if self.header_seen {
+            self.next_ordinal += 1;
+        }
+        self.skipping_block = false;
+        self.skipping_valid = false;
+        self.skipping_expected = None;
+    }
+
+    fn continue_skipping(&mut self, frame: ToppingFrame) {
+        if !self.skipping_valid {
+            return;
+        }
+        if self.skipping_expected == Some(frame.cur_frame) {
+            self.skipping_expected = frame.cur_frame.checked_add(1);
+            if usize::from(frame.cur_frame) + 1 == usize::from(frame.total_len) {
+                self.finish_skipped_block();
+            }
+        } else {
+            // Gap/duplicate inside the ignored stream: not a clean missed-start profile,
+            // so do not consume an ordinal; keep waiting for the next cur_frame == 0.
+            self.skipping_valid = false;
+            self.skipping_expected = None;
+        }
+    }
+
+    fn discard_open_block(&mut self, skipped_cur_frame: u8, total_len: u8) {
+        self.profile_open = false;
+        self.last_cur_frame = None;
+        self.last_frame_data = None;
+        self.active_ordinal = None;
+        self.current.clear();
+        // A stray final frame (`cur_frame == total_len - 1`) must not consume an
+        // extra ordinal, whereas a clean missed-start next profile (`cur_frame < total_len - 1`)
+        // that completes sequentially consumes its true ordinal slot.
+        let can_consume_next = usize::from(skipped_cur_frame) + 1 < usize::from(total_len);
+        self.start_skipping(skipped_cur_frame, total_len, can_consume_next);
     }
 
     fn feed(&mut self, frame: ToppingFrame) {
@@ -1264,18 +1373,41 @@ impl ToppingUploadAssembler {
         }
 
         if frame.cur_frame == 0 {
-            self.open_profile_block(Some(frame));
-        } else {
-            if !self.profile_open
-                || self.last_cur_frame.is_some_and(|last| frame.cur_frame <= last)
+            // A repeated frame 0 with identical data is a duplicate; a new block only
+            // starts when the frame actually differs (or no block is open).
+            if self.profile_open
+                && self.last_cur_frame == Some(0)
+                && self.last_frame_data == Some(frame.data)
             {
-                // Non-increasing frame index: the previous block lost its tail and a new
-                // block already started with its `cur_frame == 0` dropped. Open a fresh
-                // block so leftover key 0 cannot merge into a hybrid curve or shift ordinals.
-                self.open_profile_block(None);
+                return;
+            }
+            self.open_profile_block(frame);
+        } else if !self.profile_open {
+            if self.last_completed_frame == Some((frame.cur_frame, frame.data)) {
+                return;
+            }
+            if self.skipping_block {
+                self.continue_skipping(frame);
+                return;
+            }
+            // Mid-stream join: never collect partial data into a profile; wait for the
+            // next `cur_frame == 0`. A clean missed-start block that reaches its last
+            // frame consumes its true ordinal slot so later profiles never slide.
+            self.start_skipping(frame.cur_frame, frame.total_len, true);
+            return;
+        } else {
+            if self.last_cur_frame == Some(frame.cur_frame)
+                && self.last_frame_data == Some(frame.data)
+            {
+                return;
+            }
+            if self.last_cur_frame.is_some_and(|last| frame.cur_frame <= last) {
+                self.discard_open_block(frame.cur_frame, frame.total_len);
+                return;
             }
             self.current.insert(frame.cur_frame, frame.data as u32);
             self.last_cur_frame = Some(frame.cur_frame);
+            self.last_frame_data = Some(frame.data);
         }
 
         if usize::from(frame.cur_frame) + 1 != usize::from(frame.total_len) {
@@ -1297,7 +1429,12 @@ impl ToppingUploadAssembler {
         }
         self.profile_open = false;
         self.last_cur_frame = None;
+        self.last_frame_data = None;
+        self.last_completed_frame = Some((frame.cur_frame, frame.data));
         self.active_ordinal = None;
+        self.skipping_block = false;
+        self.skipping_valid = false;
+        self.skipping_expected = None;
         self.current.clear();
     }
 
@@ -1343,6 +1480,12 @@ fn topping_switch_profile(can_switch_profile: bool, slot: u8, enabled: bool) -> 
     }
 }
 
+fn decode_topping_current_config_slot(raw: i32, max_slot: u8) -> Option<u8> {
+    (0..=i32::from(max_slot))
+        .contains(&raw)
+        .then_some(raw as u8)
+}
+
 pub fn decode_topping_packed_band(index: u8, packed: u32, freq: u32, q_raw: u32) -> PeqBand {
     decode_topping_packed_band_with_limits(index, packed, freq, q_raw, 20_000.0, 20.0)
 }
@@ -1374,6 +1517,43 @@ pub fn decode_topping_packed_band_with_limits(
     }
 }
 
+/// Decodes one channel of a `0x1106` profile: left bands start at word 8, right
+/// bands at word 41 (11 bands x 3 words each; models with 10 bands still use the
+/// same 41-word right offset per the verified Topping layout).
+#[cfg(any(windows, test))]
+fn decode_topping_profile_bands(
+    words: &BTreeMap<u8, u32>,
+    band_count: u8,
+    freq_max: f32,
+    q_max: f32,
+) -> Result<(Vec<PeqBand>, Vec<PeqBand>), String> {
+    let decode_channel = |offset: u8, channel: &str| -> Result<Vec<PeqBand>, String> {
+        let mut out = Vec::with_capacity(band_count as usize);
+        for i in 0..band_count {
+            let base = offset + i * 3;
+            let packed = words
+                .get(&base)
+                .copied()
+                .ok_or_else(|| {
+                    format!("Topping PEQ readback missing {channel} band {i} type/gain word")
+                })?;
+            let freq = words.get(&(base + 1)).copied().ok_or_else(|| {
+                format!("Topping PEQ readback missing {channel} band {i} freq word")
+            })?;
+            let q_raw = words.get(&(base + 2)).copied().ok_or_else(|| {
+                format!("Topping PEQ readback missing {channel} band {i} Q word")
+            })?;
+            out.push(decode_topping_packed_band_with_limits(
+                i, packed, freq, q_raw, freq_max, q_max,
+            ));
+        }
+        Ok(out)
+    };
+    let left = decode_channel(8, "left")?;
+    let right = decode_channel(41, "right")?;
+    Ok((left, right))
+}
+
 pub fn encode_topping_filter(filter: DacFilter) -> i32 {
     match filter {
         DacFilter::FastPC => 0,
@@ -1398,6 +1578,12 @@ pub fn decode_topping_filter(raw: i32) -> Option<DacFilter> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn with_topping_crc(mut frame: [u8; 15]) -> [u8; 15] {
+        let crc = topping_crc16_modbus(&frame[2..=10]);
+        frame[11..13].copy_from_slice(&crc.to_be_bytes());
+        frame
+    }
 
     fn mk_topping(pid: u16, product: &str) -> HidDeviceInfo {
         HidDeviceInfo {
@@ -1435,10 +1621,24 @@ mod tests {
         let f = build_topping_frame(CMD_CONFIG_SWITCH, -42, PROTO_WRITE_NACK);
         assert_eq!(f.len(), 15);
         assert_eq!(&f[..7], &[0x22, 0x33, PROTO_WRITE_NACK, 1, 1, 0x9E, 0x01]);
+        // TX keeps the CRC bytes zero; a received frame must carry the real CRC.
         assert_eq!(&f[11..], &[0x00, 0x00, 0x66, 0x77]);
-        let parsed = parse_topping_frame(&f).unwrap();
+        assert!(parse_topping_frame(&f).is_none());
+        let rx = with_topping_crc(f);
+        let parsed = parse_topping_frame(&rx).unwrap();
         assert_eq!(parsed.cmd, CMD_CONFIG_SWITCH);
         assert_eq!(parsed.data, -42);
+
+        // CRC-16/MODBUS covers bytes 2..=10 and is big-endian at 11..12.
+        assert_eq!(
+            topping_crc16_modbus(b"123456789"),
+            0x4B37,
+            "CRC-16/MODBUS catalogue check value"
+        );
+        let mut bad_crc = rx;
+        bad_crc[12] ^= 0xFF;
+        assert!(parse_topping_frame(&bad_crc).is_none());
+        assert!(parse_topping_frame(&rx[..14]).is_none());
 
         let raw = encode_topping_preamp(-3.5) as u32;
         assert!((decode_topping_preamp(raw) + 3.5).abs() < 0.15);
@@ -1572,7 +1772,7 @@ mod tests {
 
         // D900 single-frame layout uses cur_frame = 0
         let d900_hb = build_topping_frame_ex(CMD_D900_HEARTBEAT, 1, PROTO_WRITE_NACK, 1, 0);
-        let parsed_hb = parse_topping_frame(&d900_hb).unwrap();
+        let parsed_hb = parse_topping_frame(&with_topping_crc(d900_hb)).unwrap();
         assert_eq!(parsed_hb.total_len, 1);
         assert_eq!(parsed_hb.cur_frame, 0);
         assert_eq!(parsed_hb.cmd, CMD_D900_HEARTBEAT);
@@ -1726,5 +1926,198 @@ mod tests {
         assert!(u.malformed_header);
         u.feed(upload_frame(2, 0, 2));
         assert!(!u.malformed_header);
+    }
+
+    #[test]
+    fn topping_upload_duplicate_and_out_of_order_frames_never_shift_profiles() {
+        // Duplicate identical frames (including frame 0) are ignored and do not consume
+        // extra ordinals.
+        let mut u = ToppingUploadAssembler::default();
+        u.feed(upload_frame(2, 0, 2));
+        for idx in 0..70u8 {
+            u.feed(upload_frame(70, idx, (1000 + u32::from(idx)) as i32));
+            if idx == 0 || idx == 5 {
+                u.feed(upload_frame(70, idx, (1000 + u32::from(idx)) as i32));
+            }
+        }
+        feed_full_profile(&mut u, 70, 2000, 0);
+        assert_eq!(u.profile(0).unwrap()[&0], 1000);
+        assert_eq!(u.profile(0).unwrap()[&69], 1069);
+        assert_eq!(u.profile(1).unwrap()[&0], 2000);
+        assert!(u.profile(2).is_none());
+
+        // A different frame with a lower index discards the current block and waits for
+        // the next cur_frame == 0; it must not open a new ordinal or merge words.
+        let mut u = ToppingUploadAssembler::default();
+        u.feed(upload_frame(2, 0, 3));
+        for idx in 0..4u8 {
+            u.feed(upload_frame(70, idx, (1000 + u32::from(idx)) as i32));
+        }
+        u.feed(upload_frame(70, 2, 9999)); // out-of-order different frame
+        for idx in 4..70u8 {
+            u.feed(upload_frame(70, idx, (1000 + u32::from(idx)) as i32));
+        }
+        feed_full_profile(&mut u, 70, 2000, 0);
+        assert!(u.profile(0).is_none(), "discarded block must not be stored");
+        assert_eq!(
+            u.profile(1).unwrap()[&0],
+            2000,
+            "next cur_frame==0 keeps the next ordinal without cross-slot shift"
+        );
+        assert_eq!(u.profile(1).unwrap()[&69], 2069);
+
+        // A frame-0 restart with different data opens a fresh block/ordinal.
+        let mut u = ToppingUploadAssembler::default();
+        u.feed(upload_frame(2, 0, 2));
+        u.feed(upload_frame(70, 0, 111));
+        u.feed(upload_frame(70, 1, 112));
+        feed_full_profile(&mut u, 70, 2000, 0); // new cur_frame==0 with different data
+        assert_eq!(u.profile(1).unwrap()[&0], 2000);
+    }
+
+    #[test]
+    fn topping_live_slot_rejects_missing_or_invalid_0x1206_reply() {
+        assert_eq!(decode_topping_current_config_slot(0, 2), Some(0));
+        assert_eq!(decode_topping_current_config_slot(2, 2), Some(2));
+        assert_eq!(decode_topping_current_config_slot(-1, 2), None);
+        assert_eq!(decode_topping_current_config_slot(3, 2), None);
+        assert_eq!(decode_topping_current_config_slot(9, 9), Some(9));
+    }
+
+    #[test]
+    fn topping_dx1_passive_state_stays_unknown_until_frames_arrive() {
+        let mut state = Dx1PassiveState::default();
+        let mut extras = BTreeMap::new();
+        assert!(state.filter.is_none());
+        assert!(state.gain_mode.is_none());
+        assert!(state.balance.is_none());
+        assert!(extras.is_empty());
+
+        let frame = |cmd, data| ToppingFrame {
+            total_len: 1,
+            cur_frame: 1,
+            cmd,
+            data,
+        };
+        assert!(ingest_dx1_passive_frame(
+            &mut state,
+            &mut extras,
+            frame(CMD_DX1_FILTER, 4)
+        ));
+        assert!(ingest_dx1_passive_frame(
+            &mut state,
+            &mut extras,
+            frame(CMD_HIGH_GAIN, 1)
+        ));
+        assert!(ingest_dx1_passive_frame(
+            &mut state,
+            &mut extras,
+            frame(CMD_CHANNEL_BAL, -3)
+        ));
+        assert!(ingest_dx1_passive_frame(
+            &mut state,
+            &mut extras,
+            frame(CMD_DX1_AUTO_STANDBY, 0)
+        ));
+        assert_eq!(state.filter, Some(DacFilter::NonOS));
+        assert_eq!(state.gain_mode, Some(GainMode::High));
+        assert_eq!(state.balance, Some(-3));
+        assert_eq!(extras.get("dx1_filter"), Some(&4));
+        assert_eq!(extras.get("dx1_auto_standby"), Some(&1));
+        // Unrelated command is not consumed by the DX1 passive handler.
+        assert!(!ingest_dx1_passive_frame(
+            &mut state,
+            &mut extras,
+            frame(CMD_UPLOAD, 0)
+        ));
+    }
+
+    #[test]
+    fn topping_profile_decodes_independent_left_and_right_bands() {
+        let spec = match_topping_spec(&mk_topping(0x8750, "DX1 II")).unwrap();
+        let caps = ToppingDriver::new()
+            .probe(&mk_topping(0x8750, "DX1 II"))
+            .unwrap();
+        assert!(caps.supports_dual_channel_peq());
+        let mut words = BTreeMap::new();
+        // Left band 0: PK +2.0 dB @ 100 Hz, Q 0.70, enabled.
+        words.insert(8, 1u32 | (1u32 << 8) | (20u32 << 16));
+        words.insert(9, 100);
+        words.insert(10, 7000);
+        // Right band 0: HSQ -3.5 dB @ 8000 Hz, Q 1.20, enabled.
+        words.insert(41, 1u32 | (5u32 << 8) | (((-35i8) as u8 as u32) << 16));
+        words.insert(42, 8000);
+        words.insert(43, 12000);
+        for i in 1..spec.bands {
+            let lb = 8 + i * 3;
+            let rb = 41 + i * 3;
+            words.insert(lb, 0);
+            words.insert(lb + 1, 1000);
+            words.insert(lb + 2, 7070);
+            words.insert(rb, 0);
+            words.insert(rb + 1, 1000);
+            words.insert(rb + 2, 7070);
+        }
+        let (left, right) =
+            decode_topping_profile_bands(&words, spec.bands, spec.freq_max, spec.q_max).unwrap();
+        assert_eq!(left.len(), 11);
+        assert_eq!(right.len(), 11);
+        assert_eq!(left[0].filter_type, FilterType::PK);
+        assert!((left[0].gain - 2.0).abs() < 0.01);
+        assert_eq!(left[0].freq, 100.0);
+        assert_eq!(right[0].filter_type, FilterType::HSQ);
+        assert!((right[0].gain + 3.5).abs() < 0.01);
+        assert_eq!(right[0].freq, 8000.0);
+        assert!((right[0].q - 1.2).abs() < 0.01);
+        assert_ne!(left[0], right[0]);
+
+        // Missing right-channel words must fail instead of defaulting.
+        words.remove(&43);
+        assert!(decode_topping_profile_bands(&words, spec.bands, spec.freq_max, spec.q_max).is_err());
+    }
+
+    #[test]
+    fn topping_band_channel_commands_isolate_left_and_right() {
+        let spec = match_topping_spec(&mk_topping(0x8750, "DX5 II")).unwrap();
+        let left_band = PeqBand {
+            index: 0,
+            enabled: true,
+            filter_type: FilterType::PK,
+            freq: 120.0,
+            gain: 2.5,
+            q: 0.8,
+        };
+        let right_band = PeqBand {
+            index: 0,
+            enabled: true,
+            filter_type: FilterType::HSQ,
+            freq: 9000.0,
+            gain: -4.0,
+            q: 1.1,
+        };
+        let left_wire = topping_wire_band(&left_band, &spec);
+        let right_wire = topping_wire_band(&right_band, &spec);
+        assert_ne!(left_wire, right_wire);
+
+        let left_cmds = topping_band_channel_commands(2, &left_wire, 0);
+        let right_cmds = topping_band_channel_commands(2, &right_wire, 5);
+        // Band index 2 base = 0x9000 | (3 << 8) = 0x9300.
+        assert_eq!(
+            left_cmds.iter().map(|(cmd, _)| *cmd).collect::<Vec<_>>(),
+            vec![0x9301, 0x9302, 0x9303, 0x9304, 0x9305]
+        );
+        assert_eq!(
+            right_cmds.iter().map(|(cmd, _)| *cmd).collect::<Vec<_>>(),
+            vec![0x9306, 0x9307, 0x9308, 0x9309, 0x930A]
+        );
+        assert_eq!(left_cmds[0].1, 1);
+        assert_eq!(left_cmds[1].1, 120);
+        assert_eq!(left_cmds[2].1, 25);
+        assert_eq!(left_cmds[4].1, 1);
+        assert_eq!(right_cmds[0].1, 5);
+        assert_eq!(right_cmds[1].1, 9000);
+        assert_eq!(right_cmds[2].1, -40);
+        assert_eq!(right_cmds[3].1, 11000);
+        assert_eq!(right_cmds[4].1, 1);
     }
 }

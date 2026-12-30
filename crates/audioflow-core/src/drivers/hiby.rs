@@ -87,22 +87,41 @@ impl HibyDriver {
             let Some(rx) = ch.read_input_until(rem)? else {
                 continue;
             };
-            let body = if rx.len() > REPORT_LEN && rx[0] == REPORT_ID {
-                &rx[1..1 + REPORT_LEN]
-            } else if rx.len() >= REPORT_LEN {
-                &rx[..REPORT_LEN]
-            } else {
-                continue;
-            };
-            let rx_cmd = u32::from_be_bytes([body[0], body[1], body[2], body[3]]);
-            if rx_cmd == cmd && verify_hiby_checksum(body) {
-                let mut out = [0u8; REPORT_LEN];
-                out.copy_from_slice(body);
-                return Ok(out);
+            if let Some(result) = match_hiby_response(&rx, cmd) {
+                return result;
             }
         }
         Err(format!("Timeout waiting for HiBy CMD 0x{cmd:X}"))
     }
+}
+
+/// Matches a HiBy input report against `expect_cmd`.
+/// Returns `None` for unrelated/malformed reports (caller keeps waiting), and
+/// `Some(Err(_))` when the matching command reports a non-zero device status.
+pub(crate) fn match_hiby_response(
+    rx: &[u8],
+    expect_cmd: u32,
+) -> Option<Result<[u8; REPORT_LEN], String>> {
+    let body = if rx.len() > REPORT_LEN && rx[0] == REPORT_ID {
+        &rx[1..1 + REPORT_LEN]
+    } else if rx.len() >= REPORT_LEN {
+        &rx[..REPORT_LEN]
+    } else {
+        return None;
+    };
+    let rx_cmd = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+    if rx_cmd != expect_cmd || !verify_hiby_checksum(body) {
+        return None;
+    }
+    let status = body[4];
+    if status != 0 {
+        return Some(Err(format!(
+            "HiBy CMD 0x{expect_cmd:X} failed with status 0x{status:02X}"
+        )));
+    }
+    let mut out = [0u8; REPORT_LEN];
+    out.copy_from_slice(body);
+    Some(Ok(out))
 }
 
 impl DacDriver for HibyDriver {
@@ -234,26 +253,27 @@ impl DacDriver for HibyDriver {
             (None, None)
         };
 
-        let preamp_db = Self::send_and_read(&ch, CMD_GET_PEQ_PARAMS, &[GET_IDX_PREAMP], 400)
-            .ok()
-            .map(|r| {
-                let raw = i32::from_le_bytes([r[base + 1], r[base + 2], r[base + 3], r[base + 4]]);
-                ((raw as f32) / 100.0).clamp(-12.0, 12.0)
-            })
-            .unwrap_or(0.0);
+        let preamp_rx = Self::send_and_read(&ch, CMD_GET_PEQ_PARAMS, &[GET_IDX_PREAMP], 400)
+            .map_err(|error| format!("HiBy preamp readback failed: {error}"))?;
+        let preamp_raw = i32::from_le_bytes([
+            preamp_rx[base + 1],
+            preamp_rx[base + 2],
+            preamp_rx[base + 3],
+            preamp_rx[base + 4],
+        ]);
+        let preamp_db = ((preamp_raw as f32) / 100.0).clamp(-12.0, 12.0);
 
-        let peq_enabled = Self::send_and_read(&ch, CMD_GET_PEQ_PARAMS, &[GET_IDX_PEQ_ENABLE], 400)
-            .ok()
-            .map(|r| r[base + 1] != 0)
-            .unwrap_or(false);
+        let peq_enabled_rx =
+            Self::send_and_read(&ch, CMD_GET_PEQ_PARAMS, &[GET_IDX_PEQ_ENABLE], 400)
+                .map_err(|error| format!("HiBy PEQ enable readback failed: {error}"))?;
+        let peq_enabled = peq_enabled_rx[base + 1] != 0;
 
         let mut bands = Vec::with_capacity(NUM_BANDS as usize);
         for i in 0..NUM_BANDS {
             let fallback = default_band_freq(i as usize, NUM_BANDS as usize);
-            match Self::send_and_read(&ch, CMD_GET_PEQ_PARAMS, &[i], 450) {
-                Ok(r) => bands.push(parse_hiby_band(&r, i, is_v1, fallback)),
-                Err(_) => bands.push(default_peq_band(i, fallback)),
-            }
+            let r = Self::send_and_read(&ch, CMD_GET_PEQ_PARAMS, &[i], 450)
+                .map_err(|error| format!("HiBy PEQ band {} readback failed: {error}", i + 1))?;
+            bands.push(parse_hiby_band(&r, i, is_v1, fallback));
         }
 
         Ok(HardwareState {
@@ -613,6 +633,8 @@ mod tests {
 
         // Build V2 GET_PEQ_PARAMS response block at offset 6
         let mut rx = [0u8; REPORT_LEN];
+        rx[0..4].copy_from_slice(&CMD_GET_PEQ_PARAMS.to_le_bytes());
+        rx[4] = 0; // status SUCCESS
         rx[6] = SUB_BAND_PARAM;
         rx[7..11].copy_from_slice(&8000u32.to_le_bytes());
         rx[11..15].copy_from_slice(&1u32.to_le_bytes());
@@ -625,6 +647,46 @@ mod tests {
 
         let parsed = parse_hiby_band(&rx, 4, false, 1000.0);
         assert!(hiby_band_matches(&band, &parsed));
+
+        let matched = match_hiby_response(&rx, CMD_GET_PEQ_PARAMS)
+            .expect("matching command response")
+            .expect("status 0 response");
+        assert_eq!(matched, rx);
+    }
+
+    #[test]
+    fn hiby_response_uses_le_cmd_and_rejects_error_status() {
+        let mut ok = [0u8; REPORT_LEN];
+        ok[0..4].copy_from_slice(&CMD_GET_FUNCTION_LIST.to_le_bytes());
+        ok[4] = 0;
+        ok[60] = hiby_checksum(&ok[..59]);
+        assert!(match_hiby_response(&ok, CMD_GET_FUNCTION_LIST).is_some_and(|r| r.is_ok()));
+
+        // Non-zero device status must surface as an explicit error
+        let mut bad_status = ok;
+        bad_status[4] = 0x02;
+        bad_status[60] = hiby_checksum(&bad_status[..59]);
+        let err = match_hiby_response(&bad_status, CMD_GET_FUNCTION_LIST)
+            .expect("matching cmd with error status")
+            .expect_err("status must be rejected");
+        assert!(err.contains("status 0x02"), "unexpected error: {err}");
+
+        // Wrong command (even with valid checksum) is ignored so the caller keeps reading
+        let mut wrong_cmd = [0u8; REPORT_LEN];
+        wrong_cmd[0..4].copy_from_slice(&CMD_GET_POWER_MODE.to_le_bytes());
+        wrong_cmd[4] = 0;
+        wrong_cmd[60] = hiby_checksum(&wrong_cmd[..59]);
+        assert!(match_hiby_response(&wrong_cmd, CMD_GET_FUNCTION_LIST).is_none());
+
+        // Bad checksum is ignored
+        let mut bad_crc = ok;
+        bad_crc[60] ^= 0xFF;
+        assert!(match_hiby_response(&bad_crc, CMD_GET_FUNCTION_LIST).is_none());
+
+        // Prefixed report (Report ID + 61-byte body) also matches
+        let mut prefixed = vec![REPORT_ID];
+        prefixed.extend_from_slice(&ok);
+        assert!(match_hiby_response(&prefixed, CMD_GET_FUNCTION_LIST).is_some_and(|r| r.is_ok()));
     }
 
     #[test]

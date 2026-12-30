@@ -33,6 +33,29 @@ use crate::views::widgets::{
     pill, refresh_icon_canvas,
 };
 
+fn settings_scroll_reset_token(
+    is_searching: bool,
+    search_generation: u64,
+    active_subpage: Option<SettingsSubPage>,
+    section: SettingsSection,
+) -> u64 {
+    if is_searching {
+        1_000u64.wrapping_add(search_generation)
+    } else if active_subpage == Some(SettingsSubPage::SupportedDrivers) {
+        61
+    } else {
+        match section {
+            SettingsSection::Appearance => 1,
+            SettingsSection::General => 2,
+            SettingsSection::Controls => 3,
+            SettingsSection::Audio => 4,
+            SettingsSection::Backup => 5,
+            SettingsSection::Diagnostics => 6,
+            SettingsSection::Updates => 7,
+        }
+    }
+}
+
 pub fn render_split(
     app: &AudioFlowApp,
     pal: &AppPalette,
@@ -467,21 +490,12 @@ pub fn render_split(
             .child(section_body),
     );
 
-    let scroll_reset_token = if is_searching {
-        100
-    } else if active_subpage == Some(SettingsSubPage::SupportedDrivers) {
-        61
-    } else {
-        match app.settings_section {
-            SettingsSection::Appearance => 1,
-            SettingsSection::General => 2,
-            SettingsSection::Controls => 3,
-            SettingsSection::Audio => 4,
-            SettingsSection::Backup => 5,
-            SettingsSection::Diagnostics => 6,
-            SettingsSection::Updates => 7,
-        }
-    };
+    let scroll_reset_token = settings_scroll_reset_token(
+        is_searching,
+        app.settings_search_gen,
+        active_subpage,
+        app.settings_section,
+    );
 
     let settings_main = div()
         .size_full()
@@ -501,4 +515,32 @@ pub fn render_split(
         settings_sidebar.into_any_element(),
         settings_main.into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settings_scroll_reset_token;
+    use crate::app::{SettingsSection, SettingsSubPage};
+
+    #[test]
+    fn settings_search_scroll_token_tracks_query_generation() {
+        let first = settings_scroll_reset_token(true, 1, None, SettingsSection::Audio);
+        let second = settings_scroll_reset_token(true, 2, None, SettingsSection::Audio);
+        assert_ne!(first, second);
+        assert_ne!(first, 100);
+        assert_ne!(second, 100);
+        assert_eq!(
+            settings_scroll_reset_token(false, 2, None, SettingsSection::Audio),
+            4
+        );
+        assert_eq!(
+            settings_scroll_reset_token(
+                false,
+                2,
+                Some(SettingsSubPage::SupportedDrivers),
+                SettingsSection::Diagnostics,
+            ),
+            61
+        );
+    }
 }

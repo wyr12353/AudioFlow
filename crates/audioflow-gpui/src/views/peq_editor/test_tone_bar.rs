@@ -75,9 +75,10 @@ pub(super) fn render_test_tone_panel(
                                         if this.test_tone.is_playing() {
                                             this.test_tone.stop();
                                         } else {
-                                            let output_name =
-                                                this.active_device().map(|device| device.name.clone());
-                                            this.test_tone.set_output_device(output_name);
+                                            let output_id = this
+                                                .active_device()
+                                                .map(|device| device.endpoint_id.clone());
+                                            this.test_tone.set_output_device(output_id);
                                             if let Err(e) = this.test_tone.start(
                                                 this.test_tone_mode,
                                                 this.test_tone_freq,

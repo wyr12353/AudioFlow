@@ -95,19 +95,17 @@ pub fn start_device_watcher(state: Arc<AppState>) {
                     let mut actions_ok = true;
 
                     // 1. Ear-safety volume clamp on newly plugged hardware DACs or endpoints
-                    //    with an active per-headphone safe volume cap.
+                    //    with an active per-headphone safe volume cap. The helper reads the
+                    //    live cached volume under the endpoint lock, only lowers it when it
+                    //    exceeds the ceiling, and never touches mute — so a stale `settled`
+                    //    snapshot cannot raise a volume the user just lowered or unmute it.
                     let hp_cap = state.active_headphone_safe_cap(&dev.device_key);
-                    let safe_volume =
-                        effective_system_volume_with_cap(dev.volume, is_hw_dac, &cfg, hp_cap);
-                    if (is_hw_dac || hp_cap.is_some())
-                        && dev.volume_known
-                        && (dev.volume - safe_volume).abs() >= 0.0001
-                    {
-                        if let Err(error) = state.set_endpoint_audio_state(
-                            &dev.endpoint_id,
-                            safe_volume,
-                            dev.muted,
-                        ) {
+                    let safe_volume_cap =
+                        effective_system_volume_with_cap(1.0, is_hw_dac, &cfg, hp_cap);
+                    if (is_hw_dac || hp_cap.is_some()) && safe_volume_cap < 1.0 - 0.0001 {
+                        if let Err(error) =
+                            state.clamp_endpoint_volume_to_cap(&dev.endpoint_id, safe_volume_cap)
+                        {
                             actions_ok = false;
                             crate::logger::record(
                                 "WARN",

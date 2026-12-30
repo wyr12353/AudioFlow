@@ -299,6 +299,23 @@ fn is_eq_address(addr: u8) -> bool {
 
 pub type RmeParamMap = HashMap<(u8, u8), i32>;
 
+/// Parses a state dump response, accepting only `CMD_TO_REMOTE` messages whose
+/// device ID matches the requested `expected_dev_id`. Returns `None` unless at
+/// least one matching message was received.
+fn parse_state_dump_for_device(msgs: &[Vec<u8>], expected_dev_id: u8) -> Option<RmeParamMap> {
+    let mut combined = RmeParamMap::new();
+    let mut matched = false;
+    for msg in msgs {
+        if let Some((mid, cmd, payload)) = parse_sysex(msg) {
+            if cmd == CMD_TO_REMOTE && mid == expected_dev_id {
+                matched = true;
+                combined.extend(parse_params_map(payload));
+            }
+        }
+    }
+    matched.then_some(combined)
+}
+
 pub fn parse_params_map(payload: &[u8]) -> RmeParamMap {
     let mut map = HashMap::new();
     for chunk in payload.as_chunks::<3>().0 {
@@ -372,6 +389,35 @@ fn dac_filter_to_rme(f: DacFilter) -> i32 {
         DacFilter::SlowPC => 3,
         DacFilter::NonOS => 4,
     }
+}
+
+/// Maps headphone gain mode to the RME channel index 2 value.
+///
+/// Only the Phones 1/2 output (slot 0) uses index 2 as a Lo-Power/Hi-Power
+/// gain switch. On Line Out (slot 1) index 2 is a 4-level Ref Level, and on
+/// Phones 3/4 it is not verified here, so both are rejected rather than
+/// writing an incorrect 0/1 value.
+fn gain_mode_ref_level_raw(slot: u8, mode: GainMode) -> Result<i32, String> {
+    if slot != 0 {
+        return Err(
+            "RME headphone gain switch is only supported on Phones 1/2 (slot 0)".to_string(),
+        );
+    }
+    Ok(match mode {
+        GainMode::Low => 0,
+        GainMode::Medium | GainMode::High => 1,
+    })
+}
+
+fn decode_gain_mode(slot: u8, raw: i32) -> Option<GainMode> {
+    if slot != 0 {
+        return None;
+    }
+    Some(if raw > 0 {
+        GainMode::High
+    } else {
+        GainMode::Low
+    })
 }
 
 fn validate_rme_param_map(map: &RmeParamMap, addrs: OutputAddrs, dual: bool) -> Result<(), String> {
@@ -564,6 +610,31 @@ pub fn encode_eq_channel_containers(
     Ok(out)
 }
 
+/// Builds the containers for toggling PEQ enable.
+///
+/// Disabling PEQ must also clear the Bass/Treble shelf enable (`EQ_IDX_BT_ENABLE`)
+/// for every active EQ channel; otherwise the shelves keep filtering audio even
+/// though the main EQ flag is off. Enabling only writes the main flag so that
+/// existing shelf state is not silently overwritten.
+fn build_peq_enable_containers(
+    addrs: OutputAddrs,
+    dual_eq: bool,
+    enabled: bool,
+) -> Result<Vec<[u8; 3]>, String> {
+    let mut eq_addrs = vec![addrs.eq_l];
+    if dual_eq {
+        eq_addrs.push(addrs.eq_r);
+    }
+    let mut containers = Vec::with_capacity(eq_addrs.len() * 2);
+    for eq_addr in eq_addrs {
+        containers.push(encode_param(eq_addr, EQ_IDX_ENABLE, i32::from(enabled))?);
+        if !enabled {
+            containers.push(encode_param(eq_addr, EQ_IDX_BT_ENABLE, 0)?);
+        }
+    }
+    Ok(containers)
+}
+
 /// Encode Dual EQ (independent Left & Right channels) into one SysEx message.
 pub fn build_dual_eq_sysex(
     device_id: u8,
@@ -583,6 +654,38 @@ pub fn build_dual_eq_sysex(
         Some(true),
     )?);
     Ok(build_params_message(device_id, &containers))
+}
+
+/// Polls `is_done` until it returns `true` or `timeout` elapses.
+fn wait_for_done(
+    mut is_done: impl FnMut() -> bool,
+    timeout: std::time::Duration,
+    poll: std::time::Duration,
+) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if is_done() {
+            return true;
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        std::thread::sleep(poll.min(deadline.saturating_duration_since(now)));
+    }
+}
+
+/// Converts the result of `midiOutLongMsg` plus the final `MHDR_DONE` state
+/// into a send result. A zero return code with a header that never reaches
+/// `MHDR_DONE` (even after `midiOutReset`) must be reported as an error.
+fn midi_send_result(send: u32, completed: bool) -> Result<(), String> {
+    if send != 0 {
+        Err(format!("midiOutLongMsg failed (MMRESULT={send})"))
+    } else if !completed {
+        Err("RME MIDI SysEx send timed out waiting for MHDR_DONE".to_string())
+    } else {
+        Ok(())
+    }
 }
 
 // ── Win32 winmm USB-MIDI Transport ────────────────────────────────────────────
@@ -769,28 +872,32 @@ mod win_midi {
             std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
             (unsafe { std::ptr::read_volatile(std::ptr::addr_of!(h.dwFlags)) } & MHDR_DONE) != 0
         };
-        if send == 0 {
+        let completed = if send == 0 {
             // Wait until WinMM marks MHDR_DONE before unpreparing/freeing `tx_buf` & `hdr`.
-            let deadline = Instant::now() + Duration::from_millis(500);
-            while !is_done(&hdr) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        }
-        unsafe {
-            if !is_done(&hdr) {
-                let _ = midiOutReset(h_out);
-                let reset_deadline = Instant::now() + Duration::from_millis(100);
-                while !is_done(&hdr) && Instant::now() < reset_deadline {
-                    std::thread::sleep(Duration::from_millis(2));
+            let done =
+                wait_for_done(|| is_done(&hdr), Duration::from_millis(500), Duration::from_millis(5));
+            if !done {
+                unsafe {
+                    let _ = midiOutReset(h_out);
                 }
+                let _ = wait_for_done(
+                    || is_done(&hdr),
+                    Duration::from_millis(100),
+                    Duration::from_millis(2),
+                );
             }
+            done
+        } else {
+            unsafe {
+                let _ = midiOutReset(h_out);
+            }
+            false
+        };
+        unsafe {
             let _ = midiOutUnprepareHeader(h_out, &mut hdr, hdr_sz);
             let _ = midiOutClose(h_out);
         }
-        if send != 0 {
-            return Err(format!("midiOutLongMsg failed (MMRESULT={send})"));
-        }
-        Ok(())
+        midi_send_result(send, completed)
     }
 
     pub fn send_sysex(port_name: &str, msg: &[u8]) -> Result<(), String> {
@@ -976,22 +1083,12 @@ impl RmeDriver {
             let req = build_request_all(dev_id);
             match win_midi::request_sysex(port, &req, 700) {
                 Ok(msgs) => {
-                    let mut combined = HashMap::new();
-                    let mut responded_id = None;
-                    for msg in &msgs {
-                        if let Some((mid, cmd, payload)) = parse_sysex(msg) {
-                            if cmd == CMD_TO_REMOTE {
-                                responded_id = Some(mid);
-                                combined.extend(parse_params_map(payload));
-                            }
-                        }
-                    }
-                    if let Some(mid) = responded_id {
+                    if let Some(combined) = parse_state_dump_for_device(&msgs, dev_id) {
                         lock_unpoison(&self.devices)
                             .entry(path.to_ascii_lowercase())
                             .or_default()
-                            .device_id = Some(mid);
-                        return Ok((mid, combined));
+                            .device_id = Some(dev_id);
+                        return Ok((dev_id, combined));
                     }
                 }
                 Err(e) => last_err = e,
@@ -1147,13 +1244,10 @@ impl DacDriver for RmeDriver {
             .unwrap_or(0)
             .clamp(0, 5);
         let dac_filter = Some(rme_filter_to_dac(da_filter_raw));
-        let gain_mode = map.get(&(addrs.ch, CH_IDX_REF_LEVEL)).copied().map(|v| {
-            if v > 0 {
-                GainMode::High
-            } else {
-                GainMode::Low
-            }
-        });
+        let gain_mode = map
+            .get(&(addrs.ch, CH_IDX_REF_LEVEL))
+            .copied()
+            .and_then(|v| decode_gain_mode(slot, v));
         let dac_balance = map
             .get(&(addrs.ch, CH_IDX_BALANCE))
             .copied()
@@ -1304,10 +1398,7 @@ impl DacDriver for RmeDriver {
             .device_id
             .unwrap_or_else(|| infer_device_id(Self::port_name(path)));
         let addrs = output_addrs_for_slot(meta.slot);
-        let mut containers = vec![encode_param(addrs.eq_l, EQ_IDX_ENABLE, i32::from(enabled))?];
-        if meta.dual_eq {
-            containers.push(encode_param(addrs.eq_r, EQ_IDX_ENABLE, i32::from(enabled))?);
-        }
+        let containers = build_peq_enable_containers(addrs, meta.dual_eq, enabled)?;
         let msg = build_params_message(dev_id, &containers);
         win_midi::send_sysex(Self::port_name(path), &msg)
     }
@@ -1328,11 +1419,9 @@ impl DacDriver for RmeDriver {
 
     fn set_gain_mode(&self, path: &str, mode: GainMode) -> Result<(), String> {
         let dev_id = self.cached_dev_id(path);
-        let addrs = output_addrs_for_slot(self.meta_for(path).slot);
-        let raw = match mode {
-            GainMode::Low => 0,
-            GainMode::Medium | GainMode::High => 1,
-        };
+        let slot = self.meta_for(path).slot;
+        let raw = gain_mode_ref_level_raw(slot, mode)?;
+        let addrs = output_addrs_for_slot(slot);
         let msg = build_params_message(dev_id, &[encode_param(addrs.ch, CH_IDX_REF_LEVEL, raw)?]);
         win_midi::send_sysex(Self::port_name(path), &msg)
     }
@@ -1651,5 +1740,106 @@ mod tests {
         assert_eq!(plain.q_max_for_band_filter(6, FilterType::PK), 10.0);
         assert_eq!(plain.q_min_for_band_filter(6, FilterType::PK), 0.1);
         assert_eq!(plain.freq_range_for_band(6), (20.0, 20_000.0));
+    }
+
+    #[test]
+    fn peq_disable_clears_bass_treble_enable_on_active_eq_channels() {
+        let addrs = output_addrs_for_slot(0);
+        let single = build_peq_enable_containers(addrs, false, false).unwrap();
+        assert_eq!(single.len(), 2);
+        let map = parse_params_map(&single.concat());
+        assert_eq!(map.get(&(ADDR_PHONES_EQ_L, EQ_IDX_ENABLE)), Some(&0));
+        assert_eq!(map.get(&(ADDR_PHONES_EQ_L, EQ_IDX_BT_ENABLE)), Some(&0));
+        assert!(!map.contains_key(&(ADDR_PHONES_EQ_R, EQ_IDX_ENABLE)));
+
+        let dual = build_peq_enable_containers(addrs, true, false).unwrap();
+        assert_eq!(dual.len(), 4);
+        let map = parse_params_map(&dual.concat());
+        for eq in [ADDR_PHONES_EQ_L, ADDR_PHONES_EQ_R] {
+            assert_eq!(map.get(&(eq, EQ_IDX_ENABLE)), Some(&0));
+            assert_eq!(map.get(&(eq, EQ_IDX_BT_ENABLE)), Some(&0));
+        }
+
+        // Enabling only writes index 2 and leaves shelf state untouched.
+        let enable = build_peq_enable_containers(addrs, true, true).unwrap();
+        assert_eq!(enable.len(), 2);
+        let map = parse_params_map(&enable.concat());
+        assert_eq!(map.get(&(ADDR_PHONES_EQ_L, EQ_IDX_ENABLE)), Some(&1));
+        assert_eq!(map.get(&(ADDR_PHONES_EQ_R, EQ_IDX_ENABLE)), Some(&1));
+        assert!(!map.contains_key(&(ADDR_PHONES_EQ_L, EQ_IDX_BT_ENABLE)));
+        assert!(!map.contains_key(&(ADDR_PHONES_EQ_R, EQ_IDX_BT_ENABLE)));
+    }
+
+    #[test]
+    fn decode_eq_enabled_and_shelf_state_are_consistent() {
+        let addr = ADDR_PHONES_EQ_L;
+        let mut map = HashMap::new();
+        map.insert((addr, EQ_IDX_ENABLE), 1);
+        map.insert((addr, EQ_IDX_BT_ENABLE), 1);
+        let (enabled, bands) = decode_eq_bands_from_map(&map, addr);
+        assert!(enabled);
+        assert!(bands[5].enabled && bands[6].enabled);
+
+        map.insert((addr, EQ_IDX_ENABLE), 0);
+        map.insert((addr, EQ_IDX_BT_ENABLE), 0);
+        let (enabled, bands) = decode_eq_bands_from_map(&map, addr);
+        assert!(!enabled);
+        assert!(!bands[5].enabled && !bands[6].enabled);
+    }
+
+    #[test]
+    fn line_out_ref_level_is_not_treated_as_headphone_gain() {
+        assert_eq!(gain_mode_ref_level_raw(0, GainMode::Low), Ok(0));
+        assert_eq!(gain_mode_ref_level_raw(0, GainMode::High), Ok(1));
+        assert!(gain_mode_ref_level_raw(1, GainMode::Low).is_err());
+        assert!(gain_mode_ref_level_raw(1, GainMode::High).is_err());
+        assert!(gain_mode_ref_level_raw(2, GainMode::Low).is_err());
+
+        assert_eq!(decode_gain_mode(0, 0), Some(GainMode::Low));
+        assert_eq!(decode_gain_mode(0, 3), Some(GainMode::High));
+        assert_eq!(decode_gain_mode(1, 0), None);
+        assert_eq!(decode_gain_mode(1, 3), None);
+        assert_eq!(decode_gain_mode(2, 1), None);
+    }
+
+    #[test]
+    fn midi_send_timeout_is_reported_as_error() {
+        assert!(midi_send_result(0, true).is_ok());
+        assert!(midi_send_result(0, false).is_err());
+        assert!(midi_send_result(5, true).is_err());
+
+        assert!(wait_for_done(
+            || true,
+            std::time::Duration::from_millis(50),
+            std::time::Duration::from_millis(1)
+        ));
+        let mut calls = 0;
+        assert!(wait_for_done(
+            || {
+                calls += 1;
+                calls >= 3
+            },
+            std::time::Duration::from_millis(200),
+            std::time::Duration::from_millis(1)
+        ));
+        assert!(!wait_for_done(
+            || false,
+            std::time::Duration::from_millis(10),
+            std::time::Duration::from_millis(1)
+        ));
+    }
+
+    #[test]
+    fn state_dump_accepts_only_matching_device_id() {
+        let payload = encode_param(ADDR_PHONES_CH, CH_IDX_DUAL_EQ, 0).unwrap();
+        let matching = build_sysex(DEV_ID_PRO, CMD_TO_REMOTE, &payload);
+        let other = build_sysex(DEV_ID_DAC, CMD_TO_REMOTE, &payload);
+        let device_cmd = build_sysex(DEV_ID_PRO, CMD_TO_DEVICE, &payload);
+
+        assert!(
+            parse_state_dump_for_device(&[other.clone(), device_cmd], DEV_ID_PRO).is_none()
+        );
+        let map = parse_state_dump_for_device(&[other, matching], DEV_ID_PRO).unwrap();
+        assert_eq!(map.get(&(ADDR_PHONES_CH, CH_IDX_DUAL_EQ)), Some(&0));
     }
 }

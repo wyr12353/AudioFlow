@@ -339,6 +339,15 @@ fn main() {
                             dwm::set_always_on_top(hwnd, true);
                         }
 
+                        let view = cx.new(|cx| {
+                            AudioFlowApp::new(
+                                Arc::clone(&state_open),
+                                Arc::clone(&allow_quit_open),
+                                window,
+                                cx,
+                            )
+                        });
+                        let close_view = view.downgrade();
                         let close_state = Arc::clone(&state_open);
                         let close_quit = Arc::clone(&allow_quit_open);
                         window.on_window_should_close(cx, move |window, cx| {
@@ -352,21 +361,14 @@ fn main() {
                                 .tray_available
                                 .load(std::sync::atomic::Ordering::Acquire);
                             if close_to_tray && tray_available {
+                                let _ = close_view.update(cx, |this, cx| this.stop_test_tone(cx));
                                 dwm::hide_window(cur_hwnd);
                                 return false;
                             }
                             close_state.events.emit(CoreEvent::QuitRequested);
                             false
                         });
-
-                        cx.new(|cx| {
-                            AudioFlowApp::new(
-                                Arc::clone(&state_open),
-                                Arc::clone(&allow_quit_open),
-                                window,
-                                cx,
-                            )
-                        })
+                        view
                     })
                 });
                 let Ok((win_handle, view)) = open_task.await else {
@@ -411,6 +413,9 @@ fn main() {
                                 let _ = cx.update_window(win_handle, |_, window, cx| {
                                     if let Some(hwnd) = dwm::window_hwnd_raw(window) {
                                         if dwm::is_window_visible(hwnd) {
+                                            view.update(cx, |this, cx| {
+                                                this.stop_test_tone(cx);
+                                            });
                                             dwm::hide_window(hwnd);
                                         } else {
                                             if let Some(img_path) =

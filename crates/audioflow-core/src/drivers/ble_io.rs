@@ -82,6 +82,8 @@ mod win_impl {
     use std::sync::Once;
     use std::time::{Duration, Instant};
     use windows::core::{GUID, HSTRING};
+    use windows_core::RuntimeType;
+    use windows_future::{AsyncStatus, IAsyncOperation};
     use windows::Devices::Bluetooth::BluetoothLEDevice;
     use windows::Devices::Bluetooth::GenericAttributeProfile::{
         GattCharacteristic, GattCharacteristicProperties,
@@ -106,6 +108,63 @@ mod win_impl {
         });
     }
 
+    /// Upper bounds for blocking WinRT GATT operations. Without these, a disconnected
+    /// or wedged BLE device can block the caller for tens of seconds inside WinRT.
+    pub(super) const BLE_ENUM_TIMEOUT_MS: u64 = 3_000;
+    pub(super) const BLE_OPEN_TIMEOUT_MS: u64 = 3_000;
+    pub(super) const BLE_GATT_DISCOVERY_TIMEOUT_MS: u64 = 2_000;
+    pub(super) const BLE_CCCD_TIMEOUT_MS: u64 = 2_000;
+    pub(super) const BLE_WRITE_TIMEOUT_MS: u64 = 3_000;
+    /// Polling cadence while an `IAsyncOperation` is still `Started`.
+    pub(super) const BLE_ASYNC_POLL_INTERVAL_MS: u64 = 10;
+
+    /// Awaits a WinRT `IAsyncOperation` with a hard wall-clock deadline.
+    pub(super) fn await_winrt_operation<T>(
+        op: &IAsyncOperation<T>,
+        timeout_ms: u64,
+        label: &str,
+    ) -> Result<T, String>
+    where
+        T: RuntimeType + 'static,
+    {
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        loop {
+            let status = op
+                .Status()
+                .map_err(|e| format!("BLE {label} status failed: {e}"))?;
+            if status == AsyncStatus::Completed {
+                return op
+                    .GetResults()
+                    .map_err(|e| format!("BLE {label} failed: {e}"));
+            }
+            if status == AsyncStatus::Canceled {
+                return match op.ErrorCode().ok() {
+                    Some(code) => Err(format!(
+                        "BLE {label} was canceled (HRESULT 0x{:08X})",
+                        code.0 as u32
+                    )),
+                    None => Err(format!("BLE {label} was canceled")),
+                };
+            }
+            if status == AsyncStatus::Error {
+                let code = op
+                    .ErrorCode()
+                    .map_err(|e| format!("BLE {label} error code failed: {e}"))?;
+                return Err(format!(
+                    "BLE {label} failed (HRESULT 0x{:08X})",
+                    code.0 as u32
+                ));
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                let _ = op.Cancel();
+                return Err(format!("BLE {label} timed out after {timeout_ms} ms"));
+            }
+            let rem = deadline.saturating_duration_since(now);
+            std::thread::sleep(rem.min(Duration::from_millis(BLE_ASYNC_POLL_INTERVAL_MS)));
+        }
+    }
+
     fn uuid_to_guid(uuid: &str) -> Result<GUID, String> {
         let (d1, d2, d3, d4) = parse_ble_uuid_parts(uuid)?;
         Ok(GUID::from_values(d1, d2, d3, d4))
@@ -119,7 +178,9 @@ mod win_impl {
         let Ok(op) = DeviceInformation::FindAllAsyncAqsFilter(&selector) else {
             return Vec::new();
         };
-        let Ok(collection) = op.join() else {
+        let Ok(collection) =
+            await_winrt_operation(&op, BLE_ENUM_TIMEOUT_MS, "device enumeration")
+        else {
             return Vec::new();
         };
         let Ok(count) = collection.Size() else {
@@ -196,18 +257,38 @@ mod win_impl {
             ensure_winrt_mta();
             let id = ble_path_to_id(ble_path)
                 .ok_or_else(|| format!("Invalid BLE device path: {ble_path}"))?;
-            let device = BluetoothLEDevice::FromIdAsync(&HSTRING::from(id))
-                .map_err(|e| format!("BLE FromIdAsync failed: {e}"))?
-                .join()
-                .map_err(|e| format!("BLE device open failed: {e}"))?;
+            let open_op = BluetoothLEDevice::FromIdAsync(&HSTRING::from(id))
+                .map_err(|e| format!("BLE FromIdAsync failed: {e}"))?;
+            let device = await_winrt_operation(&open_op, BLE_OPEN_TIMEOUT_MS, "device open")?;
 
+            let discovery_deadline =
+                Instant::now() + Duration::from_millis(BLE_GATT_DISCOVERY_TIMEOUT_MS * 2);
+            let remaining_ms = || {
+                discovery_deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis() as u64
+            };
             let mut found_service = None;
             for &svc_str in service_uuids {
-                let svc_guid = uuid_to_guid(svc_str)?;
-                let Ok(res) = device
-                    .GetGattServicesForUuidAsync(svc_guid)
-                    .and_then(|op| op.join())
-                else {
+                let rem = remaining_ms();
+                if rem == 0 {
+                    break;
+                }
+                let svc_guid = match uuid_to_guid(svc_str) {
+                    Ok(guid) => guid,
+                    Err(e) => {
+                        let _ = device.Close();
+                        return Err(e);
+                    }
+                };
+                let Ok(op) = device.GetGattServicesForUuidAsync(svc_guid) else {
+                    continue;
+                };
+                let Ok(res) = await_winrt_operation(
+                    &op,
+                    rem.min(BLE_GATT_DISCOVERY_TIMEOUT_MS),
+                    "service discovery",
+                ) else {
                     continue;
                 };
                 if res.Status().ok() != Some(GattCommunicationStatus::Success) {
@@ -230,13 +311,21 @@ mod win_impl {
 
             let find_char = |uuids: &[&str]| -> Option<GattCharacteristic> {
                 for &u in uuids {
+                    let rem = remaining_ms();
+                    if rem == 0 {
+                        break;
+                    }
                     let Ok(guid) = uuid_to_guid(u) else {
                         continue;
                     };
-                    let Ok(res) = service
-                        .GetCharacteristicsForUuidAsync(guid)
-                        .and_then(|op| op.join())
-                    else {
+                    let Ok(op) = service.GetCharacteristicsForUuidAsync(guid) else {
+                        continue;
+                    };
+                    let Ok(res) = await_winrt_operation(
+                        &op,
+                        rem.min(BLE_GATT_DISCOVERY_TIMEOUT_MS),
+                        "characteristic discovery",
+                    ) else {
                         continue;
                     };
                     if res.Status().ok() != Some(GattCommunicationStatus::Success) {
@@ -317,7 +406,7 @@ mod win_impl {
                 let cccd_res = rx
                     .WriteClientCharacteristicConfigurationDescriptorAsync(cccd)
                     .map_err(|e| format!("BLE CCCD write failed: {e}"))
-                    .and_then(|op| op.join().map_err(|e| format!("BLE CCCD write wait failed: {e}")));
+                    .and_then(|op| await_winrt_operation(&op, BLE_CCCD_TIMEOUT_MS, "CCCD write"));
                 match cccd_res {
                     Ok(status) if status == GattCommunicationStatus::Success || !require_rx => {}
                     Ok(status) => {
@@ -385,11 +474,11 @@ mod win_impl {
                 }
             };
 
-            let status = self
+            let write_op = self
                 .tx_char
                 .WriteValueWithOptionAsync(&buf, option)
-                .map_err(|e| format!("BLE write failed: {e}"))?
-                .join()
+                .map_err(|e| format!("BLE write failed: {e}"))?;
+            let status = await_winrt_operation(&write_op, BLE_WRITE_TIMEOUT_MS, "write")
                 .map_err(|e| format!("BLE write wait failed: {e}"))?;
             if status != GattCommunicationStatus::Success {
                 return Err(format!("BLE write rejected ({status:?})"));

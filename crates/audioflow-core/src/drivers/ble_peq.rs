@@ -210,7 +210,8 @@ impl DacDriver for QudelixBleDriver {
         let _ = Self::send_cmd(&ch, vendor, qudelix::CMD_REQ_DEV_STATUS, &[0x04]);
         Self::send_cmd(&ch, vendor, qudelix::CMD_REQ_EQ_PRESET, &[0x03])?;
 
-        let mut assembler = qudelix::QudelixPresetAssembler::new();
+        let target = caps.peq_bands as usize;
+        let mut assembler = qudelix::QudelixPresetAssembler::for_bands(target);
         let deadline = Instant::now() + Duration::from_millis(2400);
         let mut preset_buf = None;
         while Instant::now() < deadline {
@@ -221,24 +222,22 @@ impl DacDriver for QudelixBleDriver {
             let Some(raw) = ch.read_chunk(rem) else {
                 continue;
             };
-            if let Some((_, rep, _status)) = decode_qudelix_ble_frame(&raw) {
+            if let Some((_, rep, status)) = decode_qudelix_ble_frame(&raw) {
+                if status != 0 {
+                    continue;
+                }
                 if let Some(full) = assembler.feed_report(&rep) {
                     preset_buf = Some(full);
                     break;
                 }
             }
         }
+        let Some(preset_buf) = preset_buf else {
+            return Err("Qudelix BLE preset read timed out or was incomplete".to_string());
+        };
 
-        let target = caps.peq_bands as usize;
-        let (global_gain_db, mut bands) = preset_buf
-            .as_deref()
-            .map(|buf| qudelix::parse_user_eq_preset_v3_bands(buf, target))
-            .unwrap_or_else(|| (0.0, Vec::new()));
-
-        while bands.len() < target {
-            let idx = bands.len();
-            bands.push(default_peq_band(idx as u8, default_band_freq(idx, target)));
-        }
+        let (global_gain_db, bands) =
+            qudelix::parse_user_eq_preset_v3_bands(&preset_buf, target);
 
         Ok(HardwareState {
             firmware_version: None,
@@ -952,8 +951,7 @@ pub fn build_walkplay_ble_gain_mode(mode: GainMode) -> Vec<u8> {
 
 /// Builds WalkPlay BLE mic gain write (`cmd=0x02`, same raw register as USB).
 pub fn build_walkplay_ble_mic_gain(gain_db: f32) -> Vec<u8> {
-    let raw = (gain_db.clamp(0.0, 30.0) * 256.0).round() as u16;
-    let [lo, hi] = raw.to_le_bytes();
+    let (lo, hi) = walkplay::encode_mic_gain(gain_db);
     build_walkplay_ble_frame(WP_BLE_WRITE, 0x02, &[lo, hi])
 }
 
@@ -1369,6 +1367,24 @@ mod tests {
         chip[4..6].copy_from_slice(&0x3302u16.to_le_bytes());
         chip[6..8].copy_from_slice(&0xB301u16.to_le_bytes());
         assert_eq!(parse_walkplay_ble_chip_id(&chip), Some((0x3302, 0xB301)));
+    }
+
+    #[test]
+    fn walkplay_ble_mic_gain_matches_usb_encoding() {
+        for gain in [-15.0f32, -6.0, -1.0, 0.0, 3.0, 15.0] {
+            let frame = build_walkplay_ble_mic_gain(gain);
+            let (lo, hi) = walkplay::encode_mic_gain(gain);
+            assert_eq!(&frame[0..4], &[0x4B, 0x01, 0x02, 4]);
+            assert_eq!((frame[4], frame[5]), (lo, hi), "gain {gain} dB");
+        }
+
+        // Negative and +3 dB values must match USB's raw 16-bit encoding, not clamp(0..30)*256.
+        let (neg_lo, neg_hi) = walkplay::encode_mic_gain(-6.0);
+        let neg = build_walkplay_ble_mic_gain(-6.0);
+        assert_eq!((neg[4], neg[5]), (neg_lo, neg_hi));
+        let (p3_lo, p3_hi) = walkplay::encode_mic_gain(3.0);
+        let plus3 = build_walkplay_ble_mic_gain(3.0);
+        assert_eq!((plus3[4], plus3[5]), (p3_lo, p3_hi));
     }
 
     #[test]

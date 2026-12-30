@@ -16,6 +16,18 @@ pub const STANDARD_SPP_UUID: &str = "00001101-0000-1000-8000-00805f9b34fb";
 pub const NOTHING_SPP_UUID: &str = "aeac4a03-dff5-498f-843a-34487cf133eb";
 pub const GAIA_SPP_UUID: &str = "00001107-d102-11e1-9b23-00025b00a5a5";
 
+/// DCB bitfield mask covering all flow control, DTR/RTS, parity, null-stripping,
+/// error-char replacement, and abort-on-error bits so binary 8N1 serial framing
+/// never inherits stale settings from previous COM port users.
+const DCB_RESET_MASK: u32 = 0x7FFF;
+
+/// Applies serial line settings to a DCB bitfield: clears all inherited line-control
+/// flags, then enables binary mode (0x0001), DTR_CONTROL_ENABLE (0x0010), and
+/// RTS_CONTROL_ENABLE (0x1000).
+pub(crate) fn configure_serial_dcb_bits(bits: u32) -> u32 {
+    (bits & !DCB_RESET_MASK) | 0x0001 | 0x0010 | 0x1000
+}
+
 // ── Pure Instance-ID / Hardware-ID Parsers ────────────────────────────────────
 
 /// Extract `(vid, pid)` from a Windows USB device instance ID or hardware ID
@@ -508,8 +520,8 @@ mod win_impl {
                 dcb.ByteSize = 8;
                 dcb.Parity = NOPARITY;
                 dcb.StopBits = ONESTOPBIT;
-                // Binary mode (bit 0), DTR_CONTROL_ENABLE (bit 4), RTS_CONTROL_ENABLE (bit 12)
-                dcb._bitfield = (dcb._bitfield & !0x3030) | 0x0001 | 0x0010 | 0x1000;
+                // Binary mode + DTR/RTS enabled, with all flow-control bits cleared (0x034C + 0x3030).
+                dcb._bitfield = configure_serial_dcb_bits(dcb._bitfield);
                 if let Err(error) = SetCommState(handle, &dcb) {
                     let _ = CloseHandle(handle);
                     return Err(format!("SetCommState failed for {com_port}: {error}"));
@@ -670,6 +682,16 @@ pub use win_impl::{enumerate_serial_and_spp_devices, SerialChannel};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serial_dcb_bitfield_disables_flow_control_and_keeps_binary_dtr_rts() {
+        let out = configure_serial_dcb_bits(0xFFFF_FFFF);
+        assert_eq!(out & 0x034C, 0, "all flow-control bits must be cleared");
+        assert_eq!(out & 0x3030, 0x0010 | 0x1000, "DTR/RTS enabled");
+        assert_eq!(out & 0x0001, 0x0001, "binary mode preserved");
+        assert_eq!(out & 0x8000, 0x8000, "unrelated bits preserved");
+        assert_eq!(configure_serial_dcb_bits(0), 0x0001 | 0x0010 | 0x1000);
+    }
 
     #[test]
     fn parse_vid_pid_handles_standard_usb_instance_ids() {

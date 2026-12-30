@@ -341,7 +341,10 @@ impl DriverCapabilities {
     /// Returns true for backends that expose independent Left & Right PEQ filter banks.
     pub fn supports_dual_channel_peq(&self) -> bool {
         self.uses_soft_eq_peq()
-            || matches!(self.driver_id.as_str(), "audioflow_apo" | "rme" | "minidsp")
+            || matches!(
+                self.driver_id.as_str(),
+                "audioflow_apo" | "rme" | "minidsp" | "topping"
+            )
     }
 
     /// Whether live drag previews may push RAM edits directly to hardware.

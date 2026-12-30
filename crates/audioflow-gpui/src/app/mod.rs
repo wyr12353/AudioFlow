@@ -140,6 +140,8 @@ pub struct AudioFlowApp {
     quit_after_peq_save: bool,
     restore_ram_after_save: bool,
     quit_flushing_settings: bool,
+    quit_pending: bool,
+    quit_drain_poll_active: bool,
     pub peq_saved_until: Option<std::time::Instant>,
     pub switching_slot: bool,
     pub peq_toggling_enabled: bool,
@@ -211,6 +213,7 @@ pub struct AudioFlowApp {
     pub autoeq_applying_path: Option<String>,
     pub autoeq_pasting: bool,
     autoeq_search_seq: u64,
+    pub autoeq_results_gen: u64,
     pub autoeq_export_text: String,
     pub fit_measured_input: Entity<TextareaState>,
     pub fit_measured_csv: String,
@@ -222,6 +225,7 @@ pub struct AudioFlowApp {
     pub fit_max_hz: u32,
     pub fit_result: Option<EqFitResult>,
     pub fit_running: bool,
+    fit_request_seq: u64,
 
     pub profile_name_input: Entity<InputState>,
     pub profile_proc_input: Entity<InputState>,
@@ -253,6 +257,7 @@ pub struct AudioFlowApp {
     pub settings_search_input: Entity<InputState>,
     pub device_alias_input: Entity<InputState>,
     pub settings_query: String,
+    pub settings_search_gen: u64,
 
     // Headphone preset editor modal state
     pub hp_name_input: Entity<InputState>,
@@ -361,6 +366,7 @@ impl AudioFlowApp {
         let profiles = lock_unpoison(&state.profiles).clone();
         let headphones = lock_unpoison(&state.headphones).clone();
         let soft_eq_status = audioflow_core::native_apo::engine_status();
+        audioflow_core::native_apo::maybe_refresh_engine_on_startup();
         let latest_update = lock_unpoison(&state.latest_update).clone();
         let selected_endpoint_id = devices
             .iter()
@@ -591,6 +597,7 @@ impl AudioFlowApp {
                     }
                     cx.notify();
                 } else {
+                    this.stop_test_tone(cx);
                     this.audio_meter.stop();
                     this.clear_meter_views(cx);
                     // Wait briefly before dropping GPU textures so quick minimize/
@@ -725,6 +732,8 @@ impl AudioFlowApp {
             quit_after_peq_save: false,
             restore_ram_after_save: false,
             quit_flushing_settings: false,
+            quit_pending: false,
+            quit_drain_poll_active: false,
             peq_saved_until: None,
             switching_slot: false,
             peq_toggling_enabled: false,
@@ -794,6 +803,7 @@ impl AudioFlowApp {
             autoeq_applying_path: None,
             autoeq_pasting: false,
             autoeq_search_seq: 0,
+            autoeq_results_gen: 0,
             autoeq_export_text: String::new(),
             fit_measured_input,
             fit_measured_csv: String::new(),
@@ -805,6 +815,7 @@ impl AudioFlowApp {
             fit_max_hz: 10_000,
             fit_result: None,
             fit_running: false,
+            fit_request_seq: 0,
             profile_name_input,
             profile_proc_input,
             profile_overwrite_id: None,
@@ -833,6 +844,7 @@ impl AudioFlowApp {
             settings_search_input,
             device_alias_input,
             settings_query: String::new(),
+            settings_search_gen: 0,
             hp_name_input,
             hp_form_factor: "iem".to_string(),
             hp_safe_cap_enabled: false,
@@ -1141,7 +1153,9 @@ impl AudioFlowApp {
             let vp = window.viewport_size();
             let vp_w = f32::from(vp.width).max(1.0);
             let vp_h = f32::from(vp.height).max(1.0);
-            let old_frame = if cx.reduce_motion() {
+            // GDI snapshots capture transparent chrome pixels as opaque black;
+            // only solid windows can use a full-frame snapshot crossfade.
+            let old_frame = if cx.reduce_motion() || old_pal.translucent {
                 None
             } else {
                 dwm::window_hwnd_raw(window).and_then(dwm::capture_window_client_snapshot)
@@ -1211,6 +1225,9 @@ impl AudioFlowApp {
         // the selected section on every keystroke is unnecessary and jarring.
         let was_searching = !self.settings_query.trim().is_empty();
         let is_searching = !query.trim().is_empty();
+        if self.settings_query.trim() != query.trim() {
+            self.settings_search_gen = self.settings_search_gen.wrapping_add(1);
+        }
         self.settings_query = query;
         if is_searching {
             self.settings_subpage = None;
@@ -1521,6 +1538,43 @@ impl AudioFlowApp {
         self.modal_closing = true;
         self.modal_restore_focus_pending = true;
         cx.notify();
+    }
+
+    pub fn modal_gen(&self) -> u64 {
+        self.modal_gen
+    }
+
+    pub fn modal_is_current(
+        &self,
+        gen: u64,
+        predicate: impl FnOnce(&ActiveModal) -> bool,
+    ) -> bool {
+        self.modal_gen == gen && !self.modal_closing && predicate(&self.active_modal)
+    }
+
+    /// Closes the active modal only if no other modal was opened since `gen`
+    /// and the current modal still matches `predicate`.
+    pub fn close_modal_if(
+        &mut self,
+        gen: u64,
+        predicate: impl FnOnce(&ActiveModal) -> bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.modal_is_current(gen, predicate) {
+            self.close_modal(cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn stop_test_tone(&mut self, cx: &mut Context<Self>) {
+        let was_active = self.test_tone.is_playing() || self.test_tone_open;
+        self.test_tone.stop();
+        self.test_tone_open = false;
+        if was_active {
+            cx.notify();
+        }
     }
 
     pub(crate) fn begin_page_transition(&self, from: ActivePage, to: ActivePage) {

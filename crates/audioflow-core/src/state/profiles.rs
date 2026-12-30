@@ -21,6 +21,33 @@ fn bands_match(a: &[PeqBand], b: &[PeqBand]) -> bool {
         })
 }
 
+fn resolve_target_endpoint_id(
+    devices: &[crate::model::UnifiedDevice],
+    key_hint: Option<&str>,
+    selected_endpoint: Option<&str>,
+) -> Result<String, String> {
+    if let Some(key) = key_hint {
+        return devices
+            .iter()
+            .find(|device| device.device_key == key)
+            .map(|device| device.endpoint_id.clone())
+            .ok_or_else(|| "Target device is not connected".to_string());
+    }
+    match selected_endpoint {
+        Some(id) => devices
+            .iter()
+            .find(|device| device.endpoint_id == id)
+            .map(|device| device.endpoint_id.clone())
+            .ok_or_else(|| "Selected audio device is no longer connected".to_string()),
+        None => devices
+            .iter()
+            .find(|device| device.is_default)
+            .or_else(|| devices.first())
+            .map(|device| device.endpoint_id.clone())
+            .ok_or_else(|| "No connected audio device".to_string()),
+    }
+}
+
 fn profile_peq_skipped_for_device(
     hw: &HardwareSnapshot,
     is_soft_eq: bool,
@@ -380,9 +407,7 @@ impl AppState {
 
     pub fn import_backup(&self, mut backup: ConfigBackup) -> Result<ConfigBackup, String> {
         storage::sanitize_settings(&mut backup.settings);
-        for profile in &mut backup.profiles {
-            storage::sanitize_profile(profile);
-        }
+        storage::deduplicate_profile_ids(&mut backup.profiles);
         storage::deduplicate_headphone_ids(&mut backup.headphones);
         let _write_guard = lock_unpoison(&self.settings_write_lock);
         backup.settings.window_bounds = lock_unpoison(&self.settings).window_bounds.clone();
@@ -517,18 +542,8 @@ impl AppState {
         }
         let target_endpoint_id = {
             let devs = lock_unpoison(&self.devices);
-            let dev = if let Some(k) = key_hint {
-                devs.iter()
-                    .find(|d| d.device_key == k)
-                    .ok_or_else(|| "Target device is not connected".to_string())?
-            } else {
-                let sel = lock_unpoison(&self.selected_endpoint);
-                sel.as_deref()
-                    .and_then(|id| devs.iter().find(|d| d.endpoint_id == id))
-                    .or_else(|| devs.first())
-                    .ok_or_else(|| "No connected audio device".to_string())?
-            };
-            dev.endpoint_id.clone()
+            let sel = lock_unpoison(&self.selected_endpoint);
+            resolve_target_endpoint_id(&devs, key_hint, sel.as_deref())?
         };
         // Serialize against volume/PEQ/format operations on the target endpoint
         // and against topology swaps, without blocking other endpoints.
@@ -649,44 +664,53 @@ impl AppState {
             };
             if is_soft_eq {
                 // Hybrid 0-PEQ hardware DACs also apply non-PEQ hardware controls first!
-                if let Some(ref resolved) = resolved_driver {
+                // Aggregate the error into `hw_step_res` (instead of `?` escaping the
+                // function) so format/volume rollback below runs on failure.
+                let hybrid_controls_res: Result<(), String> = if let Some(ref resolved) =
+                    resolved_driver
+                {
                     let lock = self.registry.device_lock(&resolved.hid_path);
                     let _g = lock_unpoison(&lock);
                     let mut patch = HardwareControlsPatch::from(&hw);
                     resolved.caps.filter_controls_patch(&mut patch);
-                    self.apply_patch_locked(&target_endpoint_id, resolved, &patch)?;
-                }
-                let target_dual = dual_right.is_some();
-                let right_slice = dual_right.as_deref().unwrap_or(&[]);
-                let already_matches = !had_live_preview
-                    && prev_hw.as_ref().is_some_and(|cur| {
-                        peq_state_matches(
-                            cur,
+                    self.apply_patch_locked(&target_endpoint_id, resolved, &patch)
+                        .map(|_| ())
+                } else {
+                    Ok(())
+                };
+                hybrid_controls_res.and_then(|()| {
+                    let target_dual = dual_right.is_some();
+                    let right_slice = dual_right.as_deref().unwrap_or(&[]);
+                    let already_matches = !had_live_preview
+                        && prev_hw.as_ref().is_some_and(|cur| {
+                            peq_state_matches(
+                                cur,
+                                hw.peq_enabled,
+                                hw.global_gain_db,
+                                &hw.bands,
+                                target_dual,
+                                right_slice,
+                            )
+                        });
+                    // Pre-hybrid 0-PEQ DAC profiles have empty bands & disabled PEQ;
+                    // do not wipe the user's active Hybrid Soft EQ curve when applying them.
+                    let is_empty_legacy_hybrid = resolved_driver.is_some()
+                        && hw.bands.is_empty()
+                        && !hw.peq_enabled
+                        && hw.global_gain_db.abs() < 0.01
+                        && !hw.dual_channel_peq;
+                    if already_matches || is_empty_legacy_hybrid {
+                        Ok(())
+                    } else {
+                        self.commit_soft_eq(
+                            &target_endpoint_id,
                             hw.peq_enabled,
                             hw.global_gain_db,
-                            &hw.bands,
-                            target_dual,
-                            right_slice,
+                            hw.bands,
+                            dual_right,
                         )
-                    });
-                // Pre-hybrid 0-PEQ DAC profiles have empty bands & disabled PEQ;
-                // do not wipe the user's active Hybrid Soft EQ curve when applying them.
-                let is_empty_legacy_hybrid = resolved_driver.is_some()
-                    && hw.bands.is_empty()
-                    && !hw.peq_enabled
-                    && hw.global_gain_db.abs() < 0.01
-                    && !hw.dual_channel_peq;
-                if already_matches || is_empty_legacy_hybrid {
-                    Ok(())
-                } else {
-                    self.commit_soft_eq(
-                        &target_endpoint_id,
-                        hw.peq_enabled,
-                        hw.global_gain_db,
-                        hw.bands,
-                        dual_right,
-                    )
-                }
+                    }
+                })
             } else if let Some(resolved) = resolved_driver {
                 let lock = self.registry.device_lock(&resolved.hid_path);
                 let _g = lock_unpoison(&lock);
@@ -907,6 +931,62 @@ mod tests {
             true,
             &[sample_band(500.0, 1.0, 1.0)],
         ));
+    }
+
+    fn test_device(endpoint_id: &str, device_key: &str, is_default: bool) -> crate::model::UnifiedDevice {
+        crate::model::UnifiedDevice {
+            device_key: device_key.to_string(),
+            endpoint_id: endpoint_id.to_string(),
+            name: endpoint_id.to_string(),
+            is_default,
+            volume: 0.5,
+            muted: false,
+            volume_known: true,
+            current_format: None,
+            supported_formats: Vec::new(),
+            vid: None,
+            pid: None,
+            manufacturer: None,
+            product: None,
+            serial: None,
+            hid_path: None,
+            capabilities: None,
+            hardware: None,
+            hardware_read_error: None,
+            soft_eq_status: None,
+            art_kind: Default::default(),
+            legacy_image_name: None,
+            usb_pnp: None,
+            container_id: None,
+        }
+    }
+
+    #[test]
+    fn target_resolution_rejects_missing_selected_endpoint_and_prefers_default() {
+        let devices = vec![
+            test_device("ep-1", "key-1", false),
+            test_device("ep-2", "key-2", true),
+        ];
+        assert_eq!(
+            resolve_target_endpoint_id(&devices, Some("key-1"), None).unwrap(),
+            "ep-1"
+        );
+        assert!(resolve_target_endpoint_id(&devices, Some("missing"), None).is_err());
+        assert_eq!(
+            resolve_target_endpoint_id(&devices, None, Some("ep-1")).unwrap(),
+            "ep-1"
+        );
+        let err = resolve_target_endpoint_id(&devices, None, Some("ep-missing"))
+            .expect_err("selected endpoint must not fall back to first device");
+        assert!(err.contains("no longer connected"), "{err}");
+        assert_eq!(resolve_target_endpoint_id(&devices, None, None).unwrap(), "ep-2");
+
+        let no_default = vec![test_device("ep-a", "key-a", false)];
+        assert_eq!(
+            resolve_target_endpoint_id(&no_default, None, None).unwrap(),
+            "ep-a"
+        );
+        assert!(resolve_target_endpoint_id(&[], None, None).is_err());
     }
 
     #[test]

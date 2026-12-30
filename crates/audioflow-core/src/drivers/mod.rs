@@ -32,6 +32,23 @@ use crate::model::{
 };
 use crate::state::lock_unpoison;
 
+/// Shared CRC-16/MODBUS (init `0xFFFF`, reflected polynomial `0xA001`) used by
+/// Topping HID and Nothing SPP framing.
+pub(crate) fn crc16_modbus(data: &[u8]) -> u16 {
+    let mut crc: u16 = 0xFFFF;
+    for &b in data {
+        crc ^= u16::from(b);
+        for _ in 0..8 {
+            if crc & 1 != 0 {
+                crc = (crc >> 1) ^ 0xA001;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    crc
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TransportKind {
     #[default]
@@ -539,6 +556,7 @@ pub mod win_hid {
     use std::collections::HashMap;
     use std::ffi::{c_void, OsStr};
     use std::os::windows::ffi::OsStrExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{mpsc, Mutex, OnceLock};
     use std::time::{Duration, Instant};
     use windows::core::{GUID, PCWSTR};
@@ -549,11 +567,10 @@ pub mod win_hid {
         SP_DEVINFO_DATA,
     };
     use windows::Win32::Devices::HumanInterfaceDevice::{
-        HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetFeature, HidD_GetHidGuid,
-        HidD_GetManufacturerString, HidD_GetPreparsedData, HidD_GetProductString,
-        HidD_GetSerialNumberString, HidD_SetFeature, HidP_GetCaps, HidP_GetValueCaps, HidP_Input,
-        HidP_Output, HIDD_ATTRIBUTES, HIDP_CAPS, HIDP_STATUS_SUCCESS, HIDP_VALUE_CAPS,
-        PHIDP_PREPARSED_DATA,
+        HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetHidGuid, HidD_GetManufacturerString,
+        HidD_GetPreparsedData, HidD_GetProductString, HidD_GetSerialNumberString, HidP_GetCaps,
+        HidP_GetValueCaps, HidP_Input, HidP_Output, HIDD_ATTRIBUTES, HIDP_CAPS,
+        HIDP_STATUS_SUCCESS, HIDP_VALUE_CAPS, PHIDP_PREPARSED_DATA,
     };
     use windows::Win32::Devices::Properties::{DEVPKEY_Device_ContainerId, DEVPROPTYPE};
     use windows::Win32::Foundation::{
@@ -564,7 +581,9 @@ pub mod win_hid {
         FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
-    use windows::Win32::System::IO::{CancelIo, GetOverlappedResult, OVERLAPPED};
+    use windows::Win32::System::IO::{
+        CancelIo, DeviceIoControl, GetOverlappedResult, OVERLAPPED,
+    };
 
     pub(crate) fn format_guid(g: &GUID) -> String {
         format!(
@@ -628,8 +647,62 @@ pub mod win_hid {
 
     enum HidStringCacheEntry {
         Ready(HidStringTriple),
-        InFlight,
-        TimedOut(Instant),
+        InFlight(u64),
+        TimedOut { at: Instant, generation: u64 },
+    }
+
+    static HID_STRING_QUERY_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+    fn hid_string_query_timeout(
+        cache: &mut HidStringCacheMap,
+        key: &HidStringCacheKey,
+        generation: u64,
+    ) {
+        if matches!(cache.get(key), Some(HidStringCacheEntry::InFlight(g)) if *g == generation) {
+            cache.insert(
+                key.clone(),
+                HidStringCacheEntry::TimedOut {
+                    at: Instant::now(),
+                    generation,
+                },
+            );
+        }
+    }
+
+    fn commit_hid_string_query_result(
+        cache: &mut HidStringCacheMap,
+        key: &HidStringCacheKey,
+        generation: u64,
+        result: Option<HidStringTriple>,
+    ) -> HidStringTriple {
+        let matches_gen = matches!(
+            cache.get(key),
+            Some(HidStringCacheEntry::InFlight(g)) | Some(HidStringCacheEntry::TimedOut { generation: g, .. })
+                if *g == generation
+        );
+        let strings = match result {
+            Some(triple) => triple,
+            None => {
+                if matches_gen {
+                    cache.remove(key);
+                }
+                return (None, None, None);
+            }
+        };
+        if matches_gen {
+            if strings == (None, None, None) {
+                cache.insert(
+                    key.clone(),
+                    HidStringCacheEntry::TimedOut {
+                        at: Instant::now(),
+                        generation,
+                    },
+                );
+            } else {
+                cache.insert(key.clone(), HidStringCacheEntry::Ready(strings.clone()));
+            }
+        }
+        strings
     }
 
     const HID_STRING_QUERY_TIMEOUT: Duration = Duration::from_millis(350);
@@ -672,24 +745,27 @@ pub mod win_hid {
         container_id: Option<&str>,
     ) -> HidStringTriple {
         let key = hid_string_cache_key(path, vid, pid, container_id);
-        {
+        let generation = {
             let mut cache = crate::state::lock_unpoison(hid_string_cache());
             match cache.get(&key) {
                 Some(HidStringCacheEntry::Ready(strings)) => return strings.clone(),
-                Some(HidStringCacheEntry::InFlight) => return (None, None, None),
-                Some(HidStringCacheEntry::TimedOut(at))
+                Some(HidStringCacheEntry::InFlight(_)) => return (None, None, None),
+                Some(HidStringCacheEntry::TimedOut { at, .. })
                     if at.elapsed() < HID_STRING_RETRY_COOLDOWN =>
                 {
                     return (None, None, None);
                 }
                 _ => {}
             }
-            cache.insert(key.clone(), HidStringCacheEntry::InFlight);
-        }
+            let generation = HID_STRING_QUERY_GENERATION.fetch_add(1, Ordering::Relaxed);
+            cache.insert(key.clone(), HidStringCacheEntry::InFlight(generation));
+            generation
+        };
 
         let (tx, rx) = mpsc::channel::<HidStringTriple>();
         let worker_path = path.to_string();
         let worker_key = key.clone();
+        let worker_generation = generation;
         let spawn_res = std::thread::Builder::new()
             .name("hid-str-query".into())
             .spawn(move || {
@@ -746,21 +822,16 @@ pub mod win_hid {
                     }
                 };
 
-                {
+                let send_value = {
                     let mut cache = crate::state::lock_unpoison(hid_string_cache());
-                    match &result {
-                        Some((None, None, None)) => {
-                            cache.insert(worker_key, HidStringCacheEntry::TimedOut(Instant::now()));
-                        }
-                        Some(strings) => {
-                            cache.insert(worker_key, HidStringCacheEntry::Ready(strings.clone()));
-                        }
-                        None => {
-                            cache.remove(&worker_key);
-                        }
-                    }
-                }
-                let _ = tx.send(result.unwrap_or((None, None, None)));
+                    commit_hid_string_query_result(
+                        &mut cache,
+                        &worker_key,
+                        worker_generation,
+                        result,
+                    )
+                };
+                let _ = tx.send(send_value);
             });
 
         if spawn_res.is_err() {
@@ -772,6 +843,10 @@ pub mod win_hid {
         match rx.recv_timeout(HID_STRING_QUERY_TIMEOUT) {
             Ok(strings) => strings,
             Err(mpsc::RecvTimeoutError::Timeout) => {
+                {
+                    let mut cache = crate::state::lock_unpoison(hid_string_cache());
+                    hid_string_query_timeout(&mut cache, &key, generation);
+                }
                 crate::logger::record(
                     "WARN",
                     "hid",
@@ -784,7 +859,11 @@ pub mod win_hid {
                 );
                 (None, None, None)
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => (None, None, None),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let mut cache = crate::state::lock_unpoison(hid_string_cache());
+                hid_string_query_timeout(&mut cache, &key, generation);
+                (None, None, None)
+            }
         }
     }
 
@@ -982,6 +1061,61 @@ pub mod win_hid {
         Other(String),
     }
 
+    /// Default upper bound for HID feature-report IOCTLs so a wedged device firmware
+    /// cannot hold the per-device lock indefinitely.
+    const HID_FEATURE_TIMEOUT_MS: u32 = 600;
+
+    // CTL_CODE(DeviceType, Function, Method, Access) from winioctl.h.
+    // `hidclass.h` defines:
+    //   HID_IN_CTL_CODE(id)  = CTL_CODE(FILE_DEVICE_KEYBOARD, id, METHOD_IN_DIRECT, FILE_ANY_ACCESS)
+    //   HID_OUT_CTL_CODE(id) = CTL_CODE(FILE_DEVICE_KEYBOARD, id, METHOD_OUT_DIRECT, FILE_ANY_ACCESS)
+    //   IOCTL_HID_SET_FEATURE = HID_IN_CTL_CODE(100)
+    //   IOCTL_HID_GET_FEATURE = HID_OUT_CTL_CODE(100)
+    const FILE_DEVICE_KEYBOARD: u32 = 0x0000_000B;
+    const METHOD_IN_DIRECT: u32 = 1;
+    const METHOD_OUT_DIRECT: u32 = 2;
+    const FILE_ANY_ACCESS: u32 = 0;
+
+    const fn ctl_code(device_type: u32, function: u32, method: u32, access: u32) -> u32 {
+        (device_type << 16) | (access << 14) | (function << 2) | method
+    }
+
+    const IOCTL_HID_SET_FEATURE: u32 =
+        ctl_code(FILE_DEVICE_KEYBOARD, 100, METHOD_IN_DIRECT, FILE_ANY_ACCESS);
+    const IOCTL_HID_GET_FEATURE: u32 = ctl_code(
+        FILE_DEVICE_KEYBOARD,
+        100,
+        METHOD_OUT_DIRECT,
+        FILE_ANY_ACCESS,
+    );
+
+    fn validate_hid_write_len(written: usize, expected: usize) -> Result<(), String> {
+        if written == expected {
+            Ok(())
+        } else {
+            Err(format!(
+                "HID write incomplete: wrote {written} of {expected} bytes"
+            ))
+        }
+    }
+
+    /// Validates the byte count reported for `IOCTL_HID_GET_FEATURE`.
+    ///
+    /// HID stacks are inconsistent about `IoStatus.Information` for this
+    /// `METHOD_OUT_DIRECT` IOCTL: some leave it at 0, multi-report-ID descriptors
+    /// report the specific report ID's length (<= max `FeatureReportByteLength`),
+    /// and some report `expected - 1` (excluding the report ID). Only counts
+    /// exceeding the buffer are rejected.
+    fn validate_hid_feature_get_len(got: usize, expected: usize) -> Result<(), String> {
+        if got == 0 || (2..=expected).contains(&got) || (expected <= 1 && got == expected) {
+            Ok(())
+        } else {
+            Err(format!(
+                "HID feature get invalid length: got {got} of {expected} bytes"
+            ))
+        }
+    }
+
     pub struct HidChannel {
         handle: HANDLE,
         pub input_len: usize,
@@ -1049,6 +1183,12 @@ pub mod win_hid {
             op: &str,
         ) -> Result<usize, OverlappedErr> {
             if io_res.is_ok() {
+                // On synchronous completion of a `FILE_FLAG_OVERLAPPED` handle, Windows may
+                // leave `lpNumberOfBytesTransferred` at 0 and record the actual count in
+                // `OVERLAPPED.InternalHigh`; query `GetOverlappedResult` to recover it.
+                if *transferred == 0 {
+                    let _ = GetOverlappedResult(self.handle, ov, transferred, false);
+                }
                 Ok(*transferred as usize)
             } else {
                 let err = GetLastError();
@@ -1069,26 +1209,72 @@ pub mod win_hid {
             }
         }
 
-        pub fn write_report(&self, report: &[u8], timeout_ms: u32) -> Result<(), String> {
-            unsafe {
-                // Dedicated per-operation event: a shared event would let a concurrent
-                // read/write on the same handle cross-wake and fail with ERROR_IO_INCOMPLETE.
-                let event = CreateEventW(None, true, false, PCWSTR::null())
-                    .map_err(|e| format!("CreateEventW failed: {e}"))?;
-                let mut ov = OVERLAPPED {
-                    hEvent: event,
-                    ..Default::default()
-                };
-                let mut written = 0u32;
-                let res = WriteFile(self.handle, Some(report), Some(&mut written), Some(&mut ov));
-                let result =
-                    self.finish_overlapped(event, res, &mut ov, &mut written, timeout_ms, "write");
-                let _ = CloseHandle(event);
-                match result {
-                    Ok(_) => Ok(()),
-                    Err(OverlappedErr::TimedOut) => Err("HID write timed out".to_string()),
-                    Err(OverlappedErr::Other(msg)) => Err(msg),
+        /// Executes an overlapped Win32 I/O call with a dedicated per-operation event
+        /// and guaranteed `CancelIo` drain on timeout.
+        unsafe fn run_overlapped<F>(
+            &self,
+            timeout_ms: u32,
+            op: &str,
+            issue_io: F,
+        ) -> Result<usize, OverlappedErr>
+        where
+            F: FnOnce(&mut u32, &mut OVERLAPPED) -> windows::core::Result<()>,
+        {
+            let event = match CreateEventW(None, true, false, PCWSTR::null()) {
+                Ok(event) => event,
+                Err(e) => {
+                    return Err(OverlappedErr::Other(format!("CreateEventW failed: {e}")))
                 }
+            };
+            let mut ov = OVERLAPPED {
+                hEvent: event,
+                ..Default::default()
+            };
+            let mut transferred = 0u32;
+            let res = issue_io(&mut transferred, &mut ov);
+            let result =
+                self.finish_overlapped(event, res, &mut ov, &mut transferred, timeout_ms, op);
+            let _ = CloseHandle(event);
+            result
+        }
+
+        /// Runs a HID IOCTL on the overlapped handle with a bounded wait.
+        unsafe fn device_io_control_overlapped(
+            &self,
+            ioctl: u32,
+            input: Option<&[u8]>,
+            mut output: Option<&mut [u8]>,
+            timeout_ms: u32,
+            op: &str,
+        ) -> Result<usize, OverlappedErr> {
+            let (out_ptr, out_len) = match output.as_mut() {
+                Some(buf) => (Some(buf.as_mut_ptr() as *mut c_void), buf.len() as u32),
+                None => (None, 0),
+            };
+            self.run_overlapped(timeout_ms, op, |transferred, ov| {
+                DeviceIoControl(
+                    self.handle,
+                    ioctl,
+                    input.map(|b| b.as_ptr() as *const c_void),
+                    input.map_or(0, |b| b.len() as u32),
+                    out_ptr,
+                    out_len,
+                    Some(transferred),
+                    Some(ov),
+                )
+            })
+        }
+
+        pub fn write_report(&self, report: &[u8], timeout_ms: u32) -> Result<(), String> {
+            let result = unsafe {
+                self.run_overlapped(timeout_ms, "write", |written, ov| {
+                    WriteFile(self.handle, Some(report), Some(written), Some(ov))
+                })
+            };
+            match result {
+                Ok(written) => validate_hid_write_len(written, report.len()),
+                Err(OverlappedErr::TimedOut) => Err("HID write timed out".to_string()),
+                Err(OverlappedErr::Other(msg)) => Err(msg),
             }
         }
 
@@ -1122,22 +1308,9 @@ pub mod win_hid {
             timeout_ms: u32,
         ) -> Result<usize, OverlappedErr> {
             unsafe {
-                let event = match CreateEventW(None, true, false, PCWSTR::null()) {
-                    Ok(e) => e,
-                    Err(e) => {
-                        return Err(OverlappedErr::Other(format!("CreateEventW failed: {e}")))
-                    }
-                };
-                let mut ov = OVERLAPPED {
-                    hEvent: event,
-                    ..Default::default()
-                };
-                let mut read_len = 0u32;
-                let res = ReadFile(self.handle, Some(buf), Some(&mut read_len), Some(&mut ov));
-                let result =
-                    self.finish_overlapped(event, res, &mut ov, &mut read_len, timeout_ms, "read");
-                let _ = CloseHandle(event);
-                result
+                self.run_overlapped(timeout_ms, "read", |read_len, ov| {
+                    ReadFile(self.handle, Some(buf), Some(read_len), Some(ov))
+                })
             }
         }
 
@@ -1211,39 +1384,89 @@ pub mod win_hid {
         }
 
         pub fn set_feature_payload(&self, report_id: u8, payload: &[u8]) -> Result<(), String> {
+            self.set_feature_payload_with_timeout(report_id, payload, HID_FEATURE_TIMEOUT_MS)
+        }
+
+        /// Overlapped `IOCTL_HID_SET_FEATURE` with an explicit timeout. The input buffer
+        /// is the full feature report (`[report_id, payload...]`) padded to `feature_len`.
+        pub fn set_feature_payload_with_timeout(
+            &self,
+            report_id: u8,
+            payload: &[u8],
+            timeout_ms: u32,
+        ) -> Result<(), String> {
             let len = self.feature_len.max(payload.len() + 1);
-            let mut buf = vec![0u8; len];
-            buf[0] = report_id;
             let n = payload.len().min(len - 1);
-            buf[1..1 + n].copy_from_slice(&payload[..n]);
-            let ok =
-                unsafe { HidD_SetFeature(self.handle, buf.as_ptr() as *const c_void, len as u32) };
-            if ok {
-                Ok(())
+            let res = if len <= 65 {
+                let mut buf = [0u8; 65];
+                buf[0] = report_id;
+                buf[1..1 + n].copy_from_slice(&payload[..n]);
+                unsafe {
+                    self.device_io_control_overlapped(
+                        IOCTL_HID_SET_FEATURE,
+                        Some(&buf[..len]),
+                        None,
+                        timeout_ms,
+                        "feature set",
+                    )
+                }
             } else {
-                Err(format!("HidD_SetFeature failed: {:?}", unsafe {
-                    GetLastError()
-                }))
+                let mut buf = vec![0u8; len];
+                buf[0] = report_id;
+                buf[1..1 + n].copy_from_slice(&payload[..n]);
+                unsafe {
+                    self.device_io_control_overlapped(
+                        IOCTL_HID_SET_FEATURE,
+                        Some(&buf),
+                        None,
+                        timeout_ms,
+                        "feature set",
+                    )
+                }
+            };
+            match res {
+                Ok(_) => Ok(()),
+                Err(OverlappedErr::TimedOut) => Err(format!(
+                    "HID feature set timed out after {timeout_ms} ms"
+                )),
+                Err(OverlappedErr::Other(msg)) => Err(msg),
             }
         }
 
         pub fn get_feature_report(&self, report_id: u8) -> Result<Vec<u8>, String> {
-            // Use the HID descriptor's exact FeatureReportByteLength (which already
-            // includes the report ID byte). Forcing `.max(64)` breaks devices whose
-            // feature report length is not 64 bytes (HidD_GetFeature rejects it).
+            self.get_feature_report_with_timeout(report_id, HID_FEATURE_TIMEOUT_MS)
+        }
+
+        /// Overlapped `IOCTL_HID_GET_FEATURE` with an explicit timeout. Mirrors
+        /// `HidD_GetFeature` (`METHOD_OUT_DIRECT`): `lpInBuffer` is `None` and the
+        /// report ID is passed in `buf[0]` of the output buffer.
+        pub fn get_feature_report_with_timeout(
+            &self,
+            report_id: u8,
+            timeout_ms: u32,
+        ) -> Result<Vec<u8>, String> {
             let len = self.feature_len.max(1);
             let mut buf = vec![0u8; len];
             buf[0] = report_id;
-            let ok = unsafe {
-                HidD_GetFeature(self.handle, buf.as_mut_ptr() as *mut c_void, len as u32)
+            let got = match unsafe {
+                self.device_io_control_overlapped(
+                    IOCTL_HID_GET_FEATURE,
+                    None,
+                    Some(&mut buf),
+                    timeout_ms,
+                    "feature get",
+                )
+            } {
+                Ok(got) => got,
+                Err(OverlappedErr::TimedOut) => {
+                    return Err(format!(
+                        "HID feature get timed out after {timeout_ms} ms"
+                    ))
+                }
+                Err(OverlappedErr::Other(msg)) => return Err(msg),
             };
-            if ok {
-                Ok(buf)
-            } else {
-                Err(format!("HidD_GetFeature failed: {:?}", unsafe {
-                    GetLastError()
-                }))
-            }
+            validate_hid_feature_get_len(got, len)?;
+            Ok(buf)
         }
     }
 
@@ -1252,6 +1475,100 @@ pub mod win_hid {
             unsafe {
                 let _ = CloseHandle(self.handle);
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod hid_string_cache_tests {
+        use super::*;
+
+        fn key() -> HidStringCacheKey {
+            (0x1234, 0x5678, "scope".to_string())
+        }
+
+        fn strings() -> HidStringTriple {
+            (Some("M".into()), Some("P".into()), Some("S".into()))
+        }
+
+        #[test]
+        fn timeout_sets_timed_out_and_late_worker_cannot_overwrite_new_query() {
+            let mut cache = HidStringCacheMap::new();
+            let k = key();
+            cache.insert(k.clone(), HidStringCacheEntry::InFlight(1));
+            hid_string_query_timeout(&mut cache, &k, 1);
+            assert!(matches!(
+                cache.get(&k),
+                Some(HidStringCacheEntry::TimedOut { generation: 1, .. })
+            ));
+
+            // A late valid result from the same timed-out generation promotes to Ready
+            // so product-name-matched devices recover immediately instead of staying broken for 60s.
+            let _ = commit_hid_string_query_result(&mut cache, &k, 1, Some(strings()));
+            assert!(matches!(
+                cache.get(&k),
+                Some(HidStringCacheEntry::Ready(_))
+            ));
+
+            // A new query starts with generation 2; stale generation 1 must not overwrite it.
+            cache.insert(k.clone(), HidStringCacheEntry::InFlight(2));
+            let _ = commit_hid_string_query_result(&mut cache, &k, 1, Some(strings()));
+            assert!(matches!(
+                cache.get(&k),
+                Some(HidStringCacheEntry::InFlight(2))
+            ));
+
+            // The active generation commits normally.
+            let _ = commit_hid_string_query_result(&mut cache, &k, 2, Some(strings()));
+            assert!(matches!(
+                cache.get(&k),
+                Some(HidStringCacheEntry::Ready(_))
+            ));
+        }
+
+        #[test]
+        fn timeout_only_transitions_matching_inflight_generation() {
+            let mut cache = HidStringCacheMap::new();
+            let k = key();
+            cache.insert(k.clone(), HidStringCacheEntry::InFlight(7));
+            hid_string_query_timeout(&mut cache, &k, 6);
+            assert!(matches!(
+                cache.get(&k),
+                Some(HidStringCacheEntry::InFlight(7))
+            ));
+            hid_string_query_timeout(&mut cache, &k, 7);
+            assert!(matches!(
+                cache.get(&k),
+                Some(HidStringCacheEntry::TimedOut { generation: 7, .. })
+            ));
+        }
+
+        #[test]
+        fn hid_write_length_must_equal_report_len() {
+            assert!(validate_hid_write_len(64, 64).is_ok());
+            assert!(validate_hid_write_len(63, 64).is_err());
+            assert!(validate_hid_write_len(0, 64).is_err());
+        }
+
+        #[test]
+        fn hid_feature_ioctl_codes_match_sdk_hidclass_definitions() {
+            // CTL_CODE(11, 100, METHOD_IN_DIRECT=1, FILE_ANY_ACCESS=0)
+            assert_eq!(IOCTL_HID_SET_FEATURE, 0x000B_0191);
+            // CTL_CODE(11, 100, METHOD_OUT_DIRECT=2, FILE_ANY_ACCESS=0)
+            assert_eq!(IOCTL_HID_GET_FEATURE, 0x000B_0192);
+        }
+
+        #[test]
+        fn hid_feature_default_timeout_is_bounded() {
+            assert!((100..=5_000).contains(&HID_FEATURE_TIMEOUT_MS));
+        }
+
+        #[test]
+        fn hid_feature_get_len_accepts_stack_variants_and_rejects_short_counts() {
+            assert!(validate_hid_feature_get_len(0, 64).is_ok());
+            assert!(validate_hid_feature_get_len(64, 64).is_ok());
+            assert!(validate_hid_feature_get_len(63, 64).is_ok());
+            assert!(validate_hid_feature_get_len(1, 64).is_err());
+            assert!(validate_hid_feature_get_len(65, 64).is_err());
         }
     }
 }

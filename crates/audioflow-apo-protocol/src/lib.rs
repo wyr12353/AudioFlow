@@ -9,6 +9,21 @@ pub const APO_RUNTIME_REG_PATH: &str = r"SOFTWARE\AudioFlow\ApoProbe\Runtime";
 /// Maximum age (seconds) for an APO runtime heartbeat before it is considered stale.
 /// The APO writes an immediate heartbeat on startup and refreshes it every 5 seconds.
 pub const HEARTBEAT_STALE_SECS: u64 = 15;
+/// Small clock-skew tolerance (seconds) when rejecting future-dated heartbeats.
+pub const HEARTBEAT_FUTURE_TOLERANCE_SECS: u64 = 2;
+
+/// Returns true when an APO runtime heartbeat timestamp is within the allowed
+/// freshness window relative to `now_unix_secs` (rejecting stale and far-future
+/// timestamps).
+pub fn heartbeat_fresh(heartbeat: Option<u64>, now_unix_secs: u64) -> bool {
+    let Some(at) = heartbeat else {
+        return false;
+    };
+    if at > now_unix_secs.saturating_add(HEARTBEAT_FUTURE_TOLERANCE_SECS) {
+        return false;
+    }
+    now_unix_secs.saturating_sub(at) <= HEARTBEAT_STALE_SECS
+}
 
 pub fn shared_state_dir() -> PathBuf {
     std::env::var_os("PUBLIC")

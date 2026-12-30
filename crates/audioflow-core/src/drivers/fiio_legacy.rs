@@ -234,11 +234,26 @@ impl FiioKa5Driver {
         }
     }
 
-    fn is_60_steps(&self, path: &str) -> bool {
+    fn cached_steps_60(&self, path: &str) -> Option<bool> {
         lock_unpoison(&self.vol_steps_60)
             .get(&path.to_ascii_lowercase())
             .copied()
-            .unwrap_or(false)
+    }
+}
+
+/// Resolves the KA5 60/120-step mode from the version reply, preserving any previously
+/// cached mode when the query failed instead of silently assuming 120-step mode.
+/// Returns `(detected_this_read, effective_mode)`.
+fn ka5_steps_mode(
+    version_reply: Option<&[u8; 7]>,
+    cached: Option<bool>,
+) -> (Option<bool>, Option<bool>) {
+    match version_reply {
+        Some(rx) => {
+            let steps_60 = rx[5] == 1;
+            (Some(steps_60), Some(steps_60))
+        }
+        None => (None, cached),
     }
 }
 
@@ -326,20 +341,22 @@ impl DacDriver for FiioKa5Driver {
 
         let ver_rx = query_ka5(&handle, build_ka5_cmd(KA5_CMD_GET_VERSION, 0, 0)).ok();
         let firmware_version = ver_rx.as_ref().map(|rx| format_ka5_fw_version(rx[3]));
-        let steps_60 = ver_rx.as_ref().is_some_and(|rx| rx[5] == 1);
-        lock_unpoison(&self.vol_steps_60).insert(path.to_ascii_lowercase(), steps_60);
-        extra_values.insert("fiio_vol_steps".to_string(), i32::from(steps_60));
+        let (detected_steps_60, effective_steps_60) =
+            ka5_steps_mode(ver_rx.as_ref(), self.cached_steps_60(path));
+        if let Some(steps_60) = detected_steps_60 {
+            lock_unpoison(&self.vol_steps_60).insert(path.to_ascii_lowercase(), steps_60);
+            extra_values.insert("fiio_vol_steps".to_string(), i32::from(steps_60));
+        }
         if let Some(rx) = ver_rx.as_ref() {
             extra_values.insert("fiio_hid_mode".to_string(), i32::from(rx[6] != 0));
         }
 
         let vol_bal = query_ka5(&handle, build_ka5_cmd(KA5_CMD_GET_VOL_BAL, 0, 0)).ok();
         let dac_balance = vol_bal.as_ref().map(|rx| decode_ka5_balance(rx[5], rx[6]));
-        if let Some(level) = vol_bal
-            .as_ref()
-            .and_then(|rx| decode_ka5_volume(rx[4], steps_60))
-        {
-            extra_values.insert("hw_volume".to_string(), i32::from(level));
+        if let (Some(rx), Some(steps_60)) = (vol_bal.as_ref(), effective_steps_60) {
+            if let Some(level) = decode_ka5_volume(rx[4], steps_60) {
+                extra_values.insert("hw_volume".to_string(), i32::from(level));
+            }
         }
 
         let flt = query_ka5(&handle, build_ka5_cmd(KA5_CMD_GET_FILTER_STATE, 0, 0))?;
@@ -463,17 +480,19 @@ impl DacDriver for FiioKa5Driver {
     fn set_extra_control(&self, path: &str, key: &str, value: i32) -> Result<(), String> {
         #[cfg(windows)]
         {
+            let mut vol_steps_update: Option<bool> = None;
             let frame = match key {
                 "hw_volume" => {
-                    let steps_60 = self.is_60_steps(path);
+                    let steps_60 = self.cached_steps_60(path).ok_or_else(|| {
+                        "FiiO KA5 volume step mode is unknown; read device state first".to_string()
+                    })?;
                     let max = if steps_60 { 60 } else { 120 };
                     let raw = encode_ka5_volume(value.clamp(0, max) as u8, steps_60);
                     build_ka5_cmd(KA5_CMD_SET_VOLUME, raw, 0)
                 }
                 "fiio_vol_steps" => {
                     let steps_60 = value != 0;
-                    lock_unpoison(&self.vol_steps_60)
-                        .insert(path.to_ascii_lowercase(), steps_60);
+                    vol_steps_update = Some(steps_60);
                     build_ka5_cmd(KA5_CMD_SET_VOL_MODE, u8::from(steps_60), 0)
                 }
                 "fiio_hw_mute" => build_ka5_cmd(KA5_CMD_SET_HW_MUTE, u8::from(value != 0), 0),
@@ -490,7 +509,11 @@ impl DacDriver for FiioKa5Driver {
                 }
                 _ => return Err(format!("Unsupported FiiO KA5 extra control: {key}")),
             };
-            crate::drivers::tanchjim_luna::win_libusb0::send_cmd(path, frame)
+            crate::drivers::tanchjim_luna::win_libusb0::send_cmd(path, frame)?;
+            if let Some(steps_60) = vol_steps_update {
+                lock_unpoison(&self.vol_steps_60).insert(path.to_ascii_lowercase(), steps_60);
+            }
+            Ok(())
         }
         #[cfg(not(windows))]
         {
@@ -696,8 +719,8 @@ impl DacDriver for FiioXmosLegacyDriver {
             return None;
         }
         let model = FiioXmosLegacyModel::match_hid(hid)?;
-        // Require a real output HID pipe (>= 16B) so media-only collections are skipped.
-        if hid.output_report_len > 0 && hid.output_report_len < 16 {
+        // Require a real output HID pipe (>= 16B); a 0 length is not a usable XMOS pipe.
+        if hid.output_report_len < 16 {
             return None;
         }
         lock_unpoison(&self.states)
@@ -990,10 +1013,44 @@ mod tests {
         let ka11_hid = HidDeviceInfo {
             pid: 0x0081,
             product: Some("FiiO KA11".into()),
-            ..ka13_hid
+            ..ka13_hid.clone()
         };
         let ka11_caps = drv.probe(&ka11_hid).expect("KA11 must probe");
         assert!(ka11_caps.extra_controls.iter().any(|c| c.key == "hw_volume"));
         assert!(!ka11_caps.extra_controls.iter().any(|c| c.key == "fiio_coaxial"));
+
+        // XMOS requires a real >=16-byte output pipe; 0 must also be rejected.
+        let mut zero_out = ka13_hid.clone();
+        zero_out.output_report_len = 0;
+        assert!(drv.probe(&zero_out).is_none());
+        let mut short_out = ka13_hid.clone();
+        short_out.output_report_len = 8;
+        assert!(drv.probe(&short_out).is_none());
+    }
+
+    #[test]
+    fn ka5_version_query_failure_preserves_cache_and_never_assumes_120_steps() {
+        let mut rx_60 = [0u8; 7];
+        rx_60[5] = 1;
+        let mut rx_120 = [0u8; 7];
+        rx_120[5] = 0;
+
+        assert_eq!(ka5_steps_mode(Some(&rx_60), None), (Some(true), Some(true)));
+        assert_eq!(
+            ka5_steps_mode(Some(&rx_120), Some(true)),
+            (Some(false), Some(false))
+        );
+        // Failed version query: no detected value, preserve prior cache; with no cache the
+        // mode stays unknown instead of defaulting to 120-step mode (false).
+        assert_eq!(ka5_steps_mode(None, Some(true)), (None, Some(true)));
+        assert_eq!(ka5_steps_mode(None, None), (None, None));
+
+        // Cache preserves a previously known mode and is not overwritten on failure.
+        let drv = FiioKa5Driver::new();
+        let path = "libusb0://ka5";
+        assert_eq!(drv.cached_steps_60(path), None);
+        lock_unpoison(&drv.vol_steps_60).insert(path.to_string(), true);
+        assert_eq!(drv.cached_steps_60(path), Some(true));
+        assert_eq!(ka5_steps_mode(None, drv.cached_steps_60(path)), (None, Some(true)));
     }
 }
