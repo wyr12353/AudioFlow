@@ -120,19 +120,19 @@ impl Render for AudioFlowApp {
         let reduce_motion = cx.reduce_motion();
         self.anim.set_reduce_motion(reduce_motion);
 
-        // Poll active theme crossfade BEFORE resolving `self.palette()` so that when a
-        // reversed transition finishes returning to the captured old frame, the pending
-        // theme commits in the exact same frame with zero 1-frame flash.
-        let mut active_theme_transition = self.anim.active_theme_transition();
-        if let Some((ref transition, _)) = active_theme_transition {
+        // Poll active theme ripple BEFORE resolving `self.palette()` so that when a
+        // retracting circle finishes closing back to radius 0, the pending theme commits
+        // in the exact same frame with zero 1-frame flash.
+        let mut active_theme_ripple = self.anim.active_theme_ripple();
+        if let Some((ref ripple, _)) = active_theme_ripple {
             let vp = window.viewport_size();
             let vp_w = f32::from(vp.width).max(1.0);
             let vp_h = f32::from(vp.height).max(1.0);
-            if (vp_w - transition.captured_viewport.0).abs() > 2.0
-                || (vp_h - transition.captured_viewport.1).abs() > 2.0
+            if (vp_w - ripple.captured_viewport.0).abs() > 2.0
+                || (vp_h - ripple.captured_viewport.1).abs() > 2.0
             {
-                self.anim.cancel_theme_transition();
-                active_theme_transition = None;
+                self.anim.cancel_theme_ripple();
+                active_theme_ripple = None;
             }
         }
         for retired_img in self.anim.take_retired_theme_images() {
@@ -141,8 +141,8 @@ impl Render for AudioFlowApp {
         for retired_img in backdrop_blur::take_retired_images() {
             let _ = window.drop_image(retired_img);
         }
-        if active_theme_transition.is_none() {
-            if let Some(pending) = self.pending_theme_after_transition.take() {
+        if active_theme_ripple.is_none() {
+            if let Some(pending) = self.pending_theme_after_ripple.take() {
                 self.update_settings_with(|s| s.theme = pending, window, cx);
             }
         }
@@ -522,60 +522,107 @@ impl Render for AudioFlowApp {
             }
         }
 
-        if let Some((transition, p)) = active_theme_transition {
-            let old_opacity = (1.0 - p).clamp(0.0, 1.0);
-            if old_opacity > 0.004 {
-                let has_snapshot = transition.old_frame.is_some();
-                let top_inset = if has_snapshot || !pal.translucent {
-                    0.0
-                } else {
-                    crate::theme::CONTROL_HEIGHT
-                };
-                let overlay = if let Some(old_frame) = transition.old_frame {
-                    // Uniform whole-window GPU crossfade: every layer (titlebar, sidebar,
-                    // DWM material, hero backdrop, glass cards, controls, text, and icons)
-                    // transitions together on the exact same progress curve.
+        if let Some((ripple, p)) = active_theme_ripple {
+            let has_snapshot = ripple.old_frame.is_some();
+            let top_inset = if has_snapshot || !pal.translucent {
+                0.0
+            } else {
+                crate::theme::CONTROL_HEIGHT
+            };
+            let ripple_overlay = canvas(
+                |bounds, _, _| bounds,
+                move |bounds, _, window, _| {
+                    let w = f32::from(bounds.size.width).max(1.0);
+                    let h = f32::from(bounds.size.height).max(1.0);
+                    let ox = ripple.origin_x - f32::from(bounds.origin.x);
+                    let oy = ripple.origin_y - f32::from(bounds.origin.y);
+                    let max_r = ox.max(w - ox).hypot(oy.max(h - oy)) + 16.0;
+                    let r = (p * max_r).max(0.0);
+                    let center = point(
+                        px(f32::from(bounds.origin.x) + ox),
+                        px(f32::from(bounds.origin.y) + oy),
+                    );
+
+                    if let Some(old_frame) = ripple.old_frame.as_ref() {
+                        if r <= 0.25 {
+                            // At radius ~0 (launch or final retract frame), paint the full
+                            // captured frame with no cutout so no center pinhole ever leaks.
+                            let _ = window.paint_image(
+                                bounds,
+                                bounds,
+                                Corners::default(),
+                                old_frame.clone(),
+                                0,
+                                false,
+                            );
+                        } else {
+                            // True view-transition circular reveal: renders the captured previous
+                            // frame outside radius `r` and discards pixels inside `r` on the GPU
+                            // with a smooth anti-aliased edge, unveiling the live new theme.
+                            let softness = (r * 0.5).clamp(0.5, 2.0);
+                            let _ = window.paint_image_with_circle_hole(
+                                bounds,
+                                center,
+                                px(r),
+                                px(softness),
+                                old_frame.clone(),
+                                0,
+                            );
+                        }
+                    } else {
+                        // Graceful fallback if window capture is unavailable: soft translucent
+                        // veil that never blanks out the UI.
+                        let fade = (1.0 - p).clamp(0.0, 1.0);
+                        let bw = max_r;
+                        let outer_r = r + bw;
+                        let mask_bounds = Bounds::new(
+                            point(center.x - px(outer_r), center.y - px(outer_r)),
+                            size(px(outer_r * 2.0), px(outer_r * 2.0)),
+                        );
+                        window.paint_quad(quad(
+                            mask_bounds,
+                            px(outer_r),
+                            transparent_black(),
+                            px(bw),
+                            ripple.old_bg.opacity(fade * 0.45),
+                            BorderStyle::Solid,
+                        ));
+                    }
+
+                    // Subtle luminous frontier ring riding the expanding/retracting boundary.
+                    let ring_in = (p / 0.06).clamp(0.0, 1.0);
+                    let ring_out = (1.0 - p).clamp(0.0, 1.0).powf(1.35);
+                    let ring_alpha = ring_in * ring_out * 0.28;
+                    if r > 1.0 && ring_alpha > 0.005 {
+                        let edge_bounds = Bounds::new(
+                            point(center.x - px(r), center.y - px(r)),
+                            size(px(r * 2.0), px(r * 2.0)),
+                        );
+                        window.paint_quad(quad(
+                            edge_bounds,
+                            px(r),
+                            transparent_black(),
+                            px(1.5),
+                            ripple.accent.opacity(ring_alpha),
+                            BorderStyle::Solid,
+                        ));
+                    }
+                },
+            )
+            .size_full();
+            root = root.child(
+                deferred(
                     div()
-                        .size_full()
-                        .opacity(old_opacity)
-                        .child(
-                            canvas(
-                                |bounds, _, _| bounds,
-                                move |bounds, _, window, _| {
-                                    let _ = window.paint_image(
-                                        bounds,
-                                        bounds,
-                                        Corners::default(),
-                                        old_frame.clone(),
-                                        0,
-                                        false,
-                                    );
-                                },
-                            )
-                            .size_full(),
-                        )
-                        .into_any_element()
-                } else {
-                    // Graceful fallback when client snapshot capture is unavailable
-                    div()
-                        .size_full()
-                        .bg(transition.old_bg.opacity(old_opacity * 0.45))
-                        .into_any_element()
-                };
-                root = root.child(
-                    deferred(
-                        div()
-                            .absolute()
-                            .top(px(top_inset))
-                            .left_0()
-                            .right_0()
-                            .bottom_0()
-                            .overflow_hidden()
-                            .child(overlay),
-                    )
-                    .with_priority(30),
-                );
-            }
+                        .absolute()
+                        .top(px(top_inset))
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .overflow_hidden()
+                        .child(ripple_overlay),
+                )
+                .with_priority(30),
+            );
         }
 
         let mut frame = div().relative().size_full();

@@ -16,7 +16,7 @@ All notable changes to AudioFlow are documented here. / 本项目的重要变更
   - 锁定百分比槽位、右侧 `68 × 26 dp` 徽章槽位及中英文统一光学基线，任意内容切换均不再导致元素晃动或位移。
 - **动效、侧边栏与视觉细节精修**：
   - **侧边栏收起/展开优化**：锁定文字、胶囊标签与底部按钮的展开态宽度并禁止收缩重排，收起前半段经 `smoothstep` 快速平滑淡出，折叠态默认设备绿点错峰淡入，选中指示条按行索引同步跟随，彻底消除收起时的文字与控件挤压；
-  - **主题切换同步淡变**：将主页明暗主题切换改为全窗口同步 `130ms` 缓出淡变（首帧零跳变、标题栏图标严格同拍）；
+  - **圆形主题切换动效优化**：保留点击处扩散的 GPU 圆形揭开动效，首帧精确从半径 `0` 起步（消除 DWM 材质切换引起的首帧跳变）并同步标题栏日/月图标切换时机；
   - **输入框光标与暗色弹窗精修**：恢复标准 530ms 亮灭闪烁的白色光标并进一步加快平移速度（临界阻尼弹簧 `6000 / 154.92`）；去除暗色模式下设置/PEQ 弹窗与标题头的偏蓝底色，还原中性深灰质感；为启动动画中心图标新增轻柔双层投影。
 
 ### 🛡️ 硬件驱动、AudioFlow DSP 与全栈稳定性加固
@@ -44,7 +44,7 @@ All notable changes to AudioFlow are documented here. / 本项目的重要变更
 
 - **Settings & PEQ Studio Reorganization**: Reorganized Settings into 7 clean categories with trimmed descriptions and a drill-down Supported Drivers sub-page; locked PEQ Studio into a 2-row toolbar (`Revert / Save` pinned top-right) with `Save to Headphones` moved to the band table footer, and upgraded Auto-Fit with a 4×2 target grid and smooth animations.
 - **Redesigned Floating HUD**: Kept the compact `352 × 56 dp` outer capsule while enlarging interior typography, volume bar, and bespoke vector icon medallions with analytical 2-layer SDF shadow and locked geometric slots so nothing jitters across content changes.
-- **Sidebar Collapse, Synchronized Theme Fade & Input Polish**: Locked sidebar label/badge/footer containers to their expanded widths with `flex_shrink_0` and smooth early fade-out so collapsing never squishes text or pills; switched theme transitions to a synchronized `130ms` crossfade; refined caret to crisp 530ms white blinking with faster critically-damped glide; neutralized dark-mode popover/modal blue tint; added a subtle 2-layer drop shadow to the startup splash icon.
+- **Sidebar Collapse, Theme Ripple & Input Polish**: Locked sidebar label/badge/footer containers to their expanded widths with `flex_shrink_0` and smooth early fade-out so collapsing never squishes text or pills; stamped circular theme ripple start time on frame 0 and locked title-bar icon timing for zero launch jump; refined caret to crisp 530ms white blinking with faster critically-damped glide; neutralized dark-mode popover/modal blue tint; added a subtle 2-layer drop shadow to the startup splash icon.
 - **FiiO KA17 & Multi-Driver Reliability**: Hardened `FiioDriver` bidirectional HID matching, 33B input sizing, `15ms` KA17 pacing, BYPASS/factory-slot tolerance, and PEQ-first query budgeting, plus added a Hardware Read Failed recovery card to both dashboards. Fixed stereo-linked writes and PEQ-off `-1` handling on Topping, disabled-band verification on Fosi FPS / SMSL, RME `midiOutReset` timeout masking, Nothing SPP frame bounds, miniDSP checksum & address matching, overlapped HID feature I/O, and bounded WinRT BLE discovery.
 - **AudioFlow DSP (Soft APO), Updater & Core Hardening**: Kept idle APO runtime active within the current boot session; fixed `AudioFlowApo.cpp` silent-tail crossfade overlapping `memcpy` UB, idle silence-floor gating (`BUFFER_SILENT`), and transient Convolver IR error handling; hardened updater staging directories, cancellation, stale temp cleanup, and header-only image validation (preserving 8K/64MP support).
 

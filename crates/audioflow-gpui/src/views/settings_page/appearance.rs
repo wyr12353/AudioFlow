@@ -35,7 +35,12 @@ pub(super) fn collect_appearance_groups(
                 2 => "dark",
                 _ => "system",
             };
-            this.switch_theme(val.into(), window, cx);
+            this.switch_theme_with_ripple(
+                val.into(),
+                Some(window.mouse_position()),
+                window,
+                cx,
+            );
         },
         cx,
     );

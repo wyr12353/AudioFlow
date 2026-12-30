@@ -225,13 +225,12 @@ pub fn render(
     let close_active_bg: Hsla = rgb(0xc50f1f).into();
     let close_hover_fg: Hsla = rgb(0xffffff).into();
 
-    // Synchronize the Sun/Moon icon strictly to the whole-window theme crossfade clock:
+    // Synchronize the Sun/Moon icon strictly to the circular theme reveal:
     // - With a captured old frame, render the live frame's exact target icon (`pal.dark`)
-    //   so the old icon in the snapshot crossfades cleanly into the new icon at the exact
-    //   same pace as the entire window (zero double-ghosting, zero trailing spring).
-    // - In snapshot-less fallback mode, interpolate along the exact same crossfade `p`.
+    //   so the expanding reveal circle sweeps cleanly from the old icon into the new icon.
+    // - In snapshot-less fallback mode, interpolate along the exact same ripple `p`.
     let live_sun = if pal.dark { 1.0 } else { 0.0 };
-    let sun_t = match app.anim.peek_theme_transition() {
+    let sun_t = match app.anim.peek_theme_ripple() {
         Some((false, p)) => (1.0 - live_sun) + (live_sun - (1.0 - live_sun)) * p,
         _ => live_sun,
     };
@@ -333,13 +332,18 @@ pub fn render(
                         window.prevent_default();
                         cx.stop_propagation();
                     })
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                         let next = if AudioFlowApp::is_dark_mode(this.effective_theme()) {
                             "light"
                         } else {
                             "dark"
                         };
-                        this.switch_theme(next.to_string(), window, cx);
+                        this.switch_theme_with_ripple(
+                            next.to_string(),
+                            Some(ev.position()),
+                            window,
+                            cx,
+                        );
                     })),
                 )
                 .child(

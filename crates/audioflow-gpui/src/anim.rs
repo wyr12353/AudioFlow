@@ -277,30 +277,33 @@ impl FilterMorph {
     }
 }
 
-pub const THEME_TRANSITION_MS: u64 = 130;
-
 #[derive(Clone)]
-pub struct ThemeTransition {
+pub struct ThemeRipple {
+    pub origin_x: f32,
+    pub origin_y: f32,
     pub old_bg: Hsla,
+    pub accent: Hsla,
     pub old_frame: Option<Arc<RenderImage>>,
     pub captured_viewport: (f32, f32),
     pub start_frac: f32,
     pub target_frac: f32,
-    /// Stamped on the first rendered frame so frame 0 always begins at exact `start_frac`
-    /// with zero initial opacity jump even if DWM material switching took extra milliseconds.
+    /// Stamped on the first rendered frame so frame 0 always launches cleanly at
+    /// exact `start_frac` even if DWM material switching took extra milliseconds.
     pub started: Option<Instant>,
     pub duration: Duration,
 }
 
-impl ThemeTransition {
-    pub fn progress_at(&mut self, now: Instant) -> f32 {
+impl ThemeRipple {
+    pub fn radius_fraction(&mut self, now: Instant) -> f32 {
         let started = *self.started.get_or_insert(now);
         let elapsed = now.saturating_duration_since(started).as_secs_f32();
         let dur = self.duration.as_secs_f32().max(0.001);
         let t = if elapsed >= dur {
             1.0
         } else {
-            cubic_bezier(0.22, 1.0, 0.36, 1.0, elapsed / dur)
+            // Smooth cinematic S-out curve: gentle launch from the toggle button,
+            // fluid sweep across the canvas, graceful deceleration into the far corner.
+            cubic_bezier(0.32, 0.0, 0.16, 1.0, elapsed / dur)
         };
         (self.start_frac + (self.target_frac - self.start_frac) * t).clamp(0.0, 1.0)
     }
@@ -503,7 +506,7 @@ pub struct AnimState {
     tweens: RefCell<HashMap<String, Tween>>,
     springs: RefCell<HashMap<String, SpringTrack>>,
     filter_morph: RefCell<Option<FilterMorph>>,
-    theme_transition: RefCell<Option<ThemeTransition>>,
+    theme_ripple: RefCell<Option<ThemeRipple>>,
     retired_theme_images: RefCell<Vec<Arc<RenderImage>>>,
     refresh_spins: RefCell<HashMap<String, RefreshSpin>>,
     page_transition: RefCell<Option<PageTransition>>,
@@ -527,7 +530,7 @@ impl AnimState {
             tweens: RefCell::new(HashMap::new()),
             springs: RefCell::new(HashMap::new()),
             filter_morph: RefCell::new(None),
-            theme_transition: RefCell::new(None),
+            theme_ripple: RefCell::new(None),
             retired_theme_images: RefCell::new(Vec::new()),
             refresh_spins: RefCell::new(HashMap::new()),
             page_transition: RefCell::new(None),
@@ -778,13 +781,16 @@ impl AnimState {
         }
     }
 
-    pub fn trigger_theme_transition(
+    pub fn trigger_theme_ripple(
         &self,
+        origin_x: f32,
+        origin_y: f32,
         old_bg: Hsla,
+        accent: Hsla,
         old_frame: Option<Arc<RenderImage>>,
         captured_viewport: (f32, f32),
     ) {
-        if let Some(prev) = self.theme_transition.borrow_mut().take() {
+        if let Some(prev) = self.theme_ripple.borrow_mut().take() {
             if let Some(img) = prev.old_frame {
                 self.retired_theme_images.borrow_mut().push(img);
             }
@@ -795,31 +801,34 @@ impl AnimState {
             }
             return;
         }
-        *self.theme_transition.borrow_mut() = Some(ThemeTransition {
+        *self.theme_ripple.borrow_mut() = Some(ThemeRipple {
+            origin_x,
+            origin_y,
             old_bg,
+            accent,
             old_frame,
             captured_viewport,
             start_frac: 0.0,
             target_frac: 1.0,
             started: None,
-            duration: Duration::from_millis(THEME_TRANSITION_MS),
+            duration: Duration::from_millis(400),
         });
     }
 
-    /// Smoothly retargets an in-flight theme crossfade (reversing back to the
-    /// captured old frame or resuming toward the new theme) without capturing a
-    /// dirty mid-transition frame. Returns `true` if an active transition was retargeted.
-    pub fn retarget_theme_transition(&self, target_frac: f32) -> bool {
+    /// Smoothly retargets an in-flight theme ripple (e.g. reversing from expand to
+    /// retract or resuming expand) without capturing a dirty mid-transition frame.
+    /// Returns `true` if an active ripple was retargeted.
+    pub fn retarget_theme_ripple(&self, target_frac: f32, accent: Hsla) -> bool {
         if self.reduce_motion.get() {
-            self.cancel_theme_transition();
+            self.cancel_theme_ripple();
             return false;
         }
         let now = Instant::now();
-        let mut slot = self.theme_transition.borrow_mut();
-        let Some(tr) = slot.as_mut() else {
+        let mut slot = self.theme_ripple.borrow_mut();
+        let Some(r) = slot.as_mut() else {
             return false;
         };
-        if !tr.is_active(now) {
+        if !r.is_active(now) {
             if let Some(done) = slot.take() {
                 if let Some(img) = done.old_frame {
                     self.retired_theme_images.borrow_mut().push(img);
@@ -827,30 +836,28 @@ impl AnimState {
             }
             return false;
         }
-        let cur = if tr.started.is_some() {
-            tr.progress_at(now)
+        let cur = if r.started.is_some() {
+            r.radius_fraction(now)
         } else {
-            tr.start_frac
+            r.start_frac
         };
         let dist = (target_frac - cur).abs();
-        tr.start_frac = cur;
-        tr.target_frac = target_frac;
-        tr.started = Some(now);
-        tr.duration = Duration::from_millis(
-            (THEME_TRANSITION_MS as f32 * dist.sqrt()).clamp(45.0, THEME_TRANSITION_MS as f32)
-                as u64,
-        );
+        r.start_frac = cur;
+        r.target_frac = target_frac;
+        r.accent = accent;
+        r.started = Some(now);
+        r.duration = Duration::from_millis((400.0 * dist.sqrt()).clamp(80.0, 400.0) as u64);
         true
     }
 
-    pub fn active_theme_transition(&self) -> Option<(ThemeTransition, f32)> {
+    pub fn active_theme_ripple(&self) -> Option<(ThemeRipple, f32)> {
         let now = self.frame_now.get();
-        let mut slot = self.theme_transition.borrow_mut();
-        let active = slot.as_ref().is_some_and(|tr| tr.is_active(now));
+        let mut slot = self.theme_ripple.borrow_mut();
+        let active = slot.as_ref().is_some_and(|r| r.is_active(now));
         if active {
-            let tr = slot.as_mut()?;
-            let frac = tr.progress_at(now);
-            Some((tr.clone(), frac))
+            let r = slot.as_mut()?;
+            let frac = r.radius_fraction(now);
+            Some((r.clone(), frac))
         } else {
             if let Some(done) = slot.take() {
                 if let Some(img) = done.old_frame {
@@ -861,23 +868,23 @@ impl AnimState {
         }
     }
 
-    /// Peeks the current active theme transition without mutating or stamping it,
+    /// Peeks the current active theme ripple without mutating or stamping it,
     /// allowing child views (such as the title-bar icon fallback) to stay locked
     /// to the exact same progress clock.
-    pub fn peek_theme_transition(&self) -> Option<(bool, f32)> {
+    pub fn peek_theme_ripple(&self) -> Option<(bool, f32)> {
         let now = self.frame_now.get();
-        let slot = self.theme_transition.borrow();
-        let tr = slot.as_ref()?;
-        if !tr.is_active(now) {
+        let slot = self.theme_ripple.borrow();
+        let r = slot.as_ref()?;
+        if !r.is_active(now) {
             return None;
         }
-        let mut copy = tr.clone();
-        let frac = copy.progress_at(now);
+        let mut copy = r.clone();
+        let frac = copy.radius_fraction(now);
         Some((copy.old_frame.is_some(), frac))
     }
 
-    pub fn cancel_theme_transition(&self) {
-        if let Some(prev) = self.theme_transition.borrow_mut().take() {
+    pub fn cancel_theme_ripple(&self) {
+        if let Some(prev) = self.theme_ripple.borrow_mut().take() {
             if let Some(img) = prev.old_frame {
                 self.retired_theme_images.borrow_mut().push(img);
             }
@@ -1153,10 +1160,10 @@ impl AnimState {
             return true;
         }
         if self
-            .theme_transition
+            .theme_ripple
             .borrow()
             .as_ref()
-            .is_some_and(|tr| tr.is_active(now))
+            .is_some_and(|r| r.is_active(now))
         {
             return true;
         }
@@ -1283,28 +1290,29 @@ mod tests {
     }
 
     #[test]
-    fn theme_transition_starts_at_zero_retargets_and_respects_reduce_motion() {
+    fn theme_ripple_starts_at_zero_retargets_and_respects_reduce_motion() {
         let anim = AnimState::new();
         anim.begin_frame();
         let bg = Hsla::default();
+        let accent = Hsla::default();
 
-        anim.trigger_theme_transition(bg, None, (1000.0, 700.0));
-        // Frame 0 stamps `started` on first sample so initial progress is always exact 0.0.
+        anim.trigger_theme_ripple(100.0, 20.0, bg, accent, None, (1000.0, 700.0));
+        // Frame 0 stamps `started` on first sample so initial radius is always exact 0.0.
         let (_, p0) = anim
-            .active_theme_transition()
-            .expect("transition should be active on frame 0");
+            .active_theme_ripple()
+            .expect("ripple should be active on frame 0");
         assert_eq!(p0, 0.0);
         assert!(anim.has_active());
 
-        // Retargeting mid-flight reverses the single active crossfade cleanly.
-        assert!(anim.retarget_theme_transition(0.0));
-        let (retracted, _) = anim.active_theme_transition().expect("still active");
+        // Retargeting mid-flight reverses the single active circle without spawning a second.
+        assert!(anim.retarget_theme_ripple(0.0, accent));
+        let (retracted, _) = anim.active_theme_ripple().expect("still active");
         assert_eq!(retracted.target_frac, 0.0);
 
         // Enabling reduce_motion immediately cancels any in-flight retarget.
         anim.set_reduce_motion(true);
-        assert!(!anim.retarget_theme_transition(1.0));
-        assert!(anim.active_theme_transition().is_none());
+        assert!(!anim.retarget_theme_ripple(1.0, accent));
+        assert!(anim.active_theme_ripple().is_none());
     }
 
     #[test]
