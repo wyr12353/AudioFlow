@@ -4,6 +4,50 @@ All notable changes to AudioFlow are documented here. / 本项目的重要变更
 
 ## [Unreleased]
 
+## [0.8.6] - 2026-12-31
+
+### ✨ 界面重构、悬浮 HUD 升级与交互动效精修
+
+- **设置页与 PEQ Studio 布局重构**：
+  - 将设置页重新归纳为 7 大分类，精简自解释选项的冗余说明，并将「原生硬件驱动支持清单」收纳为可点击进入的二级页面，外层更简洁清爽；
+  - 重构 PEQ Studio 顶部工具栏为固定两行布局（「还原 / 保存」锁定右上角，窗口缩放不再整行错位挤压），将「存至耳机库」移至频段表底部操作区；「自动拟合」弹窗升级为 4×2 目标曲线网格并补齐交互过渡动画。
+- **悬浮 HUD 视觉升级与布局锁定**：
+  - 保持原有 `352 × 56 dp` 外观尺寸，显著放大内部图标、标题、音量百分比与胶囊徽章字号，新增双层解析 SDF 投影、磨砂玻璃高光描边与 8 类提示的定制矢量图标徽章；
+  - 锁定百分比槽位、右侧 `68 × 26 dp` 徽章槽位及中英文统一光学基线，任意内容切换均不再导致元素晃动或位移。
+- **动效、侧边栏与视觉细节精修**：
+  - **侧边栏收起/展开优化**：锁定文字、胶囊标签与底部按钮的展开态宽度并禁止收缩重排，收起前半段经 `smoothstep` 快速平滑淡出，折叠态默认设备绿点错峰淡入，选中指示条按行索引同步跟随，彻底消除收起时的文字与控件挤压；
+  - **主题切换同步淡变**：将主页明暗主题切换改为全窗口同步 `130ms` 缓出淡变（首帧零跳变、标题栏图标严格同拍）；
+  - **输入框光标与暗色弹窗精修**：恢复标准 530ms 亮灭闪烁的白色光标并进一步加快平移速度（临界阻尼弹簧 `6000 / 154.92`）；去除暗色模式下设置/PEQ 弹窗与标题头的偏蓝底色，还原中性深灰质感；为启动动画中心图标新增轻柔双层投影。
+
+### 🛡️ 硬件驱动、AudioFlow DSP 与全栈稳定性加固
+
+- **飞傲 FiiO KA17 硬件回读加固与失败恢复卡片**：
+  - `FiioDriver` 强制要求双向 HID 集合（拒绝仅输出集合），适配 KA17 33 字节输入报告、跳过无响应的 `0x0B` 固件查询并按官方节奏加入 `15ms` 命令间隔与重试；默认 BYPASS / 原厂预设模式下容错放行 PEQ 查询，同时将核心 PEQ 读取优先于可选辅助控制并按独立预算限流；
+  - 沉浸式与 Bento 仪表盘均新增「硬件状态读取失败」恢复卡片（展示脱敏错误原因与「重新检测 / 打开设备探测仪」按钮），硬件回读异常时不再呈现大片空白。
+- **多品牌协议与底层传输深度加固**：
+  - **Topping**：修复立体声联动 `apply_peq_ram` 未同步写右声道、PEQ 关闭（`-1`）时 `read_state` 失败以及上传组装器重复尾帧导致的槽位偏移，并校验 RX CRC-16/MODBUS；
+  - **Fosi / SMSL / RME / miniDSP / Nothing / Qudelix / Moondrop / HiBy / Shanling**：修复 Fosi FPS/SMSL 禁用频段误报回读不匹配、DS3 `0x9E` 传输兼容与 ZH1 关闭态同步；修复 RME `midiOutReset` 掩盖发送超时；修复 Nothing 响应最小长度边界、FiiO SPP 帧长上限与 Qudelix 多包计数变化卡死；补齐 miniDSP 校验和验证与型号地址精确匹配；
+  - **HID / BLE / 串口底层**：合并重叠 I/O 封装并修复 `IOCTL_HID_GET_FEATURE` 参数与同步完成字节计数、USB 字符串超时后晚到结果晋升缓存、WinRT BLE 异步超时上限与 8N1 串口 `DCB` 全位清零。
+- **AudioFlow DSP（软 APO）与更新器加固**：
+  - 软 APO 实时心跳支持同开机周期内空闲保活（不再误回落为「等待音频服务加载」）；修复 `AudioFlowApo.cpp` 静音尾音淡变期缓冲区重叠拷贝 UB、空闲持续输出 `BUFFER_VALID` 导致的待机功耗问题及 Convolver IR 临时异常误杀全部 DSP；`endpoint-manager.ps1` 补齐 `RestoreAll` 孤儿 COM 清理与 `RefreshEngine` 升级刷新；
+  - 更新器全面加固：随机私有暂存目录（保留 `SY`/`BA`/`OW` 权限）、可取消校验与全阶段超时预算、`%TEMP%` 陈旧暂存清理、注册表 `InstallDir` 优先启动及后台线程卸载清理；修复 `device_images` 校验改为轻量读头避免 UI 线程重复加载大图，并支持 8K 壁纸（64MP 上限）。
+
+### 📦 发行包与校验
+
+- **Windows x64 安装包**：`AudioFlow_0.8.6_x64-setup.exe`
+- **Windows x64 便携版**：`AudioFlow_0.8.6_x64.zip`
+- **Windows ARM64 安装包**：`AudioFlow_0.8.6_arm64-setup.exe`
+- **Windows ARM64 便携版**：`AudioFlow_0.8.6_arm64.zip`
+- **SHA-256 校验文件**：`SHA256SUMS.txt`
+
+### ✨ UI Polish, HUD Redesign & Full-Stack Hardening (English)
+
+- **Settings & PEQ Studio Reorganization**: Reorganized Settings into 7 clean categories with trimmed descriptions and a drill-down Supported Drivers sub-page; locked PEQ Studio into a 2-row toolbar (`Revert / Save` pinned top-right) with `Save to Headphones` moved to the band table footer, and upgraded Auto-Fit with a 4×2 target grid and smooth animations.
+- **Redesigned Floating HUD**: Kept the compact `352 × 56 dp` outer capsule while enlarging interior typography, volume bar, and bespoke vector icon medallions with analytical 2-layer SDF shadow and locked geometric slots so nothing jitters across content changes.
+- **Sidebar Collapse, Synchronized Theme Fade & Input Polish**: Locked sidebar label/badge/footer containers to their expanded widths with `flex_shrink_0` and smooth early fade-out so collapsing never squishes text or pills; switched theme transitions to a synchronized `130ms` crossfade; refined caret to crisp 530ms white blinking with faster critically-damped glide; neutralized dark-mode popover/modal blue tint; added a subtle 2-layer drop shadow to the startup splash icon.
+- **FiiO KA17 & Multi-Driver Reliability**: Hardened `FiioDriver` bidirectional HID matching, 33B input sizing, `15ms` KA17 pacing, BYPASS/factory-slot tolerance, and PEQ-first query budgeting, plus added a Hardware Read Failed recovery card to both dashboards. Fixed stereo-linked writes and PEQ-off `-1` handling on Topping, disabled-band verification on Fosi FPS / SMSL, RME `midiOutReset` timeout masking, Nothing SPP frame bounds, miniDSP checksum & address matching, overlapped HID feature I/O, and bounded WinRT BLE discovery.
+- **AudioFlow DSP (Soft APO), Updater & Core Hardening**: Kept idle APO runtime active within the current boot session; fixed `AudioFlowApo.cpp` silent-tail crossfade overlapping `memcpy` UB, idle silence-floor gating (`BUFFER_SILENT`), and transient Convolver IR error handling; hardened updater staging directories, cancellation, stale temp cleanup, and header-only image validation (preserving 8K/64MP support).
+
 ## [0.8.5] - 2026-12-30
 
 ### 🐛 关键热修复与体验优化

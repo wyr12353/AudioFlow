@@ -707,6 +707,12 @@ bool verifySilentTail(IClassFactory *factory) {
     auto fillSentinel = [&]() {
         std::fill(output.begin(), output.end(), 1234.0f);
     };
+    auto hasSentinel = [&]() {
+        return std::any_of(
+            output.begin(),
+            output.end(),
+            [](float sample) { return sample == 1234.0f; });
+    };
     auto allSentinel = [&]() {
         return std::all_of(
             output.begin(),

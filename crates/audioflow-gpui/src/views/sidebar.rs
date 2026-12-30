@@ -15,6 +15,52 @@ pub const SIDEBAR_COLLAPSED_W: f32 = 58.0;
 pub const SIDEBAR_EXPANDED_W: f32 = 248.0;
 pub const SIDEBAR_COMPACT_EXPANDED_W: f32 = 224.0;
 
+#[derive(Debug, Clone, Copy)]
+struct SidebarCollapseMetrics {
+    progress: f32,
+    label_opacity: f32,
+    dot_opacity: f32,
+    row_h: f32,
+    list_pr: f32,
+    expanded_row_label_w: f32,
+    expanded_footer_label_w: f32,
+    expanded_empty_w: f32,
+}
+
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Computes synchronized sidebar collapse/expand geometry and fade opacities.
+/// Labels fade out cleanly across the upper portion of the collapse (`progress`
+/// 1.0 -> 0.58) while keeping their full expanded widths locked (`flex_shrink_0`),
+/// so text and pill badges never squish, re-truncate, or word-wrap mid-animation.
+fn sidebar_collapse_metrics(anim_w: f32, expanded_w: f32) -> SidebarCollapseMetrics {
+    let span = (expanded_w - SIDEBAR_COLLAPSED_W).max(1.0);
+    let progress = ((anim_w - SIDEBAR_COLLAPSED_W) / span).clamp(0.0, 1.0);
+    let label_opacity = smoothstep((progress - 0.58) / 0.42);
+    let dot_opacity = smoothstep((0.42 - progress) / 0.42);
+    let row_h = lerp_f32(42.0, 58.0, progress);
+    let list_pr = lerp_f32(8.0, 10.0, progress);
+    // Lock label slots to their exact expanded widths (row: pl 8 + pr 10 + border 2 + icon 40 = 60;
+    // footer: pl 8 + pr 7 + border 2 + icon 40 = 57) so shrinking the sidebar clips & fades
+    // cleanly without squeezing any child control or badge.
+    let expanded_row_label_w = (expanded_w - 60.0).max(0.0);
+    let expanded_footer_label_w = (expanded_w - 57.0).max(0.0);
+    let expanded_empty_w = (expanded_w - 18.0).max(0.0);
+    SidebarCollapseMetrics {
+        progress,
+        label_opacity,
+        dot_opacity,
+        row_h,
+        list_pr,
+        expanded_row_label_w,
+        expanded_footer_label_w,
+        expanded_empty_w,
+    }
+}
+
 pub fn target_sidebar_width(collapsed: bool, viewport_width: f32) -> f32 {
     if collapsed {
         SIDEBAR_COLLAPSED_W
@@ -36,14 +82,16 @@ pub fn render(
     let lang = app.lang();
     let collapsed = app.sidebar_collapsed;
     let viewport_w = f32::from(window.viewport_size().width);
+    let expanded_w = target_sidebar_width(false, viewport_w);
     let target_w = target_sidebar_width(collapsed, viewport_w);
     let anim_w = app
         .anim
         .sample_spring_px("sidebar-width", target_w, SpringPreset::Smooth);
-    let label_opacity = ((anim_w - 86.0) / 100.0).clamp(0.0, 1.0);
-    let show_labels = label_opacity > 0.02;
-    let dot_opacity = (1.0 - label_opacity).clamp(0.0, 1.0);
-    let row_h = lerp_f32(42.0, 58.0, label_opacity);
+    let metrics = sidebar_collapse_metrics(anim_w, expanded_w);
+    let label_opacity = metrics.label_opacity;
+    let show_labels = label_opacity > 0.01;
+    let dot_opacity = metrics.dot_opacity;
+    let row_h = metrics.row_h;
     let row_stride = row_h + 6.0;
     let visible = app.visible_devices();
     let hidden_non_hw = app.devices.len().saturating_sub(visible.len());
@@ -66,6 +114,8 @@ pub fn render(
         if show_labels {
             list_col = list_col.child(
                 div()
+                    .w(px(metrics.expanded_empty_w))
+                    .flex_shrink_0()
                     .px(px(10.0))
                     .py(px(6.0))
                     .opacity(label_opacity)
@@ -228,8 +278,8 @@ pub fn render(
 
                 row = row.child(
                     div()
-                        .flex_1()
-                        .min_w(px(0.0))
+                        .w(px(metrics.expanded_row_label_w))
+                        .flex_shrink_0()
                         .pr(px(10.0))
                         .opacity(label_opacity)
                         .flex()
@@ -311,8 +361,8 @@ pub fn render(
             .when(show_labels, |el| {
                 el.child(
                     div()
-                        .flex_1()
-                        .min_w(px(0.0))
+                        .w(px(metrics.expanded_footer_label_w))
+                        .flex_shrink_0()
                         .pr(px(12.0))
                         .opacity(label_opacity)
                         .text_size(px(FONT_SUB))
@@ -363,16 +413,17 @@ pub fn render(
     } else {
         pal.bg_surface
     };
-    let active_pill_bg = lerp_hsla(pal.bg_active_rail, expanded_pill_bg, label_opacity);
+    let active_pill_bg = lerp_hsla(pal.bg_active_rail, expanded_pill_bg, metrics.progress);
     let list_with_indicator = div()
         .relative()
         .w_full()
         .when_some(active_dev_idx, |el, idx| {
-            let pill_y = app.anim.sample_spring_px(
-                "sidebar-dev-active-y",
-                idx as f32 * row_stride,
+            let anim_idx = app.anim.sample_spring(
+                "sidebar-dev-active-idx",
+                idx as f32,
                 SpringPreset::Snappy,
             );
+            let pill_y = anim_idx * row_stride;
             el.child(
                 div()
                     .absolute()
@@ -444,7 +495,7 @@ pub fn render(
                 .min_h(px(0.0))
                 .w_full()
                 .pl(px(8.0))
-                .pr(px(if collapsed { 8.0 } else { 10.0 }))
+                .pr(px(metrics.list_pr))
                 .child(list_with_indicator)
                 .overflow_y_smooth_scrollbar()
                 .id("sidebar-device-scroll")
@@ -501,4 +552,42 @@ pub fn render(
                 ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{lerp_f32, sidebar_collapse_metrics, SIDEBAR_COLLAPSED_W, SIDEBAR_EXPANDED_W};
+
+    #[test]
+    fn sidebar_collapse_fades_labels_out_before_squishing_and_keeps_dot_disjoint() {
+        let expanded = SIDEBAR_EXPANDED_W;
+        let full = sidebar_collapse_metrics(expanded, expanded);
+        assert!((full.label_opacity - 1.0).abs() < 1e-5);
+        assert!((full.dot_opacity - 0.0).abs() < 1e-5);
+        assert!((full.row_h - 58.0).abs() < 1e-5);
+        assert!((full.expanded_row_label_w - 188.0).abs() < 1e-5);
+
+        let closed = sidebar_collapse_metrics(SIDEBAR_COLLAPSED_W, expanded);
+        assert!((closed.label_opacity - 0.0).abs() < 1e-5);
+        assert!((closed.dot_opacity - 1.0).abs() < 1e-5);
+        assert!((closed.row_h - 42.0).abs() < 1e-5);
+
+        // Labels must vanish completely by mid-collapse (keeping row_h > 50px while visible)
+        // and never overlap visually with the collapsed default-device dot.
+        let mut prev_label = 1.0f32;
+        for step in 0..=100 {
+            let w = lerp_f32(expanded, SIDEBAR_COLLAPSED_W, step as f32 / 100.0);
+            let m = sidebar_collapse_metrics(w, expanded);
+            assert!(m.label_opacity <= prev_label + 1e-6);
+            prev_label = m.label_opacity;
+            if m.label_opacity > 0.01 {
+                assert!(
+                    m.row_h >= 50.0,
+                    "row_h={} became too short while labels still visible at w={w}",
+                    m.row_h
+                );
+                assert_eq!(m.dot_opacity, 0.0, "dot must not overlap labels at w={w}");
+            }
+        }
+    }
 }
