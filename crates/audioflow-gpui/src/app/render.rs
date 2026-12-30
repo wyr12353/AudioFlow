@@ -747,25 +747,21 @@ pub(super) const SPLASH_LOGO_ANIMATION_MS: u64 = 720;
 fn splash_logo_shadows(dark: bool, scale: f32) -> Vec<gpui_kit::BoxShadow> {
     if dark {
         vec![
-            gpui_kit::BoxShadow::new(px(0.0), px(18.0 * scale), rgba(0x000000b3).into())
-                .blur_radius(px(44.0 * scale))
+            gpui_kit::BoxShadow::new(px(0.0), px(12.0 * scale), rgba(0x00000052).into())
+                .blur_radius(px(28.0 * scale))
                 .spread_radius(px(-4.0 * scale)),
-            gpui_kit::BoxShadow::new(px(0.0), px(8.0 * scale), rgba(0x00000080).into())
-                .blur_radius(px(18.0 * scale))
-                .spread_radius(px(-2.0 * scale)),
-            gpui_kit::BoxShadow::new(px(0.0), px(2.0 * scale), rgba(0x00000066).into())
-                .blur_radius(px(6.0 * scale)),
+            gpui_kit::BoxShadow::new(px(0.0), px(3.0 * scale), rgba(0x00000033).into())
+                .blur_radius(px(10.0 * scale))
+                .spread_radius(px(-scale)),
         ]
     } else {
         vec![
-            gpui_kit::BoxShadow::new(px(0.0), px(18.0 * scale), rgba(0x0f172a47).into())
-                .blur_radius(px(42.0 * scale))
-                .spread_radius(px(-6.0 * scale)),
-            gpui_kit::BoxShadow::new(px(0.0), px(8.0 * scale), rgba(0x0f172a33).into())
-                .blur_radius(px(18.0 * scale))
-                .spread_radius(px(-3.0 * scale)),
-            gpui_kit::BoxShadow::new(px(0.0), px(2.0 * scale), rgba(0x0f172a21).into())
-                .blur_radius(px(6.0 * scale)),
+            gpui_kit::BoxShadow::new(px(0.0), px(10.0 * scale), rgba(0x0f172a24).into())
+                .blur_radius(px(26.0 * scale))
+                .spread_radius(px(-5.0 * scale)),
+            gpui_kit::BoxShadow::new(px(0.0), px(3.0 * scale), rgba(0x0f172a17).into())
+                .blur_radius(px(8.0 * scale))
+                .spread_radius(px(-2.0 * scale)),
         ]
     }
 }

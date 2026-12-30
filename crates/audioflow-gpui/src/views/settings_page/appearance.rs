@@ -26,7 +26,7 @@ pub(super) fn collect_appearance_groups(
             ("dark", t(lang, "themeDark")),
         ],
         theme_idx,
-        200.0,
+        SETTINGS_DROPDOWN_W,
         app,
         pal,
         |this, idx, window, cx| {
@@ -55,7 +55,7 @@ pub(super) fn collect_appearance_groups(
             ("bento", t(lang, "dashboardLayoutBento")),
         ],
         if s.dashboard_layout == "bento" { 1 } else { 0 },
-        200.0,
+        SETTINGS_DROPDOWN_W,
         app,
         pal,
         |this, idx, window, cx| {
@@ -86,7 +86,7 @@ pub(super) fn collect_appearance_groups(
             ),
         ],
         mat_idx,
-        200.0,
+        SETTINGS_DROPDOWN_W,
         app,
         pal,
         |this, idx, window, cx| {
@@ -113,7 +113,7 @@ pub(super) fn collect_appearance_groups(
         "set-dd-lang",
         lang_options,
         lang_idx,
-        200.0,
+        SETTINGS_DROPDOWN_W,
         app,
         pal,
         |this, idx, window, cx| {
@@ -189,15 +189,15 @@ pub(super) fn collect_appearance_groups(
     g_visual.push_row(
         query,
         t(lang, "themeLabel"),
-        Some(t(lang, "themeDesc")),
-        "theme dark light system appearance 主题 深色 浅色 外观",
+        None,
+        "theme dark light system appearance 主题 深色 浅色 跟随系统 外观",
         theme_ctrl,
         pal,
     );
     g_visual.push_row(
         query,
         t(lang, "accentColorLabel"),
-        Some(t(lang, "accentColorDesc")),
+        None,
         "accent color palette blue emerald amber rose violet slate 强调色 主题色 配色 颜色",
         accent_row.into_any_element(),
         pal,
@@ -205,8 +205,8 @@ pub(super) fn collect_appearance_groups(
     g_visual.push_row(
         query,
         t(lang, "dashboardLayoutLabel"),
-        Some(t(lang, "dashboardLayoutDesc")),
-        "layout bento immersive dashboard 布局 沉浸 卡片",
+        None,
+        "layout bento immersive dashboard 布局 沉浸 卡片 模块",
         layout_ctrl,
         pal,
     );
@@ -221,7 +221,7 @@ pub(super) fn collect_appearance_groups(
     g_visual.push_row(
         query,
         t(lang, "langLabel"),
-        Some(t(lang, "langDesc")),
+        None,
         "language locale english chinese japanese korean 语言 中文 英文",
         lang_ctrl,
         pal,
@@ -278,7 +278,7 @@ pub(super) fn collect_appearance_groups(
                 "set-image-assign-target",
                 target_options,
                 target_idx,
-                200.0,
+                SETTINGS_DROPDOWN_W,
                 app,
                 pal,
                 move |this, idx, _, cx| {
@@ -296,6 +296,7 @@ pub(super) fn collect_appearance_groups(
         let is_default_active = active_image_id.is_none();
 
         let mut gallery = div()
+            .pt(px(4.0))
             .pb(px(16.0))
             .flex()
             .flex_wrap()
@@ -390,12 +391,14 @@ pub(super) fn collect_appearance_groups(
             .flex_col()
             .child(
                 div()
-                    .py(px(14.0))
+                    .min_h(px(60.0))
+                    .py(px(12.0))
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(px(12.0))
+                    .gap_x(px(SPACE_5))
+                    .gap_y(px(10.0))
                     .child(
                         div()
                             .flex_1()
@@ -419,6 +422,7 @@ pub(super) fn collect_appearance_groups(
             )
             .child(
                 div()
+                    .min_h(px(60.0))
                     .py(px(12.0))
                     .border_t_1()
                     .border_color(pal.border_subtle)
@@ -426,10 +430,12 @@ pub(super) fn collect_appearance_groups(
                     .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(px(12.0))
+                    .gap_x(px(SPACE_5))
+                    .gap_y(px(10.0))
                     .child(
                         div()
                             .text_size(px(FONT_BODY))
+                            .line_height(px(LINE_BODY))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_primary)
                             .child(t(lang, "imageTargetLabel")),
@@ -443,150 +449,37 @@ pub(super) fn collect_appearance_groups(
         );
     }
 
-    let mut g_win = FilteredGroup::new();
-    let system_badge_desc: SharedString = if s.hide_non_hardware_devices {
-        format!(
-            "{} {}",
-            t(lang, "showSysBadgeDesc"),
-            t(lang, "showSysBadgeHiddenHint")
-        )
-        .into()
+    let mut g_dash = FilteredGroup::new();
+    let is_bento = s.dashboard_layout == "bento";
+    let backdrop_desc = if is_bento {
+        t(lang, "dashHeroTitleBackdropImmersiveHint")
     } else {
-        t(lang, "showSysBadgeDesc")
+        t(lang, "dashHeroTitleBackdropDesc")
     };
-    g_win.push_row(
+    g_dash.push_row(
         query,
-        t(lang, "showSysBadgeLabel"),
-        Some(system_badge_desc),
-        "sidebar system audio badge 标签 侧边栏",
-        if s.hide_non_hardware_devices {
-            switch_ctrl_disabled("set-sys-badge", s.show_system_audio_badge, &app.anim, pal)
+        t(lang, "dashHeroTitleBackdropLabel"),
+        Some(backdrop_desc),
+        "dashboard hero title backdrop plate glass blur immersive 护底 标题 背景 模糊 毛玻璃 沉浸",
+        if is_bento {
+            switch_ctrl_disabled(
+                "set-dash-title-backdrop",
+                s.dashboard_hero_title_backdrop,
+                &app.anim,
+                pal,
+            )
         } else {
             switch_ctrl(
-                "set-sys-badge",
-                s.show_system_audio_badge,
+                "set-dash-title-backdrop",
+                s.dashboard_hero_title_backdrop,
                 &app.anim,
                 pal,
                 |this, v, w, cx| {
-                    this.update_settings_with(|c| c.show_system_audio_badge = v, w, cx);
+                    this.update_settings_with(|c| c.dashboard_hero_title_backdrop = v, w, cx);
                 },
                 cx,
             )
         },
-        pal,
-    );
-    g_win.push_row(
-        query,
-        t(lang, "hideNonHwLabel"),
-        Some(t(lang, "hideNonHwDesc")),
-        "hide non hardware dac sidebar filter 隐藏 非硬件",
-        switch_ctrl(
-            "set-hide-non-hw",
-            s.hide_non_hardware_devices,
-            &app.anim,
-            pal,
-            |this, v, w, cx| {
-                this.update_settings_with(|c| c.hide_non_hardware_devices = v, w, cx);
-            },
-            cx,
-        ),
-        pal,
-    );
-    g_win.push_row(
-        query,
-        t(lang, "rememberBoundsLabel"),
-        Some(t(lang, "rememberBoundsDesc")),
-        "window size position bounds remember 窗口 尺寸 位置 记忆",
-        switch_ctrl(
-            "set-rem-bounds",
-            s.remember_window_bounds,
-            &app.anim,
-            pal,
-            |this, v, w, cx| {
-                this.update_settings_with(|c| c.remember_window_bounds = v, w, cx);
-            },
-            cx,
-        ),
-        pal,
-    );
-    g_win.push_row(
-        query,
-        t(lang, "startPinLabel"),
-        Some(t(lang, "startPinDesc")),
-        "pin always on top window 置顶 窗口",
-        switch_ctrl(
-            "set-aot",
-            s.start_always_on_top,
-            &app.anim,
-            pal,
-            |this, v, w, cx| {
-                this.update_settings_with(|c| c.start_always_on_top = v, w, cx);
-            },
-            cx,
-        ),
-        pal,
-    );
-    g_win.push_row(
-        query,
-        t(lang, "sidebarCollapsedDefLabel"),
-        Some(
-            format!(
-                "{} {}",
-                t(lang, "sidebarCollapsedDefDesc"),
-                t(lang, "appliesNowAndStartupDefault")
-            )
-            .into(),
-        ),
-        "sidebar collapsed compact narrow default remember 侧边栏 折叠 紧凑 默认 记忆",
-        switch_ctrl(
-            "set-sb-collapsed",
-            s.sidebar_collapsed_default,
-            &app.anim,
-            pal,
-            |this, v, w, cx| {
-                this.update_settings_with(|c| c.sidebar_collapsed_default = v, w, cx);
-            },
-            cx,
-        ),
-        pal,
-    );
-    g_win.push_row(
-        query,
-        t(lang, "skipSplashLabel"),
-        Some(t(lang, "skipSplashDesc")),
-        "skip splash startup animation fast launch 跳过 启动 动画 开屏",
-        switch_ctrl(
-            "set-skip-splash",
-            s.skip_splash,
-            &app.anim,
-            pal,
-            |this, v, w, cx| {
-                this.update_settings_with(|c| c.skip_splash = v, w, cx);
-            },
-            cx,
-        ),
-        pal,
-    );
-    if let Some(el) = g_win.finish(t(lang, "groupSidebarWindow"), pal) {
-        groups.push(el);
-    }
-
-    let mut g_dash = FilteredGroup::new();
-    g_dash.push_row(
-        query,
-        t(lang, "dashHeroTitleBackdropLabel"),
-        Some(t(lang, "dashHeroTitleBackdropDesc")),
-        "dashboard hero title backdrop plate glass blur immersive 护底 标题 背景 模糊 毛玻璃 沉浸",
-        switch_ctrl(
-            "set-dash-title-backdrop",
-            s.dashboard_hero_title_backdrop,
-            &app.anim,
-            pal,
-            |this, v, w, cx| {
-                this.update_settings_with(|c| c.dashboard_hero_title_backdrop = v, w, cx);
-            },
-            cx,
-        ),
         pal,
     );
     g_dash.push_row(

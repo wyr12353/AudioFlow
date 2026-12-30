@@ -193,7 +193,11 @@ impl AudioFlowApp {
                 self.test_tone.stop();
                 self.test_tone_open = false;
             } else if self.active_page == ActivePage::Settings {
-                self.navigate_to(ActivePage::Device, cx);
+                if self.settings_subpage.is_some() {
+                    self.close_settings_subpage(cx);
+                } else {
+                    self.navigate_to(ActivePage::Device, cx);
+                }
             }
             cx.notify();
             return;

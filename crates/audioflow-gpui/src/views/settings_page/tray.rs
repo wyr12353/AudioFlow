@@ -11,7 +11,7 @@ pub(super) fn collect_tray_groups(
     cx: &mut Context<AudioFlowApp>,
 ) -> Vec<AnyElement> {
     let mut groups = Vec::new();
-    if section == SettingsSection::Tray {
+    if section == SettingsSection::General {
         let close_ctrl = settings_dropdown(
             "set-dd-close",
             vec![
@@ -19,7 +19,7 @@ pub(super) fn collect_tray_groups(
                 ("exit", t(lang, "closeActionExit")),
             ],
             if s.close_to_tray { 0 } else { 1 },
-            200.0,
+            SETTINGS_DROPDOWN_W,
             app,
             pal,
             |this, idx, window, cx| {
@@ -32,7 +32,7 @@ pub(super) fn collect_tray_groups(
         g_startup.push_row(
             query,
             t(lang, "autostartLabel"),
-            Some(t(lang, "autostartDesc")),
+            None,
             "autostart startup boot windows login 开机 自启 启动",
             switch_ctrl(
                 "set-autostart",
@@ -49,8 +49,8 @@ pub(super) fn collect_tray_groups(
         g_startup.push_row(
             query,
             t(lang, "startToTrayLabel"),
-            Some(t(lang, "startToTrayDesc")),
-            "start minimize tray background 启动 托盘 最小化",
+            None,
+            "start minimize tray background 启动 托盘 最小化 静默",
             switch_ctrl(
                 "set-stt",
                 s.start_to_tray,
@@ -65,8 +65,25 @@ pub(super) fn collect_tray_groups(
         );
         g_startup.push_row(
             query,
+            t(lang, "skipSplashLabel"),
+            None,
+            "skip splash startup animation fast launch 跳过 启动 动画 开屏",
+            switch_ctrl(
+                "set-skip-splash",
+                s.skip_splash,
+                &app.anim,
+                pal,
+                |this, v, w, cx| {
+                    this.update_settings_with(|c| c.skip_splash = v, w, cx);
+                },
+                cx,
+            ),
+            pal,
+        );
+        g_startup.push_row(
+            query,
             t(lang, "closeActionLabel"),
-            Some(t(lang, "closeActionDesc")),
+            None,
             "close hide quit exit tray 关闭 托盘 退出",
             close_ctrl,
             pal,
@@ -75,12 +92,107 @@ pub(super) fn collect_tray_groups(
             groups.push(el);
         }
 
+        let mut g_win = FilteredGroup::new();
+        g_win.push_row(
+            query,
+            t(lang, "rememberBoundsLabel"),
+            None,
+            "window size position bounds remember 窗口 尺寸 位置 记忆",
+            switch_ctrl(
+                "set-rem-bounds",
+                s.remember_window_bounds,
+                &app.anim,
+                pal,
+                |this, v, w, cx| {
+                    this.update_settings_with(|c| c.remember_window_bounds = v, w, cx);
+                },
+                cx,
+            ),
+            pal,
+        );
+        g_win.push_row(
+            query,
+            t(lang, "startPinLabel"),
+            None,
+            "pin always on top window 置顶 窗口",
+            switch_ctrl(
+                "set-aot",
+                s.start_always_on_top,
+                &app.anim,
+                pal,
+                |this, v, w, cx| {
+                    this.update_settings_with(|c| c.start_always_on_top = v, w, cx);
+                },
+                cx,
+            ),
+            pal,
+        );
+        g_win.push_row(
+            query,
+            t(lang, "sidebarCollapsedDefLabel"),
+            None,
+            "sidebar collapsed compact narrow default remember 侧边栏 折叠 紧凑 默认 记忆",
+            switch_ctrl(
+                "set-sb-collapsed",
+                s.sidebar_collapsed_default,
+                &app.anim,
+                pal,
+                |this, v, w, cx| {
+                    this.update_settings_with(|c| c.sidebar_collapsed_default = v, w, cx);
+                },
+                cx,
+            ),
+            pal,
+        );
+        g_win.push_row(
+            query,
+            t(lang, "hideNonHwLabel"),
+            Some(t(lang, "hideNonHwDesc")),
+            "hide non hardware dac sidebar filter 隐藏 非硬件",
+            switch_ctrl(
+                "set-hide-non-hw",
+                s.hide_non_hardware_devices,
+                &app.anim,
+                pal,
+                |this, v, w, cx| {
+                    this.update_settings_with(|c| c.hide_non_hardware_devices = v, w, cx);
+                },
+                cx,
+            ),
+            pal,
+        );
+        g_win.push_row(
+            query,
+            t(lang, "showSysBadgeLabel"),
+            s.hide_non_hardware_devices
+                .then(|| t(lang, "showSysBadgeHiddenHint")),
+            "sidebar system audio badge 标签 系统音频 侧边栏",
+            if s.hide_non_hardware_devices {
+                switch_ctrl_disabled("set-sys-badge", s.show_system_audio_badge, &app.anim, pal)
+            } else {
+                switch_ctrl(
+                    "set-sys-badge",
+                    s.show_system_audio_badge,
+                    &app.anim,
+                    pal,
+                    |this, v, w, cx| {
+                        this.update_settings_with(|c| c.show_system_audio_badge = v, w, cx);
+                    },
+                    cx,
+                )
+            },
+            pal,
+        );
+        if let Some(el) = g_win.finish(t(lang, "groupSidebarWindow"), pal) {
+            groups.push(el);
+        }
+
         let mut g_tray = FilteredGroup::new();
         g_tray.push_row(
             query,
             t(lang, "trayProfilesLabel"),
-            Some(t(lang, "trayProfilesDesc")),
-            "tray menu profiles presets 托盘 预设",
+            None,
+            "tray menu profiles presets headphone 托盘 预设 耳机库",
             switch_ctrl(
                 "set-tp",
                 s.tray_show_profiles,
@@ -96,8 +208,8 @@ pub(super) fn collect_tray_groups(
         g_tray.push_row(
             query,
             t(lang, "trayGainLabel"),
-            Some(t(lang, "trayGainDesc")),
-            "tray menu gain 托盘 增益",
+            None,
+            "tray menu gain 托盘 增益 推力",
             switch_ctrl(
                 "set-tg",
                 s.tray_show_gain,
@@ -113,8 +225,8 @@ pub(super) fn collect_tray_groups(
         g_tray.push_row(
             query,
             t(lang, "trayLedLabel"),
-            Some(t(lang, "trayLedDesc")),
-            "tray menu led light 托盘 指示灯",
+            None,
+            "tray menu led light 托盘 指示灯 灯控",
             switch_ctrl(
                 "set-tl",
                 s.tray_show_led,
@@ -130,8 +242,8 @@ pub(super) fn collect_tray_groups(
         g_tray.push_row(
             query,
             t(lang, "trayFormatsLabel"),
-            Some(t(lang, "trayFormatsDesc")),
-            "tray menu format sample rate pcm 托盘 采样率 格式",
+            None,
+            "tray menu format sample rate pcm 托盘 采样率 位深 格式",
             switch_ctrl(
                 "set-tf",
                 s.tray_show_formats,
@@ -272,7 +384,7 @@ pub(super) fn collect_tray_groups(
                 ("5", SharedString::from("5%")),
             ],
             vol_step_idx,
-            140.0,
+            SETTINGS_DROPDOWN_W,
             app,
             pal,
             |this, idx, w, cx| {
@@ -288,7 +400,7 @@ pub(super) fn collect_tray_groups(
         g_hk.push_row(
             query,
             t(lang, "volumeStepLabel"),
-            Some(t(lang, "volumeStepDesc")),
+            None,
             "volume step increment hotkey percent 音量 步进 百分比 热键",
             vol_step_ctrl,
             pal,
@@ -311,7 +423,7 @@ pub(super) fn collect_tray_groups(
                         ("bottom", t(lang, "hudPosBottom")),
                     ],
                     if s.hud_position == "bottom" { 1 } else { 0 },
-                    180.0,
+                    SETTINGS_DROPDOWN_W,
                     app,
                     pal,
                     |this, idx, w, cx| {
@@ -337,7 +449,7 @@ pub(super) fn collect_tray_groups(
             )
         } else {
             (
-                disabled_choice_display(pos_label, 180.0, pal),
+                disabled_choice_display(pos_label, SETTINGS_DROPDOWN_W, pal),
                 action_btn_opts("set-hud-test", t(lang, "hudTestBtn"), false, true, pal)
                     .into_any_element(),
             )
@@ -364,8 +476,8 @@ pub(super) fn collect_tray_groups(
         g_hud.push_row(
             query,
             t(lang, "hudAutoSwitchLabel"),
-            Some(t(lang, "hudAutoSwitchDesc")),
-            "hud auto switch process 悬浮 自动切换",
+            None,
+            "hud auto switch process plug 悬浮 自动切换 预设 设备",
             if s.hud_enabled {
                 switch_ctrl(
                     "set-hud-auto",
@@ -414,7 +526,7 @@ pub(super) fn collect_tray_groups(
                     ("3000", SharedString::from("3.0s")),
                 ],
                 hud_dur_idx,
-                140.0,
+                SETTINGS_DROPDOWN_W,
                 app,
                 pal,
                 |this, idx, w, cx| {
@@ -431,14 +543,14 @@ pub(super) fn collect_tray_groups(
         } else {
             disabled_choice_display(
                 hud_durations[hud_dur_idx.min(hud_durations.len() - 1)],
-                140.0,
+                SETTINGS_DROPDOWN_W,
                 pal,
             )
         };
         g_hud.push_row(
             query,
             t(lang, "hudDurationLabel"),
-            Some(t(lang, "hudDurationDesc")),
+            None,
             "hud duration timeout stay seconds 悬浮 时长 停留 时间",
             hud_dur_ctrl,
             pal,
@@ -451,7 +563,7 @@ pub(super) fn collect_tray_groups(
     groups
 }
 
-pub(super) fn render_tray(
+pub(super) fn render_general(
     app: &AudioFlowApp,
     s: &audioflow_core::model::AppSettings,
     lang: &str,
@@ -459,7 +571,7 @@ pub(super) fn render_tray(
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
     let mut col = div().flex().flex_col().gap(px(18.0));
-    for g in collect_tray_groups(app, s, lang, "", pal, SettingsSection::Tray, cx) {
+    for g in collect_tray_groups(app, s, lang, "", pal, SettingsSection::General, cx) {
         col = col.child(g);
     }
     col.into_any_element()

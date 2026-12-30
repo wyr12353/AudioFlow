@@ -14,7 +14,9 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::anim::{AnimState, SpringPreset};
-use crate::app::{ActiveModal, ActivePage, AudioFlowApp, PopoverSlot, SettingsSection};
+use crate::app::{
+    ActiveModal, ActivePage, AudioFlowApp, PopoverSlot, SettingsSection, SettingsSubPage,
+};
 use crate::backdrop_blur;
 use crate::i18n::{t, LANGUAGE_OPTIONS};
 use crate::platform::file_dialog;
@@ -52,9 +54,9 @@ pub fn render_split(
             t(lang, "secAppearance"),
         ),
         (
-            SettingsSection::Tray,
+            SettingsSection::General,
             IconName::SlidersHorizontal,
-            t(lang, "secStartupTray"),
+            t(lang, "secGeneral"),
         ),
         (
             SettingsSection::Controls,
@@ -94,9 +96,9 @@ pub fn render_split(
             search_results.extend(groups);
         }
         let groups =
-            tray::collect_tray_groups(app, s, lang, &query, pal, SettingsSection::Tray, cx);
+            tray::collect_tray_groups(app, s, lang, &query, pal, SettingsSection::General, cx);
         if !groups.is_empty() {
-            sections_with_results.push(SettingsSection::Tray);
+            sections_with_results.push(SettingsSection::General);
             search_results.extend(groups);
         }
         let groups =
@@ -115,9 +117,11 @@ pub fn render_split(
             sections_with_results.push(SettingsSection::Backup);
             search_results.extend(groups);
         }
-        if SettingsSection::Diagnostics.matches_query(&query, lang) {
+        let groups =
+            diagnostics::collect_diagnostics_groups(app, s, compact, lang, &query, pal, cx);
+        if !groups.is_empty() {
             sections_with_results.push(SettingsSection::Diagnostics);
-            search_results.push(diagnostics::render_diagnostics(app, s, lang, pal, cx));
+            search_results.extend(groups);
         }
         let groups = updates::collect_update_groups(app, s, lang, &query, pal, cx);
         if !groups.is_empty() {
@@ -166,15 +170,17 @@ pub fn render_split(
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let prev_sec = this.settings_section;
                     let clearing_search = !this.settings_query.is_empty();
-                    if prev_sec != sec || clearing_search {
+                    let leaving_subpage = this.settings_subpage.is_some();
+                    if prev_sec != sec || clearing_search || leaving_subpage {
                         this.close_all_popovers(cx);
                         if clearing_search {
                             this.settings_query.clear();
                             this.settings_search_input
                                 .update(cx, |state, cx| state.set_value("", window, cx));
                         }
+                        this.settings_subpage = None;
                         this.settings_section = sec;
-                        let offset_y = if clearing_search {
+                        let offset_y = if clearing_search || (leaving_subpage && prev_sec == sec) {
                             -12.0
                         } else if sec.nav_index() < prev_sec.nav_index() {
                             -14.0
@@ -318,6 +324,12 @@ pub fn render_split(
                 .scrollbar_right(px(0.0)),
         );
 
+    let active_subpage = if is_searching {
+        None
+    } else {
+        app.settings_subpage
+    };
+
     // Right section content cards — unified per-item search results when query is non-empty
     let section_body: AnyElement = if is_searching {
         if search_results.is_empty() {
@@ -333,22 +345,102 @@ pub fn render_split(
             }
             col.into_any_element()
         }
+    } else if let Some(SettingsSubPage::SupportedDrivers) = active_subpage {
+        diagnostics::render_supported_drivers_subpage(app, compact, lang, pal)
     } else {
         match app.settings_section {
             SettingsSection::Appearance => appearance::render_appearance(app, s, lang, pal, cx),
-            SettingsSection::Tray => tray::render_tray(app, s, lang, pal, cx),
+            SettingsSection::General => tray::render_general(app, s, lang, pal, cx),
             SettingsSection::Controls => tray::render_controls(app, s, lang, pal, cx),
             SettingsSection::Audio => audio::render_audio(app, s, lang, pal, cx),
             SettingsSection::Backup => backup::render_backup(app, s, lang, pal, cx),
             SettingsSection::Updates => updates::render_updates(app, s, lang, pal, cx),
-            SettingsSection::Diagnostics => diagnostics::render_diagnostics(app, s, lang, pal, cx),
+            SettingsSection::Diagnostics => {
+                diagnostics::render_diagnostics(app, s, compact, lang, pal, cx)
+            }
         }
     };
 
-    let page_title = if is_searching {
-        t(lang, "settingsSearchResults")
+    let page_header: AnyElement = if is_searching {
+        div()
+            .min_w(px(0.0))
+            .text_size(px(FONT_PAGE))
+            .line_height(px(LINE_PAGE))
+            .font_weight(FontWeight::BOLD)
+            .text_color(pal.text_primary)
+            .truncate()
+            .child(t(lang, "settingsSearchResults"))
+            .into_any_element()
+    } else if let Some(SettingsSubPage::SupportedDrivers) = active_subpage {
+        let driver_count = app
+            .diagnostics_cache
+            .as_ref()
+            .map(|d| d.supported_drivers.len());
+        let hover_fg = pal.text_primary;
+        let hover_bg = pal.bg_elevated;
+        let active_bg = pal.bg_elevated_hover;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .id("set-subpage-back")
+                    .cursor_pointer()
+                    .self_start()
+                    .ml(px(-8.0))
+                    .h(px(30.0))
+                    .px(px(8.0))
+                    .rounded(px(RADIUS_CONTROL))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_size(px(FONT_SUB))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(pal.text_secondary)
+                    .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
+                    .active(move |st| st.bg(active_bg))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_settings_subpage(cx);
+                    }))
+                    .child(lucide_icon(IconName::ArrowLeft, 14.0, pal.text_secondary))
+                    .child(t(lang, "secDiagnostics")),
+            )
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .text_size(px(FONT_PAGE))
+                            .line_height(px(LINE_PAGE))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(pal.text_primary)
+                            .truncate()
+                            .child(t(lang, "groupSupportedBrands")),
+                    )
+                    .when_some(driver_count, |el, count| {
+                        el.child(
+                            pill(format!("{count}"), pal.bg_elevated, pal.text_secondary)
+                                .flex_shrink_0()
+                                .font_family(FONT_MONO),
+                        )
+                    }),
+            )
+            .into_any_element()
     } else {
-        active_title
+        div()
+            .min_w(px(0.0))
+            .text_size(px(FONT_PAGE))
+            .line_height(px(LINE_PAGE))
+            .font_weight(FontWeight::BOLD)
+            .text_color(pal.text_primary)
+            .truncate()
+            .child(active_title)
+            .into_any_element()
     };
 
     let (sec_offset_y, sec_opacity) = app.anim.sample_content_slide("settings-section");
@@ -371,25 +463,18 @@ pub fn render_split(
             .flex()
             .flex_col()
             .gap(px(SPACE_4))
-            .child(
-                div()
-                    .min_w(px(0.0))
-                    .text_size(px(FONT_PAGE))
-                    .line_height(px(LINE_PAGE))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(pal.text_primary)
-                    .truncate()
-                    .child(page_title),
-            )
+            .child(page_header)
             .child(section_body),
     );
 
     let scroll_reset_token = if is_searching {
         100
+    } else if active_subpage == Some(SettingsSubPage::SupportedDrivers) {
+        61
     } else {
         match app.settings_section {
             SettingsSection::Appearance => 1,
-            SettingsSection::Tray => 2,
+            SettingsSection::General => 2,
             SettingsSection::Controls => 3,
             SettingsSection::Audio => 4,
             SettingsSection::Backup => 5,

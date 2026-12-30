@@ -96,6 +96,7 @@ pub struct AudioFlowApp {
 
     pub active_page: ActivePage,
     pub settings_section: SettingsSection,
+    pub settings_subpage: Option<SettingsSubPage>,
     pub active_modal: ActiveModal,
     pub modal_closing: bool,
     pub modal_progress: f32,
@@ -105,6 +106,7 @@ pub struct AudioFlowApp {
     pub preset_popover_tab: PresetPopoverTab,
     pub target_menu_open: bool,
     pub eq_preset_menu_open: bool,
+    pub peq_more_menu_open: bool,
     pub band_type_menu_idx: Option<usize>,
     pub band_node_context_menu: Option<(usize, f32, f32)>,
     pub rendered_band_node_context_menu: Option<(usize, f32, f32)>,
@@ -673,6 +675,7 @@ impl AudioFlowApp {
             diagnostics_refresh_seq: 0,
             active_page: ActivePage::Device,
             settings_section: SettingsSection::Appearance,
+            settings_subpage: None,
             active_modal: ActiveModal::None,
             modal_closing: false,
             modal_progress: 0.0,
@@ -688,6 +691,7 @@ impl AudioFlowApp {
             preset_popover_tab: PresetPopoverTab::Scenes,
             target_menu_open: false,
             eq_preset_menu_open: false,
+            peq_more_menu_open: false,
             band_type_menu_idx: None,
             band_node_context_menu: None,
             rendered_band_node_context_menu: None,
@@ -1228,12 +1232,56 @@ impl AudioFlowApp {
         let was_searching = !self.settings_query.trim().is_empty();
         let is_searching = !query.trim().is_empty();
         self.settings_query = query;
+        if is_searching {
+            self.settings_subpage = None;
+        }
+        if is_searching
+            && self.active_page == ActivePage::Settings
+            && self.diagnostics_cache.is_none()
+        {
+            self.refresh_diagnostics(cx);
+        }
         if was_searching != is_searching && self.active_page == ActivePage::Settings {
             let offset_y = if is_searching { 10.0 } else { -10.0 };
             self.anim
                 .trigger_content_slide("settings-section", offset_y, 160);
         }
         cx.notify();
+    }
+
+    pub fn open_settings_subpage(
+        &mut self,
+        subpage: SettingsSubPage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_all_popovers(cx);
+        if !self.settings_query.is_empty() {
+            self.settings_query.clear();
+            self.settings_search_input
+                .update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        match subpage {
+            SettingsSubPage::SupportedDrivers => {
+                self.settings_section = SettingsSection::Diagnostics;
+                if self.diagnostics_cache.is_none() {
+                    self.refresh_diagnostics(cx);
+                }
+            }
+        }
+        self.settings_subpage = Some(subpage);
+        self.anim
+            .trigger_content_slide("settings-section", 14.0, 180);
+        cx.notify();
+    }
+
+    pub fn close_settings_subpage(&mut self, cx: &mut Context<Self>) {
+        if self.settings_subpage.take().is_some() {
+            self.close_all_popovers(cx);
+            self.anim
+                .trigger_content_slide("settings-section", -14.0, 180);
+            cx.notify();
+        }
     }
 
     pub fn active_headphone_for(&self, dev: &UnifiedDevice) -> Option<&HeadphonePreset> {
@@ -1388,6 +1436,7 @@ impl AudioFlowApp {
         self.profiles_menu_open = false;
         self.target_menu_open = false;
         self.eq_preset_menu_open = false;
+        self.peq_more_menu_open = false;
         self.band_type_menu_idx = None;
         self.band_node_context_menu = None;
         self.rendered_band_node_context_menu = None;
@@ -1419,6 +1468,8 @@ impl AudioFlowApp {
             Some(PopoverSlot::Target)
         } else if self.eq_preset_menu_open {
             Some(PopoverSlot::EqPreset)
+        } else if self.peq_more_menu_open {
+            Some(PopoverSlot::PeqMore)
         } else if let Some(idx) = self.band_type_menu_idx {
             Some(PopoverSlot::BandType(idx))
         } else if let Some((idx, _, _)) = self.band_node_context_menu {
@@ -1440,6 +1491,7 @@ impl AudioFlowApp {
             self.profiles_menu_open = false;
             self.target_menu_open = false;
             self.eq_preset_menu_open = false;
+            self.peq_more_menu_open = false;
             self.band_type_menu_idx = None;
             self.band_node_context_menu = None;
             self.device_context_menu = None;
@@ -1526,6 +1578,8 @@ impl AudioFlowApp {
             }
             if page == ActivePage::Settings {
                 self.refresh_diagnostics(cx);
+            } else {
+                self.settings_subpage = None;
             }
             if matches!(prev_page, ActivePage::Settings | ActivePage::Peq)
                 && page == ActivePage::Device
@@ -1773,17 +1827,19 @@ mod tests {
     }
 
     #[test]
-    fn settings_search_matches_sections_by_terms() {
-        assert!(SettingsSection::Audio.matches_query("safe volume", "en-US"));
-        assert!(SettingsSection::Appearance.matches_query("bento theme", "en-US"));
-        assert!(SettingsSection::Backup.matches_query("restore", "en-US"));
-        assert!(SettingsSection::Audio.matches_query("音量", "zh-CN"));
-        assert!(SettingsSection::Audio.matches_query("device alias", "en-US"));
-        assert!(!SettingsSection::Appearance.matches_query("device alias", "en-US"));
-        assert!(SettingsSection::Controls.matches_query("global hotkey", "en-US"));
-        assert!(!SettingsSection::Tray.matches_query("global hotkey", "en-US"));
-        assert!(!SettingsSection::Tray.matches_query("diagnostics", "en-US"));
-        assert!(SettingsSection::Updates.matches_query("", "en-US"));
+    fn settings_sections_have_strictly_increasing_nav_order() {
+        let ordered = [
+            SettingsSection::Appearance,
+            SettingsSection::General,
+            SettingsSection::Controls,
+            SettingsSection::Audio,
+            SettingsSection::Backup,
+            SettingsSection::Diagnostics,
+            SettingsSection::Updates,
+        ];
+        for (expected, section) in ordered.into_iter().enumerate() {
+            assert_eq!(section.nav_index(), expected);
+        }
     }
 
     #[test]

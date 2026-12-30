@@ -79,26 +79,12 @@ pub(super) fn collect_backup_groups(
                 }))
             });
 
-    if !query.is_empty()
-        && setting_matches(
-            query,
-            t(lang, "hpLibraryTitle").as_ref(),
-            None,
-            "headphone iem overear earbud library preset 耳机 耳机库 调音库",
-        )
-    {
-        groups.push(render_headphones_manager(app, lang, pal, cx));
+    if let Some(el) = render_headphones_manager(app, lang, query, pal, cx) {
+        groups.push(el);
     }
 
-    if !query.is_empty()
-        && setting_matches(
-            query,
-            t(lang, "groupProfilesMgr").as_ref(),
-            None,
-            "profile preset scene 预设 场景 管理",
-        )
-    {
-        groups.push(render_profiles_manager(app, lang, pal, cx));
+    if let Some(el) = render_profiles_manager(app, lang, query, pal, cx) {
+        groups.push(el);
     }
 
     let mut g_data = FilteredGroup::new();
@@ -113,15 +99,15 @@ pub(super) fn collect_backup_groups(
     g_data.push_row(
         query,
         t(lang, "importBackupLabel"),
-        Some(t(lang, "importBackupDesc")),
+        None,
         "import backup json restore 导入 备份 恢复",
         import_btn.into_any_element(),
         pal,
     );
-    g_data.push_hint(
+    g_data.push_row(
         query,
         t(lang, "openDataDirLabel"),
-        Some(format!("{} · {}", t(lang, "openDataDirDesc"), data_dir_str).into()),
+        Some(SharedString::from(data_dir_str)),
         "data folder directory explorer path 数据 目录 文件夹",
         action_btn("bk-open-dir", t(lang, "openDataDirBtn"), false, pal)
             .on_click(cx.listener(|this, _, _, cx| {
@@ -154,12 +140,7 @@ pub(super) fn render_backup(
     pal: &AppPalette,
     cx: &mut Context<AudioFlowApp>,
 ) -> AnyElement {
-    let mut col = div()
-        .flex()
-        .flex_col()
-        .gap(px(18.0))
-        .child(render_headphones_manager(app, lang, pal, cx))
-        .child(render_profiles_manager(app, lang, pal, cx));
+    let mut col = div().flex().flex_col().gap(px(18.0));
     for g in collect_backup_groups(app, lang, "", pal, cx) {
         col = col.child(g);
     }
@@ -169,9 +150,19 @@ pub(super) fn render_backup(
 fn render_headphones_manager(
     app: &AudioFlowApp,
     lang: &str,
+    query: &str,
     pal: &AppPalette,
     cx: &mut Context<AudioFlowApp>,
-) -> AnyElement {
+) -> Option<AnyElement> {
+    let is_searching = !query.trim().is_empty();
+    let group_title = t(lang, "hpLibraryTitle");
+    let group_matches = !is_searching
+        || setting_matches(
+            query,
+            group_title.as_ref(),
+            None,
+            "headphone iem overear earbud library preset 耳机 耳机库 调音库",
+        );
     let locked = app.data_operation_busy || app.profile_io_busy;
     let form_factor_label = |ff: &str| match ff {
         "overear" => t(lang, "hpFormOverEar"),
@@ -180,8 +171,28 @@ fn render_headphones_manager(
         "other" => t(lang, "hpFormOther"),
         _ => t(lang, "hpFormIem"),
     };
+    let matching_hps: Vec<_> = app
+        .headphones
+        .iter()
+        .filter(|hp| {
+            if group_matches {
+                return true;
+            }
+            let ff = form_factor_label(&hp.form_factor);
+            setting_matches(
+                query,
+                &hp.name,
+                hp.source_label.as_deref(),
+                ff.as_ref(),
+            )
+        })
+        .collect();
+    if is_searching && !group_matches && matching_hps.is_empty() {
+        return None;
+    }
+
     let mut list = div().flex().flex_col().gap(px(8.0));
-    if app.headphones.is_empty() {
+    if matching_hps.is_empty() {
         list = list.child(
             div()
                 .py(px(10.0))
@@ -190,7 +201,7 @@ fn render_headphones_manager(
                 .child(t(lang, "hpEmptyHint")),
         );
     } else {
-        for hp in &app.headphones {
+        for hp in matching_hps {
             let hp_edit = hp.clone();
             let hp_del_id = hp.id.clone();
             let hp_del_name = hp.name.clone();
@@ -298,38 +309,72 @@ fn render_headphones_manager(
         }
     }
 
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(group_label(t(lang, "hpLibraryTitle"), pal))
-                .child(
-                    action_btn("bk-hp-add", t(lang, "hpAddNew"), false, pal)
-                        .when(locked, |el| el.opacity(0.45).cursor_default())
-                        .when(!locked, |el| {
-                            el.on_click(cx.listener(|this, _, window, cx| {
-                                this.open_headphone_modal(None, window, cx);
-                            }))
-                        }),
-                ),
-        )
-        .child(card_box_plain(pal).child(list))
-        .into_any_element()
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(group_label(group_title, pal))
+                    .child(
+                        action_btn("bk-hp-add", t(lang, "hpAddNew"), false, pal)
+                            .when(locked, |el| el.opacity(0.45).cursor_default())
+                            .when(!locked, |el| {
+                                el.on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_headphone_modal(None, window, cx);
+                                }))
+                            }),
+                    ),
+            )
+            .child(card_box_plain(pal).child(list))
+            .into_any_element(),
+    )
 }
 
 fn render_profiles_manager(
     app: &AudioFlowApp,
     lang: &str,
+    query: &str,
     pal: &AppPalette,
     cx: &mut Context<AudioFlowApp>,
-) -> AnyElement {
+) -> Option<AnyElement> {
+    let is_searching = !query.trim().is_empty();
+    let group_title = t(lang, "groupProfilesMgr");
+    let group_matches = !is_searching
+        || setting_matches(
+            query,
+            group_title.as_ref(),
+            None,
+            "profile preset scene 预设 场景 管理",
+        );
+    let matching_profiles: Vec<(usize, &_)> = app
+        .profiles
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| {
+            if group_matches {
+                return true;
+            }
+            let summary = format_profile_summary(p, lang);
+            let dev_name = p
+                .device_key
+                .as_deref()
+                .and_then(|dk| app.devices.iter().find(|d| d.device_key == dk))
+                .map(|d| app.device_display_name(d))
+                .unwrap_or_default();
+            setting_matches(query, &p.name, Some(&summary), &dev_name)
+        })
+        .collect();
+    if is_searching && !group_matches && matching_profiles.is_empty() {
+        return None;
+    }
+
     let mut prof_list = div().flex().flex_col().gap(px(8.0));
-    if app.profiles.is_empty() {
+    if matching_profiles.is_empty() {
         prof_list = prof_list.child(
             div()
                 .py(px(12.0))
@@ -340,7 +385,7 @@ fn render_profiles_manager(
     } else {
         let total_profiles = app.profiles.len();
         let profiles_locked = app.data_operation_busy || app.profile_io_busy;
-        for (p_idx, p) in app.profiles.iter().enumerate() {
+        for (p_idx, p) in matching_profiles {
             let p_edit = p.clone();
             let pid_del = p.id.clone();
             let pid_up = p.id.clone();
@@ -512,22 +557,24 @@ fn render_profiles_manager(
         }
     }
 
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(group_label(t(lang, "groupProfilesMgr"), pal))
-                .child(pill(
-                    format!("{}", app.profiles.len()),
-                    pal.bg_elevated,
-                    pal.text_muted,
-                )),
-        )
-        .child(card_box_plain(pal).child(prof_list))
-        .into_any_element()
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(group_label(group_title, pal))
+                    .child(pill(
+                        format!("{}", app.profiles.len()),
+                        pal.bg_elevated,
+                        pal.text_muted,
+                    )),
+            )
+            .child(card_box_plain(pal).child(prof_list))
+            .into_any_element(),
+    )
 }

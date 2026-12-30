@@ -1,9 +1,9 @@
 //! Animated text input & textarea wrappers with smooth focus border transitions
-//! (appear & disappear) and a steady, critically-damped gliding text caret.
+//! (appear & disappear) and a blinking, critically-damped gliding text caret.
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{Input, InputState, PrepaintCaretGeometry, Textarea, TextareaState};
 use gpui_kit::*;
@@ -15,11 +15,111 @@ const FOCUS_IN_MS: f32 = 165.0;
 const FOCUS_OUT_MS: f32 = 205.0;
 const FOCUS_MIN_MS: f32 = 36.0;
 
-/// Critically-damped spring (`zeta ≈ 1.0`, zero overshoot, ~68 ms crisp glide)
+/// Critically-damped spring (`zeta ≈ 1.0`, zero overshoot, ~60 ms crisp glide)
 /// that preserves velocity across rapid keystrokes and arrow-key holds.
-const CARET_SPRING: SpringConfig = SpringConfig::new(3100.0, 111.35, 1.0);
+const CARET_SPRING: SpringConfig = SpringConfig::new(4000.0, 126.49, 1.0);
 const CARET_SETTLE_EPS: f32 = 0.1;
 const CARET_WIDTH_PX: f32 = 1.6;
+
+/// Smooth blinking rhythm (~1.06 s period, slight visible bias):
+/// 500 ms solid on -> 120 ms smooth fade out -> 320 ms off -> 120 ms smooth fade in.
+const BLINK_HOLD_ON_MS: u64 = 500;
+const BLINK_FADE_MS: u64 = 120;
+const BLINK_HOLD_OFF_MS: u64 = 320;
+const BLINK_CYCLE_MS: u64 = BLINK_HOLD_ON_MS + BLINK_FADE_MS + BLINK_HOLD_OFF_MS + BLINK_FADE_MS;
+/// Step blink half-period when `reduce_motion` is enabled.
+const BLINK_REDUCED_HALF_MS: u64 = 530;
+/// Hand off to next vsync frame instead of spawning a sub-frame timer.
+const BLINK_FRAME_HANDOFF_MS: u64 = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlinkSchedule {
+    NextFrame,
+    WakeAt(Instant),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct BlinkSample {
+    alpha: f32,
+    schedule: BlinkSchedule,
+}
+
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn sample_blink(origin: Instant, now: Instant, reduce_motion: bool) -> BlinkSample {
+    let elapsed_ns = now.saturating_duration_since(origin).as_nanos();
+    if reduce_motion {
+        let half_ns = u128::from(BLINK_REDUCED_HALF_MS) * 1_000_000;
+        let cycle_ns = half_ns * 2;
+        let cycle_idx = elapsed_ns / cycle_ns;
+        let phase_ns = elapsed_ns % cycle_ns;
+        let cycle_start = origin + Duration::from_nanos((cycle_idx * cycle_ns) as u64);
+        if phase_ns < half_ns {
+            let next_edge = cycle_start + Duration::from_millis(BLINK_REDUCED_HALF_MS);
+            return BlinkSample {
+                alpha: 1.0,
+                schedule: BlinkSchedule::WakeAt(next_edge),
+            };
+        }
+        let next_edge = cycle_start + Duration::from_millis(BLINK_REDUCED_HALF_MS * 2);
+        return BlinkSample {
+            alpha: 0.0,
+            schedule: BlinkSchedule::WakeAt(next_edge),
+        };
+    }
+
+    let cycle_ns = u128::from(BLINK_CYCLE_MS) * 1_000_000;
+    let cycle_idx = elapsed_ns / cycle_ns;
+    let phase_ns = elapsed_ns % cycle_ns;
+    let phase_ms = (phase_ns as f64) / 1_000_000.0;
+    let cycle_start = origin + Duration::from_nanos((cycle_idx * cycle_ns) as u64);
+
+    let hold_on_end = BLINK_HOLD_ON_MS as f64;
+    let fade_out_end = (BLINK_HOLD_ON_MS + BLINK_FADE_MS) as f64;
+    let hold_off_end = (BLINK_HOLD_ON_MS + BLINK_FADE_MS + BLINK_HOLD_OFF_MS) as f64;
+    let fade_ms = BLINK_FADE_MS as f64;
+
+    if phase_ms < hold_on_end {
+        let rem_ms = hold_on_end - phase_ms;
+        let schedule = if rem_ms <= BLINK_FRAME_HANDOFF_MS as f64 {
+            BlinkSchedule::NextFrame
+        } else {
+            BlinkSchedule::WakeAt(cycle_start + Duration::from_millis(BLINK_HOLD_ON_MS))
+        };
+        BlinkSample {
+            alpha: 1.0,
+            schedule,
+        }
+    } else if phase_ms < fade_out_end {
+        let t = ((phase_ms - hold_on_end) / fade_ms) as f32;
+        BlinkSample {
+            alpha: 1.0 - smoothstep(t),
+            schedule: BlinkSchedule::NextFrame,
+        }
+    } else if phase_ms < hold_off_end {
+        let rem_ms = hold_off_end - phase_ms;
+        let schedule = if rem_ms <= BLINK_FRAME_HANDOFF_MS as f64 {
+            BlinkSchedule::NextFrame
+        } else {
+            BlinkSchedule::WakeAt(
+                cycle_start + Duration::from_millis(BLINK_HOLD_ON_MS + BLINK_FADE_MS + BLINK_HOLD_OFF_MS),
+            )
+        };
+        BlinkSample {
+            alpha: 0.0,
+            schedule,
+        }
+    } else {
+        let t = ((phase_ms - hold_off_end) / fade_ms) as f32;
+        BlinkSample {
+            alpha: smoothstep(t),
+            schedule: BlinkSchedule::NextFrame,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 struct CaretSpring {
@@ -122,14 +222,21 @@ struct InputFxState {
     focus: BoolTrack,
     caret: CaretSpring,
     was_focused: bool,
+    blink_origin: Instant,
+    blink_wake_at: Option<Instant>,
+    blink_wake_task: Option<Task<()>>,
 }
 
 impl Default for InputFxState {
     fn default() -> Self {
+        let now = Instant::now();
         Self {
             focus: BoolTrack::settled(false, FOCUS_IN_MS, FOCUS_OUT_MS, FOCUS_MIN_MS),
-            caret: CaretSpring::new(Instant::now()),
+            caret: CaretSpring::new(now),
             was_focused: false,
+            blink_origin: now,
+            blink_wake_at: None,
+            blink_wake_task: None,
         }
     }
 }
@@ -160,8 +267,9 @@ fn paint_input_fx(
     let is_focused = snapshot.is_focused;
 
     let mut need_frame = false;
+    let mut wake_at_needed: Option<Instant> = None;
     let focus_t: f32;
-    let mut caret_draw: Option<(Bounds<Pixels>, Bounds<Pixels>, bool)> = None;
+    let mut caret_draw: Option<(Bounds<Pixels>, Bounds<Pixels>, bool, f32)> = None;
 
     {
         let mut fx = fx_cell.borrow_mut();
@@ -173,7 +281,7 @@ fn paint_input_fx(
             need_frame = true;
         }
 
-        // 2. Steady, smoothly gliding caret while focused and active (no blinking)
+        // 2. Smoothly gliding & blinking caret while focused and window is active
         let show_caret = is_focused && window_active;
         if show_caret {
             let just_focused = !fx.was_focused;
@@ -184,12 +292,40 @@ fn paint_input_fx(
                 let cursor_bounds = geom.cursor_bounds();
                 let target_rel_x = f32::from(cursor_bounds.origin.x - input_bounds.origin.x);
                 let target_rel_y = f32::from(cursor_bounds.origin.y - input_bounds.origin.y);
+                let target_changed = fx.caret.initialized
+                    && ((target_rel_x - fx.caret.target_x).abs() > 0.15
+                        || (target_rel_y - fx.caret.target_y).abs() > 0.15);
                 let snap_now = just_focused || reduce_motion;
 
                 let caret_moving = fx.caret.step(target_rel_x, target_rel_y, now, snap_now);
-                if caret_moving {
-                    need_frame = true;
-                }
+                let blink_alpha = if just_focused || target_changed || caret_moving {
+                    fx.blink_origin = now;
+                    fx.blink_wake_at = None;
+                    fx.blink_wake_task = None;
+                    if caret_moving {
+                        need_frame = true;
+                    } else {
+                        let sample = sample_blink(fx.blink_origin, now, reduce_motion);
+                        match sample.schedule {
+                            BlinkSchedule::NextFrame => need_frame = true,
+                            BlinkSchedule::WakeAt(deadline) => wake_at_needed = Some(deadline),
+                        }
+                    }
+                    1.0
+                } else {
+                    let sample = sample_blink(fx.blink_origin, now, reduce_motion);
+                    match sample.schedule {
+                        BlinkSchedule::NextFrame => {
+                            fx.blink_wake_at = None;
+                            fx.blink_wake_task = None;
+                            need_frame = true;
+                        }
+                        BlinkSchedule::WakeAt(deadline) => {
+                            wake_at_needed = Some(deadline);
+                        }
+                    }
+                    sample.alpha
+                };
 
                 let caret_x = input_bounds.origin.x + px(fx.caret.x.position);
                 let caret_y = input_bounds.origin.y + px(fx.caret.y.position);
@@ -201,10 +337,39 @@ fn paint_input_fx(
                     point(input_bounds.origin.x - px(1.0), input_bounds.origin.y),
                     size(input_bounds.size.width + px(2.0), input_bounds.size.height),
                 );
-                caret_draw = Some((draw_bounds, clip_bounds, caret_moving));
+                caret_draw = Some((draw_bounds, clip_bounds, caret_moving, blink_alpha));
+            } else {
+                fx.blink_wake_at = None;
+                fx.blink_wake_task = None;
             }
         } else {
             fx.was_focused = false;
+            fx.blink_wake_at = None;
+            fx.blink_wake_task = None;
+        }
+    }
+
+    // Schedule a single timer wake-up for steady blink holds (0 GPU frames while holding)
+    if let Some(deadline) = wake_at_needed {
+        let should_spawn = {
+            let fx = fx_cell.borrow();
+            fx.blink_wake_at != Some(deadline) || fx.blink_wake_task.is_none()
+        };
+        if should_spawn {
+            let wait = deadline.saturating_duration_since(now);
+            let fx_weak = Rc::downgrade(fx_cell);
+            let task = window.spawn(cx, async move |cx| {
+                cx.background_executor().timer(wait).await;
+                if let Some(fx_rc) = fx_weak.upgrade() {
+                    fx_rc.borrow_mut().blink_wake_at = None;
+                    let _ = cx.update(|window, _| {
+                        window.refresh();
+                    });
+                }
+            });
+            let mut fx = fx_cell.borrow_mut();
+            fx.blink_wake_at = Some(deadline);
+            fx.blink_wake_task = Some(task);
         }
     }
 
@@ -232,8 +397,10 @@ fn paint_input_fx(
         }
     }
 
-    // Paint steady gliding caret clipped to the text viewport
-    if let Some((raw_bounds, clip_bounds, caret_moving)) = caret_draw {
+    // Paint blinking gliding caret clipped to the text viewport
+    if let Some((raw_bounds, clip_bounds, caret_moving, blink_alpha)) =
+        caret_draw.filter(|(_, _, _, alpha)| *alpha > 0.004)
+    {
         let scale = window.scale_factor();
         let caret_bounds = if caret_moving {
             raw_bounds
@@ -251,7 +418,7 @@ fn paint_input_fx(
             window.paint_quad(PaintQuad {
                 bounds: caret_bounds,
                 corner_radii: Corners::all(corner_r),
-                background: caret_color.into(),
+                background: caret_color.opacity(blink_alpha).into(),
                 border_widths: Edges::default(),
                 border_color: transparent_black(),
                 border_style: BorderStyle::Solid,
@@ -265,7 +432,7 @@ fn paint_input_fx(
 }
 
 /// Drop-in animated wrapper around `gpui_kit::component::input::Input` with
-/// smooth blue focus border fade-in/out and a steady gliding text caret.
+/// smooth blue focus border fade-in/out and a blinking gliding text caret.
 #[derive(IntoElement)]
 pub struct AnimatedInput {
     state: Entity<InputState>,
@@ -365,7 +532,7 @@ pub fn animated_input(state: &Entity<InputState>, pal: &AppPalette) -> AnimatedI
 }
 
 /// Animated multi-line textarea wrapper with smooth focus border fade-in/out
-/// and a steady 2D gliding text caret (horizontal & vertical across lines).
+/// and a blinking 2D gliding text caret (horizontal & vertical across lines).
 #[derive(IntoElement)]
 pub struct AnimatedTextarea {
     state: Entity<TextareaState>,
@@ -469,7 +636,11 @@ pub fn animated_textarea(
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{CaretSpring, CARET_SETTLE_EPS, FOCUS_IN_MS, FOCUS_MIN_MS, FOCUS_OUT_MS};
+    use super::{
+        sample_blink, BlinkSchedule, CaretSpring, BLINK_CYCLE_MS, BLINK_FADE_MS,
+        BLINK_HOLD_OFF_MS, BLINK_HOLD_ON_MS, BLINK_REDUCED_HALF_MS, CARET_SETTLE_EPS,
+        FOCUS_IN_MS, FOCUS_MIN_MS, FOCUS_OUT_MS,
+    };
     use crate::anim::BoolTrack;
 
     #[test]
@@ -542,5 +713,95 @@ mod tests {
             "critically damped caret should not overshoot (max_x={max_x})"
         );
         assert!((spring.x.position - 120.0).abs() <= CARET_SETTLE_EPS);
+    }
+
+    #[test]
+    fn caret_blink_cycles_smoothly_and_uses_timers_during_holds() {
+        let origin = Instant::now();
+
+        // Solid-on hold schedules a timer at BLINK_HOLD_ON_MS
+        let s0 = sample_blink(origin, origin, false);
+        assert_eq!(s0.alpha, 1.0);
+        assert_eq!(
+            s0.schedule,
+            BlinkSchedule::WakeAt(origin + Duration::from_millis(BLINK_HOLD_ON_MS))
+        );
+
+        // Within 16 ms of edge hands off to vsync frame
+        let s_edge = sample_blink(
+            origin,
+            origin + Duration::from_millis(BLINK_HOLD_ON_MS - 8),
+            false,
+        );
+        assert_eq!(s_edge.alpha, 1.0);
+        assert_eq!(s_edge.schedule, BlinkSchedule::NextFrame);
+
+        // Mid fade-out is smoothly decreasing with frame-by-frame scheduling
+        let s_out = sample_blink(
+            origin,
+            origin + Duration::from_millis(BLINK_HOLD_ON_MS + BLINK_FADE_MS / 2),
+            false,
+        );
+        assert!(
+            (s_out.alpha - 0.5).abs() < 0.02,
+            "expected ~0.5 mid fade-out, got {}",
+            s_out.alpha
+        );
+        assert_eq!(s_out.schedule, BlinkSchedule::NextFrame);
+
+        // Solid-off hold has alpha 0 and wakes at fade-in start
+        let off_start = BLINK_HOLD_ON_MS + BLINK_FADE_MS;
+        let s_off = sample_blink(origin, origin + Duration::from_millis(off_start + 50), false);
+        assert_eq!(s_off.alpha, 0.0);
+        assert_eq!(
+            s_off.schedule,
+            BlinkSchedule::WakeAt(origin + Duration::from_millis(off_start + BLINK_HOLD_OFF_MS))
+        );
+
+        // Mid fade-in rises back smoothly
+        let fade_in_start = off_start + BLINK_HOLD_OFF_MS;
+        let s_in = sample_blink(
+            origin,
+            origin + Duration::from_millis(fade_in_start + BLINK_FADE_MS / 2),
+            false,
+        );
+        assert!(
+            (s_in.alpha - 0.5).abs() < 0.02,
+            "expected ~0.5 mid fade-in, got {}",
+            s_in.alpha
+        );
+        assert_eq!(s_in.schedule, BlinkSchedule::NextFrame);
+
+        // Wraps cleanly to cycle 1
+        let s_wrap = sample_blink(
+            origin,
+            origin + Duration::from_millis(BLINK_CYCLE_MS + 10),
+            false,
+        );
+        assert_eq!(s_wrap.alpha, 1.0);
+        assert_eq!(
+            s_wrap.schedule,
+            BlinkSchedule::WakeAt(
+                origin + Duration::from_millis(BLINK_CYCLE_MS + BLINK_HOLD_ON_MS)
+            )
+        );
+
+        // Reduce motion uses pure timer step blinking
+        let r_on = sample_blink(origin, origin + Duration::from_millis(100), true);
+        assert_eq!(r_on.alpha, 1.0);
+        assert_eq!(
+            r_on.schedule,
+            BlinkSchedule::WakeAt(origin + Duration::from_millis(BLINK_REDUCED_HALF_MS))
+        );
+        let r_off = sample_blink(
+            origin,
+            origin + Duration::from_millis(BLINK_REDUCED_HALF_MS + 10),
+            true,
+        );
+        assert_eq!(r_off.alpha, 0.0);
+        assert_eq!(
+            r_off.schedule,
+            BlinkSchedule::WakeAt(origin + Duration::from_millis(BLINK_REDUCED_HALF_MS * 2))
+        );
     }
 }

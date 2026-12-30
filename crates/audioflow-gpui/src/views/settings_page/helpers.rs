@@ -1,6 +1,9 @@
 use super::*;
 use crate::theme::{RADIUS_MINI};
 
+pub(super) const SETTINGS_DROPDOWN_W: f32 = 200.0;
+pub(super) const SETTINGS_DROPDOWN_WIDE_W: f32 = 230.0;
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn settings_dropdown_opts<T: Into<SharedString>>(
     menu_id: &'static str,
@@ -146,9 +149,9 @@ fn setting_row_inner(
     show_description: bool,
 ) -> Div {
     let mut row = div()
-        .py(px(14.0))
+        .py(px(12.0))
         .when(!first, |el| el.border_t_1().border_color(pal.border_subtle))
-        .min_h(px(40.0))
+        .min_h(px(60.0))
         .w_full()
         .flex()
         .flex_wrap()
@@ -227,42 +230,24 @@ impl FilteredGroup {
         control: AnyElement,
         pal: &AppPalette,
     ) -> bool {
-        self.push_row_inner(query, title.into(), desc, keywords, control, pal, true)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn push_hint(
-        &mut self,
-        query: &str,
-        title: impl Into<SharedString>,
-        desc: Option<SharedString>,
-        keywords: &str,
-        control: AnyElement,
-        pal: &AppPalette,
-    ) -> bool {
-        self.push_row_inner(query, title.into(), desc, keywords, control, pal, true)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn push_row_inner(
-        &mut self,
-        query: &str,
-        title: SharedString,
-        desc: Option<SharedString>,
-        keywords: &str,
-        control: AnyElement,
-        pal: &AppPalette,
-        show_description: bool,
-    ) -> bool {
+        let title = title.into();
         if !setting_matches(query, title.as_ref(), desc.as_deref(), keywords) {
             return false;
         }
-        let first = self.rows.is_empty();
-        self.rows.push(
-            setting_row_inner(title, desc, control, first, pal, show_description)
-                .into_any_element(),
-        );
+        self.push_row_unconditional(title, desc, control, pal);
         true
+    }
+
+    pub(super) fn push_row_unconditional(
+        &mut self,
+        title: impl Into<SharedString>,
+        desc: Option<SharedString>,
+        control: AnyElement,
+        pal: &AppPalette,
+    ) {
+        let first = self.rows.is_empty();
+        self.rows
+            .push(setting_row_inner(title.into(), desc, control, first, pal, true).into_any_element());
     }
 
     pub(super) fn push_custom(&mut self, element: AnyElement) {

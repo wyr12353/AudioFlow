@@ -175,10 +175,10 @@ pub(super) fn render_autoeq_modal(
 
     let tablist = div()
         .relative()
-        .px(px(18.0))
+        .px(px(20.0))
         .border_b_1()
         .border_color(pal.border_subtle)
-        .child(div().absolute().inset_0().px(px(18.0)).child(underline))
+        .child(div().absolute().inset_0().px(px(20.0)).child(underline))
         .child(
             div()
                 .relative()
@@ -192,7 +192,12 @@ pub(super) fn render_autoeq_modal(
                         app.autoeq_tab == AutoEqImportTab::Online,
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
+                        let prev = this.autoeq_tab;
                         this.autoeq_tab = AutoEqImportTab::Online;
+                        if prev != AutoEqImportTab::Online {
+                            this.anim
+                                .trigger_content_slide("autoeq-tab-content", -10.0, 170);
+                        }
                         this.autoeq_search_input
                             .update(cx, |input, cx| input.focus(window, cx));
                         cx.notify();
@@ -206,7 +211,13 @@ pub(super) fn render_autoeq_modal(
                         app.autoeq_tab == AutoEqImportTab::Paste,
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
+                        let prev = this.autoeq_tab;
                         this.autoeq_tab = AutoEqImportTab::Paste;
+                        if prev != AutoEqImportTab::Paste {
+                            let dir = if prev == AutoEqImportTab::Fit { -10.0 } else { 10.0 };
+                            this.anim
+                                .trigger_content_slide("autoeq-tab-content", dir, 170);
+                        }
                         this.modal_focus.focus(window, cx);
                         cx.notify();
                     })),
@@ -219,7 +230,12 @@ pub(super) fn render_autoeq_modal(
                         app.autoeq_tab == AutoEqImportTab::Fit,
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
+                        let prev = this.autoeq_tab;
                         this.autoeq_tab = AutoEqImportTab::Fit;
+                        if prev != AutoEqImportTab::Fit {
+                            this.anim
+                                .trigger_content_slide("autoeq-tab-content", 10.0, 170);
+                        }
                         this.modal_focus.focus(window, cx);
                         cx.notify();
                     })),
@@ -562,289 +578,480 @@ pub(super) fn render_autoeq_modal(
         }
         AutoEqImportTab::Fit => {
             let mut fit_col = div()
-                .px(px(20.0))
+                .pl(px(20.0))
+                .pr(px(20.0))
                 .py(px(16.0))
-                .h(px(import_tab_h))
-                .overflow_y_smooth_scrollbar()
-                .id("autoeq-fit-scroll")
-                .scrollbar_compact()
-                .scrollbar_inset_y(px(8.0))
-                .scrollbar_right(px(2.0))
                 .flex()
                 .flex_col()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(FONT_BODY))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(pal.text_primary)
-                                .child(t(lang, "autoFitMeasuredLabel")),
-                        )
-                        .child(
-                            action_btn("fit-pick-csv", t(lang, "autoFitLoadCsv"), false, pal)
-                                .on_click(cx.listener(|_this, _, window, cx| {
-                                    let dialog = rfd::FileDialog::new()
-                                        .add_filter("FR CSV/TXT", &["csv", "txt", "tsv", "frd"]);
-                                    file_dialog::pick_file_in_window(
-                                        window,
-                                        cx,
-                                        dialog,
-                                        |this, p, window, cx| match storage::read_text_file_bounded(
-                                            &p.display().to_string(),
-                                            2 * 1024 * 1024,
-                                        ) {
-                                            Ok(txt) => {
-                                                this.fit_measured_label = p
-                                                    .file_name()
-                                                    .and_then(|n| n.to_str())
-                                                    .unwrap_or("measured.csv")
-                                                    .to_string();
-                                                this.fit_measured_csv = txt.clone();
-                                                this.fit_measured_input.update(cx, |s, cx| {
-                                                    s.set_value(txt, window, cx);
-                                                });
-                                                this.fit_result = None;
-                                                cx.notify();
-                                            }
-                                            Err(e) => this.notify(e, true, cx),
-                                        },
-                                    );
-                                })),
-                        ),
-                )
-                .when(!app.fit_measured_label.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .text_size(px(FONT_MICRO))
-                            .text_color(pal.text_muted)
-                            .child(app.fit_measured_label.clone()),
-                    )
-                })
-                .child(div().h(px(96.0)).child(animated_textarea(
-                    &app.fit_measured_input,
-                    pal,
-                    px(RADIUS_CONTROL),
-                    px(6.0),
-                )))
+                .gap(px(14.0))
                 .child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(6.0))
+                        .gap(px(8.0))
                         .child(
                             div()
-                                .text_size(px(FONT_CAPTION))
-                                .text_color(pal.text_secondary)
-                                .child(t(lang, "autoFitTargetLabel")),
-                        )
-                        .child({
-                            let target_presets: [(&'static str, &'static str, SharedString); 8] = [
-                                ("fit-t-hie", "harman_ie_2019", t(lang, "targetHarmanIe")),
-                                ("fit-t-hoe", "harman_oe_2018", t(lang, "targetHarmanOe")),
-                                ("fit-t-ief", "ief_neutral_2023", t(lang, "targetIefNeutral")),
-                                ("fit-t-jm1", "jm1_5128", SharedString::new_static("JM-1")),
-                                ("fit-t-5128", "bk5128_df", SharedString::new_static("5128 DF")),
-                                ("fit-t-ief25", "ief_pref_2025", SharedString::new_static("IEF 2025")),
-                                ("fit-t-flat", "flat", t(lang, "targetFlat")),
-                                ("fit-t-custom", "custom", t(lang, "autoFitTargetCustom")),
-                            ];
-                            let mut seg = segmented_container(pal);
-                            for (elem_id, preset_id, label) in target_presets {
-                                seg = seg.child(
-                                    segmented_option(
-                                        elem_id,
-                                        label,
-                                        app.fit_target_preset == preset_id,
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .min_w(px(0.0))
+                                                .truncate()
+                                                .text_size(px(FONT_SUB))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text_primary)
+                                                .child(t(lang, "autoFitMeasuredLabel")),
+                                        )
+                                        .when(!app.fit_measured_label.is_empty(), |el| {
+                                            el.child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .max_w(px(180.0))
+                                                    .px(px(8.0))
+                                                    .py(px(3.0))
+                                                    .rounded(px(RADIUS_PILL))
+                                                    .bg(pal.bg_elevated)
+                                                    .text_size(px(FONT_MICRO))
+                                                    .text_color(pal.text_secondary)
+                                                    .overflow_hidden()
+                                                    .truncate()
+                                                    .child(app.fit_measured_label.clone()),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    action_btn(
+                                        "fit-pick-csv",
+                                        t(lang, "autoFitLoadCsv"),
+                                        false,
                                         pal,
                                     )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.fit_target_preset = preset_id.into();
-                                            this.fit_result = None;
-                                            cx.notify();
-                                        },
-                                    )),
-                                );
-                            }
-                            seg
-                        }),
-                );
-
-            if app.fit_target_preset == "custom" {
-                fit_col = fit_col
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                action_btn(
-                                    "fit-pick-target",
-                                    t(lang, "autoFitLoadCsv"),
-                                    false,
-                                    pal,
-                                )
-                                .on_click(cx.listener(
-                                    |_this, _, window, cx| {
-                                        let dialog = rfd::FileDialog::new().add_filter(
-                                            "Target CSV/TXT",
-                                            &["csv", "txt", "tsv", "frd"],
-                                        );
+                                    .on_click(cx.listener(|_this, _, window, cx| {
+                                        let dialog = rfd::FileDialog::new()
+                                            .add_filter("FR CSV/TXT", &["csv", "txt", "tsv", "frd"]);
                                         file_dialog::pick_file_in_window(
                                             window,
                                             cx,
                                             dialog,
-                                            |this, p, window, cx| {
-                                                match storage::read_text_file_bounded(
-                                                    &p.display().to_string(),
-                                                    2 * 1024 * 1024,
-                                                ) {
-                                                    Ok(txt) => {
-                                                        this.fit_target_label = p
-                                                            .file_name()
-                                                            .and_then(|n| n.to_str())
-                                                            .unwrap_or("target.csv")
-                                                            .to_string();
-                                                        this.fit_target_csv = txt.clone();
-                                                        this.fit_target_input.update(
-                                                            cx,
-                                                            |s, cx| {
-                                                                s.set_value(txt, window, cx);
-                                                            },
-                                                        );
-                                                        this.fit_result = None;
-                                                        cx.notify();
-                                                    }
-                                                    Err(e) => this.notify(e, true, cx),
+                                            |this, p, window, cx| match storage::read_text_file_bounded(
+                                                &p.display().to_string(),
+                                                2 * 1024 * 1024,
+                                            ) {
+                                                Ok(txt) => {
+                                                    this.fit_measured_label = p
+                                                        .file_name()
+                                                        .and_then(|n| n.to_str())
+                                                        .unwrap_or("measured.csv")
+                                                        .to_string();
+                                                    this.fit_measured_csv = txt.clone();
+                                                    this.fit_measured_input.update(cx, |s, cx| {
+                                                        s.set_value(txt, window, cx);
+                                                    });
+                                                    this.fit_result = None;
+                                                    cx.notify();
                                                 }
+                                                Err(e) => this.notify(e, true, cx),
                                             },
                                         );
-                                    },
-                                )),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .truncate()
-                                    .text_size(px(FONT_CAPTION))
-                                    .text_color(pal.text_secondary)
-                                    .child(if app.fit_target_label.is_empty() {
-                                        t(lang, "autoFitTargetCustom")
-                                    } else {
-                                        SharedString::from(app.fit_target_label.clone())
-                                    }),
-                            )
-                            .when(!app.fit_target_csv.trim().is_empty(), |el| {
-                                el.child(
-                                    action_btn(
-                                        "fit-save-custom-target",
-                                        t(lang, "saveCustomTargetBtn"),
-                                        false,
-                                        pal,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.save_current_custom_target(cx);
-                                        },
-                                    )),
-                                )
-                            }),
+                                    })),
+                                ),
+                        )
+                        .child(div().h(px(96.0)).child(animated_textarea(
+                            &app.fit_measured_input,
+                            pal,
+                            px(RADIUS_INNER),
+                            px(8.0),
+                        ))),
+                )
+                .child({
+                    let target_presets: [(&'static str, &'static str, SharedString); 8] = [
+                        ("fit-t-hie", "harman_ie_2019", t(lang, "targetHarmanIe")),
+                        ("fit-t-hoe", "harman_oe_2018", t(lang, "targetHarmanOe")),
+                        ("fit-t-ief", "ief_neutral_2023", t(lang, "targetIefNeutral")),
+                        ("fit-t-jm1", "jm1_5128", SharedString::new_static("JM-1")),
+                        ("fit-t-5128", "bk5128_df", SharedString::new_static("5128 DF")),
+                        ("fit-t-ief25", "ief_pref_2025", SharedString::new_static("IEF 2025")),
+                        ("fit-t-flat", "flat", t(lang, "targetFlat")),
+                        ("fit-t-custom", "custom", t(lang, "autoFitTargetCustom")),
+                    ];
+                    let active_idx = target_presets
+                        .iter()
+                        .position(|(_, pid, _)| *pid == app.fit_target_preset)
+                        .unwrap_or(0);
+                    let target_col = (active_idx % 4) as f32;
+                    let target_row = (active_idx / 4) as f32;
+                    let slide_col = app.anim.sample_spring(
+                        "fit-target-col",
+                        target_col,
+                        SpringPreset::Snappy,
+                    );
+                    let slide_row = app.anim.sample_spring(
+                        "fit-target-row",
+                        target_row,
+                        SpringPreset::Snappy,
+                    );
+                    let pill_fill = pal.accent_soft;
+                    let pill_border = pal.accent;
+                    let selector_canvas = canvas(
+                        |bounds, _, _| bounds,
+                        move |bounds, _, window, _| {
+                            let w = f32::from(bounds.size.width);
+                            let h = f32::from(bounds.size.height);
+                            if w <= 1.0 || h <= 1.0 {
+                                return;
+                            }
+                            let gap = 4.0_f32;
+                            let cell_w = ((w - 3.0 * gap) / 4.0).max(1.0);
+                            let cell_h = ((h - gap) / 2.0).max(1.0);
+                            let x = f32::from(bounds.origin.x) + slide_col * (cell_w + gap);
+                            let y = f32::from(bounds.origin.y) + slide_row * (cell_h + gap);
+                            window.paint_quad(quad(
+                                Bounds::new(point(px(x), px(y)), size(px(cell_w), px(cell_h))),
+                                Corners::all(px(RADIUS_MINI)),
+                                pill_fill,
+                                Edges::all(px(1.0)),
+                                pill_border,
+                                BorderStyle::Solid,
+                            ));
+                        },
                     )
-                    .child(div().h(px(76.0)).child(animated_textarea(
-                        &app.fit_target_input,
-                        pal,
-                        px(RADIUS_CONTROL),
-                        px(6.0),
-                    )));
-            }
+                    .size_full();
+
+                    let mut grid = div().relative().grid().grid_cols(4).gap(px(4.0));
+                    for (elem_id, preset_id, label) in target_presets {
+                        let active = app.fit_target_preset == preset_id;
+                        let chip_t = app.anim.sample(
+                            &format!("fit-target-chip-{preset_id}"),
+                            if active { 1.0 } else { 0.0 },
+                            160,
+                        );
+                        let fg = crate::anim::lerp_hsla(pal.text_secondary, pal.accent, chip_t);
+                        let hover_bg = if active {
+                            transparent_black()
+                        } else {
+                            pal.subtle_hover_bg()
+                        };
+                        let active_bg = if active {
+                            transparent_black()
+                        } else {
+                            pal.subtle_active_bg()
+                        };
+                        let hover_fg = if active { pal.accent } else { pal.text_primary };
+                        let tip = label.clone();
+                        grid = grid.child(
+                            div()
+                                .id(elem_id)
+                                .cursor_pointer()
+                                .min_w(px(0.0))
+                                .h(px(34.0))
+                                .px(px(8.0))
+                                .rounded(px(RADIUS_MINI))
+                                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                                .active(move |s| s.bg(active_bg))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(FONT_CAPTION))
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(fg)
+                                .tooltip(crate::views::widgets::text_tooltip(tip))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.fit_target_preset = preset_id.into();
+                                    this.fit_result = None;
+                                    cx.notify();
+                                }))
+                                .child(div().min_w(px(0.0)).truncate().child(label)),
+                        );
+                    }
+
+                    let is_custom = app.fit_target_preset == "custom";
+                    let custom_t = app.anim.sample(
+                        "fit-custom-target-open",
+                        if is_custom { 1.0 } else { 0.0 },
+                        180,
+                    );
+
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(px(FONT_SUB))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.text_primary)
+                                .child(t(lang, "autoFitTargetLabel")),
+                        )
+                        .child(
+                            div()
+                                .mt(px(8.0))
+                                .relative()
+                                .p(px(3.0))
+                                .rounded(px(RADIUS_INNER))
+                                .bg(pal.bg_canvas)
+                                .border_1()
+                                .border_color(pal.border_subtle)
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .inset(px(3.0))
+                                        .child(selector_canvas),
+                                )
+                                .child(grid),
+                        )
+                        .when(custom_t > 0.005, |el| {
+                            let panel = div()
+                                .p(px(12.0))
+                                .rounded(px(RADIUS_INNER))
+                                .bg(pal.bg_canvas)
+                                .border_1()
+                                .border_color(pal.border_subtle)
+                                .flex()
+                                .flex_col()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(10.0))
+                                        .child(
+                                            action_btn(
+                                                "fit-pick-target",
+                                                t(lang, "autoFitLoadCsv"),
+                                                false,
+                                                pal,
+                                            )
+                                            .on_click(cx.listener(
+                                                |_this, _, window, cx| {
+                                                    let dialog = rfd::FileDialog::new().add_filter(
+                                                        "Target CSV/TXT",
+                                                        &["csv", "txt", "tsv", "frd"],
+                                                    );
+                                                    file_dialog::pick_file_in_window(
+                                                        window,
+                                                        cx,
+                                                        dialog,
+                                                        |this, p, window, cx| {
+                                                            match storage::read_text_file_bounded(
+                                                                &p.display().to_string(),
+                                                                2 * 1024 * 1024,
+                                                            ) {
+                                                                Ok(txt) => {
+                                                                    this.fit_target_label = p
+                                                                        .file_name()
+                                                                        .and_then(|n| n.to_str())
+                                                                        .unwrap_or("target.csv")
+                                                                        .to_string();
+                                                                    this.fit_target_csv =
+                                                                        txt.clone();
+                                                                    this.fit_target_input.update(
+                                                                        cx,
+                                                                        |s, cx| {
+                                                                            s.set_value(
+                                                                                txt, window, cx,
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                    this.fit_result = None;
+                                                                    cx.notify();
+                                                                }
+                                                                Err(e) => this.notify(e, true, cx),
+                                                            }
+                                                        },
+                                                    );
+                                                },
+                                            )),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .truncate()
+                                                .text_size(px(FONT_CAPTION))
+                                                .text_color(pal.text_secondary)
+                                                .child(if app.fit_target_label.is_empty() {
+                                                    t(lang, "autoFitTargetCustom")
+                                                } else {
+                                                    SharedString::from(app.fit_target_label.clone())
+                                                }),
+                                        )
+                                        .when(!app.fit_target_csv.trim().is_empty(), |el2| {
+                                            el2.child(
+                                                action_btn(
+                                                    "fit-save-custom-target",
+                                                    t(lang, "saveCustomTargetBtn"),
+                                                    false,
+                                                    pal,
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.save_current_custom_target(cx);
+                                                })),
+                                            )
+                                        }),
+                                )
+                                .child(div().h(px(76.0)).child(animated_textarea(
+                                    &app.fit_target_input,
+                                    pal,
+                                    px(RADIUS_CONTROL),
+                                    px(8.0),
+                                )));
+                            el.child(
+                                div()
+                                    .mt(px(10.0 * custom_t))
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .when(custom_t < 0.999, |w| {
+                                        w.h(px(148.0 * custom_t)).opacity(custom_t)
+                                    })
+                                    .child(panel),
+                            )
+                        })
+                });
 
             let fit_range_values = [6000u32, 8000, 10000, 16000];
-            let mut fit_range = segmented_container(pal);
-            for hz in fit_range_values {
-                fit_range = fit_range.child(
-                    segmented_option(
-                        SharedString::from(format!("fit-max-{hz}")),
-                        format!("{} kHz", hz / 1000),
-                        app.fit_max_hz == hz,
-                        pal,
+            let fit_range_idx = fit_range_values
+                .iter()
+                .position(|&hz| hz == app.fit_max_hz)
+                .unwrap_or(2);
+            let fit_range_labels: Vec<(String, SharedString)> = fit_range_values
+                .iter()
+                .map(|hz| {
+                    (
+                        format!("fit-max-{hz}"),
+                        SharedString::from(format!("{} kHz", hz / 1000)),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.fit_max_hz = hz;
-                        this.fit_result = None;
-                        cx.notify();
-                    })),
-                );
-            }
+                })
+                .collect();
+            let entity_range = cx.entity().downgrade();
+            let fit_range = animated_pill_segmented(
+                "fit-max-hz-seg",
+                &fit_range_labels,
+                fit_range_idx,
+                false,
+                true,
+                false,
+                &app.anim,
+                pal,
+                move |idx, _, cx| {
+                    if let Some(&hz) = fit_range_values.get(idx) {
+                        let _ = entity_range.update(cx, |this, cx| {
+                            this.fit_max_hz = hz;
+                            this.fit_result = None;
+                            cx.notify();
+                        });
+                    }
+                },
+            )
+            .w(px(268.0));
             fit_col = fit_col.child(
                 div()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(RADIUS_INNER))
+                    .bg(pal.bg_canvas)
+                    .border_1()
+                    .border_color(pal.border_subtle)
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(12.0))
                     .child(
                         div()
-                            .text_size(px(FONT_CAPTION))
-                            .text_color(pal.text_secondary)
+                            .text_size(px(FONT_SUB))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text_primary)
                             .child(t(lang, "autoFitRangeLabel")),
                     )
                     .child(fit_range),
             );
 
+            let result_t = app.anim.sample(
+                "fit-result-vis",
+                if app.fit_result.is_some() { 1.0 } else { 0.0 },
+                180,
+            );
             if let Some(res) = &app.fit_result {
                 fit_col = fit_col.child(
                     div()
+                        .relative()
+                        .when(result_t < 0.999, |el| {
+                            el.top(px((1.0 - result_t) * 6.0)).opacity(result_t)
+                        })
                         .px(px(14.0))
                         .py(px(10.0))
                         .rounded(px(RADIUS_INNER))
                         .bg(pal.ok_soft)
                         .border_1()
                         .border_color(pal.ok.opacity(0.4))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
                         .text_size(px(FONT_CAPTION))
                         .text_color(pal.text_primary)
-                        .child(format!(
-                            "{}: {:.2} dB → {:.2} dB · {} {:+.1} dB ({} {})",
-                            t(lang, "autoFitRmseSummary"),
-                            res.rmse_before_db,
-                            res.rmse_after_db,
-                            t(lang, "preampShort"),
-                            res.recommended_preamp_db,
-                            res.bands.iter().filter(|b| b.enabled).count(),
-                            t(lang, "autoFitBandsUnit")
-                        )),
+                        .child(lucide_icon(IconName::Check, 14.0, pal.ok))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .font_family(FONT_MONO)
+                                .child(format!(
+                                    "{}: {:.2} dB → {:.2} dB · {} {:+.1} dB ({} {})",
+                                    t(lang, "autoFitRmseSummary"),
+                                    res.rmse_before_db,
+                                    res.rmse_after_db,
+                                    t(lang, "preampShort"),
+                                    res.recommended_preamp_db,
+                                    res.bands.iter().filter(|b| b.enabled).count(),
+                                    t(lang, "autoFitBandsUnit")
+                                )),
+                        ),
                 );
             }
 
             let fitted_opt = app.fit_result.clone();
             let fit_is_primary = fitted_opt.is_none();
+            let fit_spin = app.anim.refresh_spin_angle("fit-running", app.fit_running);
             let f = div()
                 .w_full()
                 .flex()
                 .items_center()
                 .justify_between()
                 .child(
-                    action_btn(
-                        "fit-run",
-                        if app.fit_running {
+                    crate::views::widgets::action_btn_frame("fit-run", fit_is_primary, pal)
+                        .when(app.fit_running, |el| el.opacity(0.75).cursor_default())
+                        .when(!app.fit_running, |el| {
+                            el.on_click(cx.listener(|this, _, _, cx| {
+                                this.run_fr_autofit(cx);
+                            }))
+                        })
+                        .when_some(fit_spin, |el, angle| {
+                            el.child(crate::views::widgets::refresh_icon_canvas(
+                                angle,
+                                14.0,
+                                if fit_is_primary {
+                                    pal.accent_contrast
+                                } else {
+                                    pal.accent
+                                },
+                            ))
+                        })
+                        .child(if app.fit_running {
                             t(lang, "autoFitRunning")
                         } else {
                             t(lang, "autoFitRunBtn")
-                        },
-                        fit_is_primary,
-                        pal,
-                    )
-                    .when(app.fit_running, |el| el.opacity(0.6).cursor_default())
-                    .when(!app.fit_running, |el| {
-                        el.on_click(cx.listener(|this, _, _, cx| {
-                            this.run_fr_autofit(cx);
-                        }))
-                    }),
+                        }),
                 )
                 .child(
                     div()
@@ -891,22 +1098,44 @@ pub(super) fn render_autoeq_modal(
                         }),
                 )
                 .into_any_element();
-            (fit_col.into_any_element(), f, true)
+            let fit_body = div()
+                .h(px(import_tab_h))
+                .w_full()
+                .overflow_hidden()
+                .child(
+                    fit_col
+                        .w_full()
+                        .overflow_y_smooth_scrollbar()
+                        .id("autoeq-fit-scroll")
+                        .scrollbar_compact()
+                        .scrollbar_inset_y(px(8.0))
+                        .scrollbar_right(px(2.0)),
+                )
+                .into_any_element();
+            (fit_body, f, true)
         }
     };
 
+    let (tab_offset_x, tab_opacity) = app.anim.sample_content_slide("autoeq-tab-content");
     let body = div()
         .flex()
         .flex_col()
+        .overflow_hidden()
         .child(tablist)
-        .child(tab_body)
+        .child(
+            div()
+                .relative()
+                .when(tab_offset_x.abs() > 0.05, |el| el.left(px(tab_offset_x)))
+                .when(tab_opacity < 0.999, |el| el.opacity(tab_opacity))
+                .child(tab_body),
+        )
         .into_any_element();
 
     modal_shell(
         t(lang, "importAutoEqTitle"),
         IconName::Download,
         false,
-        560.0,
+        600.0,
         max_h,
         split_footer,
         app,

@@ -1,5 +1,5 @@
 use super::*;
-use crate::theme::{FONT_CAPTION, FONT_MICRO, RADIUS_CONTROL};
+use crate::theme::{FONT_CAPTION, FONT_MICRO, RADIUS_INNER};
 
 pub(super) fn render_test_tone_panel(
     app: &AudioFlowApp,
@@ -37,9 +37,10 @@ pub(super) fn render_test_tone_panel(
 
     Some(
         div()
-            .p(px(12.0))
-            .rounded(px(RADIUS_CONTROL))
-            .bg(pal.bg_recessed)
+            .px(px(SPACE_4))
+            .py(px(11.0))
+            .rounded(px(RADIUS_INNER))
+            .bg(pal.bg_canvas)
             .border_1()
             .border_color(pal.border_subtle)
             .flex()

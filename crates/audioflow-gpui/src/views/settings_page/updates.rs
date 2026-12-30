@@ -23,7 +23,7 @@ fn update_channel_control(
         t(lang, "aboutChannelStable")
     };
     if is_updating {
-        disabled_choice_display(chan_label, 200.0, pal)
+        disabled_choice_display(chan_label, SETTINGS_DROPDOWN_W, pal)
     } else {
         settings_dropdown(
             "set-dd-channel",
@@ -36,7 +36,7 @@ fn update_channel_control(
             } else {
                 0
             },
-            200.0,
+            SETTINGS_DROPDOWN_W,
             app,
             pal,
             |this, idx, window, cx| {
@@ -46,6 +46,73 @@ fn update_channel_control(
             cx,
         )
     }
+}
+
+fn about_icon_row(
+    icon: IconName,
+    title: SharedString,
+    desc: Option<SharedString>,
+    control: AnyElement,
+    first: bool,
+    pal: &AppPalette,
+) -> AnyElement {
+    div()
+        .min_h(px(60.0))
+        .py(px(12.0))
+        .when(!first, |el| el.border_t_1().border_color(pal.border_subtle))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_x(px(SPACE_5))
+        .gap_y(px(10.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(180.0))
+                .flex()
+                .items_center()
+                .gap(px(SPACE_3))
+                .child(
+                    div()
+                        .w(px(36.0))
+                        .h(px(36.0))
+                        .rounded(px(RADIUS_PILL))
+                        .bg(pal.bg_elevated)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .child(lucide_icon(icon, 16.0, pal.text_secondary)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .text_size(px(FONT_BODY))
+                                .line_height(px(LINE_BODY))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.text_primary)
+                                .child(title),
+                        )
+                        .when_some(desc, |el, d| {
+                            el.child(
+                                div()
+                                    .text_size(px(FONT_CAPTION))
+                                    .line_height(px(LINE_CAPTION))
+                                    .text_color(pal.text_secondary)
+                                    .child(d),
+                            )
+                        }),
+                ),
+        )
+        .child(div().max_w_full().flex_shrink_0().child(control))
+        .into_any_element()
 }
 
 pub(super) fn collect_update_groups(
@@ -58,34 +125,59 @@ pub(super) fn collect_update_groups(
 ) -> Vec<AnyElement> {
     let mut groups = Vec::new();
     let chan_ctrl = update_channel_control(app, s, lang, pal, cx);
-    let mut g_upd = FilteredGroup::new();
-    g_upd.push_row(
+    let mut rows = Vec::new();
+
+    let auto_title = t(lang, "aboutAutoCheckLabel");
+    if setting_matches(
         query,
-        t(lang, "aboutAutoCheckLabel"),
-        Some(t(lang, "aboutAutoCheckDesc")),
-        "update check auto version github 更新 检查 版本",
-        switch_ctrl(
-            "set-upd-auto",
-            s.auto_check_updates,
-            &app.anim,
+        &auto_title,
+        None,
+        "update check auto version github 更新 检查 版本 自动",
+    ) {
+        let first = rows.is_empty();
+        rows.push(about_icon_row(
+            IconName::RotateCcw,
+            auto_title,
+            None,
+            switch_ctrl(
+                "set-upd-auto",
+                s.auto_check_updates,
+                &app.anim,
+                pal,
+                |this, v, w, cx| {
+                    this.update_settings_with(|c| c.auto_check_updates = v, w, cx);
+                },
+                cx,
+            ),
+            first,
             pal,
-            |this, v, w, cx| {
-                this.update_settings_with(|c| c.auto_check_updates = v, w, cx);
-            },
-            cx,
-        ),
-        pal,
-    );
-    g_upd.push_hint(
+        ));
+    }
+
+    let chan_title = t(lang, "aboutChannelLabel");
+    if setting_matches(
         query,
-        t(lang, "aboutChannelLabel"),
-        Some(t(lang, "aboutChannelDesc")),
-        "update channel stable beta prerelease 更新 通道 稳定 测试版",
-        chan_ctrl,
-        pal,
-    );
-    if let Some(el) = g_upd.finish(t(lang, "aboutGroupUpdate"), pal) {
-        groups.push(el);
+        &chan_title,
+        None,
+        "update channel stable beta prerelease 更新 渠道 通道 稳定 测试版",
+    ) {
+        let first = rows.is_empty();
+        rows.push(about_icon_row(
+            IconName::GitBranch,
+            chan_title,
+            None,
+            chan_ctrl,
+            first,
+            pal,
+        ));
+    }
+
+    if !rows.is_empty() {
+        let mut col = div().flex().flex_col();
+        for r in rows {
+            col = col.child(r);
+        }
+        groups.push(setting_group_box(t(lang, "aboutGroupUpdate"), col, pal).into_any_element());
     }
     groups
 }
@@ -102,7 +194,6 @@ pub(super) fn render_updates(
         .state
         .app_updating
         .load(std::sync::atomic::Ordering::Acquire);
-    let chan_ctrl = update_channel_control(app, s, lang, pal, cx);
 
     let about_icon = backdrop_blur::app_icon_image(cx).map(|icon_img| {
         div()
@@ -545,102 +636,13 @@ pub(super) fn render_updates(
     });
 
     let about_col = about_col.when_some(update_progress_card, |col, card| col.child(card));
-
-    let about_icon_row = |icon: IconName,
-                          title: SharedString,
-                          desc: Option<SharedString>,
-                          control: AnyElement,
-                          first: bool| {
-            div()
-                .py(px(14.0))
-                .when(!first, |el| el.border_t_1().border_color(pal.border_subtle))
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_x(px(SPACE_4))
-                .gap_y(px(10.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(180.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(SPACE_3))
-                        .child(
-                            div()
-                                .w(px(36.0))
-                                .h(px(36.0))
-                                .rounded(px(RADIUS_PILL))
-                                .bg(pal.bg_elevated)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .flex_shrink_0()
-                                .child(lucide_icon(icon, 16.0, pal.text_secondary)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .flex()
-                                .flex_col()
-                                .gap(px(3.0))
-                                .child(
-                                    div()
-                                        .text_size(px(FONT_BODY))
-                                        .line_height(px(LINE_BODY))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_primary)
-                                        .child(title),
-                                )
-                                .when_some(desc, |el, d| {
-                                    el.child(
-                                        div()
-                                            .text_size(px(FONT_CAPTION))
-                                            .line_height(px(LINE_CAPTION))
-                                            .text_color(pal.text_secondary)
-                                            .child(d),
-                                    )
-                                }),
-                        ),
-                )
-                .child(div().max_w_full().flex_shrink_0().child(control))
-        };
+    let mut about_col = about_col;
+    for g in collect_update_groups(app, s, lang, "", pal, cx) {
+        about_col = about_col.child(g);
+    }
 
     let hover_row_bg = pal.bg_surface_hover;
-    let update_rows = div()
-        .flex()
-        .flex_col()
-        .child(about_icon_row(
-            IconName::RotateCcw,
-            t(lang, "aboutAutoCheckLabel"),
-            Some(t(lang, "aboutAutoCheckDesc")),
-            switch_ctrl(
-                "set-upd-auto",
-                s.auto_check_updates,
-                &app.anim,
-                pal,
-                |this, v, w, cx| {
-                    this.update_settings_with(|c| c.auto_check_updates = v, w, cx);
-                },
-                cx,
-            ),
-            true,
-        ))
-        .child(about_icon_row(
-            IconName::GitBranch,
-            t(lang, "aboutChannelLabel"),
-            Some(t(lang, "aboutChannelDesc")),
-            chan_ctrl,
-            false,
-        ));
     about_col
-        .child(setting_group_box(
-            t(lang, "aboutGroupUpdate"),
-            update_rows,
-            pal,
-        ))
         .child(
             div()
                 .flex()
@@ -650,14 +652,16 @@ pub(super) fn render_updates(
                 .child(
                     card_box_plain(pal)
                         .p(px(0.0))
+                        .overflow_hidden()
                         .flex()
                         .flex_col()
                         .child(
                             div()
                                 .id("about-open-star")
                                 .cursor_pointer()
+                                .min_h(px(60.0))
                                 .px(px(SPACE_5))
-                                .py(px(14.0))
+                                .py(px(12.0))
                                 .rounded_t(px(RADIUS_CARD))
                                 .hover(move |st| st.bg(hover_row_bg))
                                 .flex()
@@ -677,7 +681,7 @@ pub(super) fn render_updates(
                                         .min_w(px(0.0))
                                         .flex()
                                         .items_center()
-                                        .gap(px(12.0))
+                                        .gap(px(SPACE_3))
                                         .child(
                                             div()
                                                 .w(px(36.0))
@@ -696,10 +700,11 @@ pub(super) fn render_updates(
                                                 .min_w(px(0.0))
                                                 .flex()
                                                 .flex_col()
-                                                .gap(px(2.0))
+                                                .gap(px(3.0))
                                                 .child(
                                                     div()
                                                         .text_size(px(FONT_BODY))
+                                                        .line_height(px(LINE_BODY))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_primary)
                                                         .child(t(lang, "aboutStarLabel")),
@@ -719,8 +724,9 @@ pub(super) fn render_updates(
                             div()
                                 .id("about-open-repo")
                                 .cursor_pointer()
+                                .min_h(px(60.0))
                                 .px(px(SPACE_5))
-                                .py(px(14.0))
+                                .py(px(12.0))
                                 .rounded_b(px(RADIUS_CARD))
                                 .border_t_1()
                                 .border_color(pal.border_subtle)
@@ -742,7 +748,7 @@ pub(super) fn render_updates(
                                         .min_w(px(0.0))
                                         .flex()
                                         .items_center()
-                                        .gap(px(12.0))
+                                        .gap(px(SPACE_3))
                                         .child(
                                             div()
                                                 .w(px(36.0))
@@ -765,10 +771,11 @@ pub(super) fn render_updates(
                                                 .min_w(px(0.0))
                                                 .flex()
                                                 .flex_col()
-                                                .gap(px(2.0))
+                                                .gap(px(3.0))
                                                 .child(
                                                     div()
                                                         .text_size(px(FONT_BODY))
+                                                        .line_height(px(LINE_BODY))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(pal.text_primary)
                                                         .child(t(lang, "aboutProjectLabel")),
